@@ -594,6 +594,8 @@ static unsigned long mix_bits(unsigned long seed, float value)
 
 static int campaign_leaf(char const *name, char *leaf, unsigned int leaf_size)
 {
+	extern boolean mcc_level_name(char const *scenario_name);
+	extern boolean mcc_maps_level_campaign(char const *level_name);
 	char const *stripped;
 	int index;
 
@@ -609,6 +611,11 @@ static int campaign_leaf(char const *name, char *leaf, unsigned int leaf_size)
 			snprintf(leaf, leaf_size, "%s", tag_name_strip_path(path));
 			return 1;
 		}
+	}
+	if (mcc_level_name(name) && mcc_maps_level_campaign(name))
+	{
+		snprintf(leaf, leaf_size, "%s", stripped && stripped[0] ? stripped : "a10");
+		return 1;
 	}
 
 	return 0;
@@ -4419,6 +4426,16 @@ void randomizer_tags_loaded(char const *scenario_name)
 	skull = firefight ? 1 : skulls_carried_wanted();
 	outbreak = firefight ? 1 : skulls_outbreak_wanted();
 	scarab = firefight ? 1 : skulls_scarab_wanted();
+	if (campaign_profile == NONE && !game && !network_game_distributed_client() && !community_challenge_running())
+	{
+		char const *active = config_string("randomizer.tag_profile");
+
+		if (active && active[0] && tag_injector_profile_playable() != NONE)
+		{
+			current.custom_tags = 1;
+			randomize = 1;
+		}
+	}
 	if (!firefight && !randomize && campaign_profile == NONE && !skull && !outbreak && !scarab)
 		return;
 	if ((randomize || campaign_profile != NONE) && !network_game_distributed_client() && !placement_roll_ready)

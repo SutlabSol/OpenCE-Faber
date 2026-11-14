@@ -71,7 +71,8 @@ extern boolean ui_widget_port_game_variant_set(struct game_variant *variant, str
 extern struct game_variant *build_game_variant_slayer(struct game_variant *variant);
 extern void game_variant_options_default(struct game_variant const *variant, struct game_variant_options *options);
 
-static short s_forge_last_map_kind = 1; /* 1 = MAP_KIND_MULTIPLAYER, 3 = MAP_KIND_CUSTOM_MULTIPLAYER, 4 = MAP_KIND_FORGE_MAPS */
+#define FORGE_MAP_KIND_INDEX 6 /* 0=SP, 1=MP, 2=CUSTOM SP, 3=CUSTOM MP, 4=MCC SP, 5=MCC MP, 6=FORGE MAPS */
+static short s_forge_last_map_kind = 1;
 static short s_forge_active_map_kind = 1;
 static int s_is_forge_map_cache_valid = 0;
 static short s_non_forge_ce_indices[4096];
@@ -425,7 +426,7 @@ short forge_menu_custom_edition_maps_count(boolean campaign)
 	if (campaign)
 		return custom_edition_maps_count(campaign);
 	ensure_forge_ce_map_partition_built();
-	if (s_forge_active_map_kind == 4)
+	if (s_forge_active_map_kind == FORGE_MAP_KIND_INDEX)
 		return s_forge_only_ce_count;
 	return custom_edition_maps_count(FALSE);
 }
@@ -435,7 +436,7 @@ short forge_menu_custom_edition_maps_display_index_of(boolean campaign, short in
 	if (campaign)
 		return custom_edition_maps_display_index_of(campaign, index);
 	ensure_forge_ce_map_partition_built();
-	if (s_forge_active_map_kind == 4)
+	if (s_forge_active_map_kind == FORGE_MAP_KIND_INDEX)
 	{
 		if (index < 0 || index >= s_forge_only_ce_count)
 			return NONE;
@@ -476,18 +477,18 @@ boolean forge_menu_multiplayer_map_choose(short level_index)
 
 	ensure_forge_ce_map_partition_built();
 
-	/* In menu_functions.c (map_list_choose), when kind is CUSTOM MULTIPLAYER (3) or FORGE MAPS (4),
+	/* In menu_functions.c (map_list_choose), when kind is CUSTOM MULTIPLAYER (3) or FORGE MAPS (6),
 	 * it passes: xbox_multiplayer_map_count(map_list.map_count) + chosen, where
 	 * xbox_multiplayer_map_count(c) = MAX(c - forge_menu_custom_edition_maps_count(FALSE), 0).
 	 * Recover the exact 0-based `chosen` index regardless of how many Forge or Custom Edition maps exist! */
-	if (s_forge_active_map_kind == 4 || s_forge_active_map_kind == 3)
+	if (s_forge_active_map_kind == FORGE_MAP_KIND_INDEX || s_forge_active_map_kind == 3)
 	{
 		short active_ce = forge_menu_custom_edition_maps_count(FALSE);
 		short mp_count = (s_last_mp_maps_returned > 0) ? s_last_mp_maps_returned : (short)(xbox_cnt + all_ce);
 		short base = (short)((mp_count > active_ce) ? (mp_count - active_ce) : 0);
 		short chosen = (short)(level_index - base);
 
-		if (s_forge_active_map_kind == 4)
+		if (s_forge_active_map_kind == FORGE_MAP_KIND_INDEX)
 		{
 			if (chosen < 0 || chosen >= s_forge_only_ce_count)
 				return FALSE;
@@ -2799,12 +2800,12 @@ boolean pc_menu_event_function_invoke(
 			s_forge_active_map_kind = 1;
 			return orig_pc_menu_event_function_invoke(widget_ptr, event_ptr, function_index, widget_deleted);
 		}
-		if (spinner && s_forge_last_map_kind == 4)
+		if (spinner && s_forge_last_map_kind == FORGE_MAP_KIND_INDEX)
 			spinner->parameters.list.selected_index = 3;
 		s_forge_active_map_kind = s_forge_last_map_kind;
 		res = orig_pc_menu_event_function_invoke(widget_ptr, event_ptr, function_index, widget_deleted);
-		if (spinner && s_forge_last_map_kind == 4)
-			spinner->parameters.list.selected_index = 4;
+		if (spinner && s_forge_last_map_kind == FORGE_MAP_KIND_INDEX)
+			spinner->parameters.list.selected_index = FORGE_MAP_KIND_INDEX;
 		if (g_forge_session_enabled && res)
 		{
 			char cur_map_copy[128];
@@ -2830,12 +2831,12 @@ boolean pc_menu_event_function_invoke(
 	{
 		boolean res;
 		struct forge_widget_instance *spinner = fw_named(widget, "list_item_0_map_kind_spinner", 0);
-		if (spinner && s_forge_last_map_kind == 4)
+		if (spinner && s_forge_last_map_kind == FORGE_MAP_KIND_INDEX)
 			spinner->parameters.list.selected_index = 3;
 		s_forge_active_map_kind = s_forge_last_map_kind;
 		res = orig_pc_menu_event_function_invoke(widget_ptr, event_ptr, function_index, widget_deleted);
-		if (spinner && s_forge_last_map_kind == 4)
-			spinner->parameters.list.selected_index = 4;
+		if (spinner && s_forge_last_map_kind == FORGE_MAP_KIND_INDEX)
+			spinner->parameters.list.selected_index = FORGE_MAP_KIND_INDEX;
 		if (g_forge_session_enabled && res)
 		{
 			long gtypes[64];
@@ -3405,10 +3406,14 @@ void pc_menu_game_data_function_invoke(
 		return;
 	}
 
-	/* Point 5: Cycle Forge map chooser across 3 tabs when in Forge mode:
+	/* Point 5: Map kind chooser handling with MCC + Forge Maps support:
+	 *   0 = SINGLEPLAYER
 	 *   1 = MULTIPLAYER
-	 *   3 = CUSTOM MULTIPLAYER (non-Forge custom maps only)
-	 *   4 = FORGE MAPS (Forge-made/edited maps only)
+	 *   2 = CUSTOM SINGLEPLAYER
+	 *   3 = CUSTOM MULTIPLAYER
+	 *   4 = MCC SINGLEPLAYER
+	 *   5 = MCC MULTIPLAYER
+	 *   6 = FORGE MAPS (Forge-made/edited maps only)
 	 */
 	if (fn_name &&
 		(strcmp(fn_name, "mp map list update") == 0 ||
@@ -3419,37 +3424,48 @@ void pc_menu_game_data_function_invoke(
 
 		if (spinner)
 		{
-			if (s_forge_last_map_kind < 0)
+			if (g_forge_session_enabled)
 			{
-				kind = 1;
-			}
-			else if (kind != s_forge_last_map_kind)
-			{
-				if (s_forge_last_map_kind == 1)
-					kind = (kind == 0) ? 4 : 3;
-				else if (s_forge_last_map_kind == 3)
-					kind = (kind == 2) ? 1 : 4;
-				else if (s_forge_last_map_kind == 4)
-					kind = (kind == 3) ? 3 : 1;
-				else
+				/* In Forge mode, cycle across Multiplayer (1), Custom Multiplayer (3), MCC Multiplayer (5), and Forge Maps (6) */
+				if (s_forge_last_map_kind < 0)
+				{
 					kind = 1;
+				}
+				else if (kind != s_forge_last_map_kind)
+				{
+					if (s_forge_last_map_kind == 1)
+						kind = (kind == 0) ? FORGE_MAP_KIND_INDEX : 3;
+					else if (s_forge_last_map_kind == 3)
+						kind = (kind == 2) ? 1 : 5;
+					else if (s_forge_last_map_kind == 5)
+						kind = (kind == 4) ? 3 : FORGE_MAP_KIND_INDEX;
+					else if (s_forge_last_map_kind == FORGE_MAP_KIND_INDEX)
+						kind = (kind == 5) ? 5 : 1;
+					else
+						kind = 1;
+				}
+				else if (kind != 1 && kind != 3 && kind != 5 && kind != FORGE_MAP_KIND_INDEX)
+				{
+					kind = 1;
+				}
 			}
-			else if (kind != 1 && kind != 3 && kind != 4)
+			else
 			{
-				kind = 1;
+				if (s_forge_last_map_kind < 0)
+					s_forge_last_map_kind = (kind >= 0 && kind <= FORGE_MAP_KIND_INDEX) ? kind : 1;
 			}
 
-			/* Whenever switching tabs, pulse menu_functions' internal kind for one call so s_levels resets first=chosen=0 */
-			if (kind != s_forge_last_map_kind)
+			/* Whenever switching into/out of FORGE MAPS (6), pulse menu_functions' internal kind for one call so s_levels resets first=chosen=0 */
+			if (kind != s_forge_last_map_kind && (kind == FORGE_MAP_KIND_INDEX || s_forge_last_map_kind == FORGE_MAP_KIND_INDEX))
 			{
 				s_forge_active_map_kind = 1;
 				spinner->parameters.list.selected_index = (kind == 1) ? 0 : 1;
 				orig_pc_menu_game_data_function_invoke(widget_ptr, function);
-				s_forge_last_map_kind = kind;
 			}
 
+			s_forge_last_map_kind = kind;
 			s_forge_active_map_kind = kind;
-			spinner->parameters.list.selected_index = (kind == 4) ? 3 : kind;
+			spinner->parameters.list.selected_index = (kind == FORGE_MAP_KIND_INDEX) ? 3 : kind;
 			orig_pc_menu_game_data_function_invoke(widget_ptr, function);
 			spinner->parameters.list.selected_index = kind;
 			return;
@@ -3460,9 +3476,9 @@ void pc_menu_game_data_function_invoke(
 		struct forge_widget_instance *spinner = fw_named(widget, "list_item_0_map_kind_spinner", 0);
 		if (spinner)
 		{
-			if (spinner->parameters.list.selected_index == 4)
+			if (spinner->parameters.list.selected_index == FORGE_MAP_KIND_INDEX)
 			{
-				spinner->parameters.list.selected_index = (s_forge_last_map_kind == 0) ? 3 : 0;
+				spinner->parameters.list.selected_index = (s_forge_last_map_kind == 0) ? 5 : 0;
 			}
 			s_forge_last_map_kind = spinner->parameters.list.selected_index;
 			s_forge_active_map_kind = 3;

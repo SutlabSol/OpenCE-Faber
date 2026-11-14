@@ -84,6 +84,12 @@ machine's, and a network game's machines must have the same tag table.
 #include "cache_file_formats.h"
 #include "custom_edition_cache.h"
 #include "custom_edition_maps.h"
+#include "mcc_maps.h"
+#include "mcc_cache.h"
+#include "mcc_package.h"
+#include "rasterizer/rasterizer_geometry.h"
+#include "rasterizer/rasterizer_model_types.h"
+#include "../../third_party/zlib/zlib_prefixed.h"
 #include "tag_schema.h"
 #include "tag_bundle.h"
 #include "tag_editor.h"
@@ -386,6 +392,10 @@ struct injector_map
 {
 	short display_index;
 	boolean campaign;
+	short source_kind; /* 0 = Custom Edition, 1 = MCC, 2 = Xbox */
+	char level_name[64];
+	wchar_t display_name[64];
+	char folder[32];
 };
 
 /* a bundle of a profile added to the level: its file, open while the level
@@ -647,16 +657,27 @@ static void menu_names_restore(
 			"names made from what they are", count, tag_injector_menu.path);
 }
 
-/* the map's file in the Custom Edition maps folders, into path */
+/* the map's file in the Custom Edition, MCC, or Xbox maps folders, into path */
 static boolean menu_map_path(
 	short map,
 	char *path)
 {
+	struct injector_map const *entry;
 	char const *level_name;
 
 	if (map < 0 || map >= tag_injector_menu.map_count)
 		return FALSE;
-	level_name = custom_edition_maps_level_name(tag_injector_menu.maps[map].display_index);
+	entry = &tag_injector_menu.maps[map];
+	if (entry->source_kind == 1)
+		return entry->level_name[0] && mcc_package_map_path(entry->level_name, path);
+	if (entry->source_kind == 2)
+	{
+		if (!entry->level_name[0])
+			return FALSE;
+		snprintf(path, MAP_PATH_SIZE, "d:\\maps\\%s.map", entry->level_name);
+		return TRUE;
+	}
+	level_name = custom_edition_maps_level_name(entry->display_index);
 	return level_name && custom_edition_map_file_path(level_name, path);
 }
 
@@ -1452,6 +1473,1060 @@ static void tag_injector_weapons_edit(
 	free(done);
 }
 
+/* ---------- Xbox v5 cache bundle loader ---------- */
+
+void platform_translate_path(char const *xbox_path, char *host_path, unsigned long host_path_size);
+char const *main_get_solo_level_name(short index);
+
+enum
+{
+	XBOX_BUNDLE_MODEL_BASE = 0x20000000UL,
+	XBOX_BUNDLE_BITMAP_BASE = 0x40000000UL,
+};
+
+struct xbox_bundle_bitmap
+{
+	struct bitmap_data *bitmap;
+	unsigned long xbox_offset;
+	unsigned long xbox_size;
+	unsigned long stream_offset;
+	unsigned long pc_size;
+	byte *pc_pixels;
+};
+
+static struct
+{
+	FILE *map_file;
+	byte *map_bytes;
+	unsigned long map_bytes_size;
+	byte *raw_tags;
+	unsigned long raw_tags_size;
+	unsigned long tag_base;
+	struct injector_map_header header;
+	byte *model_data;
+	unsigned long model_data_size;
+	struct xbox_bundle_bitmap *bitmaps;
+	long bitmap_count;
+	long bitmap_capacity;
+	unsigned long bitmap_stream_bytes;
+	void **allocations;
+	long allocation_count;
+	long allocation_capacity;
+	char map_name[32];
+	char map_build[32];
+	boolean loaded;
+} xbox_bundle;
+
+static void *xbox_bundle_alloc(
+	unsigned long size)
+{
+	void *bytes;
+
+	if (xbox_bundle.allocation_count == xbox_bundle.allocation_capacity)
+	{
+		long capacity = xbox_bundle.allocation_capacity ? xbox_bundle.allocation_capacity * 2 : 128;
+		void **grown = xbox_bundle.allocations ?
+			realloc(xbox_bundle.allocations, (unsigned long)capacity * sizeof(*grown)) :
+			malloc((unsigned long)capacity * sizeof(*grown));
+
+		if (!grown)
+			return NULL;
+		xbox_bundle.allocations = grown;
+		xbox_bundle.allocation_capacity = capacity;
+	}
+	bytes = calloc(1, size ? size : 1);
+	if (bytes)
+		xbox_bundle.allocations[xbox_bundle.allocation_count++] = bytes;
+	return bytes;
+}
+
+static void xbox_cache_bundle_close(
+	void)
+{
+	long index;
+
+	if (xbox_bundle.map_file)
+		fclose(xbox_bundle.map_file);
+	if (xbox_bundle.map_bytes)
+		free(xbox_bundle.map_bytes);
+	if (xbox_bundle.raw_tags)
+		free(xbox_bundle.raw_tags);
+	if (xbox_bundle.model_data)
+		free(xbox_bundle.model_data);
+	for (index = 0; index < xbox_bundle.bitmap_count; index++)
+	{
+		if (xbox_bundle.bitmaps[index].pc_pixels)
+			free(xbox_bundle.bitmaps[index].pc_pixels);
+	}
+	if (xbox_bundle.bitmaps)
+		free(xbox_bundle.bitmaps);
+	for (index = 0; index < xbox_bundle.allocation_count; index++)
+	{
+		if (xbox_bundle.allocations[index])
+			free(xbox_bundle.allocations[index]);
+	}
+	if (xbox_bundle.allocations)
+		free(xbox_bundle.allocations);
+	memset(&xbox_bundle, 0, sizeof(xbox_bundle));
+}
+
+static boolean xbox_bundle_raw_read(
+	unsigned long offset,
+	unsigned long size,
+	void *out)
+{
+	if (!size)
+		return TRUE;
+	if (xbox_bundle.map_bytes)
+	{
+		if (offset > xbox_bundle.map_bytes_size || size > xbox_bundle.map_bytes_size - offset)
+			return FALSE;
+		memcpy(out, xbox_bundle.map_bytes + offset, size);
+		return TRUE;
+	}
+	if (!xbox_bundle.map_file)
+		return FALSE;
+	return fseek(xbox_bundle.map_file, (long)offset, SEEK_SET) == 0 &&
+		fread(out, 1, size, xbox_bundle.map_file) == size;
+}
+
+static boolean xbox_map_open_decompressed(
+	char const *map_path)
+{
+	char host_path[1024];
+	FILE *fp;
+	byte hdr[2048];
+	unsigned long magic;
+	unsigned long version;
+	unsigned long decomp_len;
+
+	host_path[0] = 0;
+	platform_translate_path(map_path, host_path, sizeof(host_path));
+	fp = fopen(host_path[0] ? host_path : map_path, "rb");
+	if (!fp)
+		return FALSE;
+	if (fread(hdr, 1, sizeof(hdr), fp) != sizeof(hdr))
+	{
+		fclose(fp);
+		return FALSE;
+	}
+	memcpy(&magic, hdr + 0x00, sizeof(magic));
+	memcpy(&version, hdr + 0x04, sizeof(version));
+	memcpy(&decomp_len, hdr + 0x08, sizeof(decomp_len));
+	if (magic != 'head' || version != 5)
+	{
+		fclose(fp);
+		return FALSE;
+	}
+	/* Check if already decompressed on disk */
+	if (fseek(fp, 0, SEEK_END) == 0)
+	{
+		long file_len = ftell(fp);
+		unsigned long tag_off = 0;
+
+		memcpy(&tag_off, hdr + 0x10, sizeof(tag_off));
+		if (file_len >= (long)decomp_len && tag_off >= 2048 && tag_off < (unsigned long)file_len)
+		{
+			byte probe[4];
+
+			if (fseek(fp, (long)tag_off + 36, SEEK_SET) == 0 &&
+				fread(probe, 1, 4, fp) == 4 &&
+				memcmp(probe, "sgat", 4) == 0)
+			{
+				fseek(fp, 0, SEEK_SET);
+				xbox_bundle.map_file = fp;
+				return TRUE;
+			}
+		}
+	}
+	/* Decompress zlib stream starting at offset 2048 into memory */
+	if (fseek(fp, 0, SEEK_END) == 0)
+	{
+		long comp_total = ftell(fp) - 2048;
+
+		if (comp_total > 0 && decomp_len > 2048 && decomp_len <= 128 * 1024 * 1024)
+		{
+			byte *comp_buf = malloc((unsigned long)comp_total);
+			byte *out_buf = malloc(decomp_len);
+
+			if (comp_buf && out_buf &&
+				fseek(fp, 2048, SEEK_SET) == 0 &&
+				fread(comp_buf, 1, (unsigned long)comp_total, fp) == (unsigned long)comp_total)
+			{
+				z_stream strm;
+
+				memcpy(out_buf, hdr, 2048);
+				memset(&strm, 0, sizeof(strm));
+				strm.next_in = comp_buf;
+				strm.avail_in = (uInt)comp_total;
+				strm.next_out = out_buf + 2048;
+				strm.avail_out = (uInt)(decomp_len - 2048);
+				if (inflateInit(&strm) == Z_OK)
+				{
+					int zret = inflate(&strm, Z_FINISH);
+					inflateEnd(&strm);
+					if (zret == Z_STREAM_END || strm.total_out == decomp_len - 2048)
+					{
+						free(comp_buf);
+						fclose(fp);
+						xbox_bundle.map_bytes = out_buf;
+						xbox_bundle.map_bytes_size = decomp_len;
+						return TRUE;
+					}
+				}
+			}
+			if (comp_buf)
+				free(comp_buf);
+			if (out_buf)
+				free(out_buf);
+		}
+	}
+	fclose(fp);
+	return FALSE;
+}
+
+enum
+{
+	_xbox_bitmap_type_cube_map = 2,
+	_xbox_bitmap_compressed_bit = 1,
+	_xbox_bitmap_swizzled_bit = 3,
+	_xbox_bitmap_linear_bit = 4,
+	_xbox_bitmap_cached_bit = 6,
+	XBOX_CUBE_MAP_FACES = 6,
+};
+
+static void xbox_unswizzle_pixels(
+	byte const *src,
+	byte *dst,
+	short width,
+	short height,
+	short depth,
+	short bits_per_pixel)
+{
+	short bytes_per_pixel = bits_per_pixel / 8;
+	unsigned long x_mask = 0;
+	unsigned long y_mask = 0;
+	unsigned long z_mask = 0;
+	unsigned long size = 1;
+	unsigned long bit = 1;
+	unsigned long advanced;
+	unsigned long x_swizzle = 0;
+	unsigned long y_swizzle = 0;
+	unsigned long z_swizzle = 0;
+	long dst_index = 0;
+	short x, y, z;
+
+	if (bytes_per_pixel != 1 && bytes_per_pixel != 2 && bytes_per_pixel != 4)
+		return;
+	do
+	{
+		advanced = 0;
+		if (size < (unsigned long)width)
+		{
+			x_mask |= bit;
+			bit <<= 1;
+			advanced = bit;
+		}
+		if (size < (unsigned long)height)
+		{
+			y_mask |= bit;
+			bit <<= 1;
+			advanced = bit;
+		}
+		if (size < (unsigned long)depth)
+		{
+			z_mask |= bit;
+			bit <<= 1;
+			advanced = bit;
+		}
+		size <<= 1;
+	}
+	while (advanced);
+
+	for (z = 0; z < depth; z++)
+	{
+		for (y = 0; y < height; y++)
+		{
+			for (x = 0; x < width; x++)
+			{
+				unsigned long swz = z_swizzle | y_swizzle | x_swizzle;
+
+				if (bytes_per_pixel == 1)
+					dst[dst_index] = src[swz];
+				else if (bytes_per_pixel == 2)
+					((word *)dst)[dst_index] = ((word const *)src)[swz];
+				else
+					((unsigned long *)dst)[dst_index] = ((unsigned long const *)src)[swz];
+				dst_index++;
+				x_swizzle = (x_swizzle - x_mask) & x_mask;
+			}
+			y_swizzle = (y_swizzle - y_mask) & y_mask;
+		}
+		z_swizzle = (z_swizzle - z_mask) & z_mask;
+	}
+}
+
+/* Convert Xbox swizzled/padded bitmap pixels to Halo PC unswizzled mip-major layout */
+static byte *xbox_bitmap_decode_pc_pixels(
+	struct xbox_bundle_bitmap *entry)
+{
+	struct bitmap_data *bitmap = entry->bitmap;
+	byte *xbox_bytes;
+	byte *pc_bytes;
+
+	if (entry->pc_pixels)
+		return entry->pc_pixels;
+	if ((!xbox_bundle.map_file && !xbox_bundle.map_bytes) || !entry->xbox_size || !entry->pc_size)
+		return NULL;
+	xbox_bytes = malloc(entry->xbox_size);
+	pc_bytes = calloc(1, entry->pc_size);
+	if (!xbox_bytes || !pc_bytes)
+	{
+		if (xbox_bytes)
+			free(xbox_bytes);
+		if (pc_bytes)
+			free(pc_bytes);
+		return NULL;
+	}
+	if (!xbox_bundle_raw_read(entry->xbox_offset, entry->xbox_size, xbox_bytes))
+	{
+		free(xbox_bytes);
+		free(pc_bytes);
+		return NULL;
+	}
+	/* Unswizzle/unpad into Halo PC mip-major layout (exact inverse of rasterizer_xbox_bitmap_rebuild_hardware_format) */
+	if (TEST_FLAG(bitmap->flags, _xbox_bitmap_linear_bit))
+	{
+		short row_pitch = (short)bitmap_mipmap_get_row_pitch(bitmap, 0);
+		short d3d_pitch = (short)((row_pitch + 63) & ~63);
+		short row;
+
+		for (row = 0; row < bitmap->height; row++)
+		{
+			if ((unsigned long)((row + 1) * d3d_pitch) <= entry->xbox_size &&
+				(unsigned long)((row + 1) * row_pitch) <= entry->pc_size)
+			{
+				memcpy(pc_bytes + row * row_pitch, xbox_bytes + row * d3d_pitch, (size_t)row_pitch);
+			}
+		}
+	}
+	else if (bitmap->type == _xbox_bitmap_type_cube_map)
+	{
+		static short const face_map[XBOX_CUBE_MAP_FACES] = { 0, 2, 1, 3, 4, 5 };
+		short mipmap_count = bitmap->mipmap_count;
+		short face_index;
+		short mipmap_index;
+		short bits_per_pixel = bitmap_format_get_bits_per_pixel(bitmap->format);
+		unsigned long src_offset = 0;
+
+		for (face_index = 0; face_index < XBOX_CUBE_MAP_FACES; face_index++)
+		{
+			short pc_face = face_map[face_index];
+
+			for (mipmap_index = 0; mipmap_index <= mipmap_count; mipmap_index++)
+			{
+				long mip_face_size = bitmap_mipmap_get_pixel_data_size(bitmap, mipmap_index) / XBOX_CUBE_MAP_FACES;
+				unsigned long dst_offset = 0;
+				short m;
+
+				for (m = 0; m < mipmap_index; m++)
+					dst_offset += (unsigned long)bitmap_mipmap_get_pixel_data_size(bitmap, m);
+				dst_offset += (unsigned long)(pc_face * mip_face_size);
+				if (src_offset + (unsigned long)mip_face_size <= entry->xbox_size &&
+					dst_offset + (unsigned long)mip_face_size <= entry->pc_size)
+				{
+					if (TEST_FLAG(bitmap->flags, _xbox_bitmap_compressed_bit))
+					{
+						memcpy(pc_bytes + dst_offset, xbox_bytes + src_offset, (size_t)mip_face_size);
+					}
+					else
+					{
+						short mw = (short)MAX(bitmap->width >> mipmap_index, 1);
+						short mh = (short)MAX(bitmap->height >> mipmap_index, 1);
+						xbox_unswizzle_pixels(xbox_bytes + src_offset, pc_bytes + dst_offset, mw, mh, 1, bits_per_pixel);
+					}
+				}
+				src_offset += (unsigned long)mip_face_size;
+			}
+			src_offset = (src_offset + 127UL) & ~127UL;
+		}
+	}
+	else if (TEST_FLAG(bitmap->flags, _xbox_bitmap_compressed_bit))
+	{
+		unsigned long copy_size = MIN(entry->xbox_size, entry->pc_size);
+
+		memcpy(pc_bytes, xbox_bytes, copy_size);
+	}
+	else
+	{
+		short mipmap_count = bitmap->mipmap_count;
+		short mipmap_index;
+		short bits_per_pixel = bitmap_format_get_bits_per_pixel(bitmap->format);
+		unsigned long offset = 0;
+
+		for (mipmap_index = 0; mipmap_index <= mipmap_count; mipmap_index++)
+		{
+			short mw = (short)MAX(bitmap->width >> mipmap_index, 1);
+			short mh = (short)MAX(bitmap->height >> mipmap_index, 1);
+			short md = (short)MAX(bitmap->depth >> mipmap_index, 1);
+			unsigned long mip_size = (unsigned long)bitmap_mipmap_get_pixel_data_size(bitmap, mipmap_index);
+
+			if (offset + mip_size <= entry->xbox_size && offset + mip_size <= entry->pc_size)
+				xbox_unswizzle_pixels(xbox_bytes + offset, pc_bytes + offset, mw, mh, md, bits_per_pixel);
+			offset += mip_size;
+		}
+	}
+	free(xbox_bytes);
+	entry->pc_pixels = pc_bytes;
+	return entry->pc_pixels;
+}
+
+static boolean xbox_cache_bundle_read(
+	void *context,
+	unsigned long offset,
+	unsigned long size,
+	void *buffer)
+{
+	long index;
+
+	(void)context;
+	if (!xbox_bundle.loaded)
+		return FALSE;
+	if (!size)
+		return TRUE;
+	if (offset >= XBOX_BUNDLE_BITMAP_BASE &&
+		offset - XBOX_BUNDLE_BITMAP_BASE <= xbox_bundle.bitmap_stream_bytes &&
+		size <= xbox_bundle.bitmap_stream_bytes - (offset - XBOX_BUNDLE_BITMAP_BASE))
+	{
+		unsigned long rel = offset - XBOX_BUNDLE_BITMAP_BASE;
+
+		for (index = 0; index < xbox_bundle.bitmap_count; index++)
+		{
+			struct xbox_bundle_bitmap *entry = &xbox_bundle.bitmaps[index];
+
+			if (rel >= entry->stream_offset &&
+				rel - entry->stream_offset <= entry->pc_size &&
+				size <= entry->pc_size - (rel - entry->stream_offset))
+			{
+				byte *pixels = xbox_bitmap_decode_pc_pixels(entry);
+
+				if (!pixels)
+					return FALSE;
+				memcpy(buffer, pixels + (rel - entry->stream_offset), size);
+				return TRUE;
+			}
+		}
+		return FALSE;
+	}
+	if (offset >= XBOX_BUNDLE_MODEL_BASE &&
+		offset - XBOX_BUNDLE_MODEL_BASE <= xbox_bundle.model_data_size &&
+		size <= xbox_bundle.model_data_size - (offset - XBOX_BUNDLE_MODEL_BASE))
+	{
+		memcpy(buffer, xbox_bundle.model_data + (offset - XBOX_BUNDLE_MODEL_BASE), size);
+		return TRUE;
+	}
+	return xbox_bundle_raw_read(offset, size, buffer);
+}
+
+static void xbox_relocate_element(
+	byte *element,
+	struct tag_schema_definition const *definition,
+	short depth)
+{
+	struct tag_schema_field const *field;
+
+	if (depth >= MAXIMUM_WALK_DEPTH || !element || !definition)
+		return;
+	for (field = definition->fields; field->type != _tag_schema_terminator; field++)
+	{
+		short item;
+
+		for (item = 0; item < field->count; item++)
+		{
+			byte *place = element + field->offset + item * field->size;
+
+			switch (field->type)
+			{
+			case _tag_schema_struct:
+				xbox_relocate_element(place, field->definition, (short)(depth + 1));
+				break;
+
+			case _tag_schema_block:
+			{
+				struct tag_block *block = (struct tag_block *)place;
+				struct tag_schema_definition const *child = field->definition;
+				unsigned long addr = (unsigned long)(uintptr_t)block->address;
+				long idx;
+
+				block->definition = NULL;
+				if (!child || block->count <= 0 ||
+					(field->maximum > 0 && block->count > field->maximum) ||
+					addr < xbox_bundle.tag_base ||
+					addr - xbox_bundle.tag_base > xbox_bundle.raw_tags_size ||
+					(unsigned long)block->count * (unsigned long)child->size >
+						xbox_bundle.raw_tags_size - (addr - xbox_bundle.tag_base))
+				{
+					block->count = 0;
+					block->address = NULL;
+					break;
+				}
+				block->address = xbox_bundle.raw_tags + (addr - xbox_bundle.tag_base);
+				for (idx = 0; idx < block->count; idx++)
+					xbox_relocate_element((byte *)block->address + idx * child->size, child, (short)(depth + 1));
+				break;
+			}
+
+			case _tag_schema_data:
+			{
+				struct tag_data *data = (struct tag_data *)place;
+				unsigned long addr = (unsigned long)(uintptr_t)data->address;
+
+				data->definition = NULL;
+				if (data->size <= 0 ||
+					(field->maximum > 0 && data->size > field->maximum) ||
+					addr < xbox_bundle.tag_base ||
+					addr - xbox_bundle.tag_base > xbox_bundle.raw_tags_size ||
+					(unsigned long)data->size > xbox_bundle.raw_tags_size - (addr - xbox_bundle.tag_base))
+				{
+					data->size = 0;
+					data->address = NULL;
+					break;
+				}
+				data->address = xbox_bundle.raw_tags + (addr - xbox_bundle.tag_base);
+				break;
+			}
+
+			case _tag_schema_reference:
+			{
+				struct tag_reference *reference = (struct tag_reference *)place;
+				long slot = (long)((unsigned long)reference->index & 0xFFFFUL);
+
+				reference->name = NULL;
+				reference->name_length = 0;
+				if (reference->index == NONE || slot < 0 || slot >= xbox_bundle.header.tag_count ||
+					xbox_bundle.header.instances[slot].tag_index != reference->index ||
+					!xbox_bundle.header.instances[slot].base_address)
+				{
+					reference->group_tag = NONE;
+					reference->index = NONE;
+				}
+				else
+				{
+					reference->name = xbox_bundle.header.instances[slot].name;
+					reference->name_length = reference->name ? (long)strlen(reference->name) : 0;
+				}
+				break;
+			}
+
+			case _tag_schema_tag_index:
+			{
+				long ref = *(long *)place;
+				long slot = (long)((unsigned long)ref & 0xFFFFUL);
+
+				if (ref == NONE || slot < 0 || slot >= xbox_bundle.header.tag_count ||
+					xbox_bundle.header.instances[slot].tag_index != ref ||
+					!xbox_bundle.header.instances[slot].base_address)
+				{
+					*(long *)place = NONE;
+				}
+				break;
+			}
+
+			default:
+				break;
+			}
+		}
+	}
+}
+
+static void xbox_retarget_model_refs(
+	byte *element,
+	struct tag_schema_definition const *definition,
+	short depth)
+{
+	struct tag_schema_field const *field;
+
+	if (depth >= MAXIMUM_WALK_DEPTH || !element || !definition)
+		return;
+	for (field = definition->fields; field->type != _tag_schema_terminator; field++)
+	{
+		short item;
+
+		for (item = 0; item < field->count; item++)
+		{
+			byte *place = element + field->offset + item * field->size;
+
+			if (field->type == _tag_schema_struct)
+				xbox_retarget_model_refs(place, field->definition, (short)(depth + 1));
+			else if (field->type == _tag_schema_block)
+			{
+				struct tag_block *block = (struct tag_block *)place;
+				struct tag_schema_definition const *child = field->definition;
+				long idx;
+
+				for (idx = 0; child && block->address && idx < block->count; idx++)
+					xbox_retarget_model_refs((byte *)block->address + idx * child->size, child, (short)(depth + 1));
+			}
+			else if (field->type == _tag_schema_reference)
+			{
+				struct tag_reference *reference = (struct tag_reference *)place;
+				long slot = (long)((unsigned long)reference->index & 0xFFFFUL);
+
+				if (reference->index != NONE && slot >= 0 && slot < xbox_bundle.header.tag_count &&
+					xbox_bundle.header.instances[slot].tag_index == reference->index &&
+					xbox_bundle.header.instances[slot].base_address)
+				{
+					reference->group_tag = xbox_bundle.header.instances[slot].group_tag;
+				}
+				else
+				{
+					reference->group_tag = NONE;
+					reference->index = NONE;
+				}
+			}
+		}
+	}
+}
+
+static void xbox_decompress_vertex(
+	struct model_vertex_compressed const *src,
+	struct model_vertex_uncompressed *dst)
+{
+	memset(dst, 0, sizeof(*dst));
+	dst->position = src->position;
+	dst->normal = uncompress_int32_to_real_vector3d(src->normal);
+	dst->binormal = uncompress_int32_to_real_vector3d(src->binormal);
+	dst->tangent = uncompress_int32_to_real_vector3d(src->tangent);
+	dst->texcoord.x = ((real)src->texcoord.x * 2.0f + 1.0f) * (1.0f / 65535.0f);
+	dst->texcoord.y = ((real)src->texcoord.y * 2.0f + 1.0f) * (1.0f / 65535.0f);
+	dst->nodes[0] = (short)(src->nodes[0] / 3);
+	dst->nodes[1] = (short)(src->nodes[1] / 3);
+	dst->node_weights[0] = PIN(((real)src->node_weight * 2.0f + 1.0f) * (1.0f / 65535.0f), 0.0f, 1.0f);
+	dst->node_weights[1] = 1.0f - dst->node_weights[0];
+}
+
+static struct injector_map_header *xbox_cache_bundle_open(
+	char const *map_path)
+{
+	byte hdr[2048];
+	unsigned long tag_off;
+	unsigned long tag_sz;
+	unsigned long inst_addr;
+	long tag_count;
+	long i;
+	unsigned long total_vtx_bytes = 0;
+	unsigned long total_idx_bytes = 0;
+
+	xbox_cache_bundle_close();
+	if (!xbox_map_open_decompressed(map_path))
+		return NULL;
+	if (!xbox_bundle_raw_read(0, sizeof(hdr), hdr))
+	{
+		xbox_cache_bundle_close();
+		return NULL;
+	}
+	memcpy(&tag_off, hdr + 0x10, sizeof(tag_off));
+	memcpy(&tag_sz, hdr + 0x14, sizeof(tag_sz));
+	memcpy(xbox_bundle.map_name, hdr + 0x20, 31);
+	xbox_bundle.map_name[31] = 0;
+	memcpy(xbox_bundle.map_build, hdr + 0x40, 31);
+	xbox_bundle.map_build[31] = 0;
+	if (tag_off < 2048 || tag_sz < 64 || tag_sz > 64 * 1024 * 1024)
+	{
+		xbox_cache_bundle_close();
+		return NULL;
+	}
+	xbox_bundle.raw_tags = malloc(tag_sz);
+	if (!xbox_bundle.raw_tags || !xbox_bundle_raw_read(tag_off, tag_sz, xbox_bundle.raw_tags))
+	{
+		xbox_cache_bundle_close();
+		return NULL;
+	}
+	xbox_bundle.raw_tags_size = tag_sz;
+	memcpy(&inst_addr, xbox_bundle.raw_tags + 0x00, sizeof(inst_addr));
+	memcpy(&xbox_bundle.header.scenario_tag_index, xbox_bundle.raw_tags + 0x04, sizeof(long));
+	memcpy(&xbox_bundle.header.checksum, xbox_bundle.raw_tags + 0x08, sizeof(unsigned long));
+	memcpy(&tag_count, xbox_bundle.raw_tags + 0x0C, sizeof(tag_count));
+	if (inst_addr < 0x24 || tag_count <= 0 || tag_count > 32768 ||
+		0x24UL + (unsigned long)tag_count * 32UL > tag_sz)
+	{
+		xbox_cache_bundle_close();
+		return NULL;
+	}
+	xbox_bundle.tag_base = inst_addr - 0x24UL;
+	xbox_bundle.header.tag_count = tag_count;
+	xbox_bundle.header.signature = 'tags';
+	xbox_bundle.header.instances = xbox_bundle_alloc((unsigned long)tag_count * sizeof(struct injector_tag_instance));
+	if (!xbox_bundle.header.instances)
+	{
+		xbox_cache_bundle_close();
+		return NULL;
+	}
+	for (i = 0; i < tag_count; i++)
+	{
+		byte const *src = xbox_bundle.raw_tags + 0x24UL + (unsigned long)i * 32UL;
+		struct injector_tag_instance *dst = &xbox_bundle.header.instances[i];
+		unsigned long name_addr;
+		unsigned long data_addr;
+		struct tag_schema_definition const *def;
+
+		memcpy(&dst->group_tag, src + 0x00, 4);
+		memcpy(&dst->parent_group_tags[0], src + 0x04, 4);
+		memcpy(&dst->parent_group_tags[1], src + 0x08, 4);
+		memcpy(&dst->tag_index, src + 0x0C, 4);
+		memcpy(&name_addr, src + 0x10, 4);
+		memcpy(&data_addr, src + 0x14, 4);
+		if (name_addr >= xbox_bundle.tag_base && name_addr - xbox_bundle.tag_base < tag_sz)
+			dst->name = (char *)(xbox_bundle.raw_tags + (name_addr - xbox_bundle.tag_base));
+		else
+			dst->name = "";
+		def = schema_of((unsigned long)dst->group_tag);
+		if (!group_left_out((unsigned long)dst->group_tag) &&
+			def && data_addr >= xbox_bundle.tag_base &&
+			data_addr - xbox_bundle.tag_base <= tag_sz &&
+			(unsigned long)def->size <= tag_sz - (data_addr - xbox_bundle.tag_base))
+		{
+			dst->base_address = xbox_bundle.raw_tags + (data_addr - xbox_bundle.tag_base);
+		}
+		else
+		{
+			dst->base_address = NULL;
+		}
+	}
+	/* Relocate all tags according to their Xbox schema first */
+	for (i = 0; i < tag_count; i++)
+	{
+		struct injector_tag_instance *inst = &xbox_bundle.header.instances[i];
+
+		if (!inst->base_address)
+			continue;
+		xbox_relocate_element(inst->base_address, schema_of((unsigned long)inst->group_tag), 0);
+	}
+	/* Calculate total model vertex/index bytes for Xbox 'mode' tags */
+	for (i = 0; i < tag_count; i++)
+	{
+		struct injector_tag_instance *inst = &xbox_bundle.header.instances[i];
+		struct model *model;
+		long g_idx;
+
+		if (inst->group_tag != MODEL_GROUP_TAG || !inst->base_address)
+			continue;
+		model = (struct model *)inst->base_address;
+		for (g_idx = 0; g_idx < model->geometries.count && model->geometries.address; g_idx++)
+		{
+			struct preview_model_geometry *geom = (struct preview_model_geometry *)model->geometries.address + g_idx;
+			byte const *src_parts = geom->parts.address;
+			long p_idx;
+
+			for (p_idx = 0; p_idx < geom->parts.count && src_parts; p_idx++)
+			{
+				byte const *sp = src_parts + p_idx * 104;
+				long tri_cnt = *(long const *)(sp + 68 + 4);
+				long vtx_cnt = *(long const *)(sp + 84 + 4);
+
+				if (vtx_cnt > 0 && vtx_cnt <= 65536 && tri_cnt > 0 && tri_cnt <= 65536)
+				{
+					total_vtx_bytes += (unsigned long)vtx_cnt * 68UL;
+					total_idx_bytes += (unsigned long)(tri_cnt + 2) * 2UL;
+				}
+			}
+		}
+	}
+	xbox_bundle.model_data_size = total_vtx_bytes + total_idx_bytes;
+	xbox_bundle.model_data = calloc(1, xbox_bundle.model_data_size ? xbox_bundle.model_data_size : 1);
+	if (!xbox_bundle.model_data)
+	{
+		xbox_cache_bundle_close();
+		return NULL;
+	}
+	xbox_bundle.header.model_data_offset = XBOX_BUNDLE_MODEL_BASE;
+	xbox_bundle.header.model_index_data_offset = total_vtx_bytes;
+	xbox_bundle.header.model_data_size = xbox_bundle.model_data_size;
+	{
+		unsigned long cur_vtx_off = 0;
+		unsigned long cur_idx_off = 0;
+
+		for (i = 0; i < tag_count; i++)
+		{
+			struct injector_tag_instance *inst = &xbox_bundle.header.instances[i];
+
+			if (!inst->base_address)
+				continue;
+			if (inst->group_tag == MODEL_GROUP_TAG)
+			{
+				struct model *model = (struct model *)inst->base_address;
+				long g_idx;
+
+				if (!(model->base_map_scale.i > 0.0001f && model->base_map_scale.i < 10000.0f))
+					model->base_map_scale.i = 1.0f;
+				if (!(model->base_map_scale.j > 0.0001f && model->base_map_scale.j < 10000.0f))
+					model->base_map_scale.j = 1.0f;
+				for (g_idx = 0; g_idx < model->geometries.count && model->geometries.address; g_idx++)
+				{
+					struct preview_model_geometry *geom = (struct preview_model_geometry *)model->geometries.address + g_idx;
+					byte const *src_parts = geom->parts.address;
+					byte *dst_parts;
+					long p_idx;
+
+					if (geom->parts.count <= 0 || !src_parts)
+						continue;
+					dst_parts = xbox_bundle_alloc((unsigned long)geom->parts.count * GBXMODEL_PART_BYTES);
+					if (!dst_parts)
+					{
+						xbox_cache_bundle_close();
+						return NULL;
+					}
+					for (p_idx = 0; p_idx < geom->parts.count; p_idx++)
+					{
+						byte const *sp = src_parts + p_idx * 104;
+						byte *dp = dst_parts + p_idx * GBXMODEL_PART_BYTES;
+						long tri_cnt = *(long const *)(sp + 68 + 4);
+						unsigned long tri_addr = *(unsigned long const *)(sp + 68 + 8);
+						unsigned long tb_hw_addr = *(unsigned long const *)(sp + 68 + 12);
+						short vtx_type = *(short const *)(sp + 84 + 0);
+						long vtx_cnt = *(long const *)(sp + 84 + 4);
+						unsigned long vtx_addr = *(unsigned long const *)(sp + 84 + 12);
+						unsigned long vb_hw_addr = *(unsigned long const *)(sp + 84 + 16);
+						unsigned long v_stride = vtx_type == _rasterizer_vertex_type_model_uncompressed ? 68UL : 32UL;
+
+						memcpy(dp, sp, 0x48);
+						if ((tri_addr < xbox_bundle.tag_base || tri_addr - xbox_bundle.tag_base >= tag_sz) &&
+							tb_hw_addr >= xbox_bundle.tag_base && tb_hw_addr - xbox_bundle.tag_base + 12 <= tag_sz)
+						{
+							memcpy(&tri_addr, xbox_bundle.raw_tags + (tb_hw_addr - xbox_bundle.tag_base) + 4, 4);
+						}
+						if ((vtx_addr < xbox_bundle.tag_base || vtx_addr - xbox_bundle.tag_base >= tag_sz) &&
+							vb_hw_addr >= xbox_bundle.tag_base && vb_hw_addr - xbox_bundle.tag_base + 12 <= tag_sz)
+						{
+							memcpy(&vtx_addr, xbox_bundle.raw_tags + (vb_hw_addr - xbox_bundle.tag_base) + 4, 4);
+						}
+						if (vtx_cnt > 0 && vtx_cnt <= 65536 && tri_cnt > 0 && tri_cnt <= 65536 &&
+							tri_addr >= xbox_bundle.tag_base &&
+							tri_addr - xbox_bundle.tag_base + (unsigned long)(tri_cnt + 2) * 2UL <= tag_sz &&
+							vtx_addr >= xbox_bundle.tag_base &&
+							vtx_addr - xbox_bundle.tag_base + (unsigned long)vtx_cnt * v_stride <= tag_sz)
+						{
+							byte *v_dst = xbox_bundle.model_data + cur_vtx_off;
+							byte *i_dst = xbox_bundle.model_data + total_vtx_bytes + cur_idx_off;
+							byte const *v_src = xbox_bundle.raw_tags + (vtx_addr - xbox_bundle.tag_base);
+							byte const *i_src = xbox_bundle.raw_tags + (tri_addr - xbox_bundle.tag_base);
+							long v_i;
+
+							if (v_stride == 68UL)
+							{
+								memcpy(v_dst, v_src, (unsigned long)vtx_cnt * 68UL);
+							}
+							else
+							{
+								for (v_i = 0; v_i < vtx_cnt; v_i++)
+								{
+									xbox_decompress_vertex(
+										(struct model_vertex_compressed const *)(v_src + v_i * 32),
+										(struct model_vertex_uncompressed *)(v_dst + v_i * 68));
+								}
+							}
+							memcpy(i_dst, i_src, (unsigned long)(tri_cnt + 2) * 2UL);
+							memcpy(dp + GBXMODEL_PART_STRIP_TRIANGLE_COUNT_OFFSET, &tri_cnt, 4);
+							memcpy(dp + GBXMODEL_PART_STRIP_OFFSET_OFFSET, &cur_idx_off, 4);
+							memcpy(dp + 0x50, &cur_idx_off, 4);
+							*(short *)(dp + 0x54) = 1;
+							memcpy(dp + GBXMODEL_PART_VERTEX_COUNT_OFFSET, &vtx_cnt, 4);
+							memcpy(dp + GBXMODEL_PART_VERTEX_OFFSET_OFFSET, &cur_vtx_off, 4);
+							cur_vtx_off += (unsigned long)vtx_cnt * 68UL;
+							cur_idx_off += (unsigned long)(tri_cnt + 2) * 2UL;
+						}
+					}
+					geom->parts.address = dst_parts;
+				}
+				inst->group_tag = GBXMODEL_GROUP_TAG;
+			}
+			else if (inst->group_tag == SHADER_MODEL_GROUP_TAG)
+			{
+				/* Preserve Xbox multipurpose map channel order (shader->flags |= 0x40) */
+				*(word *)((byte *)inst->base_address + 0x28) |= 0x40;
+			}
+			else if (inst->group_tag == 'unhi')
+			{
+				struct tag_block const *meters = (struct tag_block const *)((byte *)inst->base_address + 0x160);
+				long m_i;
+
+				for (m_i = 0; meters->address && m_i < meters->count; m_i++)
+				{
+					byte *meter = (byte *)meters->address + m_i * 0x88;
+
+					*( meter + 0x6A ) |= 0x20;
+				}
+			}
+			else if (inst->group_tag == WEAPON_HUD_INTERFACE_GROUP_TAG)
+			{
+				struct tag_block const *meters = (struct tag_block const *)((byte *)inst->base_address + 0x78);
+				long m_i;
+
+				for (m_i = 0; meters->address && m_i < meters->count; m_i++)
+				{
+					byte *meter = (byte *)meters->address + m_i * 0xB4;
+
+					*( meter + 0x24 + 0x6A ) |= 0x20;
+				}
+			}
+			else if (inst->group_tag == BITMAP_GROUP_TAG)
+			{
+				struct bitmap_group *group = (struct bitmap_group *)inst->base_address;
+				long b_i;
+
+				for (b_i = 0; group->bitmaps.address && b_i < group->bitmaps.count; b_i++)
+				{
+					struct bitmap_data *bitmap = TAG_BLOCK_GET_ELEMENT(&group->bitmaps, b_i, struct bitmap_data);
+					unsigned long xbox_off = (unsigned long)bitmap->pixels_offset;
+					unsigned long xbox_sz;
+					unsigned long pc_sz;
+
+					bitmap->mipmap_count = rasterizer_xbox_bitmap_get_max_mipmap_count(bitmap);
+					xbox_sz = (unsigned long)rasterizer_xbox_bitmap_get_pixel_data_size(bitmap);
+					SET_FLAG(bitmap->flags, _xbox_bitmap_swizzled_bit, FALSE);
+					pc_sz = (unsigned long)bitmap_get_pixel_data_size(bitmap);
+					bitmap->pixels_size = (long)pc_sz;
+					bitmap->pixels_offset = (long)(XBOX_BUNDLE_BITMAP_BASE + xbox_bundle.bitmap_stream_bytes);
+					bitmap->tag_index = inst->tag_index;
+					bitmap->base_address = NULL;
+					bitmap->hardware_format = NULL;
+					bitmap->cache_block_index = NONE;
+					if (xbox_bundle.bitmap_count == xbox_bundle.bitmap_capacity)
+					{
+						long cap = xbox_bundle.bitmap_capacity ? xbox_bundle.bitmap_capacity * 2 : 256;
+						struct xbox_bundle_bitmap *grown = xbox_bundle.bitmaps ?
+							realloc(xbox_bundle.bitmaps, (unsigned long)cap * sizeof(*grown)) :
+							malloc((unsigned long)cap * sizeof(*grown));
+
+						if (!grown)
+						{
+							xbox_cache_bundle_close();
+							return NULL;
+						}
+						xbox_bundle.bitmaps = grown;
+						xbox_bundle.bitmap_capacity = cap;
+					}
+					{
+						struct xbox_bundle_bitmap *entry = &xbox_bundle.bitmaps[xbox_bundle.bitmap_count++];
+
+						memset(entry, 0, sizeof(*entry));
+						entry->bitmap = bitmap;
+						entry->xbox_offset = xbox_off;
+						entry->xbox_size = xbox_sz;
+						entry->stream_offset = xbox_bundle.bitmap_stream_bytes;
+						entry->pc_size = pc_sz;
+						xbox_bundle.bitmap_stream_bytes += pc_sz;
+					}
+				}
+			}
+			else if (inst->group_tag == SOUND_DEFINITION_TAG)
+			{
+				struct sound_definition *sound = (struct sound_definition *)inst->base_address;
+				long r_i;
+
+				sound->promotion_sound.group_tag = NONE;
+				sound->promotion_sound.index = NONE;
+				sound->promotion_sound.name = NULL;
+				sound->promotion_sound.name_length = 0;
+				sound->promotion_count = 0;
+				for (r_i = 0; sound->pitch_ranges.address && r_i < sound->pitch_ranges.count; r_i++)
+				{
+					struct sound_pitch_range *range = TAG_BLOCK_GET_ELEMENT(&sound->pitch_ranges, r_i,
+						struct sound_pitch_range);
+					long p_i;
+
+					for (p_i = 0; range->permutations.address && p_i < range->permutations.count; p_i++)
+					{
+						struct sound_permutation *perm = TAG_BLOCK_GET_ELEMENT(&range->permutations, p_i,
+							struct sound_permutation);
+
+						perm->unknown0 = NONE;
+						perm->unknown1 = 0;
+						perm->unknown2 = (unsigned long)inst->tag_index;
+						perm->unknown3 = (unsigned long)inst->tag_index;
+						perm->samples.address = NULL;
+						perm->samples.definition = NULL;
+						perm->mouth_data.size = 0;
+						perm->mouth_data.address = NULL;
+						perm->subtitle_data.size = 0;
+						perm->subtitle_data.address = NULL;
+					}
+				}
+			}
+		}
+	}
+	/* Update tag references whose target changed from 'mode' to 'mod2' */
+	for (i = 0; i < tag_count; i++)
+	{
+		struct injector_tag_instance *inst = &xbox_bundle.header.instances[i];
+
+		if (!inst->base_address)
+			continue;
+		xbox_retarget_model_refs(inst->base_address, schema_of((unsigned long)inst->group_tag), 0);
+	}
+	xbox_bundle.loaded = TRUE;
+	return &xbox_bundle.header;
+}
+
+static void xbox_cache_bundle_source(
+	struct tag_bundle_source *source)
+{
+	memset(source, 0, sizeof(*source));
+	if (!xbox_bundle.loaded)
+		return;
+	source->tag_header = &xbox_bundle.header;
+	source->loaded_size = (long)xbox_bundle.raw_tags_size;
+	source->read = xbox_cache_bundle_read;
+	source->context = NULL;
+	source->map_name = xbox_bundle.map_name;
+	source->map_build = xbox_bundle.map_build;
+}
+
+static struct injector_map_header *menu_bundle_open(
+	short map,
+	byte const *bundle_tags,
+	long bundle_tag_count)
+{
+	short kind = map >= 0 && map < tag_injector_menu.map_count ?
+		tag_injector_menu.maps[map].source_kind : 0;
+
+	if (kind == 1)
+		return mcc_cache_bundle_open(tag_injector_menu.path, bundle_tags, bundle_tag_count);
+	if (kind == 2)
+		return xbox_cache_bundle_open(tag_injector_menu.path);
+	return custom_edition_cache_bundle_open(tag_injector_menu.path, bundle_tags, bundle_tag_count);
+}
+
+static void menu_bundle_source(
+	struct tag_bundle_source *source)
+{
+	short map = tag_injector_menu.opened;
+	short kind = map >= 0 && map < tag_injector_menu.map_count ?
+		tag_injector_menu.maps[map].source_kind : 0;
+
+	if (kind == 1)
+		mcc_cache_bundle_source(source);
+	else if (kind == 2)
+		xbox_cache_bundle_source(source);
+	else
+		custom_edition_cache_bundle_source(source);
+}
+
+static void menu_bundle_close(
+	void)
+{
+	short map = tag_injector_menu.opened;
+	short kind = map >= 0 && map < tag_injector_menu.map_count ?
+		tag_injector_menu.maps[map].source_kind : 0;
+
+	if (kind == 1)
+		mcc_cache_bundle_close();
+	else if (kind == 2)
+		xbox_cache_bundle_close();
+	else
+		custom_edition_cache_bundle_close();
+}
+
 /* ---------- public code */
 
 boolean tag_injector_maps_available(
@@ -1468,34 +2543,187 @@ boolean tag_injector_maps_available(
 		reason_set(reason, reason_size, "A Custom Edition map is being played.");
 		return FALSE;
 	}
+	if (mcc_cache_tags_loaded())
+	{
+		reason_set(reason, reason_size, "An MCC map is being played.");
+		return FALSE;
+	}
 	reason_set(reason, reason_size, "");
 
 	return TRUE;
 }
 
+static void ascii_to_wide(
+	char const *src,
+	wchar_t *dst,
+	long capacity)
+{
+	long i = 0;
+
+	if (capacity <= 0)
+		return;
+	for (i = 0; src && src[i] && i < capacity - 1; i++)
+		dst[i] = (wchar_t)(unsigned char)src[i];
+	dst[i] = 0;
+}
+
 short tag_injector_maps_find(
 	void)
 {
+	static struct
+	{
+		char const *stem;
+		char const *title;
+		boolean campaign;
+	} const xbox_stock_maps[] =
+	{
+		{ "a10", "Pillar of Autumn (Xbox)", TRUE },
+		{ "a30", "Halo (Xbox)", TRUE },
+		{ "a50", "Truth and Reconciliation (Xbox)", TRUE },
+		{ "b30", "The Silent Cartographer (Xbox)", TRUE },
+		{ "b40", "Assault on the Control Room (Xbox)", TRUE },
+		{ "c10", "343 Guilty Spark (Xbox)", TRUE },
+		{ "c20", "The Library (Xbox)", TRUE },
+		{ "c40", "Two Betrayals (Xbox)", TRUE },
+		{ "d20", "Keyes (Xbox)", TRUE },
+		{ "d40", "The Maw (Xbox)", TRUE },
+		{ "beavercreek", "Battle Creek (Xbox)", FALSE },
+		{ "sidewinder", "Sidewinder (Xbox)", FALSE },
+		{ "damnation", "Damnation (Xbox)", FALSE },
+		{ "ratrace", "Rat Race (Xbox)", FALSE },
+		{ "prisoner", "Prisoner (Xbox)", FALSE },
+		{ "hangemhigh", "Hang 'Em High (Xbox)", FALSE },
+		{ "chillout", "Chill Out (Xbox)", FALSE },
+		{ "derelict", "Derelict (Xbox)", FALSE },
+		{ "boardingaction", "Boarding Action (Xbox)", FALSE },
+		{ "bloodgulch", "Blood Gulch (Xbox)", FALSE },
+		{ "wizard", "Wizard (Xbox)", FALSE },
+		{ "putput", "Chiron TL-34 (Xbox)", FALSE },
+		{ "longest", "Longest (Xbox)", FALSE },
+	};
 	short pass;
+	short index;
 
 	custom_edition_maps_look_again();
+	mcc_maps_rescan();
 	tag_injector_menu.map_count = 0;
 	for (pass = 0; pass < 2; pass++)
 	{
 		boolean campaign = pass == 0;
 		short count = custom_edition_maps_count(campaign);
-		short index;
 
 		for (index = 0; index < count && tag_injector_menu.map_count < MAXIMUM_TAG_INJECTOR_MAPS; index++)
 		{
 			struct injector_map *map = &tag_injector_menu.maps[tag_injector_menu.map_count];
+			char const *level_name;
+			wchar_t const *wname;
+			char const *cat;
 
+			memset(map, 0, sizeof(*map));
 			map->display_index = custom_edition_maps_display_index_of(campaign, index);
 			map->campaign = campaign;
-			/* (Halo PC's own multiplayer maps are Custom Edition maps too) */
-			if (map->display_index != NONE && custom_edition_maps_level_name(map->display_index))
-				tag_injector_menu.map_count++;
+			map->source_kind = 0;
+			level_name = map->display_index != NONE ? custom_edition_maps_level_name(map->display_index) : NULL;
+			if (!level_name)
+				continue;
+			snprintf(map->level_name, sizeof(map->level_name), "%s", level_name);
+			wname = custom_edition_maps_name(map->display_index);
+			if (wname)
+			{
+				long wi;
+				for (wi = 0; wname[wi] && wi < (long)NUMBEROF(map->display_name) - 1; wi++)
+					map->display_name[wi] = wname[wi];
+				map->display_name[wi] = 0;
+			}
+			cat = custom_edition_maps_category(campaign, index);
+			snprintf(map->folder, sizeof(map->folder), "%s", cat && cat[0] ? cat : "CUSTOM EDITION");
+			tag_injector_menu.map_count++;
 		}
+	}
+	/* MCC maps (mcc_maps\ and Steam Workshop packages) */
+	for (pass = 0; pass < 2; pass++)
+	{
+		boolean campaign = pass == 0;
+		short count = mcc_maps_type_count(campaign);
+
+		for (index = 0; index < count && tag_injector_menu.map_count < MAXIMUM_TAG_INJECTOR_MAPS; index++)
+		{
+			struct injector_map *map = &tag_injector_menu.maps[tag_injector_menu.map_count];
+			short cat_idx = mcc_maps_type_index(index, campaign);
+			char const *level_name = cat_idx != NONE ? mcc_maps_level_name(cat_idx) : NULL;
+			wchar_t const *wname = cat_idx != NONE ? mcc_maps_name(cat_idx) : NULL;
+			char folder[64];
+
+			if (!level_name)
+				continue;
+			memset(map, 0, sizeof(*map));
+			map->display_index = cat_idx;
+			map->campaign = campaign;
+			map->source_kind = 1;
+			snprintf(map->level_name, sizeof(map->level_name), "%s", level_name);
+			if (wname && wname[0])
+			{
+				long wi;
+				for (wi = 0; wname[wi] && wi < (long)NUMBEROF(map->display_name) - 1; wi++)
+					map->display_name[wi] = wname[wi];
+				map->display_name[wi] = 0;
+			}
+			else
+			{
+				ascii_to_wide(tag_name_strip_path(level_name), map->display_name, NUMBEROF(map->display_name));
+			}
+			snprintf(folder, sizeof(folder), "MCC");
+			if (!strncmp(level_name, MCC_MAPS_LEVEL_PREFIX, sizeof(MCC_MAPS_LEVEL_PREFIX) - 1))
+			{
+				char const *rel = level_name + sizeof(MCC_MAPS_LEVEL_PREFIX) - 1;
+				char const *sep = strchr(rel, '\\');
+
+				if (sep && (size_t)(sep - rel) < sizeof(folder))
+				{
+					char pkg[64];
+					char ws_title[64];
+
+					memcpy(pkg, rel, (size_t)(sep - rel));
+					pkg[sep - rel] = 0;
+					if (mcc_maps_workshop_title(pkg, ws_title, sizeof(ws_title)) && ws_title[0])
+						snprintf(folder, sizeof(folder), "%s", ws_title);
+					else
+						snprintf(folder, sizeof(folder), "%s", pkg);
+				}
+			}
+			snprintf(map->folder, sizeof(map->folder), "%s", folder);
+			tag_injector_menu.map_count++;
+		}
+	}
+	/* Stock Xbox v5 maps in maps/ */
+	for (index = 0; index < (short)NUMBEROF(xbox_stock_maps) && tag_injector_menu.map_count < MAXIMUM_TAG_INJECTOR_MAPS; index++)
+	{
+		char xbox_path[128];
+		char host_path[1024];
+		FILE *fp;
+		byte hdr[8];
+
+		snprintf(xbox_path, sizeof(xbox_path), "d:\\maps\\%s.map", xbox_stock_maps[index].stem);
+		host_path[0] = 0;
+		platform_translate_path(xbox_path, host_path, sizeof(host_path));
+		fp = fopen(host_path[0] ? host_path : xbox_path, "rb");
+		if (!fp)
+			continue;
+		if (fread(hdr, 1, sizeof(hdr), fp) == sizeof(hdr) &&
+			*(unsigned long const *)(hdr + 0) == 'head' &&
+			*(unsigned long const *)(hdr + 4) == 5)
+		{
+			struct injector_map *map = &tag_injector_menu.maps[tag_injector_menu.map_count++];
+
+			memset(map, 0, sizeof(*map));
+			map->display_index = NONE;
+			map->campaign = xbox_stock_maps[index].campaign;
+			map->source_kind = 2;
+			snprintf(map->level_name, sizeof(map->level_name), "%s", xbox_stock_maps[index].stem);
+			ascii_to_wide(xbox_stock_maps[index].title, map->display_name, NUMBEROF(map->display_name));
+			snprintf(map->folder, sizeof(map->folder), "XBOX");
+		}
+		fclose(fp);
 	}
 
 	return tag_injector_menu.map_count;
@@ -1510,34 +2738,17 @@ short tag_injector_map_count(
 wchar_t const *tag_injector_map_name(
 	short map)
 {
-	wchar_t const *name = map >= 0 && map < tag_injector_menu.map_count ?
-		custom_edition_maps_name(tag_injector_menu.maps[map].display_index) : NULL;
-
-	return name ? name : L"";
+	if (map < 0 || map >= tag_injector_menu.map_count)
+		return L"";
+	return tag_injector_menu.maps[map].display_name;
 }
 
 char const *tag_injector_map_folder(
 	short map)
 {
-	struct injector_map const *found;
-	short count;
-	short index;
-
 	if (map < 0 || map >= tag_injector_menu.map_count)
 		return "";
-	found = &tag_injector_menu.maps[map];
-	count = custom_edition_maps_count(found->campaign);
-	for (index = 0; index < count; index++)
-	{
-		if (custom_edition_maps_display_index_of(found->campaign, index) == found->display_index)
-		{
-			char const *category = custom_edition_maps_category(found->campaign, index);
-
-			return category ? category : "";
-		}
-	}
-
-	return "";
+	return tag_injector_menu.maps[map].folder;
 }
 
 short tag_injector_map_of(
@@ -1549,7 +2760,9 @@ short tag_injector_map_of(
 
 	for (map = 0; display_index != NONE && map < tag_injector_menu.map_count; map++)
 	{
-		if (tag_injector_menu.maps[map].display_index == display_index && tag_injector_menu.maps[map].campaign == campaign)
+		if (tag_injector_menu.maps[map].source_kind == 0 &&
+			tag_injector_menu.maps[map].display_index == display_index &&
+			tag_injector_menu.maps[map].campaign == campaign)
 			return map;
 	}
 
@@ -1576,12 +2789,12 @@ boolean tag_injector_map_open(
 		error(_error_silent, "tag injector: map %d has no file", map);
 		return FALSE;
 	}
-	header = custom_edition_cache_bundle_open(tag_injector_menu.path, NULL, 0);
+	header = menu_bundle_open(map, NULL, 0);
 	if (!header)
 		return FALSE;
 	tag_injector_menu.header = header;
 	tag_injector_menu.opened = map;
-	level_name = custom_edition_maps_level_name(tag_injector_menu.maps[map].display_index);
+	level_name = tag_injector_menu.maps[map].level_name;
 	snprintf(tag_injector_menu.map_name, sizeof(tag_injector_menu.map_name), "%s", tag_name_strip_path(level_name));
 	menu_names_restore(header);
 	for (category = 0; category < NUMBER_OF_TAG_INJECTOR_CATEGORIES; category++)
@@ -1624,7 +2837,7 @@ void tag_injector_map_close(
 {
 	menu_tags_free();
 	if (tag_injector_menu.opened != NONE)
-		custom_edition_cache_bundle_close();
+		menu_bundle_close();
 	tag_names_dispose();
 	if (tag_injector_menu.names_made)
 		free(tag_injector_menu.names_made);
@@ -1705,7 +2918,7 @@ long tag_injector_tag_size(
 		long problem = NONE;
 		enum tag_bundle_status status;
 
-		custom_edition_cache_bundle_source(&source);
+		menu_bundle_source(&source);
 		status = tag_bundle_tags(&source, absolute, &indices, &count, &problem);
 		/* (the bundle's tags were taken from the game's malloc) */
 		if (indices)
@@ -1799,7 +3012,7 @@ boolean tag_injector_tag_add(
 
 	/* the map again, with the sounds of the tags the bundle holds decoded
 	(the tags are the same, at the same indices) */
-	custom_edition_cache_bundle_source(&source);
+	menu_bundle_source(&source);
 	tag_bundle_tags(&source, absolute, &indices, &count, &problem);
 	sounds = malloc((unsigned long)tag_count);
 	if (!sounds || !indices)
@@ -1817,7 +3030,7 @@ boolean tag_injector_tag_add(
 		if ((unsigned long)tag_injector_menu.header->instances[indices[tag]].group_tag == SOUND_DEFINITION_TAG)
 			sounds[indices[tag]] = TRUE;
 	}
-	header = custom_edition_cache_bundle_open(tag_injector_menu.path, sounds, tag_count);
+	header = menu_bundle_open(tag_injector_menu.opened, sounds, tag_count);
 	free(sounds);
 	tag_injector_menu.header = header;
 	/* (its names made again: the same) */
@@ -1834,7 +3047,7 @@ boolean tag_injector_tag_add(
 		return FALSE;
 	}
 
-	custom_edition_cache_bundle_source(&source);
+	menu_bundle_source(&source);
 	tag_bundle_write(&source, absolute, bundle_buffer_write, &buffer, &report);
 	added = report.status == _tag_bundle_status_ok &&
 		profile_bundle_add(profile, tag_injector_menu.map_name, (unsigned long)header->instances[absolute].group_tag,
@@ -2754,7 +3967,7 @@ boolean tag_injector_map_tag_preview(
 	memset(&source, 0, sizeof(source));
 	if (absolute == NONE)
 		return FALSE;
-	custom_edition_cache_bundle_source(&source.map);
+	menu_bundle_source(&source.map);
 	root = tag_injector_menu.header->instances[absolute].base_address;
 	group_tag = (unsigned long)tag_injector_menu.header->instances[absolute].group_tag;
 	preview_needs(&source, root, group_tag, needs);
@@ -3404,13 +4617,22 @@ long tag_injector_tags_load(
 				long bitmap_index;
 
 				tag_injector_level.bitmaps_added = TRUE;
-				for (bitmap_index = 0; bitmap_limit && bitmap_index < group->bitmaps.count; bitmap_index++)
+				for (bitmap_index = 0; bitmap_index < group->bitmaps.count; bitmap_index++)
 				{
-					unsigned long skipped = bitmap_downsize(
-						TAG_BLOCK_GET_ELEMENT(&group->bitmaps, bitmap_index, struct bitmap_data), bitmap_limit);
+					struct bitmap_data *bitmap = TAG_BLOCK_GET_ELEMENT(&group->bitmaps, bitmap_index,
+						struct bitmap_data);
 
-					bitmaps_downsized += skipped != 0;
-					bitmap_bytes_skipped += skipped;
+					/* Ensure injected bitmaps (including MCC bitmaps where _bitmap_cached_bit
+					 * was cleared) route through texture_cache_bitmap_get_hardware_format ->
+					 * cache_file_read -> tag_injector_read on every map format. */
+					SET_FLAG(bitmap->flags, _xbox_bitmap_cached_bit, TRUE);
+					if (bitmap_limit)
+					{
+						unsigned long skipped = bitmap_downsize(bitmap, bitmap_limit);
+
+						bitmaps_downsized += skipped != 0;
+						bitmap_bytes_skipped += skipped;
+					}
 				}
 			}
 		}

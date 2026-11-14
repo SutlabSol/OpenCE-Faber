@@ -6,7 +6,7 @@
 
 [![Latest Release](https://img.shields.io/github/v/release/SutlabSol/OpenCE-Faber?label=release&color=2ea44f)](https://github.com/SutlabSol/OpenCE-Faber/releases/latest)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows-0078D6)](#installation)
-[![Engine: 122 MB Map Support](https://img.shields.io/badge/Map%20Limit-122%20MB%20%2F%20512%20MB%20RAM-orange)](#engine--memory-upgrades-122-mb-map-limit)
+[![Engine: 512 MB Map Support](https://img.shields.io/badge/Map%20Limit-512%20MB%20%2F%201%20GB%20RAM-orange)](#engine--memory-upgrades-512-mb-map-limit)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
 
 [**Download Latest Release**](https://github.com/SutlabSol/OpenCE-Faber/releases/latest) ·
@@ -114,17 +114,23 @@ Host and manage servers directly from the game UI or headlessly via CLI:
 
 ---
 
-### 8. Service Record, Career Ranks & Spartan Customization
+### 8. MCC Workshop & CEA Map Support (`mcc_maps/`)
+- **Steam Workshop & Local MCC Packages:** Automatically discovers subscribed Halo 1 MCC Steam Workshop items on desktop or loads local MCC packages placed in `mcc_maps/` (with campaign mission ordering, collection grouping, and preview thumbnails).
+- **MCC Map Sharing:** Host-shared MCC packages and Custom Edition maps can be downloaded in-game by joining players (`network.map_share`). See [docs/mcc_maps.md](docs/mcc_maps.md) for package layout and shared resource details.
+
+---
+
+### 9. Service Record, Career Ranks & Spartan Customization
 - **Halo 3 / MCC-Style Progression:** Earn persistent Career XP and climb through military ranks and **1–50 Competitive Skill Ranks**, rendered live on the top-right Main Menu nameplate and in-game scoreboard.
 - **Service Record & Medal Chest:** View lifetime Kills, Deaths, K/D Ratio, Campaign & Firefight high scores, and a visual **Medal Chest** tracking every earned spree and multikill medal.
 - **2-Layer Emblem & Armor Customization:** Customize your Spartan's armor color (18 colors) and build a personalized 2-layer emblem from 50 foreground icons, 32 background shapes, primary/secondary/tertiary colors, and foreground layer toggle.
 
 ---
 
-### 9. Engine & Memory Upgrades (122 MB Map Limit)
-To support massive Custom Edition overhaul maps and heavy runtime tag injection without running into Xbox memory ceiling crashes:
-- **512 MB Contiguous Memory Window:** Raised the virtual Xbox contiguous memory reservation from 64 MB to **512 MB** (`0x20000000` bytes).
-- **122 MB Map & Tag Cache Limit:** Increased `CACHE_FILE_MAX_SIZE` and the tag cache buffer from `23 MB` to **122 MB** (`122 * 1024 * 1024` bytes), with matching **122 MB** `bitmaps.map` resource cache support.
+### 10. Engine & Memory Upgrades (512 MB Map Limit)
+To support massive Custom Edition and MCC overhaul maps and heavy runtime tag injection without running into Xbox memory ceiling crashes:
+- **1 GB Contiguous Memory Window:** Raised the virtual Xbox contiguous memory reservation from 64 MB to **1 GB** (`0x40000000` bytes).
+- **512 MB Map & Tag Cache Limit:** Increased `HALO_PORT_TAG_CACHE_SIZE` and the Custom Edition tag cache buffer to **512 MB** (`0x20000000` bytes), with automatic structure BSP rebasing on `.map` export.
 - **256 MB D3D Texture Heap:** Expanded the texture cache to smoothly stream high-resolution bitmaps and custom shaders across complex maps.
 
 ---

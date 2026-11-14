@@ -127,7 +127,8 @@ nothing. */
 struct shader_model_maps
 {
 	struct shader shader;
-	byte reserved28[0x7C];
+	word flags;
+	byte reserved2A[0x7A];
 	struct tag_reference base_map;
 	byte reservedB4[0x8];
 	struct tag_reference multipurpose_map;
@@ -485,9 +486,10 @@ static boolean meter_bitmaps_mark(
 
 	/* Open v1.1 changed this shared weapon sheet to Xbox channel order.
 	Keep the explicit identity even when static elements use it too. */
-	if ((custom_edition_bitmaps_globals.behaviours & (1UL << _custom_edition_behaviour_xbox_ammo_meter_channels)) &&
+	if ((meter->meter_flags & 0x20) ||
+		((custom_edition_bitmaps_globals.behaviours & (1UL << _custom_edition_behaviour_xbox_ammo_meter_channels)) &&
 		!strcmp(view_tag_name(view, DATUM_INDEX_TO_ABSOLUTE_INDEX(meter->meter_bitmap.index)),
-			"bourrin\\hud\\v3\\bitmaps\\all icons wips"))
+			"bourrin\\hud\\v3\\bitmaps\\all icons wips")))
 		order = _custom_edition_channels_hud_meter_xbox;
 	return reordered_bitmaps_mark(view, meter->meter_bitmap.index, meter->sequence_index,
 		order);
@@ -647,7 +649,8 @@ static boolean reordered_bitmaps_find(
 	tag_index = NONE;
 	while ((shader = view_tag_next(view, SHADER_MODEL_GROUP_TAG, sizeof(*shader), &tag_index)) != NULL)
 	{
-		if (!reordered_bitmaps_mark(view, shader->multipurpose_map.index, NONE, _custom_edition_channels_multipurpose))
+		if (!reordered_bitmaps_mark(view, shader->multipurpose_map.index, NONE,
+			(shader->flags & 0x40) ? NONE : _custom_edition_channels_multipurpose))
 		{
 			return FALSE;
 		}

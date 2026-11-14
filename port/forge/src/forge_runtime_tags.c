@@ -8882,6 +8882,9 @@ static FILE *forge_open_companion_map(char const *donor_map_path, char const *co
 	snprintf(path, sizeof(path), "custom_maps/%s", companion_name);
 	fp = fopen(path, "rb");
 	if (fp) return fp;
+	snprintf(path, sizeof(path), "mcc_maps/%s", companion_name);
+	fp = fopen(path, "rb");
+	if (fp) return fp;
 	snprintf(path, sizeof(path), "C:/Program Files (x86)/Microsoft Games/Halo Custom Edition/maps/%s", companion_name);
 	fp = fopen(path, "rb");
 	if (fp) return fp;
@@ -9957,7 +9960,23 @@ int forge_cache_active_map_tag(uint32_t group_tag, char const *tag_path)
 	snprintf(map_leaf, sizeof(map_leaf), "%s", slash ? (slash + 1) : cur_map);
 
 	resolved_map[0] = '\0';
-	if (ce_loaded && ce_loaded[0])
+	{
+		extern boolean mcc_level_name(char const *scenario_name);
+		extern boolean mcc_package_map_path(char const *level_name, char *path, unsigned long path_size);
+		if (mcc_level_name(cur_map) && mcc_package_map_path(cur_map, candidate, sizeof(candidate)))
+		{
+			char xlat[512];
+			FILE *tf;
+			platform_translate_path(candidate, xlat, sizeof(xlat));
+			tf = fopen(xlat[0] ? xlat : candidate, "rb");
+			if (tf)
+			{
+				fclose(tf);
+				snprintf(resolved_map, sizeof(resolved_map), "%s", xlat[0] ? xlat : candidate);
+			}
+		}
+	}
+	if (!resolved_map[0] && ce_loaded && ce_loaded[0])
 	{
 		char xlat[512];
 		FILE *tf;

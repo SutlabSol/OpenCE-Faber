@@ -977,11 +977,15 @@ long tag_multiplayer_game_base_profile(
 boolean tag_multiplayer_map_takes(
 	char const *level_name)
 {
+	extern boolean mcc_level_name(char const *scenario_name);
+	extern boolean mcc_maps_level_campaign(char const *level_name);
 	char const *leaf;
 	short index;
 
 	if (!level_name || !level_name[0] || custom_edition_level_name(level_name))
 		return FALSE;
+	if (mcc_level_name(level_name))
+		return !mcc_maps_level_campaign(level_name);
 	leaf = tag_name_strip_path(level_name);
 	for (index = 0; index < 10; index++)
 	{
@@ -994,11 +998,15 @@ boolean tag_multiplayer_map_takes(
 boolean tag_multiplayer_campaign_takes(
 	char const *level_name)
 {
+	extern boolean mcc_level_name(char const *scenario_name);
+	extern boolean mcc_maps_level_campaign(char const *level_name);
 	char const *leaf;
 	short index;
 
 	if (!level_name || !level_name[0] || custom_edition_level_name(level_name))
 		return FALSE;
+	if (mcc_level_name(level_name))
+		return mcc_maps_level_campaign(level_name);
 	leaf = tag_name_strip_path(level_name);
 	for (index = 0; index < 10; index++)
 	{

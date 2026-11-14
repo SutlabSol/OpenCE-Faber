@@ -437,6 +437,13 @@ static void custom_edition_model_part_shaders_bound(
 				part->shader_index = (short)(model->shaders.count - 1);
 				bound++;
 			}
+			if (model->nodes.count > 0)
+			{
+				if (part->centroid_primary_node_index < 0 || part->centroid_primary_node_index >= model->nodes.count)
+					part->centroid_primary_node_index = 0;
+				if (part->centroid_secondary_node_index < 0 || part->centroid_secondary_node_index >= model->nodes.count)
+					part->centroid_secondary_node_index = 0;
+			}
 		}
 	}
 	if (bound)
@@ -446,6 +453,66 @@ static void custom_edition_model_part_shaders_bound(
 	}
 
 	return;
+}
+
+static void custom_edition_model_tangents_repair(
+	struct model const *model,
+	byte *model_data)
+{
+	long geometry_index;
+
+	for (geometry_index = 0; geometry_index < model->geometries.count; geometry_index++)
+	{
+		struct model_geometry const *geometry = TAG_BLOCK_GET_ELEMENT(
+			&model->geometries,
+			geometry_index,
+			struct model_geometry);
+		long part_index;
+
+		for (part_index = 0; part_index < geometry->parts.count; part_index++)
+		{
+			struct custom_edition_model_part const *part = TAG_BLOCK_GET_ELEMENT(
+				&geometry->parts,
+				part_index,
+				struct custom_edition_model_part);
+			struct model_vertex_uncompressed *vertices =
+				(struct model_vertex_uncompressed *)(model_data + part->vertex_offset);
+			long vertex_index;
+
+			for (vertex_index = 0; vertex_index < part->vertex_count; vertex_index++)
+			{
+				struct model_vertex_uncompressed *vertex = &vertices[vertex_index];
+
+				if (!vector_compressible(&vertex->normal))
+				{
+					vertex->normal.i = 0.0f;
+					vertex->normal.j = 0.0f;
+					vertex->normal.k = 1.0f;
+				}
+				if (!vector_compressible(&vertex->tangent))
+				{
+					if (fabs(vertex->normal.k) < 0.9f)
+					{
+						vertex->tangent.i = -vertex->normal.j;
+						vertex->tangent.j = vertex->normal.i;
+						vertex->tangent.k = 0.0f;
+					}
+					else
+					{
+						vertex->tangent.i = 0.0f;
+						vertex->tangent.j = -vertex->normal.k;
+						vertex->tangent.k = vertex->normal.j;
+					}
+				}
+				if (!vector_compressible(&vertex->binormal))
+				{
+					vertex->binormal.i = vertex->normal.j * vertex->tangent.k - vertex->normal.k * vertex->tangent.j;
+					vertex->binormal.j = vertex->normal.k * vertex->tangent.i - vertex->normal.i * vertex->tangent.k;
+					vertex->binormal.k = vertex->normal.i * vertex->tangent.j - vertex->normal.j * vertex->tangent.i;
+				}
+			}
+		}
+	}
 }
 
 /* Adds to `bytes` the room for `vertex_count` vertices of `vertex_size`
@@ -1178,6 +1245,7 @@ static boolean injected_model_convert(
 			name, model->nodes.count);
 	}
 	custom_edition_model_part_shaders_bound(model, name);
+	custom_edition_model_tangents_repair(model, model_data);
 	if (!custom_edition_model_verify(model, name, &report, model_data, &totals))
 	{
 		return FALSE;
