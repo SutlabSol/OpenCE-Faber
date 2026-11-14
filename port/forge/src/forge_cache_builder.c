@@ -323,7 +323,7 @@ static int forge_source_map_open(char const *path, struct forge_source_map *map)
 
 		if (decomp_len < map->tag_data_offset + map->tag_data_size)
 			decomp_len = map->tag_data_offset + map->tag_data_size;
-		if (decomp_len < 0x800u || decomp_len > 128u * 1024u * 1024u)
+		if (decomp_len < 0x800u || decomp_len > 512u * 1024u * 1024u)
 		{
 			fclose(f);
 			return 0;
@@ -5192,6 +5192,145 @@ static int32_t out_map_bake_non_native_object(
 		NULL, NULL);
 }
 
+static void cb_rebase_sbsp_schema_element(
+	uint8_t *bsp_bytes,
+	uint32_t bsp_size,
+	uint32_t old_base,
+	uint32_t new_base,
+	uint32_t elem_off,
+	struct tag_schema_definition const *def,
+	int depth)
+{
+	struct tag_schema_field const *field;
+
+	if (!def || !def->fields || depth > 24 || elem_off + (uint32_t)def->size > bsp_size)
+		return;
+
+	for (field = def->fields; field->type != _tag_schema_terminator; field++)
+	{
+		short item;
+		for (item = 0; item < field->count; item++)
+		{
+			uint32_t f_off = elem_off + (uint32_t)field->offset + (uint32_t)item * (uint32_t)field->size;
+			if (f_off + (uint32_t)field->size > bsp_size)
+				break;
+
+			if (field->type == _tag_schema_struct)
+			{
+				cb_rebase_sbsp_schema_element(
+					bsp_bytes, bsp_size, old_base, new_base, f_off,
+					(struct tag_schema_definition const *)field->definition, depth + 1);
+			}
+			else if (field->type == _tag_schema_block)
+			{
+				int32_t cnt = read_s32(bsp_bytes + f_off + 0u);
+				uint32_t addr = read_u32(bsp_bytes + f_off + 4u);
+				struct tag_schema_definition const *sub =
+					(struct tag_schema_definition const *)field->definition;
+				if (cnt > 0 && sub && sub->size > 0 &&
+					addr >= old_base && (addr - old_base) + (uint32_t)cnt * (uint32_t)sub->size <= bsp_size)
+				{
+					uint32_t sub_off = addr - old_base;
+					int32_t k;
+					write_u32(bsp_bytes + f_off + 4u, new_base + sub_off);
+					for (k = 0; k < cnt; k++)
+					{
+						cb_rebase_sbsp_schema_element(
+							bsp_bytes, bsp_size, old_base, new_base,
+							sub_off + (uint32_t)k * (uint32_t)sub->size, sub, depth + 1);
+					}
+				}
+			}
+			else if (field->type == _tag_schema_data)
+			{
+				int32_t sz = read_s32(bsp_bytes + f_off + 0u);
+				uint32_t addr = read_u32(bsp_bytes + f_off + 12u);
+				if (sz > 0 && addr >= old_base && (addr - old_base) + (uint32_t)sz <= bsp_size)
+				{
+					write_u32(bsp_bytes + f_off + 12u, new_base + (addr - old_base));
+				}
+			}
+			else if (field->type == _tag_schema_reference)
+			{
+				uint32_t naddr = read_u32(bsp_bytes + f_off + 4u);
+				if (naddr >= old_base && (naddr - old_base) < bsp_size)
+				{
+					write_u32(bsp_bytes + f_off + 4u, new_base + (naddr - old_base));
+				}
+			}
+		}
+	}
+}
+
+static void cb_rebase_ce_structure_bsps(
+	struct forge_byte_buf *out,
+	uint32_t tag_data_offset,
+	uint32_t tag_data_size,
+	uint32_t scnr_foff)
+{
+	int32_t bsp_count, i;
+	uint32_t bsp_addr, barr_foff;
+	uint32_t lowest_bsp_addr = 0xFFFFFFFFu;
+	struct tag_schema_group const *sbsp_grp;
+
+	if (!out || !out->data || scnr_foff + 0x5B0u > out->size)
+		return;
+
+	bsp_count = read_s32(out->data + scnr_foff + 0x5A4u);
+	bsp_addr = read_u32(out->data + scnr_foff + 0x5A8u);
+	if (bsp_count <= 0 || bsp_count > 32 || bsp_addr < CE_TAG_BASE_ADDR)
+		return;
+
+	barr_foff = tag_data_offset + (bsp_addr - CE_TAG_BASE_ADDR);
+	for (i = 0; i < bsp_count; i++)
+	{
+		uint32_t beo = barr_foff + (uint32_t)i * 32u;
+		if (beo + 32u <= out->size)
+		{
+			uint32_t ba = read_u32(out->data + beo + 0x08u);
+			if (ba >= CE_TAG_BASE_ADDR && ba < lowest_bsp_addr)
+				lowest_bsp_addr = ba;
+		}
+	}
+
+	/* Rebase BSPs to the top of the 512 MB Custom Edition tag cache window when tag_data_size approaches the stock 23 MB BSP boundary */
+	if (lowest_bsp_addr == 0xFFFFFFFFu ||
+		CE_TAG_BASE_ADDR + tag_data_size + 0x00400000UL <= lowest_bsp_addr)
+		return;
+
+	sbsp_grp = forge_schema_group_get('sbsp');
+	if (!sbsp_grp || !sbsp_grp->definition)
+		return;
+
+	for (i = 0; i < bsp_count; i++)
+	{
+		uint32_t beo = barr_foff + (uint32_t)i * 32u;
+		uint32_t boff, bsz, old_base, aligned_sz, new_base, root_ptr;
+		if (beo + 32u > out->size)
+			break;
+		boff = read_u32(out->data + beo + 0x00u);
+		bsz = read_u32(out->data + beo + 0x04u);
+		old_base = read_u32(out->data + beo + 0x08u);
+		if (boff < 0x800u || bsz < 0x18u || (uint64_t)boff + bsz > out->size || old_base < CE_TAG_BASE_ADDR)
+			continue;
+		aligned_sz = (bsz + 0xFFFu) & ~0xFFFu;
+		if (aligned_sz >= CUSTOM_EDITION_TAG_CACHE_BYTES)
+			continue;
+		new_base = CE_TAG_BASE_ADDR + CUSTOM_EDITION_TAG_CACHE_BYTES - aligned_sz;
+		if (new_base <= old_base)
+			continue;
+		root_ptr = read_u32(out->data + boff + 0x00u);
+		if (root_ptr < old_base || (root_ptr - old_base) + (uint32_t)sbsp_grp->definition->size > bsz)
+			continue;
+
+		write_u32(out->data + boff + 0x00u, new_base + (root_ptr - old_base));
+		cb_rebase_sbsp_schema_element(
+			out->data + boff, bsz, old_base, new_base,
+			root_ptr - old_base, sbsp_grp->definition, 0);
+		write_u32(out->data + beo + 0x08u, new_base);
+	}
+}
+
 static uint32_t compute_ce_map_checksum(uint8_t const *map_bytes, uint32_t map_size, uint32_t tag_data_offset, uint32_t scnr_foff)
 {
 	uint32_t crc = 0xFFFFFFFFu;
@@ -6316,6 +6455,7 @@ int forge_export_scenario_map(
 
 		/* Append deferred raw bitmap pixels and sound samples AFTER tag_data_end_foff so
 		 * tag_data_size never exceeds lowest_structure_bsp_address - CE_TAG_BASE_ADDR */
+		cb_rebase_ce_structure_bsps(&out, tag_data_offset, tag_data_end_foff - tag_data_offset, scnr_foff);
 		if (s_cb_raw_media.data && s_cb_raw_media.size > 0)
 		{
 			uint32_t media_base_foff = buf_alloc(&out, s_cb_raw_media.size, 32);

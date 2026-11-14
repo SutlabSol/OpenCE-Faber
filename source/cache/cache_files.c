@@ -433,7 +433,7 @@ boolean cache_file_tag_cache_contains(
 	if (custom_edition_cache_tags_loaded())
 	{
 		tag_cache = halo_custom_edition_tag_cache();
-		tag_cache_size = CUSTOM_EDITION_TAG_CACHE_BYTES;
+		tag_cache_size = halo_custom_edition_tag_cache_bytes();
 	}
 
 	return tag_cache && size > 0 && cache_file_region_contains(tag_cache, tag_cache_size, address, 1, size);
@@ -970,7 +970,8 @@ boolean cache_file_header_verify(
 	if (header->header_signature != CACHE_FILE_HEADER_SIGNATURE ||
 		header->footer_signature != CACHE_FILE_FOOTER_SIGNATURE ||
 		header->file_length < 0 ||
-		header->file_length > 0x11600000 ||
+		/* port: raised maximum map file length for 512 MB tag caches */
+		header->file_length > 0x30000000 ||
 		/* port: its name ends within its field (csstrlen read on past it) */
 		!memchr(header->name, 0, sizeof(header->name)))
 	{
@@ -1352,7 +1353,8 @@ long scenario_tags_load(
 		tag_cache_base_address = physical_memory_get_tag_cache_base_address();
 		if (cache_file_header_verify(&cache_file_globals.header, scenario_name, TRUE))
 		{
-			csmemset(tag_cache_base_address, 0xCD, TAG_CACHE_SIZE);
+			/* port: clear only the map's tag_data_size rather than the entire 512 MB tag cache */
+			csmemset(tag_cache_base_address, 0xCD, cache_file_globals.header.tag_data_size);
 			cache_file_read(
 				NONE,
 				cache_file_globals.header.tag_data_offset,
@@ -1550,10 +1552,11 @@ boolean scenario_structure_bsp_load(
 	tag_cache_base_address = physical_memory_get_tag_cache_base_address();
 	if (!custom_edition_cache_tags_loaded())
 	{
+		/* port: clear only the BSP's file_size rather than the rest of the 512 MB tag cache */
 		csmemset(
-			tag_cache_base_address + cache_file_globals.header.tag_data_size,
+			reference->base_address,
 			0xCD,
-			TAG_CACHE_SIZE - cache_file_globals.header.tag_data_size);
+			reference->file_size);
 	}
 	/* port: the firing range's plane is written where the map's bsp would
 	be read, with its pointers this process's (port/linux/game/firing_range.c) */

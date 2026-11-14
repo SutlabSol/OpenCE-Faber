@@ -486,6 +486,10 @@ static struct
 	a script or a skipped cutscene (players_coop_bsp_switch_ready) */
 	short structure_bsp_index;
 	long bsp_switch_time;
+	/* a valid trigger crossing queued while players_coop_bsp_switch_ready
+	waits for synchronization */
+	short pending_bsp_switch_trigger_volume_index;
+	short pending_bsp_switch_local_player_index;
 	/* when each local player was last told the host's crossing switches
 	the BSP (players_coop_show_host_wait) */
 	long host_wait_message_times[MAXIMUM_LOCAL_PLAYERS];
@@ -495,6 +499,10 @@ static struct
 	boolean has_ground_position[NETWORK_GAME_MAXIMUM_PLAYER_COUNT];
 	real_point3d ground_positions[NETWORK_GAME_MAXIMUM_PLAYER_COUNT];
 } players_coop_state;
+
+/* the teammate a network co-op respawn is for, while player_spawn makes
+the player (players_respawn_network_coop), else NONE */
+static long players_coop_spawn_beside_index = NONE;
 
 /* port: where each player was at the last checkpoint, in network co-op
 (players_note_checkpoint) */
@@ -604,7 +612,13 @@ void players_initialize_for_new_map(
 	players_globals->respawn_failure = 0;
 	/* port: a new map has no network co-op checkpoint yet */
 	csmemset(&players_checkpoint, 0, sizeof(players_checkpoint));
+	players_checkpoint.structure_bsp_index = NONE;
 	csmemset(&players_coop_state, 0, sizeof(players_coop_state));
+	players_coop_state.structure_bsp_index = NONE;
+	players_coop_state.ground_structure_bsp_index = NONE;
+	players_coop_state.pending_bsp_switch_trigger_volume_index = NONE;
+	players_coop_state.pending_bsp_switch_local_player_index = NONE;
+	players_coop_spawn_beside_index = NONE;
 	data_make_valid(player_data);
 	data_make_valid(team_data);
 	csmemset(
@@ -2941,10 +2955,6 @@ static long players_coop_respawn_unit(
 	return NONE;
 }
 
-/* the teammate a network co-op respawn is for, while player_spawn makes
-the player (players_respawn_network_coop), else NONE */
-static long players_coop_spawn_beside_index = NONE;
-
 /* how far behind the teammate a respawn starts (world units) past what it
 rides (its bounding sphere) */
 #define COOP_SPAWN_BEHIND_DISTANCE 0.5f
@@ -2981,6 +2991,56 @@ static struct player_starting_location const *players_coop_spawn_location(
 	location->facing = arctangent(beside->object.forward.j, beside->object.forward.i);
 
 	return location;
+}
+
+/* TRUE if the unit is inside the loaded structure BSP and not standing on a
+trigger volume that would immediately switch the BSP again. */
+static boolean players_coop_placement_valid(
+	long unit_index)
+{
+	struct object_datum *object = unit_index != NONE ? object_try_and_get(unit_index) : NULL;
+
+	return object &&
+		(players_coop_unit_in_structure(unit_index) ||
+			scenario_leaf_index_from_point(&object->object.bounding_sphere_center) != NONE) &&
+		!player_position_switches_bsp(&object->object.position) &&
+		!player_position_switches_bsp(&object->object.bounding_sphere_center);
+}
+
+static boolean players_coop_teleport_validated(
+	long player_index,
+	long source_unit_index,
+	real_point3d const *position,
+	boolean ignore_players)
+{
+	long unit_index = player_get(player_index)->unit_index;
+	real_point3d original;
+	boolean placed;
+
+	if (unit_index == NONE || !position || player_position_switches_bsp(position))
+		return FALSE;
+	original = object_get(unit_index)->object.position;
+	if (ignore_players)
+		biped_fix_ignore_players(TRUE);
+	placed = player_teleport(player_index, source_unit_index, position);
+	if (ignore_players)
+		biped_fix_ignore_players(FALSE);
+	if (placed && players_coop_placement_valid(unit_index))
+		return TRUE;
+	object_set_position(unit_index, &original, NULL, NULL);
+	return FALSE;
+}
+
+static void players_coop_discard_unplaced_unit(
+	long player_index)
+{
+	struct player_datum *player = player_get(player_index);
+	long unit_index = player->unit_index;
+
+	if (unit_index == NONE)
+		return;
+	network_player_detach_unit(player_index);
+	object_delete(unit_index);
 }
 
 /* Network co-op respawn: the dead come back beside the first safe teammate,
@@ -3032,10 +3092,15 @@ static boolean players_respawn_network_coop(
 		players_coop_spawn_beside_index = NONE;
 		if (player->unit_index == NONE)
 			result = FALSE;
-		/* (beside that teammate, else somewhere in their group; with no
-		room, left behind them, where player_spawn put them) */
-		else if (!players_coop_respawn_beside(iterator.datum_index, safe_unit_index))
+		/* (beside that teammate, else somewhere in their group; if placement
+		still fails and the fallback spawn spot is invalid, discard the unit
+		and retry on the next check) */
+		else if (!players_coop_respawn_beside(iterator.datum_index, safe_unit_index) &&
+			!players_coop_placement_valid(player->unit_index))
+		{
+			players_coop_discard_unplaced_unit(iterator.datum_index);
 			result = FALSE;
+		}
 	}
 	if (result)
 		players_coop_state.respawn_wait_since = 0;
@@ -3304,24 +3369,58 @@ static boolean players_coop_room_to_spawn(
 }
 
 /* Co-op host: moves a newly spawned player beside a teammate who is on foot
-or in a player-driven vehicle (player_spawnable_beside). player_teleport tries
-a few spots around each. Teammates are tried in turn so a big lobby spreads
-out. FALSE if nobody has room; the player stays where they spawned. */
+or in a player-driven vehicle (player_spawnable_beside), validating placement
+and retrying existing safe spawn locations (safe/grounded teammates, current-BSP
+checkpoint or ground positions, and crowd-tolerant placement) when tight spaces
+reject the initial teleport. */
 static boolean player_place_beside_teammate(
 	long player_index)
 {
 	struct data_iterator iterator;
 	struct player_datum *other;
+	real_point3d const *position;
+	long fallback_unit_index;
+	short attempt;
 
 	if (player_get(player_index)->unit_index == NONE)
 		return FALSE;
-	data_iterator_new(&iterator, player_data);
-	while ((other = data_iterator_next(&iterator)) != NULL)
+	for (attempt = 0; attempt < 2; attempt++)
 	{
-		if (iterator.datum_index != player_index && player_spawnable_beside(other) != NONE &&
-			player_teleport(player_index, other->unit_index, &object_get(other->unit_index)->object.bounding_sphere_center))
+		boolean ignore_players = attempt != 0;
+
+		data_iterator_new(&iterator, player_data);
+		while ((other = data_iterator_next(&iterator)) != NULL)
+		{
+			if (iterator.datum_index != player_index && player_spawnable_beside(other) != NONE &&
+				players_coop_teleport_validated(player_index, other->unit_index,
+					&object_get(other->unit_index)->object.bounding_sphere_center, ignore_players))
+			{
+				return TRUE;
+			}
+		}
+		fallback_unit_index = players_coop_respawn_unit();
+		if (fallback_unit_index == NONE)
+			fallback_unit_index = players_coop_unit_where(players_coop_unit_grounded);
+		if (fallback_unit_index == NONE)
+			fallback_unit_index = players_coop_unit_where(players_coop_unit_in_structure);
+		if (fallback_unit_index != NONE &&
+			fallback_unit_index != player_get(player_index)->unit_index &&
+			players_coop_teleport_validated(player_index, fallback_unit_index,
+				&object_get(fallback_unit_index)->object.bounding_sphere_center, ignore_players))
 		{
 			return TRUE;
+		}
+		position = players_checkpoint_position(player_index);
+		if (position && players_coop_teleport_validated(player_index, NONE, position, ignore_players))
+			return TRUE;
+		data_iterator_new(&iterator, player_data);
+		while ((other = data_iterator_next(&iterator)) != NULL)
+		{
+			if (iterator.datum_index == player_index)
+				continue;
+			position = players_checkpoint_position(iterator.datum_index);
+			if (position && players_coop_teleport_validated(player_index, NONE, position, ignore_players))
+				return TRUE;
 		}
 	}
 
@@ -3329,10 +3428,8 @@ static boolean player_place_beside_teammate(
 }
 
 /* Moves a respawned player beside the chosen teammate. In a massive game
-the other spots tried are only teammates in that same group, so a failed
-spot beside the anchor does not send them to a player off on their own.
-Smaller games still try any teammate with room. FALSE leaves the player
-where player_spawn put them, behind the anchor. */
+the other spots tried first are teammates in that same group, then any safe
+spawn location via player_place_beside_teammate. */
 static boolean players_coop_respawn_beside(
 	long player_index,
 	long anchor_unit_index)
@@ -3345,7 +3442,7 @@ static boolean players_coop_respawn_beside(
 	if (player_get(player_index)->unit_index == NONE)
 		return FALSE;
 	anchor_position = object_get(anchor_unit_index)->object.bounding_sphere_center;
-	if (player_teleport(player_index, anchor_unit_index, &anchor_position))
+	if (players_coop_teleport_validated(player_index, anchor_unit_index, &anchor_position, FALSE))
 		return TRUE;
 	if (!players_coop_use_majority())
 		return player_place_beside_teammate(player_index);
@@ -3361,14 +3458,14 @@ static boolean players_coop_respawn_beside(
 		}
 		if (distance_squared3d(&anchor_position,
 				&object_get(other->unit_index)->object.bounding_sphere_center) <= radius_squared &&
-			player_teleport(player_index, other->unit_index,
-				&object_get(other->unit_index)->object.bounding_sphere_center))
+			players_coop_teleport_validated(player_index, other->unit_index,
+				&object_get(other->unit_index)->object.bounding_sphere_center, FALSE))
 		{
 			return TRUE;
 		}
 	}
 
-	return FALSE;
+	return player_place_beside_teammate(player_index);
 }
 
 void players_note_checkpoint(
@@ -3415,13 +3512,18 @@ void players_respawn_at_checkpoint(
 		player_spawn(iterator.datum_index);
 		position = players_checkpoint_position(iterator.datum_index);
 		unplaced[DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index)] = player->unit_index != NONE &&
-			!(position && player_teleport(iterator.datum_index, NONE, position));
+			!(position && players_coop_teleport_validated(iterator.datum_index, NONE, position, FALSE));
 	}
 	data_iterator_new(&iterator, player_data);
 	while ((player = data_iterator_next(&iterator)) != NULL)
 	{
-		if (unplaced[DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index)])
-			player_place_beside_teammate(iterator.datum_index);
+		if (unplaced[DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index)] &&
+			!player_place_beside_teammate(iterator.datum_index) &&
+			player->unit_index != NONE &&
+			!players_coop_placement_valid(player->unit_index))
+		{
+			players_coop_discard_unplaced_unit(iterator.datum_index);
+		}
 	}
 	/* port: a revert brings back the saved all_dead, FALSE; this brings no state
 	back, so it is cleared here once anyone is back, or the next death would
@@ -3739,10 +3841,26 @@ void players_reconnect_to_structure_bsp(
 			(network_coop_active() && game_connection() == _game_connection_network_server)))
 	{
 		scenario = global_scenario_get();
+		if (players_globals->pending_teleport_starting_location_index < 0 ||
+			players_globals->pending_teleport_starting_location_index >= scenario->bsp_switch_trigger_volumes.count)
+		{
+			players_globals->pending_teleport_starting_location_index = NONE;
+			players_globals->local_player_triggered_switch = _local_player_triggered_switch_none;
+			return;
+		}
 		bsp_switch = TAG_BLOCK_GET_ELEMENT(
 			&scenario->bsp_switch_trigger_volumes,
 			players_globals->pending_teleport_starting_location_index,
 			struct scenario_bsp_switch_trigger_volume);
+		/* port: if the new BSP failed to load and scenario_switch_structure_bsp
+		fell back to reloading the old BSP, do not teleport players into the
+		failed destination BSP */
+		if (bsp_switch->destination_structure_bsp_index != global_structure_bsp_index)
+		{
+			players_globals->pending_teleport_starting_location_index = NONE;
+			players_globals->local_player_triggered_switch = _local_player_triggered_switch_none;
+			return;
+		}
 		source_unit_index = NONE;
 		found_player = FALSE;
 		teleport_position_valid = FALSE;
@@ -3829,17 +3947,23 @@ void players_reconnect_to_structure_bsp(
 		so nobody is left to switch it straight back */
 		if (!found_player && network_coop_active())
 		{
-			data_iterator_new(&iterator, player_data);
-			while ((player = data_iterator_next(&iterator)) != NULL && !found_player)
+			for (pass = 0; pass < 2 && !found_player; pass++)
 			{
-				struct object_datum *unit = object_try_and_get(player->unit_index);
-
-				if (unit && scenario_leaf_index_from_point(&unit->object.bounding_sphere_center) != NONE &&
-					players_coop_bsp_switch_trigger(player->unit_index) == NONE)
+				data_iterator_new(&iterator, player_data);
+				while ((player = data_iterator_next(&iterator)) != NULL && !found_player)
 				{
-					source_unit_index = player->unit_index;
-					teleport_position = unit->object.position;
-					found_player = TRUE;
+					struct object_datum *unit = object_try_and_get(player->unit_index);
+
+					if (pass == 0 && player->local_player_index == NONE)
+						continue;
+					if (unit && scenario_leaf_index_from_point(&unit->object.bounding_sphere_center) != NONE &&
+						players_coop_bsp_switch_trigger(player->unit_index) == NONE)
+					{
+						source_unit_index = player->unit_index;
+						if (!teleport_position_valid)
+							teleport_position = unit->object.position;
+						found_player = TRUE;
+					}
 				}
 			}
 		}
@@ -5060,8 +5184,26 @@ void players_update_before_game(
 							player_spawn(iterator.datum_index);
 						else if (players_coop_may_spawn())
 						{
-							player_spawn(iterator.datum_index);
-							player_place_beside_teammate(iterator.datum_index);
+							long beside_unit_index = players_coop_respawn_unit();
+
+							if (beside_unit_index == NONE)
+								beside_unit_index = players_coop_unit_where(players_coop_unit_in_structure);
+							if (beside_unit_index == NONE)
+							{
+								player_spawn(iterator.datum_index);
+							}
+							else
+							{
+								players_coop_spawn_beside_index = beside_unit_index;
+								player_spawn(iterator.datum_index);
+								players_coop_spawn_beside_index = NONE;
+								if (player->unit_index != NONE &&
+									!player_place_beside_teammate(iterator.datum_index) &&
+									!players_coop_placement_valid(player->unit_index))
+								{
+									players_coop_discard_unplaced_unit(iterator.datum_index);
+								}
+							}
 						}
 						else if (players_coop_use_majority() && !cinematic_in_progress() &&
 							players_checkpoint.valid)
@@ -5251,10 +5393,33 @@ void players_update_after_game(
 		if (players_globals->double_speed_ticks == 0)
 			game_set_players_are_double_speed(FALSE);
 	}
+	if (players_globals->pending_teleport_starting_location_index != NONE)
+	{
+		players_globals->pending_teleport_starting_location_index = NONE;
+		players_globals->local_player_triggered_switch =
+			_local_player_triggered_switch_none;
+	}
 	if (players_coop_state.structure_bsp_index != global_structure_bsp_index)
 	{
 		players_coop_state.structure_bsp_index = global_structure_bsp_index;
 		players_coop_state.bsp_switch_time = game_time_get();
+		if (players_coop_state.pending_bsp_switch_trigger_volume_index != NONE)
+		{
+			scenario = global_scenario_get();
+			if (!scenario ||
+				players_coop_state.pending_bsp_switch_trigger_volume_index < 0 ||
+				players_coop_state.pending_bsp_switch_trigger_volume_index >=
+					scenario->bsp_switch_trigger_volumes.count ||
+				TAG_BLOCK_GET_ELEMENT(
+					&scenario->bsp_switch_trigger_volumes,
+					players_coop_state.pending_bsp_switch_trigger_volume_index,
+					struct scenario_bsp_switch_trigger_volume)->source_structure_bsp_index !=
+					global_structure_bsp_index)
+			{
+				players_coop_state.pending_bsp_switch_trigger_volume_index = NONE;
+				players_coop_state.pending_bsp_switch_local_player_index = NONE;
+			}
+		}
 	}
 	/* (a dedicated server's clients are told how many more players a zone
 	needs by the server instead: players_coop_bsp_switch_majority) */
@@ -5319,10 +5484,10 @@ void players_update_after_game(
 						(left + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND);
 			}
 			/* port: a co-op client only switches BSP when the host does
-			(network_distributed.c), and the host not again until everyone
-			has the new one */
+			(network_distributed.c), and the host queues valid crossings
+			while waiting for everyone to load the current BSP */
 			if (!TEST_FLAG(root_object->object.flags, _object_outside_of_map_bit) &&
-				!(network_coop_active() && (network_game_distributed_client() || !players_coop_bsp_switch_ready())))
+				!(network_coop_active() && network_game_distributed_client()))
 			{
 				scenario = global_scenario_get();
 				for (bsp_switch_trigger_volume_index = 0;
@@ -5342,6 +5507,14 @@ void players_update_after_game(
 						(!network_coop_active() ||
 							players_coop_bsp_switch_allowed(player->unit_index, bsp_switch_trigger_volume_index)))
 					{
+						if (network_coop_active() && !players_coop_bsp_switch_ready())
+						{
+							players_coop_state.pending_bsp_switch_trigger_volume_index =
+								bsp_switch_trigger_volume_index;
+							players_coop_state.pending_bsp_switch_local_player_index =
+								player->local_player_index;
+							continue;
+						}
 						if (players_globals->local_player_triggered_switch !=
 							_local_player_triggered_switch_none &&
 							players_globals->local_player_triggered_switch !=
@@ -5357,6 +5530,8 @@ void players_update_after_game(
 							player->local_player_index;
 						players_globals->pending_teleport_starting_location_index =
 							bsp_switch_trigger_volume_index;
+						players_coop_state.pending_bsp_switch_trigger_volume_index = NONE;
+						players_coop_state.pending_bsp_switch_local_player_index = NONE;
 						main_switch_structure_bsp(
 							bsp_switch_trigger_volume->destination_structure_bsp_index);
 						players_coop_state.bsp_switch_time = game_time_get();
@@ -5367,6 +5542,38 @@ void players_update_after_game(
 
 		player_reset_action_result(iterator.datum_index);
 		player_examine_nearby_objects(iterator.datum_index);
+	}
+
+	if (network_coop_active() && !network_game_distributed_client() &&
+		players_coop_state.pending_bsp_switch_trigger_volume_index != NONE &&
+		players_coop_bsp_switch_ready())
+	{
+		scenario = global_scenario_get();
+		if (scenario &&
+			players_coop_state.pending_bsp_switch_trigger_volume_index >= 0 &&
+			players_coop_state.pending_bsp_switch_trigger_volume_index <
+				scenario->bsp_switch_trigger_volumes.count)
+		{
+			bsp_switch_trigger_volume = TAG_BLOCK_GET_ELEMENT(
+				&scenario->bsp_switch_trigger_volumes,
+				players_coop_state.pending_bsp_switch_trigger_volume_index,
+				struct scenario_bsp_switch_trigger_volume);
+			if (bsp_switch_trigger_volume->source_structure_bsp_index ==
+				global_structure_bsp_index &&
+				players_globals->pending_teleport_starting_location_index == NONE)
+			{
+				players_globals->bsp_check_recursive_switch_ticks = 0;
+				players_globals->local_player_triggered_switch =
+					players_coop_state.pending_bsp_switch_local_player_index;
+				players_globals->pending_teleport_starting_location_index =
+					players_coop_state.pending_bsp_switch_trigger_volume_index;
+				main_switch_structure_bsp(
+					bsp_switch_trigger_volume->destination_structure_bsp_index);
+				players_coop_state.bsp_switch_time = game_time_get();
+			}
+		}
+		players_coop_state.pending_bsp_switch_trigger_volume_index = NONE;
+		players_coop_state.pending_bsp_switch_local_player_index = NONE;
 	}
 
 	if (players_globals->local_player_triggered_switch !=

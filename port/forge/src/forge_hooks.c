@@ -985,6 +985,7 @@ static void forge_wrap_info_line(char const *prefix, char const *val, char *out,
 static int forge_resolve_donor_map_file_path(char const *level_or_stem, int is_custom, char *out_path, size_t out_sz)
 {
 	char cand[512];
+	char xlat[512];
 	char const *leaf = level_or_stem;
 	FILE *fp;
 	if (!level_or_stem || !level_or_stem[0])
@@ -1003,6 +1004,10 @@ static int forge_resolve_donor_map_file_path(char const *level_or_stem, int is_c
 		snprintf(cand, sizeof(cand), "custom_maps/%s.map", leaf);
 		fp = fopen(cand, "rb");
 		if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", cand); return 1; }
+		snprintf(cand, sizeof(cand), "d:\\custom_maps\\%s.map", leaf);
+		platform_translate_path(cand, xlat, sizeof(xlat));
+		fp = fopen(xlat, "rb");
+		if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", xlat); return 1; }
 		snprintf(cand, sizeof(cand), "OpenCE Forge/forge_maps/%s/%s.map", leaf, leaf);
 		fp = fopen(cand, "rb");
 		if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", cand); return 1; }
@@ -1013,9 +1018,19 @@ static int forge_resolve_donor_map_file_path(char const *level_or_stem, int is_c
 		fp = fopen(cand, "rb");
 		if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", cand); return 1; }
 	}
+	snprintf(cand, sizeof(cand), "Faber_data/cached_tags/xbox_cache/%s.map", leaf);
+	fp = fopen(cand, "rb");
+	if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", cand); return 1; }
+	snprintf(cand, sizeof(cand), "OpenCE Forge/cached_tags/xbox_cache/%s.map", leaf);
+	fp = fopen(cand, "rb");
+	if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", cand); return 1; }
 	snprintf(cand, sizeof(cand), "maps/%s.map", leaf);
 	fp = fopen(cand, "rb");
 	if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", cand); return 1; }
+	snprintf(cand, sizeof(cand), "d:\\maps\\%s.map", leaf);
+	platform_translate_path(cand, xlat, sizeof(xlat));
+	fp = fopen(xlat, "rb");
+	if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", xlat); return 1; }
 	snprintf(cand, sizeof(cand), "custom_maps/%s.map", leaf);
 	fp = fopen(cand, "rb");
 	if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", cand); return 1; }
@@ -1030,6 +1045,43 @@ static int forge_resolve_donor_map_file_path(char const *level_or_stem, int is_c
 
 static void forge_scan_add_tags_maps_by_kind(int kind)
 {
+	static struct
+	{
+		char const *stem;
+		char const *alt_stem;
+		char const *title;
+	} const s_stock_sp[10] = {
+		{ "a10", NULL, "The Pillar of Autumn" },
+		{ "a30", NULL, "Halo" },
+		{ "a50", NULL, "The Truth and Reconciliation" },
+		{ "b30", NULL, "The Silent Cartographer" },
+		{ "b40", NULL, "Assault on the Control Room" },
+		{ "c10", NULL, "343 Guilty Spark" },
+		{ "c20", NULL, "The Library" },
+		{ "c40", NULL, "Two Betrayals" },
+		{ "d20", NULL, "Keyes" },
+		{ "d40", NULL, "The Maw" }
+	};
+	static struct
+	{
+		char const *stem;
+		char const *alt_stem;
+		char const *title;
+	} const s_stock_mp[13] = {
+		{ "beavercreek", NULL, "Battle Creek" },
+		{ "sidewinder", NULL, "Sidewinder" },
+		{ "damnation", NULL, "Damnation" },
+		{ "ratrace", NULL, "Rat Race" },
+		{ "prisoner", NULL, "Prisoner" },
+		{ "hangemhigh", NULL, "Hang 'Em High" },
+		{ "chillout", "putput", "Chill Out" },
+		{ "derelict", "carousel", "Derelict" },
+		{ "boardingaction", NULL, "Boarding Action" },
+		{ "bloodgulch", NULL, "Blood Gulch" },
+		{ "wizard", NULL, "Wizard" },
+		{ "longest", NULL, "Longest" },
+		{ "chiron", NULL, "Chiron TL-34" }
+	};
 	boolean is_sp;
 	short cnt;
 	int i;
@@ -1042,6 +1094,43 @@ static void forge_scan_add_tags_maps_by_kind(int kind)
 	s_forge_tag_opt.map_chosen = 0;
 	s_forge_tag_opt.map_prev_row_focus = -1;
 
+	/* 1. Include stock Campaign or Multiplayer maps present in maps/ or xbox_cache/ */
+	if (kind == 0)
+	{
+		for (i = 0; i < 10 && s_forge_tag_opt.map_count < FORGE_TAG_OPT_MAX_MAPS; i++)
+		{
+			char fpath[256];
+			if (forge_resolve_donor_map_file_path(s_stock_sp[i].stem, 0, fpath, sizeof(fpath)) ||
+				(s_stock_sp[i].alt_stem && forge_resolve_donor_map_file_path(s_stock_sp[i].alt_stem, 0, fpath, sizeof(fpath))))
+			{
+				struct forge_tag_opt_map_entry *e = &s_forge_tag_opt.maps[s_forge_tag_opt.map_count++];
+				snprintf(e->title, sizeof(e->title), "%s", s_stock_sp[i].title);
+				snprintf(e->file_path, sizeof(e->file_path), "%s", fpath);
+				e->stock_sp_idx = (short)i;
+				e->stock_mp_idx = NONE;
+				e->ce_disp_idx = NONE;
+			}
+		}
+	}
+	else
+	{
+		for (i = 0; i < 13 && s_forge_tag_opt.map_count < FORGE_TAG_OPT_MAX_MAPS; i++)
+		{
+			char fpath[256];
+			if (forge_resolve_donor_map_file_path(s_stock_mp[i].stem, 0, fpath, sizeof(fpath)) ||
+				(s_stock_mp[i].alt_stem && forge_resolve_donor_map_file_path(s_stock_mp[i].alt_stem, 0, fpath, sizeof(fpath))))
+			{
+				struct forge_tag_opt_map_entry *e = &s_forge_tag_opt.maps[s_forge_tag_opt.map_count++];
+				snprintf(e->title, sizeof(e->title), "%s", s_stock_mp[i].title);
+				snprintf(e->file_path, sizeof(e->file_path), "%s", fpath);
+				e->stock_sp_idx = NONE;
+				e->stock_mp_idx = (short)i;
+				e->ce_disp_idx = NONE;
+			}
+		}
+	}
+
+	/* 2. Include Custom Edition maps from custom_maps/ and forge_maps/ */
 	is_sp = (kind == 0) ? TRUE : FALSE;
 	custom_edition_maps_look_again();
 	cnt = custom_edition_maps_count(is_sp);

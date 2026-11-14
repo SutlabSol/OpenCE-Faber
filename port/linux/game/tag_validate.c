@@ -232,7 +232,8 @@ static struct
 
 /* a bit for each byte of the tag cache that a tag's root, block or data
 holds */
-static unsigned long tag_validate_claims[CLAIM_WORDS];
+static unsigned long *tag_validate_claims;
+static unsigned long tag_validate_claims_words;
 
 static char const tag_validate_empty_name[] = "";
 
@@ -387,7 +388,7 @@ static boolean claim(
 	unsigned long end = first + size;
 	unsigned long bit;
 
-	if (!size)
+	if (!size || !tag_validate_claims)
 		return TRUE;
 	if (first > tag_validate_globals.tag_cache_size || size > tag_validate_globals.tag_cache_size - first)
 		return FALSE;
@@ -428,7 +429,7 @@ static void unclaim(
 	unsigned long end = first + size;
 	unsigned long bit;
 
-	if (first > tag_validate_globals.tag_cache_size || size > tag_validate_globals.tag_cache_size - first)
+	if (!tag_validate_claims || first > tag_validate_globals.tag_cache_size || size > tag_validate_globals.tag_cache_size - first)
 		return;
 	for (bit = first; bit < end; )
 	{
@@ -1574,13 +1575,25 @@ static void validation_begin(
 	boolean custom_edition,
 	char const *map_name)
 {
+	unsigned long needed_words = (tag_cache_size + CLAIM_BITS - 1) / CLAIM_BITS;
+
 	memset(&tag_validate_globals, 0, sizeof(tag_validate_globals));
 	tag_validate_globals.header = tag_header;
 	tag_validate_globals.tag_data_size = tag_data_size;
 	tag_validate_globals.tag_cache_size = tag_cache_size;
 	tag_validate_globals.custom_edition = custom_edition;
 	snprintf(tag_validate_globals.map_name, sizeof(tag_validate_globals.map_name), "%s", map_name);
-	memset(tag_validate_claims, 0, sizeof(tag_validate_claims));
+	if (needed_words > tag_validate_claims_words)
+	{
+		unsigned long *new_claims = (unsigned long *)realloc(tag_validate_claims, needed_words * sizeof(unsigned long));
+		if (new_claims)
+		{
+			tag_validate_claims = new_claims;
+			tag_validate_claims_words = needed_words;
+		}
+	}
+	if (tag_validate_claims)
+		memset(tag_validate_claims, 0, needed_words * sizeof(unsigned long));
 	validation_new(validation, tag_header, (unsigned long)tag_data_size);
 
 	return;
@@ -1739,7 +1752,7 @@ boolean tag_validate_claimed(
 {
 	unsigned long offset = (unsigned long)address - (unsigned long)tag_validate_globals.header;
 
-	if (!tag_validate_globals.header || (unsigned long)address < (unsigned long)tag_validate_globals.header ||
+	if (!tag_validate_claims || !tag_validate_globals.header || (unsigned long)address < (unsigned long)tag_validate_globals.header ||
 		offset >= tag_validate_globals.tag_cache_size)
 	{
 		return FALSE;
@@ -1758,6 +1771,8 @@ boolean tag_validate_any_claimed(
 	unsigned long offset = (unsigned long)address - (unsigned long)tag_validate_globals.header;
 	unsigned long bit;
 
+	if (!tag_validate_claims)
+		return FALSE;
 	if (!tag_validate_globals.header || (unsigned long)address < (unsigned long)tag_validate_globals.header ||
 		offset > tag_validate_globals.tag_cache_size || size > tag_validate_globals.tag_cache_size - offset)
 	{

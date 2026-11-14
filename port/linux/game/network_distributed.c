@@ -3819,6 +3819,7 @@ up. */
 #define STRUCTURE_BSP_INTERVAL_TICKS (TICKS_PER_SECOND / 2)
 
 static short distributed_sent_structure_bsp_index = NONE;
+static short distributed_failed_structure_bsp_index = NONE;
 
 struct distributed_structure_bsp
 {
@@ -3850,10 +3851,17 @@ static void distributed_handle_structure_bsp(
 	struct distributed_structure_bsp const *structure_bsp)
 {
 	short index = structure_bsp->structure_bsp_index;
+	short current = global_structure_bsp_index_get();
 
-	if (network_coop_active() && index >= 0 && index < global_scenario_get()->structure_bsp_references.count &&
-		index != global_structure_bsp_index_get())
+	if (current != distributed_sent_structure_bsp_index)
 	{
+		distributed_sent_structure_bsp_index = current;
+		distributed_failed_structure_bsp_index = NONE;
+	}
+	if (network_coop_active() && index >= 0 && index < global_scenario_get()->structure_bsp_references.count &&
+		index != current && index != distributed_failed_structure_bsp_index)
+	{
+		distributed_failed_structure_bsp_index = index;
 		main_switch_structure_bsp(index);
 	}
 }
@@ -3997,6 +4005,8 @@ void network_distributed_new_game(
 	short player_index;
 
 	distributed_last_sent_time = NONE;
+	distributed_sent_structure_bsp_index = NONE;
+	distributed_failed_structure_bsp_index = NONE;
 	/* (a recording is of one game: network_replay.c) */
 	network_replay_stop();
 	csmemset(distributed_deaths, 0, sizeof(distributed_deaths));

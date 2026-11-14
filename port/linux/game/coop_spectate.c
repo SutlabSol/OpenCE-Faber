@@ -13,6 +13,7 @@ It also draws the line telling players about the vote to skip a cutscene
 
 #include "cseries.h"
 #include "camera/dead_camera.h"
+#include "camera/director.h"
 #include "game/game.h"
 #include "game/game_engine.h"
 #include "game/players.h"
@@ -229,8 +230,10 @@ void coop_spectate_draw(
 	wchar_t const *hint;
 
 	/* nobody to watch yet (still joining): network_coop.c shows the host's
-	view from behind instead */
-	if (watched == NONE || !player_try_and_get(watched))
+	view from behind instead. While scripts control the camera, do not draw
+	a teammate spectate banner over the scripted scene. */
+	if (*director_camera_scripted || watched == NONE || !player_try_and_get(watched) ||
+		player_get(watched)->unit_index == NONE)
 	{
 		if (coop_spectate_nothing_to_watch(local_player_index))
 			draw_bottom_text(L"JOINING THE GAME\r\nYou spawn beside a teammate once it is safe");

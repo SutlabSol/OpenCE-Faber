@@ -719,9 +719,12 @@ static void director_choose_camera_game(
 	if (initialize)
 	{
 		first_person_camera_new((struct first_person_camera *)director->camera_data);
+		/* port: preserve an active scripted camera across camera mode resets */
 		director_set_camera(
 			local_player_index,
-			(director_camera_update_proc)first_person_camera_update,
+			(director_camera_update_proc)(*director_camera_scripted ?
+				(director_camera_update_proc)scripted_camera_update :
+				(director_camera_update_proc)first_person_camera_update),
 			FALSE);
 		return;
 	}
@@ -737,7 +740,7 @@ static void director_choose_camera_game(
 		/* (port: not a client in another's game, the host's rules: a flying
 		camera would see all of it, and one behind the player round its
 		corners) */
-		if (key && !network_game_distributed_client())
+		if (key && !network_game_distributed_client() && !*director_camera_scripted)
 			director_rotate_cameras(local_player_index, director_game_camera_modes, 3);
 		if (!*director_camera_scripted)
 		{

@@ -1545,14 +1545,37 @@ static boolean client_watch_host_from_behind(
 	real_vector3d *forward,
 	real_vector3d *up)
 {
+	unsigned long const collision_flags =
+		FLAG(_collision_test_front_facing_surfaces_bit) |
+		FLAG(_collision_test_ignore_invisible_surfaces_bit) |
+		FLAG(_collision_test_structure_bit) |
+		FLAG(_collision_test_objects_bit) |
+		FLAG(_collision_test_objects_scenery_bit) |
+		FLAG(_collision_test_objects_machines_bit);
+	struct collision_result collision;
 	real_point3d behind;
 	real_vector3d level = { forward->i, forward->j, 0.0f };
 
 	if (normalize3d(&level) == 0.0f)
-		level = *forward;
+	{
+		level.i = up->i;
+		level.j = up->j;
+		level.k = 0.0f;
+		if (normalize3d(&level) == 0.0f)
+			level.i = 1.0f;
+	}
 	point_from_line3d(position, &level, -WATCH_HOST_DISTANCE, &behind);
 	behind.z += WATCH_HOST_HEIGHT;
-	if (!coop_presentation.watching_host_valid)
+	if (collision_test_line(collision_flags, position, &behind, NONE, &collision))
+		points_interpolate(position, &behind, MAX(0.0f, collision.t - 0.1f), &behind);
+	if (scenario_leaf_index_from_point(position) != NONE &&
+		scenario_leaf_index_from_point(&behind) == NONE)
+	{
+		behind = *position;
+	}
+	if (!coop_presentation.watching_host_valid ||
+		distance_squared3d(&coop_presentation.watching_host_position, &behind) >
+			WATCH_HOST_DISTANCE * WATCH_HOST_DISTANCE * 4.0f)
 	{
 		coop_presentation.watching_host_valid = TRUE;
 		coop_presentation.watching_host_position = behind;
@@ -1562,11 +1585,19 @@ static boolean client_watch_host_from_behind(
 	{
 		points_interpolate(&coop_presentation.watching_host_position, &behind, WATCH_HOST_FOLLOW,
 			&coop_presentation.watching_host_position);
+		if (collision_test_line(collision_flags, position, &coop_presentation.watching_host_position,
+				NONE, &collision))
+		{
+			coop_presentation.watching_host_position = behind;
+		}
 		vectors_interpolate(&coop_presentation.watching_host_forward, forward, WATCH_HOST_FOLLOW,
 			&coop_presentation.watching_host_forward);
 	}
 	if (normalize3d(&coop_presentation.watching_host_forward) == 0.0f)
+	{
+		coop_presentation.watching_host_valid = FALSE;
 		return FALSE;
+	}
 	*position = coop_presentation.watching_host_position;
 	*forward = coop_presentation.watching_host_forward;
 	/* World up is not square to a host looking up or down. Rebuild up from
@@ -1576,15 +1607,25 @@ static boolean client_watch_host_from_behind(
 	up->k = 1.0f;
 	if (!distributed_axes_make_valid(forward, up))
 		observer_up_from_forward(forward, up);
-	return valid_real_vector3d_axes2(forward, up);
+	if (!valid_real_vector3d_axes2(forward, up))
+	{
+		coop_presentation.watching_host_valid = FALSE;
+		return FALSE;
+	}
+	return TRUE;
 }
 
 /* client: looks through the host's camera, or with its own */
 static void client_host_camera_set(
 	boolean host_camera)
 {
-	if (coop_presentation.host_camera == host_camera)
+	if (!host_camera)
+		coop_presentation.watching_host_valid = FALSE;
+	if (coop_presentation.host_camera == host_camera &&
+		*director_camera_scripted == host_camera)
+	{
 		return;
+	}
 	coop_presentation.host_camera = host_camera;
 	director_script_camera(host_camera);
 }
@@ -1889,6 +1930,7 @@ static void client_apply_event(
 		break;
 	case _coop_event_reverted:
 		client_stop_script_sounds();
+		coop_presentation.watching_host_valid = FALSE;
 		break;
 	case _coop_event_surface_broken:
 		if (event->frame == global_structure_bsp_index)
@@ -3464,12 +3506,13 @@ static void client_presentation_apply(
 		client_cinematic_end();
 	}
 	/* Use the host's camera while its scripts control it, a dead player's
-	too: the cutscene's camera wins over spectating (shots filmed by a moving
-	Pelican follow this machine's copy of it: camera_object_offset). Spectate
-	instead only when the cutscene leaves the camera with the player. A
+	too: the scripted camera wins over spectating (shots filmed by a moving
+	Pelican follow this machine's copy of it: camera_object_offset), even
+	when the scene uses camera_control without cinematic_start. Spectate
+	instead only when the scripts leave the camera with the player. A
 	player with no unit and nobody to watch also gets the host's view,
 	rather than a dead camera at the world origin. */
-	client_host_camera_set((coop_presentation.cinematic_started && presentation->camera_scripted) ||
+	client_host_camera_set(presentation->camera_scripted != 0 ||
 		coop_spectate_nothing_to_watch(0));
 	/* (also outside a cinematic: a cutscene that leaves the players their
 	controls shows the bars too) */
@@ -3501,12 +3544,18 @@ static void client_presentation_apply(
 		{
 			boolean camera_ready = TRUE;
 
-			if (!(coop_presentation.cinematic_started && presentation->camera_scripted))
+			if (!presentation->camera_scripted)
 				camera_ready = client_watch_host_from_behind(&position, &forward, &up);
+			else
+				coop_presentation.watching_host_valid = FALSE;
 			if (camera_ready && valid_real_vector3d_axes2(&forward, &up))
 				scripted_camera_set_camera_point_relative(&position, &forward, &up,
 					PIN((real)presentation->camera_field_of_view / FIELD_OF_VIEW_SCALE, CAMERA_MINIMUM_FIELD_OF_VIEW,
 						CAMERA_MAXIMUM_FIELD_OF_VIEW), 0, NONE);
+		}
+		else
+		{
+			coop_presentation.watching_host_valid = FALSE;
 		}
 	}
 	else

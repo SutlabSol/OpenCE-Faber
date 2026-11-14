@@ -487,8 +487,11 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         "-fuse-ld=lld",
         "-g",
         # the Xbox memory window is at 0x80000000, in the upper half of the
-        # 32-bit address space
+        # 32-bit address space; pin image base at 0x00400000 with ASLR off so
+        # the 512 MB Custom Edition tag cache window at 0x40440000 is free
         "-Wl,/LARGEADDRESSAWARE",
+        "-Wl,/BASE:0x00400000",
+        "-Wl,/DYNAMICBASE:NO",
         "-Wl,/STACK:0x800000",
         # Delay-load SDL3.dll so windows_startup() (win32_posix.c) can register
         # <exe_dir>\Faber_data via SetDllDirectoryA before SDL3 is resolved.

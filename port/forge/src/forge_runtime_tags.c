@@ -1319,18 +1319,20 @@ static int ensure_xbox_map_decompressed_cache(
 	else
 		platform_translate_path("z:\\cache_donor.map", out_cache_path, out_cache_sz);
 	{
-		FILE *tmp_out = fopen(out_cache_path, "wb");
-		if (!tmp_out)
-		{
-			platform_translate_path("z:\\cache_donor.map", out_cache_path, out_cache_sz);
-			tmp_out = fopen(out_cache_path, "wb");
-		}
+		FILE *tmp_out;
 		z_stream strm;
 		uint8_t *in_chunk;
 		uint8_t *out_chunk;
 		size_t const chunk_sz = 262144u;
 		int zret = Z_OK;
 		int decomp_ok = 0;
+
+		tmp_out = fopen(out_cache_path, "wb");
+		if (!tmp_out)
+		{
+			platform_translate_path("z:\\cache_donor.map", out_cache_path, out_cache_sz);
+			tmp_out = fopen(out_cache_path, "wb");
+		}
 
 		if (!tmp_out)
 		{
@@ -1667,15 +1669,52 @@ static void forge_delete_files_matching(char const *dir_path, char const *patter
 #endif
 }
 
+static int forge_has_any_xbox_cache_map(void)
+{
+#ifdef _WIN32
+	static char const *const s_patterns[] = {
+		"Faber_data\\cached_tags\\xbox_cache\\*.map",
+		"OpenCE Forge\\cached_tags\\xbox_cache\\*.map"
+	};
+	int i;
+	for (i = 0; i < 2; i++)
+	{
+		WIN32_FIND_DATAA fd;
+		HANDLE h = FindFirstFileA(s_patterns[i], &fd);
+		if (h != INVALID_HANDLE_VALUE)
+		{
+			do
+			{
+				if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+				{
+					CloseHandle(h);
+					return 1;
+				}
+			} while (FindNextFileA(h, &fd));
+			CloseHandle(h);
+		}
+	}
+	return 0;
+#else
+	return 1;
+#endif
+}
+
 static void forge_ensure_local_tag_cache_built(void)
 {
 	{
 		FILE *f = fopen("Faber_data/cached_tags/xbox_catalog.txt", "r");
-		if (f)
+		FILE *cf = fopen("Faber_data/credits.md", "r");
+		if (!cf)
+			cf = fopen("OpenCE Forge/credits.md", "r");
+		if (!cf)
+			cf = fopen("port/forge/assets/credits.md", "r");
+		if (f && cf && forge_has_any_xbox_cache_map())
 		{
 			char line[512];
 			int has_base_tags = 0;
 			int has_lights_and_door = 0;
+			fclose(cf);
 			while (fgets(line, sizeof(line), f))
 			{
 				if (strstr(line, "|0|") != NULL)
@@ -1687,15 +1726,39 @@ static void forge_ensure_local_tag_cache_built(void)
 			if (has_base_tags && has_lights_and_door)
 				return;
 		}
+		else
+		{
+			if (f)
+				fclose(f);
+			if (cf)
+				fclose(cf);
+		}
 	}
 
 #ifdef _WIN32
 	CreateDirectoryA("Faber_data", NULL);
 	CreateDirectoryA("Faber_data/custom_tags", NULL);
 	CreateDirectoryA("Faber_data/cached_tags", NULL);
+	CreateDirectoryA("Faber_data/cached_tags/xbox_cache", NULL);
 
 	{
+		char d_maps[512];
+		char h_maps[512];
 		int extracted_total = forge_rip_maps_folder_to_cached_tags("maps");
+		if (extracted_total <= 0)
+		{
+			d_maps[0] = '\0';
+			platform_translate_path("d:\\maps", d_maps, sizeof(d_maps));
+			if (d_maps[0] && _stricmp(d_maps, "maps") != 0)
+				extracted_total = forge_rip_maps_folder_to_cached_tags(d_maps);
+		}
+		if (extracted_total <= 0)
+		{
+			h_maps[0] = '\0';
+			platform_translate_path("h:\\maps", h_maps, sizeof(h_maps));
+			if (h_maps[0] && _stricmp(h_maps, "maps") != 0)
+				extracted_total = forge_rip_maps_folder_to_cached_tags(h_maps);
+		}
 		if (extracted_total <= 0)
 			extracted_total = forge_rip_maps_folder_to_cached_tags("FORGE CODE/GAME MAPS/XBOX MAPS");
 		if (extracted_total <= 0)
@@ -1703,23 +1766,32 @@ static void forge_ensure_local_tag_cache_built(void)
 
 		if (extracted_total <= 0)
 		{
-			int resp = MessageBoxA(
-				NULL,
-				"OpenCE : Faber - Startup Xbox Map Tag Cache\n\n"
-				"No pre-existing Xbox map cache was found.\n\n"
-				"Click Yes to select your Xbox 'maps/' folder and index the default Xbox Vehicle, Scenery, Weapon & Equipment tags.",
-				"OpenCE : Faber - Xbox Map Tag Cache",
-				0x00000004u | 0x00000040u /* MB_YESNO | MB_ICONINFORMATION */);
-			if (resp == 6 /* IDYES */)
+			/* If no Xbox v5 maps were found in maps/ (e.g. PC/CE maps), preserve xbox_catalog.txt if present */
+			FILE *existing_cat = fopen("Faber_data/cached_tags/xbox_catalog.txt", "r");
+			if (existing_cat)
 			{
-				char maps_dir[260];
-				snprintf(maps_dir, sizeof(maps_dir), "maps");
-				forge_browse_for_folder(
-					"Select your Halo Xbox 'maps' folder (containing Xbox .map files):",
-					"maps",
-					maps_dir,
-					sizeof(maps_dir));
-				extracted_total = forge_rip_maps_folder_to_cached_tags(maps_dir);
+				fclose(existing_cat);
+				return;
+			}
+			{
+				int resp = MessageBoxA(
+					NULL,
+					"OpenCE : Faber - Startup Xbox Map Tag Cache\n\n"
+					"No pre-existing Xbox map cache was found.\n\n"
+					"Click Yes to select your Xbox 'maps/' folder and index the default Xbox Vehicle, Scenery, Weapon & Equipment tags.",
+					"OpenCE : Faber - Xbox Map Tag Cache",
+					0x00000004u | 0x00000040u /* MB_YESNO | MB_ICONINFORMATION */);
+				if (resp == 6 /* IDYES */)
+				{
+					char maps_dir[260];
+					snprintf(maps_dir, sizeof(maps_dir), "maps");
+					forge_browse_for_folder(
+						"Select your Halo Xbox 'maps' folder (containing Xbox .map files):",
+						"maps",
+						maps_dir,
+						sizeof(maps_dir));
+					extracted_total = forge_rip_maps_folder_to_cached_tags(maps_dir);
+				}
 			}
 		}
 	}
@@ -1763,8 +1835,8 @@ void forge_runtime_init(void)
  * ============================================================================ */
 
 #define FORGE_MAX_HW_PARTS       48
-#define FORGE_MAX_DYNAMIC_TAGS   256
-#define FORGE_MAX_PHYS_ALLOCS    8192
+#define FORGE_MAX_DYNAMIC_TAGS   2048
+#define FORGE_MAX_PHYS_ALLOCS    24576
 #define FORGE_MAX_DYN_SOUND_PERMS 4096
 
 struct forge_hw_part
@@ -2256,6 +2328,73 @@ static void patch_light_definition_buffer(uint8_t *lbuf)
 	}
 }
 
+static void sanitize_runtime_model_lod_and_regions(struct model *m)
+{
+	int r_i, p_i, l_i;
+	if (!m)
+		return;
+	m->detail_cutoff_pixels[0] = 0.0f;
+	if (m->geometries.count <= 1)
+	{
+		for (l_i = 0; l_i < 5; l_i++)
+			m->detail_cutoff_pixels[l_i] = 0.0f;
+	}
+	else
+	{
+		for (l_i = 1; l_i < 5; l_i++)
+		{
+			if (m->detail_cutoff_pixels[l_i] > 900.0f)
+				m->detail_cutoff_pixels[l_i] = 900.0f;
+		}
+	}
+	if (m->geometries.count > 0 && m->regions.count > 0 && m->regions.address)
+	{
+		struct model_region *regs = (struct model_region *)m->regions.address;
+		for (r_i = 0; r_i < m->regions.count; r_i++)
+		{
+			struct model_region *reg = &regs[r_i];
+			if (reg->permutations.count > 0 && reg->permutations.address)
+			{
+				struct model_region_permutation *perms = (struct model_region_permutation *)reg->permutations.address;
+				for (p_i = 0; p_i < reg->permutations.count; p_i++)
+				{
+					struct model_region_permutation *perm = &perms[p_i];
+					short valid_geom = 0;
+					for (l_i = 4; l_i >= 0; l_i--)
+					{
+						short g = perm->geometry_indices[l_i];
+						if (g >= 0 && g < m->geometries.count)
+						{
+							valid_geom = g;
+							break;
+						}
+					}
+					for (l_i = 0; l_i < 5; l_i++)
+					{
+						if (perm->geometry_indices[l_i] < 0 || perm->geometry_indices[l_i] >= m->geometries.count)
+							perm->geometry_indices[l_i] = valid_geom;
+					}
+				}
+			}
+		}
+	}
+}
+
+static void forge_evict_negative_dynamic_tag_cache(void)
+{
+	int r, w = 0;
+	for (r = 0; r < s_dyn_tags.count; r++)
+	{
+		if (s_dyn_tags.entries[r].definition_index != NONE)
+		{
+			if (w != r)
+				s_dyn_tags.entries[w] = s_dyn_tags.entries[r];
+			w++;
+		}
+	}
+	s_dyn_tags.count = w;
+}
+
 static void patch_forge_device_and_light_tag_runtime(long tag_idx, uint32_t grp, char const *tag_path)
 {
 	uint8_t *obuf;
@@ -2299,46 +2438,7 @@ static void patch_forge_device_and_light_tag_runtime(long tag_idx, uint32_t grp,
 		{
 			struct model *m = (struct model *)tag_get('mode', m_idx);
 			if (m)
-			{
-				int r_i, p_i, l_i;
-				m->detail_cutoff_pixels[0] = 0.0f;
-				if (m->geometries.count <= 1)
-				{
-					for (l_i = 0; l_i < 5; l_i++)
-						m->detail_cutoff_pixels[l_i] = 0.0f;
-				}
-				if (m->geometries.count > 0 && m->regions.count > 0 && m->regions.address)
-				{
-					struct model_region *regs = (struct model_region *)m->regions.address;
-					for (r_i = 0; r_i < m->regions.count; r_i++)
-					{
-						struct model_region *reg = &regs[r_i];
-						if (reg->permutations.count > 0 && reg->permutations.address)
-						{
-							struct model_region_permutation *perms = (struct model_region_permutation *)reg->permutations.address;
-							for (p_i = 0; p_i < reg->permutations.count; p_i++)
-							{
-								struct model_region_permutation *perm = &perms[p_i];
-								short valid_geom = 0;
-								for (l_i = 4; l_i >= 0; l_i--)
-								{
-									short g = perm->geometry_indices[l_i];
-									if (g >= 0 && g < m->geometries.count)
-									{
-										valid_geom = g;
-										break;
-									}
-								}
-								for (l_i = 0; l_i < 5; l_i++)
-								{
-									if (perm->geometry_indices[l_i] < 0 || perm->geometry_indices[l_i] >= m->geometries.count)
-										perm->geometry_indices[l_i] = valid_geom;
-								}
-							}
-						}
-					}
-				}
-			}
+				sanitize_runtime_model_lod_and_regions(m);
 		}
 	}
 
@@ -3215,50 +3315,96 @@ static long load_native_xbox_tag_from_decompressed_map(
 						uint32_t p_off = (src_part_addr - cl.tag_base) + (uint32_t)p_idx * 104u;
 						int16_t tri_type = *(int16_t const *)(tag_buf + p_off + 68u);
 						int32_t tri_count = *(int32_t const *)(tag_buf + p_off + 72u);
+						uint32_t tri_addr = *(uint32_t const *)(tag_buf + p_off + 76u);
 						uint32_t tb_hw_addr = *(uint32_t const *)(tag_buf + p_off + 80u);
 						int16_t vtx_type = *(int16_t const *)(tag_buf + p_off + 84u);
 						int32_t vtx_count = *(int32_t const *)(tag_buf + p_off + 88u);
+						uint32_t vtx_addr = *(uint32_t const *)(tag_buf + p_off + 96u);
 						uint32_t vb_hw_addr = *(uint32_t const *)(tag_buf + p_off + 100u);
+						uint32_t ib_data_addr = 0;
+						uint32_t vb_data_addr = 0;
 
 						memset(dst_part + 68u, 0, 36u);
 						((struct vertex_buffer *)(dst_part + 84u))->type = _rasterizer_vertex_type_model_compressed;
+
+						if (tb_hw_addr >= cl.tag_base && (tb_hw_addr - cl.tag_base) + 12u <= tag_sz)
+							ib_data_addr = *(uint32_t const *)(tag_buf + (tb_hw_addr - cl.tag_base) + 4u);
+						if ((ib_data_addr < cl.tag_base || ib_data_addr >= cl.tag_base + tag_sz) &&
+							tri_addr >= cl.tag_base && tri_addr < cl.tag_base + tag_sz)
+							ib_data_addr = tri_addr;
+
+						if (vb_hw_addr >= cl.tag_base && (vb_hw_addr - cl.tag_base) + 12u <= tag_sz)
+							vb_data_addr = *(uint32_t const *)(tag_buf + (vb_hw_addr - cl.tag_base) + 4u);
+						if ((vb_data_addr < cl.tag_base || vb_data_addr >= cl.tag_base + tag_sz) &&
+							vtx_addr >= cl.tag_base && vtx_addr < cl.tag_base + tag_sz)
+							vb_data_addr = vtx_addr;
+
 						if (tri_count > 0 && vtx_count > 0 &&
-							tb_hw_addr >= cl.tag_base && (tb_hw_addr - cl.tag_base) + 12u <= tag_sz &&
-							vb_hw_addr >= cl.tag_base && (vb_hw_addr - cl.tag_base) + 12u <= tag_sz)
+							ib_data_addr >= cl.tag_base && vb_data_addr >= cl.tag_base)
 						{
-							uint32_t ib_data_addr = *(uint32_t const *)(tag_buf + (tb_hw_addr - cl.tag_base) + 4u);
-							uint32_t vb_data_addr = *(uint32_t const *)(tag_buf + (vb_hw_addr - cl.tag_base) + 4u);
 							uint32_t comp_sz = (uint32_t)vtx_count * 32u;
+							uint32_t uncomp_sz = (uint32_t)vtx_count * 68u;
 							uint32_t idx_sz = (tri_type == _triangle_buffer_type_precompiled_strip)
 								? ((uint32_t)tri_count + 2u) * 2u
 								: (uint32_t)tri_count * 6u;
 
-							if (ib_data_addr >= cl.tag_base && (ib_data_addr - cl.tag_base) + idx_sz <= tag_sz &&
-								vb_data_addr >= cl.tag_base && (vb_data_addr - cl.tag_base) + comp_sz <= tag_sz)
+							if ((ib_data_addr - cl.tag_base) + idx_sz <= tag_sz)
 							{
-								void *hw_verts = forge_phys_alloc(comp_sz);
-								void *hw_tris = forge_phys_alloc(idx_sz);
-								if (hw_verts && hw_tris)
+								if (vtx_type == _rasterizer_vertex_type_model_uncompressed &&
+									(vb_data_addr - cl.tag_base) + uncomp_sz <= tag_sz)
 								{
-									memcpy(hw_verts, tag_buf + (vb_data_addr - cl.tag_base), comp_sz);
-									memcpy(hw_tris, tag_buf + (ib_data_addr - cl.tag_base), idx_sz);
-									rasterizer_vertex_buffer_new(
-										(struct vertex_buffer *)(dst_part + 84u),
-										vtx_type ? vtx_type : _rasterizer_vertex_type_model_compressed,
-										vtx_count,
-										hw_verts,
-										(long)comp_sz);
-									rasterizer_triangle_buffer_new(
-										(struct triangle_buffer *)(dst_part + 68u),
-										tri_type,
-										tri_count,
-										hw_tris);
+									void *hw_verts = forge_phys_alloc(comp_sz);
+									void *hw_tris = forge_phys_alloc(idx_sz);
+									if (hw_verts && hw_tris)
+									{
+										rasterizer_geometry_compress_vertices(
+											_rasterizer_vertex_type_model_uncompressed,
+											vtx_count,
+											hw_verts,
+											(long)comp_sz,
+											tag_buf + (vb_data_addr - cl.tag_base),
+											(long)uncomp_sz);
+										memcpy(hw_tris, tag_buf + (ib_data_addr - cl.tag_base), idx_sz);
+										rasterizer_vertex_buffer_new(
+											(struct vertex_buffer *)(dst_part + 84u),
+											_rasterizer_vertex_type_model_compressed,
+											vtx_count,
+											hw_verts,
+											(long)comp_sz);
+										rasterizer_triangle_buffer_new(
+											(struct triangle_buffer *)(dst_part + 68u),
+											tri_type,
+											tri_count,
+											hw_tris);
+									}
+								}
+								else if ((vb_data_addr - cl.tag_base) + comp_sz <= tag_sz)
+								{
+									void *hw_verts = forge_phys_alloc(comp_sz);
+									void *hw_tris = forge_phys_alloc(idx_sz);
+									if (hw_verts && hw_tris)
+									{
+										memcpy(hw_verts, tag_buf + (vb_data_addr - cl.tag_base), comp_sz);
+										memcpy(hw_tris, tag_buf + (ib_data_addr - cl.tag_base), idx_sz);
+										rasterizer_vertex_buffer_new(
+											(struct vertex_buffer *)(dst_part + 84u),
+											vtx_type ? vtx_type : _rasterizer_vertex_type_model_compressed,
+											vtx_count,
+											hw_verts,
+											(long)comp_sz);
+										rasterizer_triangle_buffer_new(
+											(struct triangle_buffer *)(dst_part + 68u),
+											tri_type,
+											tri_count,
+											hw_tris);
+									}
 								}
 							}
 						}
 					}
 				}
 			}
+			sanitize_runtime_model_lod_and_regions((struct model *)root_buf);
 			models_fix_transparent_part_links();
 		}
 		else if (grp == 'vehi')
@@ -3418,6 +3564,19 @@ static long load_native_xbox_tag_from_decompressed_map(
 	return root_handle;
 }
 
+static void add_unique_donor_stem(char out_stems[][64], int *io_count, int max_stems, char const *stem)
+{
+	int i;
+	if (!stem || !stem[0] || !io_count || *io_count >= max_stems)
+		return;
+	for (i = 0; i < *io_count; i++)
+	{
+		if (_stricmp(out_stems[i], stem) == 0)
+			return;
+	}
+	snprintf(out_stems[(*io_count)++], 64, "%s", stem);
+}
+
 static int find_donor_map_stems_from_credits(
 	uint32_t req_group,
 	char const *req_path,
@@ -3439,6 +3598,42 @@ static int find_donor_map_stems_from_credits(
 		? "levels\\a30\\devices\\beam emitter\\beam emitter"
 		: req_path;
 
+	/* Infer level stem directly from levels\<stem>\... or levels\test\<stem>\... paths first */
+	if (_strnicmp(lookup_path, "levels\\test\\", 12) == 0 || _strnicmp(lookup_path, "levels/test/", 12) == 0)
+	{
+		char const *p = lookup_path + 12;
+		char const *q = strpbrk(p, "\\/");
+		if (q && q > p && (size_t)(q - p) < 60u)
+		{
+			char stem_buf[64];
+			memcpy(stem_buf, p, (size_t)(q - p));
+			stem_buf[q - p] = '\0';
+			add_unique_donor_stem(out_stems, &count, max_stems, stem_buf);
+			if (_stricmp(stem_buf, "carousel") == 0)
+				add_unique_donor_stem(out_stems, &count, max_stems, "derelict");
+			else if (_stricmp(stem_buf, "derelict") == 0)
+				add_unique_donor_stem(out_stems, &count, max_stems, "carousel");
+			else if (_stricmp(stem_buf, "chillout") == 0)
+				add_unique_donor_stem(out_stems, &count, max_stems, "putput");
+			else if (_stricmp(stem_buf, "putput") == 0)
+				add_unique_donor_stem(out_stems, &count, max_stems, "chillout");
+		}
+	}
+	else if (_strnicmp(lookup_path, "levels\\", 7) == 0 || _strnicmp(lookup_path, "levels/", 7) == 0)
+	{
+		char const *p = lookup_path + 7;
+		char const *q = strpbrk(p, "\\/");
+		if (q && q > p && (size_t)(q - p) < 60u &&
+			_strnicmp(p, "shared", (size_t)(q - p)) != 0 &&
+			_strnicmp(p, "ui", (size_t)(q - p)) != 0)
+		{
+			char stem_buf[64];
+			memcpy(stem_buf, p, (size_t)(q - p));
+			stem_buf[q - p] = '\0';
+			add_unique_donor_stem(out_stems, &count, max_stems, stem_buf);
+		}
+	}
+
 	grp_str[0] = (char)((req_group >> 24) & 0xFF);
 	grp_str[1] = (char)((req_group >> 16) & 0xFF);
 	grp_str[2] = (char)((req_group >> 8) & 0xFF);
@@ -3451,7 +3646,7 @@ static int find_donor_map_stems_from_credits(
 	if (!fp)
 		fp = fopen("port/forge/assets/credits.md", "r");
 	if (!fp)
-		return 0;
+		return count;
 
 	cur_stem[0] = '\0';
 	while (fgets(line, sizeof(line), fp))
@@ -3489,21 +3684,17 @@ static int find_donor_map_stems_from_credits(
 					if (_stricmp(tag_buf, lookup_path) == 0 &&
 						(_stricmp(gbuf, grp_str) == 0 || (req_group == 'mod2' && _stricmp(gbuf, "mode") == 0)))
 					{
-						int i, dup = 0;
-						for (i = 0; i < count; i++)
-						{
-							if (_stricmp(out_stems[i], cur_stem) == 0)
-							{
-								dup = 1;
-								break;
-							}
-						}
-						if (!dup && count < max_stems)
-						{
-							snprintf(out_stems[count++], 64, "%s", cur_stem);
-							if (count >= max_stems)
-								break;
-						}
+						add_unique_donor_stem(out_stems, &count, max_stems, cur_stem);
+						if (_stricmp(cur_stem, "derelict") == 0)
+							add_unique_donor_stem(out_stems, &count, max_stems, "carousel");
+						else if (_stricmp(cur_stem, "carousel") == 0)
+							add_unique_donor_stem(out_stems, &count, max_stems, "derelict");
+						else if (_stricmp(cur_stem, "chillout") == 0)
+							add_unique_donor_stem(out_stems, &count, max_stems, "putput");
+						else if (_stricmp(cur_stem, "putput") == 0)
+							add_unique_donor_stem(out_stems, &count, max_stems, "chillout");
+						if (count >= max_stems)
+							break;
 					}
 				}
 			}
@@ -3519,16 +3710,26 @@ static long load_native_xbox_tag_runtime(
 	uint32_t *out_actual_group)
 {
 #ifdef _WIN32
-	static char const *const s_xbox_map_dirs[] = {
-		"maps",
-		"FORGE CODE/GAME MAPS/XBOX MAPS",
-		"../FORGE CODE/GAME MAPS/XBOX MAPS"
-	};
+	char d_maps[512], h_maps[512];
+	char const *xbox_map_dirs[5];
+	int num_dirs = 0;
 	char candidate_stems[8][64];
 	int stem_count, s, slot, d;
 
 	if (!req_path || !req_path[0])
 		return NONE;
+
+	d_maps[0] = '\0';
+	h_maps[0] = '\0';
+	platform_translate_path("d:\\maps", d_maps, sizeof(d_maps));
+	platform_translate_path("h:\\maps", h_maps, sizeof(h_maps));
+	xbox_map_dirs[num_dirs++] = "maps";
+	if (d_maps[0] && _stricmp(d_maps, "maps") != 0)
+		xbox_map_dirs[num_dirs++] = d_maps;
+	if (h_maps[0] && _stricmp(h_maps, "maps") != 0 && _stricmp(h_maps, d_maps) != 0)
+		xbox_map_dirs[num_dirs++] = h_maps;
+	xbox_map_dirs[num_dirs++] = "FORGE CODE/GAME MAPS/XBOX MAPS";
+	xbox_map_dirs[num_dirs++] = "../FORGE CODE/GAME MAPS/XBOX MAPS";
 
 	/* 1. Check OpenCE's Xbox hard-drive cache (z:\cache000.map .. z:\cache005.map and z:\cache_donor.map) */
 	for (slot = 0; slot <= 6; slot++)
@@ -3550,28 +3751,74 @@ static long load_native_xbox_tag_runtime(
 	stem_count = find_donor_map_stems_from_credits(req_group, req_path, candidate_stems, 8);
 	for (s = 0; s < stem_count; s++)
 	{
-		for (d = 0; d < (int)(sizeof(s_xbox_map_dirs) / sizeof(s_xbox_map_dirs[0])); d++)
+		char direct_cache[512];
+		long hdl;
+
+		/* 2a. Check already-decompressed xbox_cache/<stem>.map directly first! */
+		snprintf(direct_cache, sizeof(direct_cache), "Faber_data/cached_tags/xbox_cache/%s.map", candidate_stems[s]);
+		hdl = load_native_xbox_tag_from_decompressed_map(direct_cache, req_group, req_path, out_actual_group);
+		if (hdl != NONE)
+			return hdl;
+		snprintf(direct_cache, sizeof(direct_cache), "OpenCE Forge/cached_tags/xbox_cache/%s.map", candidate_stems[s]);
+		hdl = load_native_xbox_tag_from_decompressed_map(direct_cache, req_group, req_path, out_actual_group);
+		if (hdl != NONE)
+			return hdl;
+
+		for (d = 0; d < num_dirs; d++)
 		{
 			char full_path[512];
 			char cache_path[512];
-			snprintf(full_path, sizeof(full_path), "%s/%s.map", s_xbox_map_dirs[d], candidate_stems[s]);
+			snprintf(full_path, sizeof(full_path), "%s/%s.map", xbox_map_dirs[d], candidate_stems[s]);
 			if (is_xbox_version5_map_file(full_path) &&
 				ensure_xbox_map_decompressed_cache(full_path, cache_path, sizeof(cache_path)))
 			{
-				long hdl = load_native_xbox_tag_from_decompressed_map(cache_path, req_group, req_path, out_actual_group);
+				hdl = load_native_xbox_tag_from_decompressed_map(cache_path, req_group, req_path, out_actual_group);
 				if (hdl != NONE)
 					return hdl;
 			}
 		}
 	}
 
-	/* 3. Fallback: scan Xbox maps in maps/ */
-	for (d = 0; d < (int)(sizeof(s_xbox_map_dirs) / sizeof(s_xbox_map_dirs[0])); d++)
+	/* 3. Fallback: scan pre-decompressed xbox_cache/*.map first, then Xbox maps in maps/ */
+	{
+		static char const *const s_cache_dirs[] = {
+			"Faber_data\\cached_tags\\xbox_cache",
+			"OpenCE Forge\\cached_tags\\xbox_cache"
+		};
+		for (d = 0; d < 2; d++)
+		{
+			char pattern[512];
+			WIN32_FIND_DATAA fd;
+			HANDLE h;
+			snprintf(pattern, sizeof(pattern), "%s\\*.map", s_cache_dirs[d]);
+			h = FindFirstFileA(pattern, &fd);
+			if (h != INVALID_HANDLE_VALUE)
+			{
+				do
+				{
+					char cache_path[512];
+					long hdl;
+					if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+						continue;
+					snprintf(cache_path, sizeof(cache_path), "%s/%s", s_cache_dirs[d], fd.cFileName);
+					hdl = load_native_xbox_tag_from_decompressed_map(cache_path, req_group, req_path, out_actual_group);
+					if (hdl != NONE)
+					{
+						CloseHandle(h);
+						return hdl;
+					}
+				} while (FindNextFileA(h, &fd));
+				CloseHandle(h);
+			}
+		}
+	}
+
+	for (d = 0; d < num_dirs; d++)
 	{
 		char pattern[512];
 		WIN32_FIND_DATAA fd;
 		HANDLE h;
-		snprintf(pattern, sizeof(pattern), "%s\\*.map", s_xbox_map_dirs[d]);
+		snprintf(pattern, sizeof(pattern), "%s\\*.map", xbox_map_dirs[d]);
 		h = FindFirstFileA(pattern, &fd);
 		if (h != INVALID_HANDLE_VALUE)
 		{
@@ -3586,7 +3833,7 @@ static long load_native_xbox_tag_runtime(
 					_stricmp(fd.cFileName, "loc.map") == 0 ||
 					_stricmp(fd.cFileName, "ui.map") == 0)
 					continue;
-				snprintf(full_path, sizeof(full_path), "%s/%s", s_xbox_map_dirs[d], fd.cFileName);
+				snprintf(full_path, sizeof(full_path), "%s/%s", xbox_map_dirs[d], fd.cFileName);
 				if (is_xbox_version5_map_file(full_path) &&
 					ensure_xbox_map_decompressed_cache(full_path, cache_path, sizeof(cache_path)))
 				{
@@ -3629,7 +3876,11 @@ static long register_dynamic_cached_tag(uint32_t group_tag, char const *tag_path
 	}
 
 	if (s_dyn_tags.count >= FORGE_MAX_DYNAMIC_TAGS)
-		return NONE;
+	{
+		forge_evict_negative_dynamic_tag_cache();
+		if (s_dyn_tags.count >= FORGE_MAX_DYNAMIC_TAGS)
+			return NONE;
+	}
 
 	/* 1. Check if an exact .ocetags package exists in custom_tags/ and load its complete tag tree natively! */
 	native_idx = load_native_ocetags_package_runtime(group_tag, tag_path, out_actual_group);
@@ -5242,6 +5493,7 @@ static long load_native_ocetags_package_from_json(
 
 			/* Clear _gbxmodel_parts_have_local_nodes_bit (bit 1) now that local nodes are resolved */
 			*(uint32_t *)(mbuf + 0x00u) = mflags & ~(1u << 1);
+			sanitize_runtime_model_lod_and_regions((struct model *)mbuf);
 			models_fix_transparent_part_links();
 		}
 		else if (pt->fourcc == 'antr' && pt->raw_len >= 0x80u)
@@ -7043,6 +7295,148 @@ void forge_load_saved_map_state_if_present(char const *map_name)
  *   previews directly through OpenCE's native orig_render_model!
  * ============================================================================ */
 
+static void forge_get_model_true_bounds(
+	long model_idx,
+	struct model const *mdef,
+	union real_point3d *out_center,
+	float *out_radius)
+{
+	static struct
+	{
+		long model_idx;
+		union real_point3d center;
+		float radius;
+	} s_bounds_cache[256];
+	static int s_bounds_cache_count = 0;
+	int i, g, p, v;
+	struct real_matrix4x3 rest_mats[64];
+	int node_cnt;
+	float min_x = 1e9f, min_y = 1e9f, min_z = 1e9f;
+	float max_x = -1e9f, max_y = -1e9f, max_z = -1e9f;
+	int found_verts = 0;
+
+	out_center->x = 0.0f;
+	out_center->y = 0.0f;
+	out_center->z = 0.0f;
+	*out_radius = 1.0f;
+
+	if (!mdef || model_idx == NONE)
+		return;
+
+	for (i = 0; i < s_bounds_cache_count; i++)
+	{
+		if (s_bounds_cache[i].model_idx == model_idx)
+		{
+			*out_center = s_bounds_cache[i].center;
+			*out_radius = s_bounds_cache[i].radius;
+			return;
+		}
+	}
+
+	node_cnt = (int)mdef->nodes.count;
+	if (node_cnt <= 0)
+		return;
+	if (node_cnt > 64)
+		node_cnt = 64;
+
+	memset(rest_mats, 0, sizeof(rest_mats));
+	model_get_node_matrices(mdef, rest_mats, global_origin3d, global_forward3d, global_up3d);
+
+	if (mdef->geometries.address != 0 && mdef->geometries.count > 0 && mdef->geometries.count <= 256)
+	{
+		uint8_t const *geoms_base = (uint8_t const *)XBOX_POINTER(void const, mdef->geometries.address);
+		if (geoms_base)
+		{
+			for (g = 0; g < (int)mdef->geometries.count; g++)
+			{
+				uint8_t const *geom = geoms_base + (size_t)g * 48u;
+				int32_t part_cnt = *(int32_t const *)(geom + 36u);
+				uint32_t parts_addr = *(uint32_t const *)(geom + 40u);
+				uint8_t const *parts_base;
+				if (parts_addr == 0 || part_cnt <= 0 || part_cnt > 256)
+					continue;
+				parts_base = (uint8_t const *)XBOX_POINTER(void const, parts_addr);
+				if (!parts_base)
+					continue;
+				for (p = 0; p < (int)part_cnt; p++)
+				{
+					uint8_t const *part = parts_base + (size_t)p * 104u;
+					int16_t vtype = *(int16_t const *)(part + 84u);
+					int vcount = (int)(*(int32_t const *)(part + 88u));
+					uint32_t vaddr = *(uint32_t const *)(part + 96u);
+					uint8_t const *vbase;
+					int step;
+					if (vcount <= 0 || vcount > 65536 || vaddr == 0)
+						continue;
+					vbase = (uint8_t const *)XBOX_POINTER(void const, vaddr);
+					if (!vbase)
+						continue;
+					step = (vcount > 512) ? (vcount / 256) : 1;
+					for (v = 0; v < vcount; v += step)
+					{
+						uint8_t const *vp;
+						float vx, vy, vz, tx, ty, tz;
+						int n0 = 0;
+
+						if (vtype == _rasterizer_vertex_type_model_uncompressed)
+						{
+							vp = vbase + (size_t)v * 68u;
+							vx = *(float const *)(vp + 0u);
+							vy = *(float const *)(vp + 4u);
+							vz = *(float const *)(vp + 8u);
+							n0 = (int)(*(int16_t const *)(vp + 56u));
+						}
+						else
+						{
+							vp = vbase + (size_t)v * 32u;
+							vx = *(float const *)(vp + 0u);
+							vy = *(float const *)(vp + 4u);
+							vz = *(float const *)(vp + 8u);
+							n0 = (int)((uint8_t)vp[28] / 3u);
+						}
+						if (!(vx > -10000.0f && vx < 10000.0f &&
+							  vy > -10000.0f && vy < 10000.0f &&
+							  vz > -10000.0f && vz < 10000.0f))
+							continue;
+						if (n0 < 0 || n0 >= node_cnt)
+							n0 = 0;
+						tx = rest_mats[n0].forward.i * vx + rest_mats[n0].left.i * vy + rest_mats[n0].up.i * vz + rest_mats[n0].position.x;
+						ty = rest_mats[n0].forward.j * vx + rest_mats[n0].left.j * vy + rest_mats[n0].up.j * vz + rest_mats[n0].position.y;
+						tz = rest_mats[n0].forward.k * vx + rest_mats[n0].left.k * vy + rest_mats[n0].up.k * vz + rest_mats[n0].position.z;
+						if (tx < min_x) min_x = tx;
+						if (tx > max_x) max_x = tx;
+						if (ty < min_y) min_y = ty;
+						if (ty > max_y) max_y = ty;
+						if (tz < min_z) min_z = tz;
+						if (tz > max_z) max_z = tz;
+						found_verts++;
+					}
+				}
+			}
+		}
+	}
+
+	if (found_verts > 0)
+	{
+		float dx = (max_x - min_x) * 0.5f;
+		float dy = (max_y - min_y) * 0.5f;
+		float dz = (max_z - min_z) * 0.5f;
+		float r = (float)sqrt((double)(dx * dx + dy * dy + dz * dz));
+		out_center->x = (min_x + max_x) * 0.5f;
+		out_center->y = (min_y + max_y) * 0.5f;
+		out_center->z = (min_z + max_z) * 0.5f;
+		*out_radius = (r > 0.05f && r < 500.0f) ? r : 1.0f;
+	}
+
+	if (s_bounds_cache_count < 256)
+	{
+		s_bounds_cache[s_bounds_cache_count].model_idx = model_idx;
+		s_bounds_cache[s_bounds_cache_count].center = *out_center;
+		s_bounds_cache[s_bounds_cache_count].radius = *out_radius;
+		s_bounds_cache_count++;
+	}
+}
+
 static int draw_native_object_model_at(
 	long obj_def_idx,
 	long unique_id,
@@ -7055,6 +7449,7 @@ static int draw_native_object_model_at(
 	unsigned long flags)
 {
 	uint8_t const *obj_def;
+	uint32_t def_group;
 	float radius;
 	long model_idx;
 	struct model const *mdef;
@@ -7070,9 +7465,22 @@ static int draw_native_object_model_at(
 
 	if (obj_def_idx == NONE)
 		return 0;
-	obj_def = (uint8_t const *)tag_get(tag_get_group_tag(obj_def_idx), obj_def_idx);
+	def_group = (uint32_t)tag_get_group_tag(obj_def_idx);
+	obj_def = (uint8_t const *)tag_get(def_group, obj_def_idx);
 	if (!obj_def)
 		return 0;
+
+	/* If this is an AI actor_variant ('actv'), resolve its unit ('bipd') tag at +0x20u */
+	if (def_group == 'actv')
+	{
+		long unit_idx = *(int32_t const *)(obj_def + 0x20u);
+		if (unit_idx == NONE)
+			return 0;
+		def_group = (uint32_t)tag_get_group_tag(unit_idx);
+		obj_def = (uint8_t const *)tag_get(def_group, unit_idx);
+		if (!obj_def)
+			return 0;
+	}
 
 	radius = *(float const *)(obj_def + 0x04u);
 	if (!(radius > 0.1f && radius < 100.0f))
@@ -7085,6 +7493,8 @@ static int draw_native_object_model_at(
 	if (!mdef)
 		return 0;
 
+	sanitize_runtime_model_lod_and_regions((struct model *)mdef);
+
 	node_count = (int)mdef->nodes.count;
 	if (node_count <= 0)
 		return 0;
@@ -7094,20 +7504,35 @@ static int draw_native_object_model_at(
 	memset(node_matrices, 0, sizeof(node_matrices));
 	if (is_preview)
 	{
-		float preview_scale = 0.52f / ((radius > 0.15f) ? radius : 0.52f);
+		union real_point3d true_center;
+		float true_radius = 1.0f;
+		float preview_scale;
+		union real_vector3d left_vec;
+		union real_point3d adj_pos;
 		struct real_matrix4x3 scale_pos_mat;
-		if (preview_scale < 0.035f) preview_scale = 0.035f;
-		if (preview_scale > 1.35f) preview_scale = 1.35f;
+
+		forge_get_model_true_bounds(model_idx, mdef, &true_center, &true_radius);
+		preview_scale = 0.116f / ((true_radius > 0.03f) ? true_radius : 0.116f);
+		if (preview_scale < 0.0015f) preview_scale = 0.0015f;
+		if (preview_scale > 0.35f) preview_scale = 0.35f;
+
+		cross_product3d(up, forward, &left_vec);
+		adj_pos.x = pos->x - preview_scale * (forward->i * true_center.x + left_vec.i * true_center.y + up->i * true_center.z);
+		adj_pos.y = pos->y - preview_scale * (forward->j * true_center.x + left_vec.j * true_center.y + up->j * true_center.z);
+		adj_pos.z = pos->z - preview_scale * (forward->k * true_center.x + left_vec.k * true_center.y + up->k * true_center.z);
 
 		model_get_node_matrices(mdef, node_matrices, global_origin3d, forward, up);
-		matrix4x3_from_point_and_vectors(&scale_pos_mat, pos, global_forward3d, global_up3d);
+		matrix4x3_from_point_and_vectors(&scale_pos_mat, &adj_pos, global_forward3d, global_up3d);
 		scale_pos_mat.scale = preview_scale;
 		for (n = 0; n < node_count; n++)
 		{
 			struct real_matrix4x3 tmp = node_matrices[n];
 			matrix4x3_multiply(&scale_pos_mat, &tmp, &node_matrices[n]);
 		}
-		radius *= preview_scale;
+		draw_centroid = *pos;
+		radius = true_radius * preview_scale;
+		if (radius < 0.25f)
+			radius = 0.25f;
 	}
 	else if (is_monitor)
 	{
@@ -7156,7 +7581,7 @@ static int draw_native_object_model_at(
 	function_values[2] = 1.0f;
 	function_values[3] = 1.0f;
 
-	if (lighting_ptr)
+	if (lighting_ptr && !is_preview)
 	{
 		use_lighting = (struct render_lighting const *)lighting_ptr;
 	}
@@ -7189,7 +7614,7 @@ static int draw_native_object_model_at(
 		NULL,
 		(is_monitor || is_preview) ? NONE : unique_id,
 		0,
-		is_preview ? (flags | (1u << 3)) /* _render_model_first_person_bit */ : flags);
+		flags);
 	return 1;
 }
 
@@ -7496,7 +7921,7 @@ static void draw_translucent_marker_hw_parts(
 	model_parameters.animation.values = function_values;
 	model_parameters.skinning.node_matrices = &node_matrix;
 	model_parameters.skinning.node_matrix_count = 1;
-	model_parameters.geometry_flags = (1u << 2) | (is_preview ? (1u << 4) : 0u); /* _rasterizer_geometry_no_fog_bit */
+	model_parameters.geometry_flags = (1u << 2); /* _rasterizer_geometry_no_fog_bit */
 	model_parameters.base_map_scale.i = 1.0f;
 	model_parameters.base_map_scale.j = 1.0f;
 
@@ -7903,11 +8328,11 @@ static void render_spawn_palette_3d_preview(long object_index, void const *light
 		if (marker_kind >= 0 && marker_kind < NUMBER_OF_MARKER_MESH_KINDS &&
 			s_marker_meshes.meshes[marker_kind].valid)
 		{
-			dist = 1.45f;
+			dist = 0.36f;
 			cross_product3d(&render.camera.forward, &render.camera.up, &cam_right);
-			preview_pos.x = render.camera.position.x + render.camera.forward.i * dist + cam_right.i * 0.42f - render.camera.up.i * 0.18f;
-			preview_pos.y = render.camera.position.y + render.camera.forward.j * dist + cam_right.j * 0.42f - render.camera.up.j * 0.18f;
-			preview_pos.z = render.camera.position.z + render.camera.forward.k * dist + cam_right.k * 0.42f - render.camera.up.k * 0.18f;
+			preview_pos.x = render.camera.position.x + render.camera.forward.i * dist + cam_right.i * 0.0975f - render.camera.up.i * 0.0418f;
+			preview_pos.y = render.camera.position.y + render.camera.forward.j * dist + cam_right.j * 0.0975f - render.camera.up.j * 0.0418f;
+			preview_pos.z = render.camera.position.z + render.camera.forward.k * dist + cam_right.k * 0.0975f - render.camera.up.k * 0.0418f;
 
 			angle = (float)(system_milliseconds() % 6000u) * (6.2831853f / 6000.0f);
 			preview_fwd.i = (float)cosine(angle);
@@ -7922,7 +8347,7 @@ static void render_spawn_palette_3d_preview(long object_index, void const *light
 				&preview_fwd,
 				&preview_up,
 				s_marker_meshes.meshes[marker_kind].radius,
-				1.15f,
+				0.26f,
 				s_marker_meshes.meshes[marker_kind].parts,
 				s_marker_meshes.meshes[marker_kind].part_count,
 				marker_color,
@@ -7968,15 +8393,11 @@ static void render_spawn_palette_3d_preview(long object_index, void const *light
 		}
 	}
 
-	obj_def_idx = forge_resolve_engine_tag(entry->group_tag, entry->tag_path, &actual_grp);
-	if (obj_def_idx == NONE)
-		return;
-
-	dist = 1.55f;
+	dist = 0.36f;
 	cross_product3d(&render.camera.forward, &render.camera.up, &cam_right);
-	preview_pos.x = render.camera.position.x + render.camera.forward.i * dist + cam_right.i * 0.42f - render.camera.up.i * 0.14f;
-	preview_pos.y = render.camera.position.y + render.camera.forward.j * dist + cam_right.j * 0.42f - render.camera.up.j * 0.14f;
-	preview_pos.z = render.camera.position.z + render.camera.forward.k * dist + cam_right.k * 0.42f - render.camera.up.k * 0.14f;
+	preview_pos.x = render.camera.position.x + render.camera.forward.i * dist + cam_right.i * 0.0975f - render.camera.up.i * 0.0325f;
+	preview_pos.y = render.camera.position.y + render.camera.forward.j * dist + cam_right.j * 0.0975f - render.camera.up.j * 0.0325f;
+	preview_pos.z = render.camera.position.z + render.camera.forward.k * dist + cam_right.k * 0.0975f - render.camera.up.k * 0.0325f;
 
 	angle = (float)(system_milliseconds() % 6000u) * (6.2831853f / 6000.0f);
 	preview_fwd.i = (float)cosine(angle);
@@ -7986,16 +8407,39 @@ static void render_spawn_palette_3d_preview(long object_index, void const *light
 	preview_up.j = 0.0f;
 	preview_up.k = 1.0f;
 
-	draw_native_object_model_at(
-		obj_def_idx,
-		object_index,
-		lighting_ptr,
-		&preview_pos,
-		&preview_fwd,
-		&preview_up,
-		0,
-		1,
-		0);
+	obj_def_idx = forge_resolve_engine_tag(entry->group_tag, entry->tag_path, &actual_grp);
+	if (obj_def_idx != NONE &&
+		draw_native_object_model_at(
+			obj_def_idx,
+			object_index,
+			lighting_ptr,
+			&preview_pos,
+			&preview_fwd,
+			&preview_up,
+			0,
+			1,
+			0))
+	{
+		return;
+	}
+
+	/* Fallback for model-less objects (such as point light scenery/light fixtures without a 3D mesh):
+	 * render a glowing marker sphere so the user always sees a 3D preview in the Spawn Palette! */
+	ensure_objective_marker_meshes_loaded();
+	if (s_marker_meshes.meshes[_marker_mesh_oddball].valid)
+	{
+		draw_translucent_marker_hw_parts(
+			&preview_pos,
+			&preview_fwd,
+			&preview_up,
+			s_marker_meshes.meshes[_marker_mesh_oddball].radius,
+			0.22f,
+			s_marker_meshes.meshes[_marker_mesh_oddball].parts,
+			s_marker_meshes.meshes[_marker_mesh_oddball].part_count,
+			_marker_color_koth_gold,
+			1,
+			1);
+	}
 }
 
 void forge_render_world_3d_overlays(void const *lighting_ptr)
@@ -9463,6 +9907,7 @@ int forge_extract_tag_from_donor_map_to_ocetags(
 		}
 	}
 	forge_sync_manifest_bin();
+	forge_evict_negative_dynamic_tag_cache();
 	return 1;
 }
 
@@ -9484,6 +9929,7 @@ int forge_add_custom_map_tag_to_cache(
 int forge_cache_active_map_tag(uint32_t group_tag, char const *tag_path)
 {
 	char const *cur_map = forge_get_active_map_name();
+	char const *ce_loaded = custom_edition_cache_loaded_path();
 	char const *slash;
 	char const *leaf_tag;
 	char map_leaf[128];
@@ -9497,6 +9943,8 @@ int forge_cache_active_map_tag(uint32_t group_tag, char const *tag_path)
 		"forge_maps\\%s.map",
 		"forge_maps\\%s\\%s.map",
 		"custom_maps\\%s.map",
+		"Faber_data\\cached_tags\\xbox_cache\\%s.map",
+		"OpenCE Forge\\cached_tags\\xbox_cache\\%s.map",
 		"maps\\%s.map"
 	};
 
@@ -9509,7 +9957,19 @@ int forge_cache_active_map_tag(uint32_t group_tag, char const *tag_path)
 	snprintf(map_leaf, sizeof(map_leaf), "%s", slash ? (slash + 1) : cur_map);
 
 	resolved_map[0] = '\0';
-	for (i = 0; i < (int)(sizeof(s_fmt_candidates) / sizeof(s_fmt_candidates[0])); i++)
+	if (ce_loaded && ce_loaded[0])
+	{
+		char xlat[512];
+		FILE *tf;
+		platform_translate_path(ce_loaded, xlat, sizeof(xlat));
+		tf = fopen(xlat, "rb");
+		if (tf)
+		{
+			fclose(tf);
+			snprintf(resolved_map, sizeof(resolved_map), "%s", xlat);
+		}
+	}
+	for (i = 0; !resolved_map[0] && i < (int)(sizeof(s_fmt_candidates) / sizeof(s_fmt_candidates[0])); i++)
 	{
 		FILE *tf;
 		if (strstr(s_fmt_candidates[i], "%s\\%s") != NULL)
@@ -9522,6 +9982,30 @@ int forge_cache_active_map_tag(uint32_t group_tag, char const *tag_path)
 			fclose(tf);
 			snprintf(resolved_map, sizeof(resolved_map), "%s", candidate);
 			break;
+		}
+	}
+	if (!resolved_map[0])
+	{
+		char xbox_cand[256];
+		FILE *tf;
+		snprintf(xbox_cand, sizeof(xbox_cand), "d:\\custom_maps\\%s.map", map_leaf);
+		platform_translate_path(xbox_cand, candidate, sizeof(candidate));
+		tf = fopen(candidate, "rb");
+		if (tf)
+		{
+			fclose(tf);
+			snprintf(resolved_map, sizeof(resolved_map), "%s", candidate);
+		}
+		else
+		{
+			snprintf(xbox_cand, sizeof(xbox_cand), "d:\\maps\\%s.map", map_leaf);
+			platform_translate_path(xbox_cand, candidate, sizeof(candidate));
+			tf = fopen(candidate, "rb");
+			if (tf)
+			{
+				fclose(tf);
+				snprintf(resolved_map, sizeof(resolved_map), "%s", candidate);
+			}
 		}
 	}
 	if (!resolved_map[0])
@@ -9937,6 +10421,7 @@ static void forge_ensure_vault_bundle_ocetags_cached(
 		forge_compress_ocetags_buffer_to_file(check_path, (uint8_t const *)sb.buf, sb.len);
 		snprintf(check_path, sizeof(check_path), "Faber_data/custom_tags/%s.ocetags", safe_stem);
 		forge_compress_ocetags_buffer_to_file(check_path, (uint8_t const *)sb.buf, sb.len);
+		forge_evict_negative_dynamic_tag_cache();
 	}
 	free(sb.buf);
 }
@@ -10134,9 +10619,11 @@ int forge_reset_stock_tags_only(void)
 	}
 #endif
 
+	forge_ensure_local_tag_cache_built();
 	forge_scan_and_rip_ocetags_folders(0);
 	forge_runtime_reload_catalogs();
 	forge_sync_manifest_bin();
+	forge_evict_negative_dynamic_tag_cache();
 	return 1;
 }
 
@@ -11681,6 +12168,11 @@ static int forge_preview_load_from_ocetags_json(char const *json, size_t json_le
 					char mpath[256];
 					mpath[0] = 0;
 					ocetags_json_get_str(json, obj_start, obj_end, "path", mpath, sizeof(mpath));
+					if (strstr(mpath, "\\fp\\") != NULL || strstr(mpath, "/fp/") != NULL)
+					{
+						p = obj_end;
+						continue;
+					}
 					if (have_preferred_mod &&
 						ocetags_json_get_u32(json, obj_start, obj_end, "originalIndex", &orig_idx))
 					{
@@ -11689,11 +12181,6 @@ static int forge_preview_load_from_ocetags_json(char const *json, size_t json_le
 							p = obj_end;
 							continue;
 						}
-					}
-					else if (strstr(mpath, "\\fp\\") != NULL || strstr(mpath, "/fp/") != NULL)
-					{
-						p = obj_end;
-						continue;
 					}
 				}
 			{
@@ -12694,7 +13181,7 @@ void forge_tag_preview_set_installed_tag(uint32_t group_tag, char const *tag_pat
 	}
 
 	/* 2. If stock cached tag from Xbox donor maps, check credits.md donor stems & z:\cache000..005.map first,
-	 *    then fall back to scanning maps/<name>.map */
+	 *    then fall back to scanning xbox_cache/<name>.map and maps/<name>.map */
 	if (!loaded)
 	{
 		char candidate_stems[8][64];
@@ -12703,14 +13190,31 @@ void forge_tag_preview_set_installed_tag(uint32_t group_tag, char const *tag_pat
 		for (si = 0; si < num_stems && !loaded; si++)
 		{
 			char mpath[512];
+			snprintf(mpath, sizeof(mpath), "Faber_data/cached_tags/xbox_cache/%s.map", candidate_stems[si]);
+			if (forge_preview_load_from_donor_map(mpath, group_tag, tag_path))
+			{
+				loaded = 1;
+				break;
+			}
+			snprintf(mpath, sizeof(mpath), "OpenCE Forge/cached_tags/xbox_cache/%s.map", candidate_stems[si]);
+			if (forge_preview_load_from_donor_map(mpath, group_tag, tag_path))
+			{
+				loaded = 1;
+				break;
+			}
 			snprintf(mpath, sizeof(mpath), "maps/%s.map", candidate_stems[si]);
 			if (forge_preview_load_from_donor_map(mpath, group_tag, tag_path))
+			{
 				loaded = 1;
+				break;
+			}
 		}
 		for (si = 0; si <= 5 && !loaded; si++)
 		{
-			char zpath[64];
-			snprintf(zpath, sizeof(zpath), "z:\\cache00%d.map", si);
+			char z_xbox[64];
+			char zpath[512];
+			snprintf(z_xbox, sizeof(z_xbox), "z:\\cache00%d.map", si);
+			platform_translate_path(z_xbox, zpath, sizeof(zpath));
 			if (forge_preview_load_from_donor_map(zpath, group_tag, tag_path))
 				loaded = 1;
 		}
@@ -12718,29 +13222,41 @@ void forge_tag_preview_set_installed_tag(uint32_t group_tag, char const *tag_pat
 #ifdef _WIN32
 	if (!loaded)
 	{
-		WIN32_FIND_DATAA fd;
-		HANDLE h = FindFirstFileA("maps\\*.map", &fd);
-		if (h != INVALID_HANDLE_VALUE)
+		static char const *const s_preview_map_dirs[] = {
+			"Faber_data\\cached_tags\\xbox_cache",
+			"OpenCE Forge\\cached_tags\\xbox_cache",
+			"maps"
+		};
+		int md;
+		for (md = 0; md < 3 && !loaded; md++)
 		{
-			do
+			char pat[512];
+			WIN32_FIND_DATAA fd;
+			HANDLE h;
+			snprintf(pat, sizeof(pat), "%s\\*.map", s_preview_map_dirs[md]);
+			h = FindFirstFileA(pat, &fd);
+			if (h != INVALID_HANDLE_VALUE)
 			{
-				if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+				do
 				{
-					char mpath[512];
-					if (_stricmp(fd.cFileName, "bitmaps.map") == 0 ||
-						_stricmp(fd.cFileName, "sounds.map") == 0 ||
-						_stricmp(fd.cFileName, "loc.map") == 0 ||
-						_stricmp(fd.cFileName, "ui.map") == 0)
-						continue;
-					snprintf(mpath, sizeof(mpath), "maps/%s", fd.cFileName);
-					if (forge_preview_load_from_donor_map(mpath, group_tag, tag_path))
+					if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
 					{
-						loaded = 1;
-						break;
+						char mpath[512];
+						if (_stricmp(fd.cFileName, "bitmaps.map") == 0 ||
+							_stricmp(fd.cFileName, "sounds.map") == 0 ||
+							_stricmp(fd.cFileName, "loc.map") == 0 ||
+							_stricmp(fd.cFileName, "ui.map") == 0)
+							continue;
+						snprintf(mpath, sizeof(mpath), "%s/%s", s_preview_map_dirs[md], fd.cFileName);
+						if (forge_preview_load_from_donor_map(mpath, group_tag, tag_path))
+						{
+							loaded = 1;
+							break;
+						}
 					}
-				}
-			} while (FindNextFileA(h, &fd));
-			CloseHandle(h);
+				} while (FindNextFileA(h, &fd));
+				CloseHandle(h);
+			}
 		}
 	}
 #endif

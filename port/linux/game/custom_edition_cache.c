@@ -1412,7 +1412,7 @@ struct cache_file_tag_header *custom_edition_cache_tags_load(
 		&globals->map.source,
 		globals->resource_maps,
 		tag_cache,
-		CUSTOM_EDITION_TAG_CACHE_BYTES,
+		(uint32_t)halo_custom_edition_tag_cache_bytes(),
 		&report);
 	if (status != _cache_file_status_ok)
 	{
@@ -1686,7 +1686,7 @@ void *custom_edition_cache_bundle_open(
 		&globals->map.source,
 		globals->resource_maps,
 		tag_cache,
-		CUSTOM_EDITION_TAG_CACHE_BYTES,
+		(uint32_t)halo_custom_edition_tag_cache_bytes(),
 		report);
 	if (status != _cache_file_status_ok)
 	{

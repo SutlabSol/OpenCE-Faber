@@ -2470,8 +2470,8 @@ enum cache_file_status custom_edition_cache_load(
 	{
 		return load_fail(&state, status, 0);
 	}
-	report->tag_cache_bytes = CUSTOM_EDITION_TAG_CACHE_BYTES;
-	if (tag_cache_bytes < report->tag_cache_bytes)
+	report->tag_cache_bytes = tag_cache_bytes ? tag_cache_bytes : CUSTOM_EDITION_TAG_CACHE_BYTES;
+	if (tag_cache_bytes < 0x01700000UL)
 	{
 		return load_fail(&state, _cache_file_status_out_of_memory, tag_cache_bytes);
 	}

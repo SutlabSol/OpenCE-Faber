@@ -70,7 +70,7 @@ enum
 	MAXIMUM_BITMAP_PITCH = 256 * BITMAP_PITCH_ALIGNMENT,
 	/* the texture cache's memory (xbox_texture_cache.c), which no bitmap's
 	pixels can be more than */
-	MAXIMUM_BITMAP_PIXELS_SIZE = 0x7A00000,
+	MAXIMUM_BITMAP_PIXELS_SIZE = 0x10000000,
 
 	/* shaders.c */
 	_shader_type_screen = 0,
