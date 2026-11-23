@@ -1,5 +1,12 @@
 # Changelog
 
+## OpenCE : Faber v2.4.1
+
+- Synchronised with OpenCommunityEdition/OpenCE `build-387` (`307a42ee`):
+  - **Co-Op & Campaign Fixes**: co-op cutscenes play on dedicated servers with actor-watching fallback when the host camera stays at the world origin (`client_watch_cutscene`), campaign scripts can transition to the next level in a campaign via `map_name` (`main_script_map_name`), checkpoints are held while a skippable cutscene's skip checkpoint is taken, co-op nav points stop resending on dead or deleted objects and survive reverts, and AI actors are removed when a unit is marked dead without dying.
+  - **First-Person Shield & Overshield Fixes**: added first-person arm shield flare (`display.viewmodel_shield`), capped final first-person shield displacement, and matched animated overshield colors to shield layers.
+  - **MCC Resources, Diagnostics & Steam Workshop**: matched MCC resources by file offset when resource names are omitted from the map file, reported MCC conversion failures with their original tag paths, showed MCC map titles in public server listings and Workshop map publisher/author names in MCC map lists and lobbies, and increased host map-sharing upload rates up to 250 MB/s.
+
 ## OpenCE : Faber v2.4.0
 
 - Synchronised with OpenCommunityEdition/OpenCE `build-359` (`1519c65f`): integrated full Halo 1 MCC (`version 13`) map support (`mcc_maps/`, Steam Workshop discovery and collections, MCC campaign manifests and mission progression, MCC package sharing, MCC HUD/glyph scaling, BC7/DXT/RGBA texture conversion, FSB4/XMA2/WAV/OGG audio decoding, and MCC script/syntax conversion) alongside all Faber systems (`FORGE_NETWORK_VERSION` `0x4630`, `HALO_PORT_NETWORK_VERSION` `43`).

@@ -1,7 +1,9 @@
 /* Real replica/create/delete and player-state code against a small fake world.
    Rendering, tag lookup and object construction are fixture boundaries. Datum
    allocation, lookup and deletion use memory/data.c, including full identifiers. */
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #define data_array harness_data_array
 #define datum_header harness_datum_header
 #define game_state_data_new harness_game_state_data_new
@@ -28,6 +30,7 @@ typedef struct { real red, green, blue; } real_rgb_color;
 #define csmemcpy memcpy
 #define csmemcmp memcmp
 #define csstrncpy strncpy
+static boolean biped_ragdoll_active(long index) { (void)index; return FALSE; }
 #define SET_FLAG(v,b,on) ((v) = (on) ? (v)|FLAG(b) : (v)&~FLAG(b))
 #define DATUM_INDEX_TO_IDENTIFIER(i) ((short)((i)>>16))
 #define DATUM_INDEX_NEW(i,id) (((long)(unsigned short)(id)<<16)|(i))

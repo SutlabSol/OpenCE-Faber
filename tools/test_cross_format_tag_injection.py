@@ -52,6 +52,7 @@ typedef unsigned long tag;
 #endif
 """)
     (work / "cache/physical_memory_map.h").write_text("#define TAG_CACHE_SIZE 0x01600000\n")
+    (work / "errors.h").write_text("#define _error_silent 0\nvoid error(short level, char const *format, ...);\n")
     (work / "tag_files/tag_groups.h").write_text("""
 #ifndef TEST_TAG_GROUPS_H
 #define TEST_TAG_GROUPS_H
@@ -127,6 +128,22 @@ struct tag_schema_group const tag_schema_custom_edition_groups[] = {
 void tag_validate_report(char const *message)
 {
     (void)message;
+}
+
+void error(short level, char const *format, ...)
+{
+    (void)level; (void)format;
+}
+
+void *mcc_runtime_pointer(struct mcc_runtime *r, uint32_t address, uint32_t size)
+{
+    uint32_t offset = address - r->report.tag_base;
+    return address >= r->report.tag_base && offset <= r->used && size <= r->used - offset ? r->tags + offset : NULL;
+}
+
+uint32_t mcc_bitmaps_source_handle(struct mcc_runtime *r, uint32_t h)
+{
+    (void)r; return h;
 }
 
 void *mcc_geometry_buffer_data(struct mcc_runtime *r, void const *b, int idx, unsigned long *bytes)
@@ -478,6 +495,7 @@ int main(void)
         f"-I{work}", f"-I{GAME}",
         str(GAME / "mcc_tag_validate.c"),
         str(GAME / "tag_validate.c"),
+        str(GAME / "mcc_diagnostics.c"),
         str(GAME / "tag_bundle.c"),
         str(driver),
         "-o", str(binary),
