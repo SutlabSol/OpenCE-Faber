@@ -1,5 +1,9 @@
 # Changelog
 
+## OpenCE : Faber v2.4.2
+
+- Menus: restored Faber's PC (Custom Edition-style) UI by registering the Controller Remapping event handlers (`port controller init`, `port controller close`, `port controller defaults`, `port controller save`, `port controller bind`, `port controller left`, `port controller right`, `port controller clear`, `port controller cancel`) and data input (`port controller update`) in `port/linux/game/menu_tags.c`.
+
 ## OpenCE : Faber v2.4.1
 
 - Synchronised with OpenCommunityEdition/OpenCE `build-387` (`307a42ee`):
