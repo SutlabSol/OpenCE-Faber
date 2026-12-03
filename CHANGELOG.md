@@ -1,5 +1,12 @@
 # Changelog
 
+## OpenCE : Faber v2.5.2
+
+- **Map Export & Overwrite Hardening**:
+  - Blocked reserved Halo map/resource filenames (`bitmaps`, `sounds`, `loc`, `ui`, `forgeasset`, `cache*`, path traversal) and prevented Forge / Creation Hub exports from overwriting existing non-Faber `.map` files in `custom_maps/`.
+  - Switched Forge map exports (`forge_cache_builder.c`) and Creation Hub map creation (`menu_functions.c`) to atomic `.tmp` writes with flush/commit before replacing the target `.map`.
+  - Clamped Forge tag-instance table growth against the true lowest non-BSP base tag address, enforced strict post-rebase BSP vs. tag-data file/virtual separation checks, and added a pre-write bit-per-byte tag overlap & bounds verifier (`cb_verify_ce_export_integrity`) before disk write.
+
 ## OpenCE : Faber v2.5.1
 
 - **Configuration & Release Fixes**:

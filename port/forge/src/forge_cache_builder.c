@@ -27,6 +27,7 @@ extern void platform_translate_path(char const *xbox_path, char *out_path, size_
 
 #include <ctype.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +37,7 @@ extern void platform_translate_path(char const *xbox_path, char *out_path, size_
 #include <io.h>
 #define FORGE_MKDIR(p) _mkdir(p)
 extern unsigned long __stdcall GetModuleFileNameA(void *hModule, char *lpFilename, unsigned long nSize);
+extern int __stdcall MoveFileExA(char const *lpExistingFileName, char const *lpNewFileName, unsigned long dwFlags);
 #else
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -74,6 +76,209 @@ extern unsigned long __stdcall GetModuleFileNameA(void *hModule, char *lpFilenam
 #define XBOX_TAG_BASE_ADDR 0x803A6000UL
 
 #define TAG_INSTANCE_SIZE 0x20
+
+static char s_forge_export_error[256];
+static uint32_t s_cb_tag_table_limit_off = 0;
+
+static void cb_set_export_error(char const *fmt, ...)
+{
+	va_list ap;
+	if (!fmt)
+	{
+		s_forge_export_error[0] = 0;
+		return;
+	}
+	va_start(ap, fmt);
+	vsnprintf(s_forge_export_error, sizeof(s_forge_export_error), fmt, ap);
+	va_end(ap);
+	s_forge_export_error[sizeof(s_forge_export_error) - 1] = 0;
+}
+
+char const *forge_get_last_export_error(void)
+{
+	return s_forge_export_error;
+}
+
+int forge_is_reserved_map_name(char const *name)
+{
+	static char const *const reserved[] = {
+		"bitmaps", "sounds", "loc", "ui",
+		"forgeasset", "customforgeasset", "_temp_xbox_decomp",
+		"cache000", "cache001", "cache002", "cache003",
+		"cache004", "cache005", "cache_donor", "cachebeta"
+	};
+	size_t i, len;
+
+	if (!name || !name[0])
+		return 1;
+	len = strlen(name);
+	if (len >= 48)
+		return 1;
+	if (name[0] == '.' || name[0] == ' ' || name[len - 1] == '.' || name[len - 1] == ' ')
+		return 1;
+	if (strstr(name, "..") != NULL)
+		return 1;
+	for (i = 0; i < len; i++)
+	{
+		char c = name[i];
+		if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
+			c == '"' || c == '<' || c == '>' || c == '|')
+			return 1;
+	}
+	for (i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++)
+	{
+#ifdef _WIN32
+		if (_stricmp(name, reserved[i]) == 0)
+			return 1;
+#else
+		if (strcasecmp(name, reserved[i]) == 0)
+			return 1;
+#endif
+	}
+	return 0;
+}
+
+static void cb_resolve_output_map_path(char const *output_map_name, char *map_path, size_t map_path_sz)
+{
+	char d_dir[64];
+	char d_out[256];
+
+	snprintf(d_dir, sizeof(d_dir), "d:\\custom_maps");
+	platform_translate_path(d_dir, map_path, map_path_sz);
+	if (map_path[0])
+		FORGE_MKDIR(map_path);
+	snprintf(d_out, sizeof(d_out), "d:\\custom_maps\\%s.map", output_map_name);
+	platform_translate_path(d_out, map_path, map_path_sz);
+	if (!map_path[0])
+		snprintf(map_path, map_path_sz, "custom_maps/%s.map", output_map_name);
+}
+
+int forge_map_file_is_faber_owned(char const *map_path, char const *map_name)
+{
+	FILE *f;
+	uint8_t hdr[0x200];
+	size_t nread;
+	char txt_path[512];
+	char line[64];
+	char const *ext;
+
+	if (!map_path || !map_path[0])
+		return 0;
+	f = fopen(map_path, "rb");
+	if (!f)
+		return 1; /* File does not exist yet: safe to create. */
+	nread = fread(hdr, 1, sizeof(hdr), f);
+	fclose(f);
+	if (nread == sizeof(hdr))
+	{
+		uint32_t sig = (uint32_t)hdr[0x1FC] | ((uint32_t)hdr[0x1FD] << 8) |
+			((uint32_t)hdr[0x1FE] << 16) | ((uint32_t)hdr[0x1FF] << 24);
+		if (sig == 0x464C4731u) /* 'FLG1' */
+			return 1;
+	}
+
+	/* Allow Forge's first save over a map just cloned by Creation Hub (which carries its companion marker). */
+	ext = strrchr(map_path, '.');
+	if (ext && (size_t)(ext - map_path) + 5u < sizeof(txt_path))
+	{
+		size_t stem_len = (size_t)(ext - map_path);
+		memcpy(txt_path, map_path, stem_len);
+		memcpy(txt_path + stem_len, ".txt", 5u);
+		f = fopen(txt_path, "rb");
+		if (f)
+		{
+			memset(line, 0, sizeof(line));
+			nread = fread(line, 1, sizeof(line) - 1, f);
+			fclose(f);
+			if (nread > 0 && strncmp(line, "Created in Creation Hub", 23) == 0)
+				return 1;
+		}
+	}
+	if (map_name && map_name[0])
+	{
+		snprintf(txt_path, sizeof(txt_path), "custom_maps/%s.txt", map_name);
+		f = fopen(txt_path, "rb");
+		if (f)
+		{
+			memset(line, 0, sizeof(line));
+			nread = fread(line, 1, sizeof(line) - 1, f);
+			fclose(f);
+			if (nread > 0 && strncmp(line, "Created in Creation Hub", 23) == 0)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+static int cb_write_file_atomic(char const *dest_path, uint8_t const *data, uint32_t size)
+{
+	char tmp_path[560];
+	FILE *f;
+
+	if (!dest_path || !dest_path[0] || !data || size == 0)
+	{
+		cb_set_export_error("Invalid export buffer or output path");
+		return 0;
+	}
+	snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", dest_path);
+	f = fopen(tmp_path, "wb");
+	if (!f)
+	{
+		cb_set_export_error("Cannot open temporary file for writing");
+		return 0;
+	}
+	if (fwrite(data, 1, size, f) != size || fflush(f) != 0)
+	{
+		fclose(f);
+		remove(tmp_path);
+		cb_set_export_error("Disk write failed while saving temporary map");
+		return 0;
+	}
+#ifdef _WIN32
+	_commit(_fileno(f));
+#endif
+	if (fclose(f) != 0)
+	{
+		remove(tmp_path);
+		cb_set_export_error("Failed to close temporary map cleanly");
+		return 0;
+	}
+
+#ifdef _WIN32
+	if (MoveFileExA(tmp_path, dest_path, 0x1u | 0x8u)) /* MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH */
+		return 1;
+	/* On Windows, overwriting an actively open map during [F5] quick-save may fail MoveFileExA;
+	 * tmp_path already holds a verified complete copy on disk before falling back to in-place write. */
+	f = fopen(dest_path, "wb");
+	if (!f)
+	{
+		cb_set_export_error("Cannot overwrite locked map (temp copy kept at .tmp)");
+		return 0;
+	}
+	if (fwrite(data, 1, size, f) != size || fflush(f) != 0)
+	{
+		fclose(f);
+		cb_set_export_error("In-place write failed (complete copy kept at .tmp)");
+		return 0;
+	}
+	_commit(_fileno(f));
+	if (fclose(f) != 0)
+	{
+		cb_set_export_error("In-place close failed (complete copy kept at .tmp)");
+		return 0;
+	}
+	remove(tmp_path);
+	return 1;
+#else
+	if (rename(tmp_path, dest_path) != 0)
+	{
+		remove(tmp_path);
+		cb_set_export_error("Failed to rename temporary map into place");
+		return 0;
+	}
+	return 1;
+#endif
+}
 
 /* ---------- little-endian memory helpers */
 
@@ -1189,14 +1394,19 @@ static int32_t out_map_alloc_tag_instance(
 	uint32_t *out_name_addr)
 {
 	int32_t idx;
-	uint32_t io, name_foff, handle, name_addr;
+	uint32_t io, name_foff, handle, name_addr, effective_limit;
 	size_t nlen;
 
 	if (!out || !out->data || !tag_path)
 		return -1;
 	idx = read_s32(out->data + tag_data_offset + 0x0Cu);
-	if (idx < 0 || 0x28u + (uint32_t)(idx + 1) * 32u > scnr_off)
+	effective_limit = (s_cb_tag_table_limit_off > 0u && s_cb_tag_table_limit_off < scnr_off)
+		? s_cb_tag_table_limit_off : scnr_off;
+	if (idx < 0 || idx >= 0xFFFE || 0x28u + (uint64_t)(uint32_t)(idx + 1) * 32u > (uint64_t)effective_limit)
+	{
+		cb_set_export_error("Tag instance table full before overlapping tag data");
 		return -1;
+	}
 
 	nlen = strlen(tag_path);
 	name_foff = buf_alloc(out, (uint32_t)nlen + 1u, 1);
@@ -5262,7 +5472,7 @@ static void cb_rebase_sbsp_schema_element(
 	}
 }
 
-static void cb_rebase_ce_structure_bsps(
+static int cb_rebase_ce_structure_bsps(
 	struct forge_byte_buf *out,
 	uint32_t tag_data_offset,
 	uint32_t tag_data_size,
@@ -5274,61 +5484,433 @@ static void cb_rebase_ce_structure_bsps(
 	struct tag_schema_group const *sbsp_grp;
 
 	if (!out || !out->data || scnr_foff + 0x5B0u > out->size)
-		return;
+	{
+		cb_set_export_error("Invalid scenario header while verifying structure BSPs");
+		return 0;
+	}
+	if (tag_data_size < 0x28u || tag_data_size >= CUSTOM_EDITION_TAG_CACHE_BYTES)
+	{
+		cb_set_export_error("Tag data exceeds 512 MB tag cache limit");
+		return 0;
+	}
 
 	bsp_count = read_s32(out->data + scnr_foff + 0x5A4u);
 	bsp_addr = read_u32(out->data + scnr_foff + 0x5A8u);
-	if (bsp_count <= 0 || bsp_count > 32 || bsp_addr < CE_TAG_BASE_ADDR)
-		return;
+	if (bsp_count <= 0)
+		return 1;
+	if (bsp_count > 32 || bsp_addr < CE_TAG_BASE_ADDR)
+	{
+		cb_set_export_error("Invalid structure BSP reference block");
+		return 0;
+	}
 
 	barr_foff = tag_data_offset + (bsp_addr - CE_TAG_BASE_ADDR);
+	if ((uint64_t)barr_foff + (uint64_t)bsp_count * 32u > out->size)
+	{
+		cb_set_export_error("Structure BSP reference table out of bounds");
+		return 0;
+	}
 	for (i = 0; i < bsp_count; i++)
 	{
 		uint32_t beo = barr_foff + (uint32_t)i * 32u;
-		if (beo + 32u <= out->size)
+		uint32_t ba = read_u32(out->data + beo + 0x08u);
+		if (ba >= CE_TAG_BASE_ADDR && ba < lowest_bsp_addr)
+			lowest_bsp_addr = ba;
+	}
+
+	/* Rebase BSPs to the top of the 512 MB Custom Edition tag cache window when tag_data_size approaches the BSP boundary */
+	if (lowest_bsp_addr != 0xFFFFFFFFu &&
+		(uint64_t)CE_TAG_BASE_ADDR + (uint64_t)tag_data_size + 0x00400000ULL > (uint64_t)lowest_bsp_addr)
+	{
+		sbsp_grp = forge_schema_group_get('sbsp');
+		if (!sbsp_grp || !sbsp_grp->definition)
 		{
-			uint32_t ba = read_u32(out->data + beo + 0x08u);
-			if (ba >= CE_TAG_BASE_ADDR && ba < lowest_bsp_addr)
-				lowest_bsp_addr = ba;
+			if ((uint64_t)CE_TAG_BASE_ADDR + (uint64_t)tag_data_size > (uint64_t)lowest_bsp_addr)
+			{
+				cb_set_export_error("Cannot rebase structure BSPs: missing sbsp schema");
+				return 0;
+			}
+		}
+		else
+		{
+			for (i = 0; i < bsp_count; i++)
+			{
+				uint32_t beo = barr_foff + (uint32_t)i * 32u;
+				uint32_t boff = read_u32(out->data + beo + 0x00u);
+				uint32_t bsz = read_u32(out->data + beo + 0x04u);
+				uint32_t old_base = read_u32(out->data + beo + 0x08u);
+				uint32_t aligned_sz, new_base, root_ptr;
+
+				if (boff < 0x800u || bsz < 0x18u || (uint64_t)boff + bsz > out->size || old_base < CE_TAG_BASE_ADDR)
+				{
+					cb_set_export_error("Structure BSP entry %d has invalid file/virtual bounds", (int)i);
+					return 0;
+				}
+				aligned_sz = (bsz + 0xFFFu) & ~0xFFFu;
+				if (aligned_sz < bsz || aligned_sz >= CUSTOM_EDITION_TAG_CACHE_BYTES)
+				{
+					cb_set_export_error("Structure BSP %d size exceeds 512 MB tag cache", (int)i);
+					return 0;
+				}
+				new_base = CE_TAG_BASE_ADDR + CUSTOM_EDITION_TAG_CACHE_BYTES - aligned_sz;
+				if (new_base > old_base)
+				{
+					root_ptr = read_u32(out->data + boff + 0x00u);
+					if (root_ptr < old_base || (root_ptr - old_base) + (uint32_t)sbsp_grp->definition->size > bsz)
+					{
+						cb_set_export_error("Structure BSP %d root pointer is out of bounds", (int)i);
+						return 0;
+					}
+					write_u32(out->data + boff + 0x00u, new_base + (root_ptr - old_base));
+					cb_rebase_sbsp_schema_element(
+						out->data + boff, bsz, old_base, new_base,
+						root_ptr - old_base, sbsp_grp->definition, 0);
+					write_u32(out->data + beo + 0x08u, new_base);
+				}
+			}
 		}
 	}
 
-	/* Rebase BSPs to the top of the 512 MB Custom Edition tag cache window when tag_data_size approaches the stock 23 MB BSP boundary */
-	if (lowest_bsp_addr == 0xFFFFFFFFu ||
-		CE_TAG_BASE_ADDR + tag_data_size + 0x00400000UL <= lowest_bsp_addr)
-		return;
-
-	sbsp_grp = forge_schema_group_get('sbsp');
-	if (!sbsp_grp || !sbsp_grp->definition)
-		return;
-
+	/* Verify NO structure BSP overlaps tag_data in either file offsets or virtual tag-cache addresses */
 	for (i = 0; i < bsp_count; i++)
 	{
 		uint32_t beo = barr_foff + (uint32_t)i * 32u;
-		uint32_t boff, bsz, old_base, aligned_sz, new_base, root_ptr;
-		if (beo + 32u > out->size)
-			break;
-		boff = read_u32(out->data + beo + 0x00u);
-		bsz = read_u32(out->data + beo + 0x04u);
-		old_base = read_u32(out->data + beo + 0x08u);
-		if (boff < 0x800u || bsz < 0x18u || (uint64_t)boff + bsz > out->size || old_base < CE_TAG_BASE_ADDR)
-			continue;
-		aligned_sz = (bsz + 0xFFFu) & ~0xFFFu;
-		if (aligned_sz >= CUSTOM_EDITION_TAG_CACHE_BYTES)
-			continue;
-		new_base = CE_TAG_BASE_ADDR + CUSTOM_EDITION_TAG_CACHE_BYTES - aligned_sz;
-		if (new_base <= old_base)
-			continue;
-		root_ptr = read_u32(out->data + boff + 0x00u);
-		if (root_ptr < old_base || (root_ptr - old_base) + (uint32_t)sbsp_grp->definition->size > bsz)
+		uint32_t boff = read_u32(out->data + beo + 0x00u);
+		uint32_t bsz = read_u32(out->data + beo + 0x04u);
+		uint32_t ba = read_u32(out->data + beo + 0x08u);
+		uint64_t bfile_end = (uint64_t)boff + (uint64_t)bsz;
+		uint64_t tfile_end = (uint64_t)tag_data_offset + (uint64_t)tag_data_size;
+
+		if (boff < 0x800u || bsz < 0x18u || bfile_end > out->size)
+		{
+			cb_set_export_error("Structure BSP %d exceeds exported map bounds", (int)i);
+			return 0;
+		}
+		if ((uint64_t)boff < tfile_end && bfile_end > (uint64_t)tag_data_offset)
+		{
+			cb_set_export_error("Structure BSP %d file bytes overlap tag data", (int)i);
+			return 0;
+		}
+		if ((uint64_t)ba < (uint64_t)CE_TAG_BASE_ADDR + (uint64_t)tag_data_size)
+		{
+			cb_set_export_error("Tag data overlaps structure BSP %d in virtual tag space", (int)i);
+			return 0;
+		}
+		if ((uint64_t)(ba - CE_TAG_BASE_ADDR) + (uint64_t)bsz > CUSTOM_EDITION_TAG_CACHE_BYTES)
+		{
+			cb_set_export_error("Structure BSP %d overflows 512 MB tag cache", (int)i);
+			return 0;
+		}
+	}
+	return 1;
+}
+
+static int cb_claim_test_and_mark(
+	uint32_t *claims,
+	uint32_t tag_data_size,
+	uint32_t offset,
+	uint32_t size)
+{
+	uint32_t end, i;
+
+	if (size == 0u)
+		return 1;
+	if (offset > tag_data_size || size > tag_data_size - offset)
+		return 0;
+	end = offset + size;
+	for (i = offset; i < end; i++)
+	{
+		uint32_t word = i >> 5;
+		uint32_t bit = 1u << (i & 31u);
+		if (claims[word] & bit)
+			return 0;
+		claims[word] |= bit;
+	}
+	return 1;
+}
+
+static int cb_claim_test_only(
+	uint32_t const *claims,
+	uint32_t tag_data_size,
+	uint32_t offset,
+	uint32_t size)
+{
+	uint32_t end, i;
+
+	if (size == 0u)
+		return 1;
+	if (offset > tag_data_size || size > tag_data_size - offset)
+		return 0;
+	end = offset + size;
+	for (i = offset; i < end; i++)
+	{
+		if (claims[i >> 5] & (1u << (i & 31u)))
+			return 0;
+	}
+	return 1;
+}
+
+static int cb_verify_schema_element_claims(
+	uint8_t const *tag_data,
+	uint32_t tag_data_size,
+	uint32_t *claims,
+	uint32_t elem_off,
+	struct tag_schema_definition const *def,
+	int depth,
+	int32_t tag_index)
+{
+	struct tag_schema_field const *field;
+
+	if (!def || !def->fields)
+		return 1;
+	if (depth > 32)
+	{
+		cb_set_export_error("Tag %d exceeded maximum block nesting depth", (int)tag_index);
+		return 0;
+	}
+	if (elem_off > tag_data_size || (uint32_t)def->size > tag_data_size - elem_off)
+	{
+		cb_set_export_error("Tag %d block lies outside tag data bounds", (int)tag_index);
+		return 0;
+	}
+
+	for (field = def->fields; field->type != _tag_schema_terminator; field++)
+	{
+		short item;
+		for (item = 0; item < field->count; item++)
+		{
+			uint32_t f_off = elem_off + (uint32_t)field->offset + (uint32_t)item * (uint32_t)field->size;
+			if (f_off > tag_data_size || (uint32_t)field->size > tag_data_size - f_off)
+			{
+				cb_set_export_error("Tag %d field lies outside tag data", (int)tag_index);
+				return 0;
+			}
+			if (field->type == _tag_schema_struct)
+			{
+				if (!cb_verify_schema_element_claims(
+						tag_data, tag_data_size, claims, f_off,
+						(struct tag_schema_definition const *)field->definition,
+						depth, tag_index))
+					return 0;
+			}
+			else if (field->type == _tag_schema_block)
+			{
+				int32_t cnt = read_s32(tag_data + f_off + 0u);
+				uint32_t addr = read_u32(tag_data + f_off + 4u);
+				struct tag_schema_definition const *cdef = (struct tag_schema_definition const *)field->definition;
+				if (cnt < 0)
+				{
+					cb_set_export_error("Tag %d has negative block count", (int)tag_index);
+					return 0;
+				}
+				if (cnt > 0 && cdef && cdef->size > 0)
+				{
+					uint64_t blk_bytes = (uint64_t)cnt * (uint64_t)(uint32_t)cdef->size;
+					uint32_t blk_off;
+					int32_t b;
+					if (addr < CE_TAG_BASE_ADDR || blk_bytes > (uint64_t)tag_data_size)
+					{
+						cb_set_export_error("Tag %d block address out of range", (int)tag_index);
+						return 0;
+					}
+					blk_off = addr - CE_TAG_BASE_ADDR;
+					if (blk_off > tag_data_size || blk_bytes > (uint64_t)(tag_data_size - blk_off))
+					{
+						cb_set_export_error("Tag %d block overruns tag data", (int)tag_index);
+						return 0;
+					}
+					if (!cb_claim_test_and_mark(claims, tag_data_size, blk_off, (uint32_t)blk_bytes))
+					{
+						cb_set_export_error("Tag %d block overlaps another tag region", (int)tag_index);
+						return 0;
+					}
+					for (b = 0; b < cnt; b++)
+					{
+						if (!cb_verify_schema_element_claims(
+								tag_data, tag_data_size, claims,
+								blk_off + (uint32_t)b * (uint32_t)cdef->size,
+								cdef, depth + 1, tag_index))
+							return 0;
+					}
+				}
+			}
+			else if (field->type == _tag_schema_data)
+			{
+				int32_t sz = read_s32(tag_data + f_off + 0u);
+				uint32_t addr = read_u32(tag_data + f_off + 0x0Cu);
+				if (sz < 0)
+				{
+					cb_set_export_error("Tag %d has negative tag_data size", (int)tag_index);
+					return 0;
+				}
+				if (sz > 0)
+				{
+					uint32_t data_off;
+					if (addr < CE_TAG_BASE_ADDR)
+					{
+						cb_set_export_error("Tag %d data address below tag base", (int)tag_index);
+						return 0;
+					}
+					data_off = addr - CE_TAG_BASE_ADDR;
+					if (!cb_claim_test_and_mark(claims, tag_data_size, data_off, (uint32_t)sz))
+					{
+						cb_set_export_error("Tag %d data overlaps another tag region", (int)tag_index);
+						return 0;
+					}
+				}
+			}
+		}
+	}
+	return 1;
+}
+
+static int cb_verify_ce_export_integrity(
+	struct forge_byte_buf const *out,
+	uint32_t tag_data_offset,
+	uint32_t tag_data_size,
+	uint32_t scnr_foff)
+{
+	uint8_t const *td;
+	uint32_t inst_addr, sig, vtx_off, model_sz;
+	int32_t tag_count, t;
+	uint32_t *claims;
+	size_t claim_words;
+
+	if (!out || !out->data || tag_data_offset < 0x800u ||
+		out->size > CUSTOM_EDITION_CACHE_FILE_MAXIMUM_BYTES ||
+		tag_data_size < 0x28u || tag_data_size > CUSTOM_EDITION_TAG_CACHE_BYTES ||
+		(uint64_t)tag_data_offset + (uint64_t)tag_data_size > (uint64_t)out->size)
+	{
+		cb_set_export_error("Exported map header or tag data range is out of bounds");
+		return 0;
+	}
+	if (scnr_foff < tag_data_offset || scnr_foff + (uint32_t)sizeof(struct scenario) > tag_data_offset + tag_data_size)
+	{
+		cb_set_export_error("Scenario tag lies outside tag data bounds");
+		return 0;
+	}
+
+	td = out->data + tag_data_offset;
+	inst_addr = read_u32(td + 0x00u);
+	tag_count = read_s32(td + 0x0Cu);
+	vtx_off = read_u32(td + 0x14u);
+	model_sz = read_u32(td + 0x20u);
+	sig = read_u32(td + 0x24u);
+
+	if (sig != TAG_INDEX_SIGNATURE || inst_addr != CE_TAG_BASE_ADDR + 0x28u ||
+		tag_count <= 0 || tag_count > 0xFFFE ||
+		0x28u + (uint64_t)(uint32_t)tag_count * 32u > (uint64_t)tag_data_size)
+	{
+		cb_set_export_error("Tag index table header or count is invalid");
+		return 0;
+	}
+	if (model_sz > 0 && (vtx_off < 0x800u || (uint64_t)vtx_off + (uint64_t)model_sz > (uint64_t)tag_data_offset))
+	{
+		cb_set_export_error("Model vertex/index data overlaps tag data");
+		return 0;
+	}
+
+	claim_words = ((size_t)tag_data_size + 31u) / 32u;
+	claims = (uint32_t *)calloc(claim_words, sizeof(uint32_t));
+	if (!claims)
+	{
+		cb_set_export_error("Out of memory verifying exported tag layout");
+		return 0;
+	}
+
+	if (!cb_claim_test_and_mark(claims, tag_data_size, 0u, 0x28u + (uint32_t)tag_count * 32u))
+	{
+		free(claims);
+		cb_set_export_error("Tag instance table exceeds tag data size");
+		return 0;
+	}
+
+	for (t = 0; t < tag_count; t++)
+	{
+		uint32_t io = 0x28u + (uint32_t)t * 32u;
+		uint32_t grp = read_u32(td + io + 0x00u);
+		uint32_t handle = read_u32(td + io + 0x0Cu);
+		uint32_t baddr = read_u32(td + io + 0x14u);
+		uint32_t in_res = read_u32(td + io + 0x18u);
+		struct tag_schema_group const *schema;
+
+		if ((handle & 0xFFFFu) != (uint32_t)t)
+		{
+			free(claims);
+			cb_set_export_error("Tag %d datum handle mismatch", (int)t);
+			return 0;
+		}
+		if (in_res != 0u || grp == 'sbsp')
 			continue;
 
-		write_u32(out->data + boff + 0x00u, new_base + (root_ptr - old_base));
-		cb_rebase_sbsp_schema_element(
-			out->data + boff, bsz, old_base, new_base,
-			root_ptr - old_base, sbsp_grp->definition, 0);
-		write_u32(out->data + beo + 0x08u, new_base);
+		schema = forge_schema_group_get(grp);
+		if (schema && schema->definition && schema->definition->size > 0 && baddr != 0u)
+		{
+			uint32_t roff;
+			if (baddr < CE_TAG_BASE_ADDR)
+			{
+				free(claims);
+				cb_set_export_error("Tag %d root address below tag base", (int)t);
+				return 0;
+			}
+			roff = baddr - CE_TAG_BASE_ADDR;
+			if (!cb_claim_test_and_mark(claims, tag_data_size, roff, (uint32_t)schema->definition->size))
+			{
+				free(claims);
+				cb_set_export_error("Tag %d root overlaps another tag region", (int)t);
+				return 0;
+			}
+			if (!cb_verify_schema_element_claims(td, tag_data_size, claims, roff, schema->definition, 0, t))
+			{
+				free(claims);
+				return 0;
+			}
+		}
 	}
+
+	for (t = 0; t < tag_count; t++)
+	{
+		uint32_t io = 0x28u + (uint32_t)t * 32u;
+		uint32_t naddr = read_u32(td + io + 0x10u);
+		uint32_t noff;
+		uint32_t max_len;
+		void const *nul;
+		uint32_t nlen;
+
+		if (naddr < CE_TAG_BASE_ADDR)
+		{
+			free(claims);
+			cb_set_export_error("Tag %d name address below tag base", (int)t);
+			return 0;
+		}
+		noff = naddr - CE_TAG_BASE_ADDR;
+		if (noff >= tag_data_size)
+		{
+			free(claims);
+			cb_set_export_error("Tag %d name offset out of bounds", (int)t);
+			return 0;
+		}
+		max_len = tag_data_size - noff;
+		if (max_len > 256u)
+			max_len = 256u;
+		nul = memchr(td + noff, 0, max_len);
+		if (!nul)
+		{
+			free(claims);
+			cb_set_export_error("Tag %d name is not NUL-terminated", (int)t);
+			return 0;
+		}
+		nlen = (uint32_t)((uint8_t const *)nul - (td + noff)) + 1u;
+		if (!cb_claim_test_only(claims, tag_data_size, noff, nlen))
+		{
+			free(claims);
+			cb_set_export_error("Tag %d name overlaps tag data", (int)t);
+			return 0;
+		}
+	}
+
+	free(claims);
+	return 1;
 }
 
 static uint32_t compute_ce_map_checksum(uint8_t const *map_bytes, uint32_t map_size, uint32_t tag_data_offset, uint32_t scnr_foff)
@@ -5541,7 +6123,6 @@ static int forge_build_xbox_flg1_map(
 	char desc_buf[512];
 	char line[512];
 	FILE *in_f = NULL;
-	FILE *out_f = NULL;
 	long raw_sz = 0;
 	struct forge_byte_buf out;
 	struct forge_byte_buf state_buf;
@@ -5550,6 +6131,19 @@ static int forge_build_xbox_flg1_map(
 	uint32_t bmp_size = 0, desc_len = 0;
 	uint32_t state_foff = 0, state_size = 0, bmp_foff = 0, desc_foff = 0;
 	int line_len, i;
+
+	cb_set_export_error(NULL);
+	if (forge_is_reserved_map_name(output_map_name))
+	{
+		cb_set_export_error("Reserved or invalid map name '%s'", output_map_name ? output_map_name : "");
+		return 0;
+	}
+	cb_resolve_output_map_path(output_map_name, map_path, sizeof(map_path));
+	if (!forge_map_file_is_faber_owned(map_path, output_map_name))
+	{
+		cb_set_export_error("Refusing to overwrite existing non-Faber map '%s.map'", output_map_name);
+		return 0;
+	}
 
 	snprintf(base_stem, sizeof(base_stem), "%s", want_file);
 	{
@@ -5772,31 +6366,11 @@ static int forge_build_xbox_flg1_map(
 	write_u32(out.data + 0x1F8u, desc_len);
 	write_u32(out.data + 0x1FCu, 0x464C4731u); /* 'FLG1' OpenCE : Faber map signature */
 
-	{
-		char d_dir[64];
-		char d_out[256];
-		snprintf(d_dir, sizeof(d_dir), "d:\\custom_maps");
-		platform_translate_path(d_dir, map_path, sizeof(map_path));
-		if (map_path[0])
-			FORGE_MKDIR(map_path);
-		snprintf(d_out, sizeof(d_out), "d:\\custom_maps\\%s.map", output_map_name);
-		platform_translate_path(d_out, map_path, sizeof(map_path));
-		if (!map_path[0])
-			snprintf(map_path, sizeof(map_path), "custom_maps/%s.map", output_map_name);
-	}
-	out_f = fopen(map_path, "wb");
-	if (!out_f)
+	if (!cb_write_file_atomic(map_path, out.data, out.size))
 	{
 		buf_free(&out);
 		return 0;
 	}
-	if (fwrite(out.data, 1, out.size, out_f) != out.size)
-	{
-		fclose(out_f);
-		buf_free(&out);
-		return 0;
-	}
-	fclose(out_f);
 	buf_free(&out);
 	return 1;
 }
@@ -5819,14 +6393,30 @@ int forge_export_scenario_map(
 	uint32_t orig_vtx_off, orig_vtx_size, orig_model_size, orig_idx_off, orig_idx_size;
 	uint32_t tag_data_offset;
 	int32_t i, j;
-	FILE *f;
+
+	cb_set_export_error(NULL);
+	s_cb_tag_table_limit_off = 0;
 
 	if (!base_map_path || !output_map_name)
+	{
+		cb_set_export_error("Missing base map or output name");
 		return 0;
+	}
+	if (forge_is_reserved_map_name(output_map_name))
+	{
+		cb_set_export_error("Reserved or invalid map name '%s'", output_map_name);
+		return 0;
+	}
 
 #undef _mkdir
 #undef mkdir
 	FORGE_MKDIR("custom_maps");
+	cb_resolve_output_map_path(output_map_name, map_path, sizeof(map_path));
+	if (!forge_map_file_is_faber_owned(map_path, output_map_name))
+	{
+		cb_set_export_error("Refusing to overwrite existing non-Faber map '%s.map'", output_map_name);
+		return 0;
+	}
 
 	/* Ensure we open a Custom Edition (v609) base map container matching the current map (or fall back to OpenCE's Xbox v5 map) */
 	if (!forge_source_map_open(base_map_path, &base_map) || base_map.version != CACHE_VERSION_CE)
@@ -5884,6 +6474,32 @@ int forge_export_scenario_map(
 	{
 		forge_source_map_close(&base_map);
 		return 0;
+	}
+
+	if (read_u32(base_map.data + base_map.tag_data_offset + 0x00u) != CE_TAG_BASE_ADDR + 0x28u)
+	{
+		cb_set_export_error("Base map has a non-standard tag instance table layout");
+		forge_source_map_close(&base_map);
+		return 0;
+	}
+	s_cb_tag_table_limit_off = scnr_off;
+	{
+		uint32_t tbl_end = 0x28u + (uint32_t)base_map.tag_count * 32u;
+		for (i = 0; i < base_map.tag_count; i++)
+		{
+			uint8_t const *ti = src_tag_instance(&base_map, i);
+			uint32_t grp, baddr, in_res, rel;
+			if (!ti)
+				continue;
+			grp = read_u32(ti + 0x00u);
+			baddr = read_u32(ti + 0x14u);
+			in_res = read_u32(ti + 0x18u);
+			if (in_res != 0u || grp == 'sbsp' || baddr < CE_TAG_BASE_ADDR)
+				continue;
+			rel = baddr - CE_TAG_BASE_ADDR;
+			if (rel >= tbl_end && rel < s_cb_tag_table_limit_off)
+				s_cb_tag_table_limit_off = rel;
+		}
 	}
 
 	orig_vtx_off = read_u32(base_map.data + base_map.tag_data_offset + 0x14u);
@@ -6455,7 +7071,15 @@ int forge_export_scenario_map(
 
 		/* Append deferred raw bitmap pixels and sound samples AFTER tag_data_end_foff so
 		 * tag_data_size never exceeds lowest_structure_bsp_address - CE_TAG_BASE_ADDR */
-		cb_rebase_ce_structure_bsps(&out, tag_data_offset, tag_data_end_foff - tag_data_offset, scnr_foff);
+		if (!cb_rebase_ce_structure_bsps(&out, tag_data_offset, tag_data_end_foff - tag_data_offset, scnr_foff))
+		{
+			s_cb_tag_table_limit_off = 0;
+			cb_reset_deferred_media();
+			free(pending_objs);
+			buf_free(&out);
+			forge_source_map_close(&base_map);
+			return 0;
+		}
 		if (s_cb_raw_media.data && s_cb_raw_media.size > 0)
 		{
 			uint32_t media_base_foff = buf_alloc(&out, s_cb_raw_media.size, 32);
@@ -6650,6 +7274,7 @@ int forge_export_scenario_map(
 		buf_alloc(&out, 0, 32);
 		if (!out.data)
 		{
+			s_cb_tag_table_limit_off = 0;
 			free(pending_objs);
 			forge_source_map_close(&base_map);
 			return 0;
@@ -6679,7 +7304,7 @@ int forge_export_scenario_map(
 		/* Update Custom Edition CRC-32 checksum (+0x64) across BSPs + model data + tag data */
 		write_u32(out.data + 0x64u, compute_ce_map_checksum(out.data, out.size, tag_data_offset, scnr_foff));
 
-		/* Verify baked Custom Edition cache container via OpenCE's built-in cache_file_identify */
+		/* Verify baked Custom Edition cache container and byte-level tag non-overlap before touching disk */
 		{
 			struct cache_file_source mem_src;
 			struct cache_file_identity verify_id;
@@ -6689,6 +7314,16 @@ int forge_export_scenario_map(
 			memset(&verify_id, 0, sizeof(verify_id));
 			if (cache_file_identify(&mem_src, &verify_id) != _cache_file_status_ok)
 			{
+				cb_set_export_error("Exported map failed container header verification");
+				s_cb_tag_table_limit_off = 0;
+				free(pending_objs);
+				buf_free(&out);
+				forge_source_map_close(&base_map);
+				return 0;
+			}
+			if (!cb_verify_ce_export_integrity(&out, tag_data_offset, tag_data_end_foff - tag_data_offset, scnr_foff))
+			{
+				s_cb_tag_table_limit_off = 0;
 				free(pending_objs);
 				buf_free(&out);
 				forge_source_map_close(&base_map);
@@ -6697,20 +7332,9 @@ int forge_export_scenario_map(
 		}
 	}
 
+	s_cb_tag_table_limit_off = 0;
 	free(pending_objs);
 
-	{
-		char d_dir[64];
-		char d_out[256];
-		snprintf(d_dir, sizeof(d_dir), "d:\\custom_maps");
-		platform_translate_path(d_dir, map_path, sizeof(map_path));
-		if (map_path[0])
-			FORGE_MKDIR(map_path);
-		snprintf(d_out, sizeof(d_out), "d:\\custom_maps\\%s.map", output_map_name);
-		platform_translate_path(d_out, map_path, sizeof(map_path));
-		if (!map_path[0])
-			snprintf(map_path, sizeof(map_path), "custom_maps/%s.map", output_map_name);
-	}
 	/* Remove any legacy external .bmp / .txt / sidecar files for this map */
 	{
 		char legacy_path[512];
@@ -6726,21 +7350,12 @@ int forge_export_scenario_map(
 		remove(legacy_path);
 	}
 
-	f = fopen(map_path, "wb");
-	if (!f)
+	if (!cb_write_file_atomic(map_path, out.data, out.size))
 	{
 		buf_free(&out);
 		forge_source_map_close(&base_map);
 		return 0;
 	}
-	if (fwrite(out.data, 1, out.size, f) != out.size)
-	{
-		fclose(f);
-		buf_free(&out);
-		forge_source_map_close(&base_map);
-		return 0;
-	}
-	fclose(f);
 	buf_free(&out);
 	forge_source_map_close(&base_map);
 	return 1;

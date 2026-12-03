@@ -6392,7 +6392,10 @@ int forge_ui_save_copy_as(char const *new_map_name)
 		}
 		return 1;
 	}
-	forge_set_status("ERROR: Failed to export custom_maps/%s.map", clean_name);
+	{
+		char const *err = forge_get_last_export_error();
+		forge_set_status("ERROR: %s", (err && err[0]) ? err : "Failed to export custom map");
+	}
 	return 0;
 }
 

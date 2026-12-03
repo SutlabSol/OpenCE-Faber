@@ -189,6 +189,15 @@ int forge_load_map_blueprint(
 void forge_free_map_blueprint(
 	struct forge_map_blueprint_data *blueprint);
 
+/* Last human-readable export failure message (empty on success). */
+char const *forge_get_last_export_error(void);
+
+/* Returns 1 if `name` is empty, unsafe (path traversal / invalid chars), or collides with a reserved Halo map/resource name. */
+int forge_is_reserved_map_name(char const *name);
+
+/* Returns 1 if `map_path` does not exist yet or is already owned by OpenCE : Faber ('FLG1' header or Creation Hub marker), 0 if it is an unrelated CE/Xbox map that should not be overwritten. */
+int forge_map_file_is_faber_owned(char const *map_path, char const *map_name);
+
 #ifdef __cplusplus
 }
 #endif

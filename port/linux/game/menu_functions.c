@@ -5081,10 +5081,78 @@ static boolean creation_hub_launch_firing_range_now(struct widget_instance *widg
 	return TRUE;
 }
 
+static boolean creation_hub_is_reserved_map_name(char const *name)
+{
+	static char const *const reserved[] = {
+		"bitmaps", "sounds", "loc", "ui",
+		"forgeasset", "customforgeasset", "_temp_xbox_decomp",
+		"cache000", "cache001", "cache002", "cache003",
+		"cache004", "cache005", "cache_donor", "cachebeta"
+	};
+	size_t i, len;
+
+	if (!name || !name[0])
+		return TRUE;
+	len = strlen(name);
+	if (len >= 48)
+		return TRUE;
+	if (name[0] == '.' || name[0] == ' ' || name[len - 1] == '.' || name[len - 1] == ' ')
+		return TRUE;
+	if (strstr(name, "..") != NULL)
+		return TRUE;
+	for (i = 0; i < len; i++)
+	{
+		char c = name[i];
+		if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
+			c == '"' || c == '<' || c == '>' || c == '|')
+			return TRUE;
+	}
+	for (i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++)
+	{
+		if (!_stricmp(name, reserved[i]))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static boolean creation_hub_file_is_faber_owned(char const *dest_map_path, char const *dest_txt_path)
+{
+	FILE *f;
+	unsigned char hdr[0x200];
+	size_t nread;
+	char line[64];
+
+	f = fopen(dest_map_path, "rb");
+	if (!f)
+		return TRUE; /* File does not exist yet: safe to create. */
+	nread = fread(hdr, 1, sizeof(hdr), f);
+	fclose(f);
+	if (nread == sizeof(hdr))
+	{
+		unsigned long sig = (unsigned long)hdr[0x1FC] | ((unsigned long)hdr[0x1FD] << 8) |
+			((unsigned long)hdr[0x1FE] << 16) | ((unsigned long)hdr[0x1FF] << 24);
+		if (sig == 0x464C4731UL) /* 'FLG1' */
+			return TRUE;
+	}
+	if (dest_txt_path && dest_txt_path[0])
+	{
+		f = fopen(dest_txt_path, "rb");
+		if (f)
+		{
+			memset(line, 0, sizeof(line));
+			nread = fread(line, 1, sizeof(line) - 1, f);
+			fclose(f);
+			if (nread > 0 && strncmp(line, "Created in Creation Hub", 23) == 0)
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 static boolean creation_hub_build_and_open_map(struct widget_instance *widget)
 {
 	char base_label[96], base_path[1024], base_code[128];
-	char dest_map_path[1024], dest_txt_path[1024], level_name[128];
+	char dest_map_path[1024], dest_tmp_path[1040], dest_txt_path[1024], level_name[128];
 	long prof = creation_hub_ensure_cache();
 	long tag_cnt = prof >= 0 ? port_tag_profiles_tag_count(prof) : 0;
 	FILE *txt_fp;
@@ -5094,6 +5162,15 @@ static boolean creation_hub_build_and_open_map(struct widget_instance *widget)
 	if (!tags_screen.new_map_name[0])
 		snprintf(tags_screen.new_map_name, sizeof(tags_screen.new_map_name), "custom_forge_map");
 
+	if (creation_hub_is_reserved_map_name(tags_screen.new_map_name))
+	{
+		snprintf(tags_screen.create_status, sizeof(tags_screen.create_status),
+			"Blocked: '%s' is a reserved Halo map/resource name.", tags_screen.new_map_name);
+		tags_screen.shown[0] = 0;
+		ui_play_audio_feedback_sound(SOUND_BACK);
+		return TRUE;
+	}
+
 	creation_hub_base_map_info(
 		tags_screen.base_map_index,
 		base_label, sizeof(base_label),
@@ -5102,11 +5179,47 @@ static boolean creation_hub_build_and_open_map(struct widget_instance *widget)
 
 	CreateDirectoryA("custom_maps", NULL);
 	snprintf(dest_map_path, sizeof(dest_map_path), "custom_maps\\%s.map", tags_screen.new_map_name);
+	snprintf(dest_tmp_path, sizeof(dest_tmp_path), "custom_maps\\%s.map.tmp", tags_screen.new_map_name);
 	snprintf(dest_txt_path, sizeof(dest_txt_path), "custom_maps\\%s.txt", tags_screen.new_map_name);
 
 	if (_stricmp(base_path, dest_map_path) != 0)
 	{
-		if (!CopyFileA(base_path, dest_map_path, FALSE))
+		boolean copied = FALSE;
+
+		if (!creation_hub_file_is_faber_owned(dest_map_path, dest_txt_path))
+		{
+			snprintf(tags_screen.create_status, sizeof(tags_screen.create_status),
+				"Blocked: 'custom_maps/%s.map' is an existing non-Faber map. Pick another name.",
+				tags_screen.new_map_name);
+			tags_screen.shown[0] = 0;
+			ui_play_audio_feedback_sound(SOUND_BACK);
+			return TRUE;
+		}
+		if (CopyFileA(base_path, dest_tmp_path, FALSE))
+		{
+			if (MoveFileA(dest_tmp_path, dest_map_path))
+			{
+				copied = TRUE;
+			}
+			else
+			{
+				DeleteFileA(dest_map_path);
+				if (MoveFileA(dest_tmp_path, dest_map_path))
+				{
+					copied = TRUE;
+				}
+				else if (CopyFileA(dest_tmp_path, dest_map_path, FALSE))
+				{
+					DeleteFileA(dest_tmp_path);
+					copied = TRUE;
+				}
+				else
+				{
+					DeleteFileA(dest_tmp_path);
+				}
+			}
+		}
+		if (!copied)
 		{
 			snprintf(tags_screen.create_status, sizeof(tags_screen.create_status),
 				"Launching base map '%s' directly.", base_label);
