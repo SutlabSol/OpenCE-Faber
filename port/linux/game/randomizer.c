@@ -4360,7 +4360,7 @@ void randomizer_tags_loaded(char const *scenario_name)
 
 		if (g_forge_session_enabled || is_saved_forge_map(scenario_name))
 		{
-			char const *cfg_prof = config_string("randomizer.tag_profile");
+			char const *cfg_prof = config_string("game.randomizer_tag_profile");
 			long profile = NONE;
 
 			port_tag_profiles_scan();
@@ -4428,7 +4428,7 @@ void randomizer_tags_loaded(char const *scenario_name)
 	scarab = firefight ? 1 : skulls_scarab_wanted();
 	if (campaign_profile == NONE && !game && !network_game_distributed_client() && !community_challenge_running())
 	{
-		char const *active = config_string("randomizer.tag_profile");
+		char const *active = config_string("game.randomizer_tag_profile");
 
 		if (active && active[0] && tag_injector_profile_playable() != NONE)
 		{

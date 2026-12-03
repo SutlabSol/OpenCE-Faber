@@ -1381,6 +1381,9 @@ static const struct config_setting config_settings[] =
 		"HALO_NET_STUN", _environment_value, _platform_all,
 		"Public STUN servers that tell this machine its internet address;\n"
 		"comma-separated host:port." },
+	{ "network.ranked", _config_boolean, "false", "HALO_NET_RANKED", _environment_value, _platform_all,
+		"Enable competitive Ranked mode (1-50 Halo 3-style Skill Ranks) for\n"
+		"multiplayer sessions and scoreboards." },
 	{ "discord.application_id", _config_string, "\"1553978809840050229\"", "HALO_DISCORD_APPLICATION",
 		_environment_value, _platform_desktop,
 		"The Discord application internet play invites go through while the\n"
@@ -1419,6 +1422,9 @@ static const struct config_setting config_settings[] =
 		"Web dashboard base URL for Service Record & Leaderboards\n"
 		"(\"https://halostats.cc\"). Opening Leaderboards/Web Stats in-game\n"
 		"launches <web_url>?player=<player_id> in the system browser." },
+	{ "stats.api_url", _config_string, "\"\"", "HALO_STATS_API_URL", _environment_value, _platform_all,
+		"Optional HTTP stats API endpoint override for Service Record &\n"
+		"Leaderboards; empty uses the default stats service." },
 	{ "stats.auto_export_json", _config_boolean, "true", "HALO_STATS_EXPORT_JSON", _environment_value, _platform_all,
 		"Automatically export Firefight career stats, 38-medal cabinet, and\n"
 		"per-map personal bests to firefight_stats_export.json in the active\n"
@@ -1427,7 +1433,7 @@ static const struct config_setting config_settings[] =
 	{ "update.auto", _config_boolean, "true", "HALO_UPDATE_AUTO", _environment_value, _platform_all,
 		"Look for a new version when the game starts, and offer to update to it;\n"
 		"false never looks (the game's \"Do not ask again\" writes false here)." },
-	{ "update.repository", _config_string, "\"SutlabSol/OpenCE-Genesis\"", "HALO_UPDATE_REPOSITORY", _environment_value, _platform_all,
+	{ "update.repository", _config_string, "\"SutlabSol/OpenCE-Faber\"", "HALO_UPDATE_REPOSITORY", _environment_value, _platform_all,
 		"GitHub repository (<owner>/<repo>) checked for OpenCE : Faber releases\n"
 		"at startup when update.auto is true." },
 	/* (a dedicated server's: halo --server, port/linux/src/server_mode.c;

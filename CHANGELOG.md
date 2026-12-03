@@ -1,5 +1,12 @@
 # Changelog
 
+## OpenCE : Faber v2.5.1
+
+- **Configuration & Release Fixes**:
+  - Fixed Creation Hub **Live Tag Injection** and Campaign/Forge tag profile loading (`menu_functions.c`, `randomizer.c`) to use the registered `game.randomizer_tag_profile` setting instead of `randomizer.tag_profile`, eliminating every-frame missing-setting log spam and ensuring live injection toggles persist cleanly.
+  - Registered missing `network.ranked` and `stats.api_url` settings in `port/linux/src/port_config.c` and updated `update.repository` default from `SutlabSol/OpenCE-Genesis` to `SutlabSol/OpenCE-Faber`.
+  - Updated `README.md` with OpenCE `build-435` / Faber `v2.5.x` features and removed the old Paint Firing Range layout image (`docs/images/firing_range_layout.png`).
+
 ## OpenCE : Faber v2.5.0
 
 - Synchronised with OpenCommunityEdition/OpenCE `build-435` (`c6855d9c`):

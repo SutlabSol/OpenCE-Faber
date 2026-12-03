@@ -4890,7 +4890,7 @@ static long creation_hub_ensure_cache(void)
 
 static boolean creation_hub_live_injection_on(void)
 {
-	char const *active = config_string("randomizer.tag_profile");
+	char const *active = config_string("game.randomizer_tag_profile");
 
 	return active && active[0] != 0;
 }
@@ -4900,7 +4900,7 @@ static void creation_hub_set_live_injection(boolean on)
 	long prof = creation_hub_ensure_cache();
 	char const *folder = prof >= 0 ? port_tag_profiles_folder(prof) : CREATION_HUB_CACHE_NAME;
 
-	config_write("randomizer.tag_profile", on && folder ? folder : "");
+	config_write("game.randomizer_tag_profile", on && folder ? folder : "");
 }
 
 void tag_injector_profiles_poll(void)
