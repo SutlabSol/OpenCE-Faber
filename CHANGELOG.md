@@ -1,5 +1,13 @@
 # Changelog
 
+## OpenCE : Faber v2.5.0
+
+- Synchronised with OpenCommunityEdition/OpenCE `build-435` (`c6855d9c`):
+  - **Network Compatibility Range & Forge Isolation**: updated `HALO_PORT_NETWORK_VERSION` to `44` with `43–44` cross-play support (`HALO_PORT_NETWORK_VERSION_PLAYS`, `network.advertise_version`, `network.one_team_ends_game` / `server.one_team_ends_game`), updated `HALO_PORT_NETWORK_VERSION_PLAYS` in `forge_net_override.h` so `FORGE_NETWORK_VERSION` (`0x4631`) stays isolated to Forge sessions, and fixed server-browser public listing chat/sort parity (`P2P_LOBBY_SORT_DEDICATED`).
+  - **MCC Sharing & Cross-Format Tag Injection**: enabled automatic MCC package offers under Map Sharing with local base-resource reuse while preserving bidirectional `MCC <-> Xbox / Custom Edition` Tag Injection (`tag_injector.c`, `tag_bundle.c`) and the 512 MB tag cache / 1 GB contiguous memory window.
+  - **Menus & Custom Edition UI**: added in-game Choose Team support on Custom Edition maps (`pause.choose_team.xml`), Custom Edition map-authored pause/settings widget support, scrollable 9-row Server Setup menu (`server_settings_place_rows`) including Firefight scaling, Bots, and Scoring rows, and preserved PC (Custom Edition-style) UI registration (`menu_tags.c`).
+  - **Co-Op, Rendering, Audio & Build**: integrated upstream co-op scripted BSP switch hold & stranded player rescue alongside Faber's BSP crossing queue, smooth vehicle-rider node interpolation (`carried_rider`), NPOT DXT Custom Edition bitmap support, expanded software mixer channel pools (`HALO_PORT_SOUND_VIRTUAL_CHANNELS` / `ACTUAL_CHANNELS`), and synchronized `OpenCE : Faber` `VERSIONINFO` resources (`port/windows/halo.rc`).
+
 ## OpenCE : Faber v2.4.2
 
 - Menus: restored Faber's PC (Custom Edition-style) UI by registering the Controller Remapping event handlers (`port controller init`, `port controller close`, `port controller defaults`, `port controller save`, `port controller bind`, `port controller left`, `port controller right`, `port controller clear`, `port controller cancel`) and data input (`port controller update`) in `port/linux/game/menu_tags.c`.

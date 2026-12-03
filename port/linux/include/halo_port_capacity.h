@@ -52,7 +52,30 @@ extern unsigned long platform_contiguous_size;
 #define HALO_PORT_SOUND_CACHE_SIZE 0x1000000 /* (0x400000) */
 #endif
 
-/* ---------- particles and lights a frame draws */
+/* sound mods can put weapons, music and speech in the same stereo pool.
+The software mixer can use more channels than the Xbox. Android and the web
+keep smaller pools to go with their smaller sound cache. Actual channels
+share the 256 streams in sound_dsound_xbox.c. A stopped sound releases its
+channel immediately because the mixer captures its fade separately. */
+#if defined(HALO_ARM64_GUEST) || defined(HALO_WEB)
+#define HALO_PORT_SOUND_VIRTUAL_CHANNELS { 16, 72, 24, 40 } /* ({ 9, 46, 9, 9 }) */
+#define HALO_PORT_SOUND_ACTUAL_CHANNELS { 18, 78, 27, 44 } /* ({ 10, 51, 10, 10 }) */
+#else
+#define HALO_PORT_SOUND_VIRTUAL_CHANNELS { 24, 96, 32, 80 } /* ({ 9, 46, 9, 9 }) */
+#define HALO_PORT_SOUND_ACTUAL_CHANNELS { 26, 104, 36, 86 } /* ({ 10, 51, 10, 10 }) */
+#endif
+
+/* ---------- particles and lights a frame draws
+
+What one view draws in a frame, past which the rest is not drawn: the runs
+of particles that share a definition, and the dynamic lights (an assault
+rifle's flashlight, each plasma bolt's light) found in the clusters it sees.
+A busy multiplayer fight spends the Xbox's 512 and 128, and plasma bolts,
+charge glows and flashlights stop drawing. The desktop builds draw four
+times as many. Only what is drawn changes: these are rebuilt every frame,
+outside the game state, and nothing of them reaches the network, so
+machines with other limits still play the same game. Android's and the web
+build's keep the Xbox's. (The transparent geometry groups: below.) */
 
 #if defined(HALO_ARM64_GUEST) || defined(HALO_WEB)
 #define HALO_PORT_MAXIMUM_RENDERED_PARTICLE_GROUPS 512 /* (512) */

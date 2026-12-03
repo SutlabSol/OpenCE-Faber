@@ -837,6 +837,11 @@ network_game_client_link_down is set): network_game_client_network_lost */
 static unsigned long network_game_client_link_down_time;
 static unsigned long network_game_client_link_checked_time;
 static boolean network_game_client_link_down;
+/* the network version the join's request says: the host's advertised one
+when it is older and this build plays with it (a host of a build before
+the range takes only its own), else this build's
+(network_game_client_initiate_join_game) */
+static word network_game_client_join_version = 0;
 
 /* each advertised game's host's network version and netcode, and the game's
 kind (game_modes_kind), by its place in the client's available_games
@@ -2189,6 +2194,18 @@ boolean network_game_client_initiate_join_game(
 		&client->join_parameters,
 		join_parameters,
 		sizeof(*join_parameters));
+	/* port: the version to say (a game not of the list, as a direct
+	join's, this build's) */
+	{
+		long game_index = game - client->available_games;
+		word advertised = game_index >= 0 && game_index < MAXIMUM_NETWORK_ADVERTISED_GAMES ?
+			network_game_client_advertised_versions[game_index].version : 0;
+
+		if ((advertised & HALO_PORT_MODDED_VERSION_MARK) == HALO_PORT_MODDED_VERSION_MARK)
+			advertised = network_game_client_advertised_versions[game_index].base_version;
+		network_game_client_join_version = (word)(advertised && advertised < HALO_PORT_NETWORK_VERSION &&
+			HALO_PORT_NETWORK_VERSION_PLAYS(advertised, FALSE) ? advertised : HALO_PORT_NETWORK_VERSION);
+	}
 
 	success = network_connection_connect(client->connection, address, 0);
 
@@ -3131,7 +3148,9 @@ static boolean network_game_client_idle_joining(
 				message_header *message;
 
 				csmemset(&join_game_request, 0, sizeof(join_game_request));
-				join_game_request.network_version = HALO_PORT_NETWORK_VERSION; /* port: explicit shared agreement */
+				join_game_request.network_version = (network_game_client_join_version &&
+					HALO_PORT_NETWORK_VERSION_PLAYS(network_game_client_join_version, FALSE)) ?
+					network_game_client_join_version : (word)HALO_PORT_NETWORK_VERSION; /* port: explicit shared agreement */
 				network_game_generate_local_machine_name(join_game_request.machine_name);
 				csmemcpy(
 					join_game_request.join_token,
@@ -3481,22 +3500,21 @@ the system link list does (network_game_join_game_from_server_list) */
 void platform_show_message(char const *title, char const *message);
 
 /* whether this client can join the advertised game: its host's network
-version is this machine's (HALO_PORT_NETWORK_VERSION), and it plays the
-distributed netcode (a host of this version built before the lockstep
-netcode was removed may play that). A modded game (randomized, or a campaign
-with skulls) advertises HALO_PORT_ADVERTISED_MODDED_VERSION in the version's
-place, and its host's version after the mod's bytes: it is joined when that
-version and the mod's are this machine's, and a randomized one's pack is
-written, and a game with Outbreak or Scarab's skulls.pack (else asked for:
-written at the main menu). If not the player
-is told why (when tell), and nothing is joined. */
+version is one this machine plays with (HALO_PORT_NETWORK_VERSION_PLAYS),
+and it plays the distributed netcode (a host of this version built before the
+lockstep netcode was removed may play that). A modded game (randomized, or a
+campaign with skulls) advertises HALO_PORT_ADVERTISED_MODDED_VERSION in the
+version's place, and its host's version after the mod's bytes: it is joined
+when that base version plays with this machine, the mod's version matches
+this machine's, and any required randomizer/skulls packs are written (else
+requested at the main menu). If not, the player is told why (when tell), and
+nothing is joined. */
 boolean network_game_client_advertised_game_compatible(
 	struct network_game_client *client,
 	struct network_advertised_game const *game,
 	boolean tell)
 {
 	long game_index = client ? game - client->available_games : NONE;
-	unsigned int ours = HALO_PORT_NETWORK_VERSION;
 	unsigned int theirs;
 	unsigned int their_mod = 0;
 	boolean modded;
@@ -3513,12 +3531,12 @@ boolean network_game_client_advertised_game_compatible(
 	}
 	distributed = (network_game_client_advertised_versions[game_index].flags &
 		HALO_PORT_ADVERTISED_DISTRIBUTED_FLAG) != 0;
-	if (theirs == ours && distributed && !modded)
+	if (HALO_PORT_NETWORK_VERSION_PLAYS(theirs, FALSE) && distributed && !modded)
 	{
 		network_event("joining a host of network version %u", theirs);
 		return TRUE;
 	}
-	if (theirs == ours && distributed && their_mod == HALO_PORT_MOD_NETWORK_VERSION)
+	if (HALO_PORT_NETWORK_VERSION_PLAYS(theirs, FALSE) && distributed && their_mod == HALO_PORT_MOD_NETWORK_VERSION)
 	{
 		extern int randomizer_pack_ready(void);
 		extern void randomizer_pack_request(void);
@@ -3563,7 +3581,7 @@ boolean network_game_client_advertised_game_compatible(
 		}
 		return FALSE;
 	}
-	if (theirs == ours && modded && their_mod != HALO_PORT_MOD_NETWORK_VERSION)
+	if (HALO_PORT_NETWORK_VERSION_PLAYS(theirs, FALSE) && modded && their_mod != HALO_PORT_MOD_NETWORK_VERSION)
 	{
 		if (tell)
 		{
@@ -3597,7 +3615,7 @@ void network_game_client_tell_version(
 	unsigned int ours = HALO_PORT_NETWORK_VERSION;
 	char message[400];
 
-	if (theirs == ours)
+	if (HALO_PORT_NETWORK_VERSION_PLAYS(theirs, FALSE))
 	{
 		csprintf(message,
 			"The host is using the lockstep network code, which this version no longer has.\n\n"

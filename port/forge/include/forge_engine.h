@@ -14,10 +14,10 @@
 extern "C" {
 #endif
 
-/* ---------- Forge Release Version & Network Protocol Isolation (v2.4.2, 0x4630) */
+/* ---------- Forge Release Version & Network Protocol Isolation (v2.5.0, 0x4631) */
 
-#define FORGE_VERSION_STRING "2.4.2"
-#define FORGE_NETWORK_VERSION 0x4630
+#define FORGE_VERSION_STRING "2.5.0"
+#define FORGE_NETWORK_VERSION 0x4631
 /* Standard (non-Forge) sessions use OpenCE's own HALO_PORT_NETWORK_VERSION
  * (port/linux/include/halo_port_limits.h), read in forge_get_network_version(),
  * so an upstream protocol bump never leaves Forge unable to join stock games. */
