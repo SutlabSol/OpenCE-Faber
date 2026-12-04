@@ -524,20 +524,15 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         "--target=i686-pc-windows-msvc",
         "-fuse-ld=lld",
         "-g",
-        # Reserve the MCC tag window before SDL's ASLR placement. Keep the
-        # shipped DLL unchanged; the first SDL call loads it after reservation.
+        # Reserve the MCC tag window before SDL's ASLR placement, and let
+        # windows_startup() (win32_posix.c) register <exe_dir>\Faber_data via
+        # SetDllDirectoryA before SDL3.dll is resolved.
         "-Wl,/DELAYLOAD:SDL3.dll",
         "-ldelayimp",
         # the Xbox memory window is at 0x80000000, in the upper half of the
-        # 32-bit address space; pin image base at 0x00400000 with ASLR off so
-        # the 512 MB Custom Edition tag cache window at 0x40440000 is free
+        # 32-bit address space
         "-Wl,/LARGEADDRESSAWARE",
-        "-Wl,/BASE:0x00400000",
-        "-Wl,/DYNAMICBASE:NO",
         "-Wl,/STACK:0x800000",
-        # Delay-load SDL3.dll so windows_startup() (win32_posix.c) can register
-        # <exe_dir>\Faber_data via SetDllDirectoryA before SDL3 is resolved.
-        "-Wl,/DELAYLOAD:SDL3.dll",
     ]
     if getattr(sln, "port_release", False):
         # no console window (the port's log goes to halo.log instead,

@@ -1557,17 +1557,13 @@ static void validation_begin(
 	boolean custom_edition,
 	char const *map_name)
 {
-	unsigned long needed_words = (tag_cache_size + CLAIM_BITS - 1) / CLAIM_BITS;
-
-	if (needed_words > CLAIM_WORDS)
-		needed_words = CLAIM_WORDS;
 	memset(&tag_validate_globals, 0, sizeof(tag_validate_globals));
 	tag_validate_globals.header = tag_header;
 	tag_validate_globals.tag_data_size = tag_data_size;
 	tag_validate_globals.tag_cache_size = tag_cache_size;
 	tag_validate_globals.custom_edition = custom_edition;
 	snprintf(tag_validate_globals.map_name, sizeof(tag_validate_globals.map_name), "%s", map_name);
-	memset(tag_validate_claims, 0, needed_words * sizeof(unsigned long));
+	memset(tag_validate_claims, 0, sizeof(tag_validate_claims));
 	validation_new(validation, tag_header, (unsigned long)tag_data_size);
 
 	return;

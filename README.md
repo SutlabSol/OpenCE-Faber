@@ -6,7 +6,6 @@
 
 [![Latest Release](https://img.shields.io/github/v/release/SutlabSol/OpenCE-Faber?label=release&color=2ea44f)](https://github.com/SutlabSol/OpenCE-Faber/releases/latest)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows-0078D6)](#installation)
-[![Engine: 512 MB Map Support](https://img.shields.io/badge/Map%20Limit-512%20MB%20%2F%201%20GB%20RAM-orange)](#10-engine--memory-upgrades-512-mb-map-limit)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
 
 [**Download Latest Release**](https://github.com/SutlabSol/OpenCE-Faber/releases/latest) ·
@@ -28,7 +27,7 @@
 - **Shared Root & Zero Conflicts:** OpenCE : Faber reads your existing `maps/`, `custom_maps/`, `mcc_maps/`, `saves/`, `config.toml`, `brokers.txt`, and `masters.txt` directly. All Faber-exclusive tag caches, custom UI panels, marker bundles, and creator attributions live cleanly inside `Faber_data/`.
 - **Network Cross-Play & Forge Isolation:** Standard Multiplayer supports OpenCE protocol version `44` with `43–44` cross-play compatibility, while live Forge Multiplayer sessions isolate into `FORGE_NETWORK_VERSION` (`0x4631`) so stock lobbies are never disrupted.
 - **Standalone, Drop-In & Self-Updating:** Download the **Full Standalone Release** (including `OpenCE - Faber.exe`, `halo.exe`, `SDL3.dll`, `brokers.txt`, `masters.txt`, and `Faber_data/`), drop `OpenCE - Faber.exe` and `Faber_data/` straight into an existing OpenCE directory, and stay current via built-in release update checks against `SutlabSol/OpenCE-Faber`.
-- **Cross-Compatible Custom Maps:** Maps forged or modified in **OpenCE : Faber** export as standard Halo Custom Edition `.map` files in `custom_maps/`, complete with baked tags and AI encounters, so they can be hosted and P2P-shared with standard OpenCE players.
+- **Cross-Compatible Custom Maps & Saves:** Maps forged or modified in **OpenCE : Faber** export as standard Halo Custom Edition `.map` files in `custom_maps/` within vanilla OpenCE's memory layout (`22 MB` Xbox / `23 MB` Custom Edition tag cache, `0x81A00000` game-state base), complete with baked tags and AI encounters, so maps and mid-mission campaign checkpoint saves stay interchangeable with standard OpenCE and OpenForge installations.
 - **Original Campaign & Upgrades Intact:** All upstream OpenCE features—including 128-player P2P/LAN netcode, 4-player split-screen, Campaign Co-Op, MCC Workshop map support, the Enemy & Weapon Randomizer, 40 Skulls, Daily Challenges, and High-Res HUD/Text—remain fully intact.
 
 > [!IMPORTANT]
@@ -126,15 +125,7 @@ Host and manage servers directly from the game UI or headlessly via CLI:
 
 ---
 
-### 10. Engine & Memory Upgrades (512 MB Map Limit)
-To support massive Custom Edition and MCC overhaul maps and heavy runtime tag injection without running into Xbox memory ceiling crashes:
-- **1 GB Contiguous Memory Window:** Raised the virtual Xbox contiguous memory reservation from 64 MB to **1 GB** (`0x40000000` bytes).
-- **512 MB Map & Tag Cache Limit:** Increased `HALO_PORT_TAG_CACHE_SIZE` and the Custom Edition tag cache buffer to **512 MB** (`0x20000000` bytes), with automatic structure BSP rebasing on `.map` export.
-- **256 MB D3D Texture Heap:** Expanded the texture cache to smoothly stream high-resolution bitmaps and custom shaders across complex maps.
-
----
-
-### 11. Online Co-Op, Gameplay & Engine Enhancements (OpenCE `build-435`)
+### 10. Online Co-Op, Gameplay & Engine Enhancements (OpenCE `build-435`)
 Recent engine synchronization and Faber stability passes also include:
 - **Online Co-Op & Custom Scene Fixes:** Prioritizes scripted/cutscene cameras over spectating, fixes collision-safe horizontal host-follow camera positioning, queues BSP volume trigger crossings until co-op synchronization completes (with scripted BSP switch hold and stranded player rescue), and validates player placement with safe-location retries and checkpoint rewind.
 - **Custom Edition Menus & Controls:** Adds in-game **Choose Team** support and map-authored pause/settings widgets on Custom Edition maps, full **Controller Remapping**, and expanded Server Setup options.

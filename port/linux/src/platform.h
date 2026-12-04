@@ -190,7 +190,7 @@ Edition maps' textures and geometry: halo_port_capacity.h), the x86-64
 guest's too, whose image is linked below the window. Its pages are backed
 as they are used. port/windows/src/win32_memory_watch.c has the same
 size. */
-#define PLATFORM_CONTIGUOUS_SIZE 0x40000000UL
+#define PLATFORM_CONTIGUOUS_SIZE 0x20000000UL
 #define PLATFORM_CONTIGUOUS_MAXIMUM PLATFORM_CONTIGUOUS_SIZE
 #endif
 #define PLATFORM_ANY_PHYSICAL_ADDRESS 0xffffffffUL
@@ -234,7 +234,6 @@ address in it is at least the window's size and every offset is less. */
 reserved at start-up when the game.custom_edition setting is on, else NULL
 (also declared for the game in halo_linux_source_fixups.h). */
 void *halo_custom_edition_tag_cache(void);
-unsigned long halo_custom_edition_tag_cache_bytes(void);
 /* why it is NULL ("" when it is not), for debug.txt */
 const char *halo_custom_edition_tag_cache_problem(void);
 /* which textures hold their channels where Halo PC keeps them

@@ -1,5 +1,12 @@
 # Changelog
 
+## OpenCE : Faber v2.5.3
+
+- **Restore Vanilla OpenCE Memory & Checkpoint Compatibility**:
+  - Removed Faber's 512 MB tag cache / 1 GB contiguous memory window / shifted `0xA0400000` game-state layout across `halo_port_capacity.h`, `platform.h`, `win32_memory_watch.c`, `xbox_memory.c`, `cache_files.c`, `cache_files_windows.c`, `cache_file_formats.h`, `cache_file_formats.c`, `custom_edition_cache.c`, `tag_schema.h`, `tag_schema_render.c`, `tag_validate.c`, and `tools/windows_build.py` (removing `/BASE:0x00400000` and `/DYNAMICBASE:NO`).
+  - Restored vanilla OpenCE's 22 MB Xbox tag cache (`0x1600000`), 23 MB Custom Edition tag cache (`0x01700000`), 512 MB desktop contiguous window (`0x20000000` at `0x80000000`), and `HALO_PORT_GAME_STATE_BASE_ADDRESS = 0x81A00000` so baked maps and mid-mission campaign checkpoint saves remain interchangeable with vanilla OpenCE and OpenForge.
+  - Replaced Forge's 512 MB BSP rebasing pass (`cb_rebase_ce_structure_bsps` / `cb_rebase_sbsp_schema_element`) with strict structure BSP bounds/overlap verification (`cb_verify_ce_structure_bsps`) inside the 23 MB Custom Edition window.
+
 ## OpenCE : Faber v2.5.2
 
 - **Map Export & Overwrite Hardening**:

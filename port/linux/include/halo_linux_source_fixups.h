@@ -63,7 +63,6 @@ int halo_fixed_step(void);
 /* the Custom Edition tag cache window, or NULL unless the
 game.custom_edition setting reserved it (port/linux/src/xbox_memory.c) */
 void *halo_custom_edition_tag_cache(void);
-unsigned long halo_custom_edition_tag_cache_bytes(void);
 /* why it is NULL ("" when it is not), for debug.txt */
 const char *halo_custom_edition_tag_cache_problem(void);
 /* where Halo PC keeps the channels of the pixels a Custom Edition bitmap

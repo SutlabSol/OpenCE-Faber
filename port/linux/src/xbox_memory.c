@@ -77,7 +77,6 @@ static unsigned long block_page_count[PLATFORM_CONTIGUOUS_MAXIMUM / PAGE_SIZE_BY
 static BOOL arena_reserved = FALSE;
 static pthread_mutex_t arena_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *custom_edition_tag_cache = NULL;
-static unsigned long custom_edition_tag_cache_size = CUSTOM_EDITION_TAG_CACHE_BYTES;
 /* why custom_edition_tag_cache is NULL, for debug.txt
 (halo_custom_edition_tag_cache_problem) */
 static char custom_edition_tag_cache_problem[320];
@@ -177,31 +176,8 @@ static void custom_edition_tag_cache_reserve(void)
 		return;
 	}
 #endif
-	{
-		unsigned long try_bytes = CUSTOM_EDITION_TAG_CACHE_BYTES;
-		result = MAP_FAILED;
-		while (try_bytes >= 0x01700000UL)
-		{
-			result = mmap(wanted, try_bytes, PROT_READ | PROT_WRITE,
-				MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
-			if (result == wanted)
-			{
-				custom_edition_tag_cache_size = try_bytes;
-				break;
-			}
-			if (result != MAP_FAILED)
-			{
-				munmap(result, try_bytes);
-				result = MAP_FAILED;
-			}
-			if (try_bytes > 0x02000000UL)
-				try_bytes -= 0x02000000UL;
-			else if (try_bytes > 0x01700000UL)
-				try_bytes = 0x01700000UL;
-			else
-				break;
-		}
-	}
+	result = mmap(wanted, CUSTOM_EDITION_TAG_CACHE_BYTES, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
 	if (result == wanted)
 	{
 		custom_edition_tag_cache = result;
@@ -213,7 +189,7 @@ static void custom_edition_tag_cache_reserve(void)
 		int error_number = result != MAP_FAILED ? EEXIST : errno;
 
 		if (result != MAP_FAILED)
-			munmap(result, custom_edition_tag_cache_size);
+			munmap(result, CUSTOM_EDITION_TAG_CACHE_BYTES);
 		custom_edition_tag_cache_problem_describe(wanted, error_number);
 #ifdef HALO_ANDROID
 		/* (the Java runtime's large object space can hold it, from before
@@ -304,11 +280,6 @@ void *halo_custom_edition_tag_cache(void)
 #else
 	return custom_edition_tag_cache;
 #endif
-}
-
-unsigned long halo_custom_edition_tag_cache_bytes(void)
-{
-	return custom_edition_tag_cache_size;
 }
 
 BOOL platform_is_contiguous(const void *address)

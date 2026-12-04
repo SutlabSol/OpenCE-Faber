@@ -91,7 +91,7 @@ extern unsigned long platform_custom_edition_shift;
 #endif
 
 #define PORT_CUSTOM_EDITION_IS_LINKED(address) \
-	((unsigned long)(address) - 0x40440000UL < 0x07A00000UL)
+	((unsigned long)(address) - 0x40440000UL < 0x01700000UL)
 
 /* an address the game data was written with, moved to where the window
 actually is. A value that is not one (already moved, or a count) is left

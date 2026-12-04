@@ -41,7 +41,7 @@ does at 0x803A6000: 0x40440000, above a 0x440000-byte game state at
 0x40000000, with 23 MB of room (OpenSauce cache_constants.hpp). Every map
 examined puts its structure BSPs at the top of that room. */
 #define CUSTOM_EDITION_TAG_CACHE_ADDRESS 0x40440000UL
-#define CUSTOM_EDITION_TAG_CACHE_BYTES 0x20000000UL
+#define CUSTOM_EDITION_TAG_CACHE_BYTES 0x01700000UL
 /* the largest map: Halo PC's were 384 MiB, and Invader builds larger ones
 that Chimera runs. This build reads a map by its offsets, so the map need
 only fit before the sounds it decodes in the combined offset space
