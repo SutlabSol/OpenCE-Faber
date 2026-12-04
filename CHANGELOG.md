@@ -1,5 +1,13 @@
 # Changelog
 
+## OpenCE : Faber v2.6.0
+
+- **Map Sharing V2 In-Memory Transfer Compression**:
+  - Added `network.map_share_compress` (default `true`, env `HALO_NET_MAP_SHARE_COMPRESS`) in `port_config.c` and added the `COMPRESS TRANSFERS:` toggle row to **Settings > Network Setup > Map Sharing** (`tools/port_settings.py`, `map_sharing.xml`).
+  - Vendored upstream `zlib 1.3.2` deflate sources (`deflate.c`, `deflate.h`, `trees.c`, `trees.h`) into `port/third_party/zlib/` across Windows, Linux, Android, Web, and native test builds (`tools/test_zlib_deflate.py`), keeping zero edits to `source/` and zero changes to on-disk `.map` files.
+  - Added **MCC Package Sharing V2** (`MCC_SHARE_OP_CAPS = 5`, `MCC_SHARE_OP_CHUNK_Z = 6`) in `mcc_share_session.h/.c` and `mcc_share.c` with 64 KiB Z-blocks (2048-byte fragments, window 8), per-block uncompressed fallback, automatic 500 ms V1 host fallback, unchanged wire struct sizes / network version `44`, strict zip-bomb/trailing-byte inflate checks, and 7 V2 regression cases + 2 negative controls in `tools/test_mcc_share.py`.
+  - Added **Custom Edition (`MHS1`) P2P Map Sharing V2** (`_frame_capabilities = 10`, `_frame_block_compressed = 11`) in `port/linux/game/map_share.c` with per-tick CPU budget (at most 1 piece compressed per game frame), per-piece raw fallback, strict inflate + BLAKE2b verification, clean slot-reuse zeroing, and 6 V2 regression cases + 2 negative controls in `tools/harness/tests/test_map_share_compress.py`.
+
 ## OpenCE : Faber v2.5.3
 
 - **Restore Vanilla OpenCE Memory & Checkpoint Compatibility**:

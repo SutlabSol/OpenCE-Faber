@@ -753,6 +753,7 @@ over a profile's own `settings.toml`.
 | `network.map_seed` | `true` | `HALO_NET_MAP_SEED` | When you play in the game of another machine: help send its map to players who join without it. HELP SEND MAPS in Settings > Network Setup > Map Sharing. |
 | `network.map_seed_upload` | `256` | `HALO_NET_MAP_SEED_UPLOAD` | When you play in the game of another machine: the most kilobytes per second that the game sends of maps to other players (`16` to `10240`, 10 MB/s). UPLOAD LIMIT in Settings > Network Setup > Map Sharing. |
 | `network.map_download` | `true` | `HALO_NET_MAP_DOWNLOAD` | DOWNLOAD MAPS in Settings > Network Setup > Map Sharing. CE downloads from players as before; MCC permits a host offer and asks before transferring files. Off: CE leaves a missing-map game; MCC offers manual/Workshop installation and cancellation. |
+| `network.map_share_compress` | `true` | `HALO_NET_MAP_SHARE_COMPRESS` | COMPRESS TRANSFERS in Settings > Network Setup > Map Sharing. Negotiates in-memory zlib compression (level 3) for Custom Edition (`MHS1`) and MCC map transfers with peers that support it, falling back per block/piece for incompressible data and automatically falling back to uncompressed V1 with older builds. |
 | `network.coop_public` | `false` | `HALO_NET_COOP_PUBLIC` | `true`: an online co-op game (Create Game > Internet, a SINGLEPLAYER map) starts as PUBLIC. `false`: it starts as PRIVATE. LISTING in co-op's Server Setup writes its choice here. Refer to "Server browser". |
 | `network.coop_team_wipe` | `"auto"` | `HALO_NET_COOP_TEAM_WIPE` | TEAM WIPE in Server Setup > Co-op Options: `"auto"` reverts the checkpoint in a PRIVATE game and only respawns the team in a PUBLIC game (a dedicated server's: `server.public` with internet play). `"revert"` or `"respawn"` overrides visibility; a password does not make a PUBLIC game private. Changed players/machine assignments fall back to position-only respawn with a host diagnostic. A missing checkpoint also uses position-only respawn. Scripted mission failures keep their existing revert behavior. |
 | `network.brokers_file` | `"brokers.txt"` | `HALO_NET_BROKERS_FILE` | The file of the public MQTT brokers that let the machines of an invite find each other, and that carry the listings of the server browser: next to `config.toml`, unless a full path. One `host:port` on each line, up to 4; `#` starts a comment. |
@@ -1520,7 +1521,9 @@ Workshop update. Receipt-based storage controls remove only verified host-downlo
 installed packages are preserved.
 
 The host's limit is `network.map_share_upload` (default 1024 KiB/s); clients do
-not seed MCC downloads. Android requires no Steam for these files, but device
+not seed MCC downloads. Transfers use in-memory zlib compression (V2) when both
+ends enable `network.map_share_compress` (default on), and automatically fall back
+to uncompressed V1 with older builds or when disabled. Android requires no Steam for these files, but device
 runtime validation remains a separate requirement. Browser imports and host downloads use origin-private storage with
 transaction recovery and cross-tab locking. See [NETCODE.md](NETCODE.md#mcc-package-sharing)
 for bounds, lifecycle and network version **44**.
@@ -1554,7 +1557,10 @@ frame (some 50 MB/s at 60 frames a second, 100 MB/s at 144), whatever the
 limit; the host's limit is shared by every download at once, so a host with
 a fast connection can choose up to 250 MB/s. DOWNLOAD MAPS there
 (`network.map_download`) turns downloading off: you then leave a game whose
-map you do not have.
+map you do not have. COMPRESS TRANSFERS (`network.map_share_compress`, on by
+default) negotiates in-memory zlib transfer compression with V2 peers and
+automatically falls back to uncompressed V1 for older peers or incompressible
+pieces.
 
 Maps keep their names. A game is on a map by its name (`hugeass`), and says
 which version of it by the start of the map's hash, so a game always loads

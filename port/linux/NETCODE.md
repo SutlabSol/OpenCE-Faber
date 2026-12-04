@@ -958,6 +958,19 @@ its name alone beside it, has its name given back as the map lists find it.
   pieces the other end has of the download's files when the download ends.
   A download that brings nothing for a minute, or a host that does not
   answer in 30 seconds, leaves the game, saying why.
+- **V2 transfer compression.** If `network.map_share_compress` (default on) is
+  enabled, each connection sends `_frame_capabilities` (`10`) carrying a 4-byte
+  little-endian codec bitmask (`MAP_SHARE_CODEC_ZLIB = 1`) immediately after
+  hello; V1 peers ignore unknown frame types, preserving full compatibility with
+  zero overhead. When both ends advertise `MAP_SHARE_CODEC_ZLIB`, the sender
+  compresses one requested 256 KiB piece in memory at most per game tick using
+  zlib level 3 and streams it as `_frame_block_compressed` (`11`) slices (up to
+  `16 KiB` per frame with header `[file, piece, compressed_total, offset]`),
+  falling back per piece to raw `_frame_block` whenever `compressed_size >= piece_bytes`.
+  Receivers reject unnegotiated compressed blocks, enforce strict single-stream
+  inflate (`Z_STREAM_END && avail_in == 0 && total_out == piece_bytes`), and
+  verify the BLAKE2b-256 piece hash against the decompressed bytes without
+  altering files on disk.
 - The download's progress is drawn at the top of the screen.
 
 ## MCC package sharing
@@ -1000,6 +1013,17 @@ header is 12 bytes, including its checkpoint epoch.
   and responses from other peers cannot supply content. Backpressure retries
   preserve pending responses, and manifest/data traffic consumes the shared
   `network.map_share_upload` allowance.
+- **V2 transfer compression.** `mcc_share_request` and `mcc_share_response` keep
+  their exact V1 header sizes (80 and 144 bytes) and network version **44**; two
+  sub-opcodes (`MCC_SHARE_OP_CAPS = 5`, `MCC_SHARE_OP_CHUNK_Z = 6`) add
+  negotiated zlib compression when `network.map_share_compress` is enabled. A V2
+  client probes `OP_CAPS` after manifest acceptance (and falls back to V1 `CHUNK`
+  requests after `500 ms` if a V1 host ignores it); when negotiated, `OP_CHUNK_Z`
+  requests 64 KiB Z-blocks streamed in `2048`-byte fragments (window `8`) with
+  per-block `MCC_SHARE_ZFLAG_COMPRESSED` fallback to raw bytes whenever deflate
+  does not shrink the block, strict single-stream inflate against zip bombs and
+  trailing bytes, and sequential SHA-256 verification over the decompressed
+  bytes.
 - **Selected files.** `mcc_share_package_build` uses the validated resource
   selection cached by `mcc_validation_resources`; it does not scan arbitrary
   siblings. Only used package `bitmaps.map`/`sounds.map` are eligible, including

@@ -80,9 +80,9 @@ CHECK_FAILED = 1  # a case's exit status when a CHECK fails (harness.h)
 
 
 @functools.lru_cache(maxsize=None)
-def build(test, generated):
+def build(test, generated, extra_sources=(), extra_flags=()):
     """tests/<test>.c compiled with the generated includes ((name, text), ...) for the game's 32-bit ABI."""
-    work = Path(_directory.name) / f"{test}-{abs(hash(generated)):x}"
+    work = Path(_directory.name) / f"{test}-{abs(hash((generated, extra_sources, extra_flags))):x}"
     work.mkdir(parents=True, exist_ok=True)
     for name, text in generated:
         (work / name).write_text(text)
@@ -92,7 +92,8 @@ def build(test, generated):
     link_flags = [] if os.name == "nt" else ["-lm"]
     command = [os.environ.get("CC", "clang"), *target_flags, "-std=gnu99", "-O2", "-Wall", "-Werror",
                "-Wno-unused-function", "-Wno-unused-variable", "-I", str(HARNESS / "include"), "-I", str(work),
-               str(HARNESS / "tests" / f"{test}.c"), "-o", str(executable), *link_flags]
+               *extra_flags, str(HARNESS / "tests" / f"{test}.c"), *map(str, extra_sources), "-o", str(executable),
+               *link_flags]
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode:
         raise RuntimeError(f"{test}.c does not compile:\n{result.stderr}")

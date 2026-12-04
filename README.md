@@ -114,7 +114,7 @@ Host and manage servers directly from the game UI or headlessly via CLI:
 
 ### 8. MCC Workshop & CEA Map Support (`mcc_maps/`)
 - **Steam Workshop & Local MCC Packages:** Automatically discovers subscribed Halo 1 MCC Steam Workshop items on desktop or loads local MCC packages placed in `mcc_maps/` (with campaign mission ordering, collection grouping, and preview thumbnails). Steam Discovery and Campaign Missions are enabled by default under **Settings > Network Setup > Map Sharing > MCC Packages**, and OpenCE reuses installed MCC base resources directly when needed (if your Steam library is not auto-detected, set `[paths] steam = 'C:\Steam'` in `config.toml`).
-- **Automatic MCC Map Sharing:** Host-shared MCC packages and Custom Edition maps download automatically in-game when joining servers with Map Sharing enabled (`network.map_share`). See [docs/mcc_maps.md](docs/mcc_maps.md) for package layout and shared resource details.
+- **Automatic MCC Map Sharing:** Host-shared MCC packages and Custom Edition maps download automatically in-game when joining servers with Map Sharing enabled (`network.map_share`), with optional in-memory zlib transfer compression (`network.map_share_compress`, on by default with automatic V1 fallback). See [docs/mcc_maps.md](docs/mcc_maps.md) for package layout and shared resource details.
 
 ---
 
