@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "mcc_share_session.h"
 #include "mcc_package.h"
+#include "zlib_prefixed.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -147,11 +148,16 @@ static struct {
     int stop_after_page;
     int check_result,check_polls,check_cancels,install_calls,install_ok,prepare_mode;
     int verify_heartbeats;
+    int compress_host, compress_join, drop_host_caps;
+    unsigned caps_requests, chunk_requests, chunk_z_requests;
+    unsigned chunk_responses, chunk_z_responses, chunk_z_compressed_responses, chunk_z_raw_responses;
     /* hash_begin's jobs: their files, polls each, cancels; a failing one */
     char hash_paths[4][1024];
     int hash_jobs, hash_polls[4], hash_cancels, hash_fail;
 } W;
 
+static int env_compress_host(void *u) { (void)u; return W.compress_host; }
+static int env_compress_join(void *u) { (void)u; return W.compress_join; }
 static uint32_t env_now(void *u) { (void)u; return W.clock; }
 static void env_host_finished(void *u,long machine) { (void)u; if(machine!=MACHINE)exit(91); W.host_completions++; }
 static int env_request(void *u, struct mcc_share_request const *r)
@@ -159,10 +165,14 @@ static int env_request(void *u, struct mcc_share_request const *r)
     if (r->op==MCC_SHARE_OP_MANIFEST && W.join.state==MCC_SHARE_CLIENT_VERIFYING)
         W.verify_heartbeats++;
     (void)u;
+    if (r->op==MCC_SHARE_OP_CAPS) W.caps_requests++;
+    if (r->op==MCC_SHARE_OP_CHUNK_Z) W.chunk_z_requests++;
+    if (r->op==MCC_SHARE_OP_CAPS && W.drop_host_caps) return 1;
     if (W.reject_requests || (W.reject_done && r->op==MCC_SHARE_OP_DONE) ||
         (W.reject_have && r->op==MCC_SHARE_OP_HAVE)) return 0;
     if (W.host_count<600) {
-        if (r->op==MCC_SHARE_OP_CHUNK) W.file_requests[r->file]++;
+        if (r->op==MCC_SHARE_OP_CHUNK) { W.chunk_requests++; W.file_requests[r->file]++; }
+        if (r->op==MCC_SHARE_OP_CHUNK_Z) W.file_requests[r->file]++;
         if (r->op==MCC_SHARE_OP_HAVE) W.have_requests++;
         W.to_host[W.host_count].bytes=sizeof(*r);
         memcpy(W.to_host[W.host_count].data,r,sizeof(*r));
@@ -182,7 +192,16 @@ static int env_response(void *u, long machine, void const *m, unsigned bytes)
     W.responses++;
     W.response_bytes+=bytes;
     if (head.op==MCC_SHARE_OP_MANIFEST && head.result==MCC_SHARE_RESULT_OK) W.manifest_pages++;
-    if (head.op==MCC_SHARE_OP_CHUNK && head.result==MCC_SHARE_RESULT_OK) W.delivered_bytes+=head.length;
+    if (head.op==MCC_SHARE_OP_CHUNK && head.result==MCC_SHARE_RESULT_OK) {
+        W.chunk_responses++;
+        W.delivered_bytes+=head.length;
+    }
+    if (head.op==MCC_SHARE_OP_CHUNK_Z && head.result==MCC_SHARE_RESULT_OK) {
+        W.chunk_z_responses++;
+        W.delivered_bytes+=head.length;
+        if (head.count & MCC_SHARE_ZFLAG_COMPRESSED) W.chunk_z_compressed_responses++;
+        else W.chunk_z_raw_responses++;
+    }
     if (W.join_count<600 && machine==MACHINE) {
         W.to_join[W.join_count].bytes=bytes;
         memcpy(W.to_join[W.join_count].data,m,bytes);
@@ -445,6 +464,31 @@ static char const *env_identity_error(void *user)
 {
     (void)user;
     return "Cannot read mcc_maps/_shared/multiplayer/sounds.map. Check access to this MCC resource.";
+}
+
+static int test_deflate_bytes(unsigned char const *in, unsigned in_len, unsigned char *out, unsigned out_cap, unsigned *out_len)
+{
+    z_stream s;
+    int rc;
+    memset(&s,0,sizeof(s));
+    if (z_deflateInit2(&s,MCC_SHARE_ZLEVEL,Z_DEFLATED,15,6,Z_DEFAULT_STRATEGY)!=Z_OK) return 0;
+    s.next_in=(Bytef *)(uintptr_t)in;
+    s.avail_in=in_len;
+    s.next_out=out;
+    s.avail_out=out_cap;
+    rc=z_deflate(&s,Z_FINISH);
+    *out_len=(unsigned)(out_cap-s.avail_out);
+    z_deflateEnd(&s);
+    return rc==Z_STREAM_END && s.avail_in==0 && *out_len>0;
+}
+
+static unsigned char *make_compressible(unsigned size, unsigned seed)
+{
+    unsigned char *data=malloc(size?size:1);
+    unsigned i;
+    if (!data) return NULL;
+    for (i=0;i<size;i++) data[i]=(unsigned char)(((i>>3)+seed)&0x0F);
+    return data;
 }
 
 int main(int argc,char **argv)
@@ -1852,6 +1896,222 @@ int main(int argc,char **argv)
         mcc_share_update(&W.join);
         CHECK(W.finished==1 && !W.finished_ok && strstr(W.finished_text,"nothing for a minute"));
         CHECK(staging_gone() && package_absent());
+        return 0;
+    }
+
+    CASE("compress_transfer") {
+        unsigned char *big0=make_compressible(140000u,3u);
+        unsigned char *big1=make_compressible(70000u,7u);
+        char p0[300],p1[300],dir[300];
+        int ok=0;
+        CHECK(big0 && big1);
+        snprintf(p0,sizeof(p0),"%smcc_maps/solar_flare/m0.map",H);
+        snprintf(p1,sizeof(p1),"%smcc_maps/solar_flare/bitmaps.map",H);
+        CHECK(write_file(p0,big0,140000u) && write_file(p1,big1,70000u));
+        free(big0);free(big1);
+        snprintf(dir,sizeof(dir),"%smcc_maps/solar_flare",H);
+        identity_digest(dir,W.digest,&ok);CHECK(ok);
+        W.compress_host=1;W.compress_join=1;
+        W.host.env.compress_enabled=env_compress_host;
+        W.join.env.compress_enabled=env_compress_join;
+        CHECK(mcc_share_client_begin(&W.join,LEVEL,W.digest));
+        CHECK(run_until_finished(400));
+        CHECK(W.finished_ok && W.caps_requests>=1 && W.chunk_z_responses>0);
+        CHECK(W.chunk_z_compressed_responses>0 && W.chunk_requests==0);
+        CHECK(W.delivered_bytes < 140000u + 70000u + sizes[2] + sizes[3]);
+        for (i=0;i<4;i++) {
+            char a[300],b[300];
+            snprintf(a,sizeof(a),"%smcc_maps/solar_flare/%s",H,names[i]);
+            snprintf(b,sizeof(b),"%smcc_maps/solar_flare/%s",J,names[i]);
+            CHECK(same_file(a,b));
+        }
+        return 0;
+    }
+
+    CASE("compress_incompressible") {
+        unsigned char *rnd0=make_bytes(100000u,99u);
+        char p0[300],dir[300];
+        int ok=0;
+        CHECK(rnd0);
+        snprintf(p0,sizeof(p0),"%smcc_maps/solar_flare/m0.map",H);
+        CHECK(write_file(p0,rnd0,100000u));
+        free(rnd0);
+        snprintf(dir,sizeof(dir),"%smcc_maps/solar_flare",H);
+        identity_digest(dir,W.digest,&ok);CHECK(ok);
+        W.compress_host=1;W.compress_join=1;
+        W.host.env.compress_enabled=env_compress_host;
+        W.join.env.compress_enabled=env_compress_join;
+        CHECK(mcc_share_client_begin(&W.join,LEVEL,W.digest));
+        CHECK(run_until_finished(400));
+        CHECK(W.finished_ok && W.chunk_z_compressed_responses==0 && W.chunk_z_raw_responses>0);
+        CHECK(W.chunk_requests==0);
+        for (i=0;i<4;i++) {
+            char a[300],b[300];
+            snprintf(a,sizeof(a),"%smcc_maps/solar_flare/%s",H,names[i]);
+            snprintf(b,sizeof(b),"%smcc_maps/solar_flare/%s",J,names[i]);
+            CHECK(same_file(a,b));
+        }
+        return 0;
+    }
+
+    CASE("compress_v1_host_fallback") {
+        W.compress_join=1;
+        W.drop_host_caps=1;
+        W.join.env.compress_enabled=env_compress_join;
+        CHECK(mcc_share_client_begin(&W.join,LEVEL,W.digest));
+        CHECK(run_until_finished(400));
+        CHECK(W.finished_ok && W.caps_requests>=1 && W.chunk_requests>0 && W.chunk_z_responses==0);
+        for (i=0;i<4;i++) {
+            char a[300],b[300];
+            snprintf(a,sizeof(a),"%smcc_maps/solar_flare/%s",H,names[i]);
+            snprintf(b,sizeof(b),"%smcc_maps/solar_flare/%s",J,names[i]);
+            CHECK(same_file(a,b));
+        }
+        return 0;
+    }
+
+    CASE("compress_v1_client_fallback") {
+        W.compress_host=1;
+        W.host.env.compress_enabled=env_compress_host;
+        CHECK(mcc_share_client_begin(&W.join,LEVEL,W.digest));
+        CHECK(run_until_finished(400));
+        CHECK(W.finished_ok && W.caps_requests==0 && W.chunk_responses>0 && W.chunk_z_responses==0);
+        for (i=0;i<4;i++) {
+            char a[300],b[300];
+            snprintf(a,sizeof(a),"%smcc_maps/solar_flare/%s",H,names[i]);
+            snprintf(b,sizeof(b),"%smcc_maps/solar_flare/%s",J,names[i]);
+            CHECK(same_file(a,b));
+        }
+        return 0;
+    }
+
+    CASE("compress_disabled") {
+        W.host.env.compress_enabled=env_compress_host;
+        W.join.env.compress_enabled=env_compress_join;
+        CHECK(mcc_share_client_begin(&W.join,LEVEL,W.digest));
+        CHECK(run_until_finished(400));
+        CHECK(W.finished_ok && W.caps_requests==0 && W.chunk_responses>0 && W.chunk_z_responses==0);
+        for (i=0;i<4;i++) {
+            char a[300],b[300];
+            snprintf(a,sizeof(a),"%smcc_maps/solar_flare/%s",H,names[i]);
+            snprintf(b,sizeof(b),"%smcc_maps/solar_flare/%s",J,names[i]);
+            CHECK(same_file(a,b));
+        }
+        return 0;
+    }
+
+    CASE("compress_zip_bomb") {
+        char p0[300],dir[300];
+        unsigned char *comp0=make_compressible(sizes[0],5u);
+        unsigned char *bomb_in=malloc(sizes[0]+1u);
+        unsigned char zbuf[MCC_SHARE_CHUNK_BYTES];
+        unsigned zlen=0;
+        unsigned char buffer[MCC_SHARE_RESPONSE_MAXIMUM];
+        struct mcc_share_response head;
+        int ok=0;
+        snprintf(p0,sizeof(p0),"%smcc_maps/solar_flare/m0.map",H);
+        snprintf(dir,sizeof(dir),"%smcc_maps/solar_flare",H);
+        CHECK(comp0 && bomb_in && write_file(p0,comp0,sizes[0]));
+        memcpy(bomb_in,comp0,sizes[0]);
+        bomb_in[sizes[0]]=0;
+        free(comp0);
+        identity_digest(dir,W.digest,&ok);CHECK(ok);
+        CHECK(test_deflate_bytes(bomb_in,sizes[0]+1u,zbuf,sizeof(zbuf),&zlen));
+        free(bomb_in);
+        CHECK(zlen>0 && zlen<=MCC_SHARE_CHUNK_BYTES && zlen<sizes[0]);
+        W.compress_host=1;W.compress_join=1;
+        W.host.env.compress_enabled=env_compress_host;
+        W.join.env.compress_enabled=env_compress_join;
+        CHECK(mcc_share_client_begin(&W.join,LEVEL,W.digest));
+        for (i=0;i<10 && !(W.join.state==MCC_SHARE_CLIENT_TRANSFERRING && W.join.caps_heard);i++) step();
+        CHECK(W.join.caps_heard && (W.join.peer_codecs & MCC_SHARE_CODEC_ZLIB) && W.join.outstanding>0);
+        memset(&head,0,sizeof(head));
+        head.op=MCC_SHARE_OP_CHUNK_Z;
+        head.result=MCC_SHARE_RESULT_OK;
+        head.file=0;
+        head.count=MCC_SHARE_ZFLAG_COMPRESSED | MCC_SHARE_ZFLAG_FINAL;
+        head.session=W.join.session;
+        head.offset=0;
+        head.length=zlen;
+        snprintf(head.level,sizeof(head.level),"%s",LEVEL);
+        memcpy(buffer,&head,sizeof(head));
+        memcpy(buffer+sizeof(head),zbuf,zlen);
+        mcc_share_client_response(&W.join,buffer,(unsigned)sizeof(head)+zlen);
+        CHECK(W.finished==1 && !W.finished_ok && staging_gone() && package_absent());
+        return 0;
+    }
+
+    CASE("compress_hostile") {
+        unsigned char *comp_in=make_compressible(sizes[0],11u);
+        unsigned char zbuf[MCC_SHARE_CHUNK_BYTES];
+        unsigned zlen=0;
+        unsigned char buffer[MCC_SHARE_RESPONSE_MAXIMUM];
+        struct mcc_share_response head;
+        unsigned j;
+        CHECK(comp_in && test_deflate_bytes(comp_in,sizes[0],zbuf,sizeof(zbuf),&zlen));
+        free(comp_in);
+        CHECK(zlen>20 && zlen<=MCC_SHARE_CHUNK_BYTES);
+        /* j==0 unnegotiated, j==1 flag flip, j==2 unknown flag, j==3 truncated,
+         * j==4 trailing byte, j==5 mixed V1 OP_CHUNK mid-Z-block */
+        for (j=0;j<6;j++) {
+            W.finished=0;W.join_count=0;W.host_count=0;W.clock+=2000;
+            mcc_share_host_forget(&W.host,MACHINE);
+            W.host.hashed.valid=0;
+            W.compress_host=(j!=0);W.compress_join=(j!=0);
+            W.host.env.compress_enabled=env_compress_host;
+            W.join.env.compress_enabled=env_compress_join;
+            CHECK(mcc_share_client_begin(&W.join,LEVEL,W.digest));
+            if (j==0) {
+                for (i=0;i<3;i++) step();
+            } else {
+                for (i=0;i<10 && !(W.join.state==MCC_SHARE_CLIENT_TRANSFERRING && W.join.caps_heard);i++) step();
+                CHECK(W.join.caps_heard && (W.join.peer_codecs & MCC_SHARE_CODEC_ZLIB));
+            }
+            memset(&head,0,sizeof(head));
+            head.op=MCC_SHARE_OP_CHUNK_Z;head.result=MCC_SHARE_RESULT_OK;
+            head.file=0;head.session=W.join.session;head.offset=0;
+            snprintf(head.level,sizeof(head.level),"%s",LEVEL);
+            if (j==0) {
+                head.count=MCC_SHARE_ZFLAG_COMPRESSED | MCC_SHARE_ZFLAG_FINAL;
+                head.length=zlen;
+                memcpy(buffer,&head,sizeof(head));memcpy(buffer+sizeof(head),zbuf,zlen);
+                mcc_share_client_response(&W.join,buffer,(unsigned)sizeof(head)+zlen);
+                CHECK(strstr(W.finished_text,"unexpectedly")!=NULL);
+            } else if (j==1) {
+                head.count=MCC_SHARE_ZFLAG_COMPRESSED;head.length=10;
+                memcpy(buffer,&head,sizeof(head));memcpy(buffer+sizeof(head),zbuf,10);
+                mcc_share_client_response(&W.join,buffer,(unsigned)sizeof(head)+10);
+                CHECK(!W.finished);
+                head.count=MCC_SHARE_ZFLAG_FINAL;head.length=10;
+                memcpy(buffer,&head,sizeof(head));memcpy(buffer+sizeof(head),zbuf+10,10);
+                mcc_share_client_response(&W.join,buffer,(unsigned)sizeof(head)+10);
+            } else if (j==2) {
+                head.count=(uint8_t)(0x80u | MCC_SHARE_ZFLAG_COMPRESSED | MCC_SHARE_ZFLAG_FINAL);
+                head.length=zlen;
+                memcpy(buffer,&head,sizeof(head));memcpy(buffer+sizeof(head),zbuf,zlen);
+                mcc_share_client_response(&W.join,buffer,(unsigned)sizeof(head)+zlen);
+            } else if (j==3) {
+                head.count=MCC_SHARE_ZFLAG_COMPRESSED | MCC_SHARE_ZFLAG_FINAL;
+                head.length=zlen-1u;
+                memcpy(buffer,&head,sizeof(head));memcpy(buffer+sizeof(head),zbuf,zlen-1u);
+                mcc_share_client_response(&W.join,buffer,(unsigned)sizeof(head)+zlen-1u);
+            } else if (j==4) {
+                head.count=MCC_SHARE_ZFLAG_COMPRESSED | MCC_SHARE_ZFLAG_FINAL;
+                head.length=zlen+1u;
+                memcpy(buffer,&head,sizeof(head));memcpy(buffer+sizeof(head),zbuf,zlen);
+                buffer[sizeof(head)+zlen]=0x5A;
+                mcc_share_client_response(&W.join,buffer,(unsigned)sizeof(head)+zlen+1u);
+            } else {
+                head.count=MCC_SHARE_ZFLAG_COMPRESSED;head.length=10;
+                memcpy(buffer,&head,sizeof(head));memcpy(buffer+sizeof(head),zbuf,10);
+                mcc_share_client_response(&W.join,buffer,(unsigned)sizeof(head)+10);
+                CHECK(!W.finished);
+                head.op=MCC_SHARE_OP_CHUNK;head.count=0;head.length=10;
+                memcpy(buffer,&head,sizeof(head));
+                mcc_share_client_response(&W.join,buffer,(unsigned)sizeof(head)+10);
+            }
+            CHECK(W.finished==1 && !W.finished_ok && staging_gone() && package_absent());
+        }
         return 0;
     }
 
