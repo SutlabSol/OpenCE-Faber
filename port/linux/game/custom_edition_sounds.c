@@ -786,3 +786,23 @@ void custom_edition_sounds_dispose(
 
 	return;
 }
+
+void custom_edition_sounds_swap(
+	struct custom_edition_sounds_state *state)
+{
+	struct custom_edition_sounds_state saved;
+
+	saved.chunks = custom_edition_sounds_globals.chunks;
+	saved.chunk_count = custom_edition_sounds_globals.chunk_count;
+	saved.chunk_capacity = custom_edition_sounds_globals.chunk_capacity;
+	saved.decoded_bytes = custom_edition_sounds_globals.decoded_bytes;
+	saved.decoded_limit = custom_edition_sounds_globals.decoded_limit;
+
+	custom_edition_sounds_globals.chunks = (struct decoded_chunk *)state->chunks;
+	custom_edition_sounds_globals.chunk_count = state->chunk_count;
+	custom_edition_sounds_globals.chunk_capacity = state->chunk_capacity;
+	custom_edition_sounds_globals.decoded_bytes = state->decoded_bytes;
+	custom_edition_sounds_globals.decoded_limit = state->decoded_limit;
+
+	*state = saved;
+}

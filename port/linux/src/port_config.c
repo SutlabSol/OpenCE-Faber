@@ -313,6 +313,23 @@ static const struct config_setting config_settings[] =
 		"The PC menus' language: \"maps\" for the language of the Custom Edition\n"
 		"whose loc.map is in custom_maps (as that edition shows them; English\n"
 		"without one), \"english\" for English. The port's own lines are English." },
+	{ "display.ui_map", _config_string, "\"\"", "HALO_UI_MAP", _environment_value, _platform_all,
+		"Which ui.map drives the main menu's 3D scene and audio: empty for the\n"
+		"stock Xbox maps/ui.map, \"maps/<name>\" for a custom Xbox v5 UI map in\n"
+		"maps/, or \"custom_maps/<name>\" for a Custom Edition v609 UI map in\n"
+		"custom_maps/ (or paths.custom_edition)." },
+	{ "display.ui_style", _config_string, "\"auto\"", "HALO_UI_STYLE", _environment_value, _platform_all,
+		"Main menu 2D look: \"auto\" uses OpenCE's 4x blue PNGs on stock Xbox\n"
+		"maps/ui.map and Map Style on custom Xbox/CE UI maps; \"map\" samples the\n"
+		"UI map's 2D shell bitmaps, text color and fonts; \"opence\" keeps OpenCE\n"
+		"2D chrome." },
+	{ "display.nameplate_enabled", _config_boolean, "true", "HALO_NAMEPLATE_ENABLED", _environment_value, _platform_all,
+		"Show the active player's nameplate card in the main menu." },
+	{ "display.nameplate_corner", _config_string, "\"top_right\"", "HALO_NAMEPLATE_CORNER", _environment_value, _platform_all,
+		"Which corner displays the main menu nameplate: \"top_right\",\n"
+		"\"top_left\", \"bottom_left\", or \"bottom_right\". The FABER logo stays at\n"
+		"the top right and slides into the corner whenever the nameplate is\n"
+		"elsewhere or off." },
 	{ "display.player_names", _config_string, "\"all\"", "HALO_PLAYER_NAMES", _environment_value, _platform_all,
 		"In multiplayer, whose names are drawn above their heads: \"all\",\n"
 		"\"allies\", \"enemies\" or \"none\". An enemy's shows only within the\n"
@@ -968,6 +985,20 @@ static const struct config_setting config_settings[] =
 		"\"auto\" small where the texture cache is as small as the Xbox's (the\n"
 		"web build's), else full. Bitmaps without mipmaps (a HUD's) are drawn\n"
 		"as they are." },
+	{ "forge.ui_position", _config_string, "\"upper_left\"", "HALO_FORGE_UI_POSITION", _environment_value, _platform_all,
+		"Corner anchor for in-game Forge UI panels (palette, object properties,\n"
+		"and radial wheel): \"upper_left\", \"lower_left\", \"upper_right\", or\n"
+		"\"lower_right\"." },
+	{ "forge.selection_mode", _config_string, "\"traditional\"", "HALO_FORGE_SELECTION_MODE", _environment_value, _platform_all,
+		"Forge item selection style: \"traditional\" for the tabbed category list,\n"
+		"or \"radial\" for the Halo CE corner category wheel." },
+	{ "forge.radial_visibility", _config_string, "\"corner\"", "HALO_FORGE_RADIAL_VISIBILITY", _environment_value, _platform_all,
+		"When forge.selection_mode is \"radial\": \"corner\" keeps a compact wheel\n"
+		"visible in the chosen corner, or \"hold_only\" shows it only while held." },
+	{ "forge.radial_bind", _config_string, "\"b_lt\"", "HALO_FORGE_RADIAL_BIND", _environment_value, _platform_all,
+		"Hold activation bind for the Forge radial wheel: \"b_lt\" (B / Left\n"
+		"Trigger), \"f2_x\" (Object Palette bind), or \"custom\" (Controls Setup\n"
+		"FORGE -> RADIAL WHEEL)." },
 	{ "bots.count", _config_integer, "0", "HALO_BOTS", _environment_value, _platform_all,
 		"Computer players (bots) in a Slayer, Capture the Flag or King of the Hill\n"
 		"game hosted here, local (split screen), system link or a private\n"
@@ -1434,6 +1465,18 @@ static const struct config_setting config_settings[] =
 		"Automatically export Firefight career stats, 38-medal cabinet, and\n"
 		"per-map personal bests to firefight_stats_export.json in the active\n"
 		"player profile folder after each match." },
+	{ "stats.web_sync", _config_boolean, "true", "HALO_STATS_WEB_SYNC", _environment_value, _platform_all,
+		"Enable live telemetry, seasonal events, and social synchronization with\n"
+		"halostats.cc." },
+
+	{ "social.global_chat", _config_boolean, "true", "HALO_SOCIAL_GLOBAL_CHAT", _environment_value, _platform_all,
+		"Enable built-in halostats.cc Global & Friend Chat panel ([T]) and\n"
+		"live Social Roster drawer ([F10])." },
+	{ "social.profanity_filter", _config_boolean, "true", "HALO_SOCIAL_PROFANITY_FILTER", _environment_value, _platform_all,
+		"Filter profanity in Global and Direct social chat messages." },
+	{ "social.show_presence", _config_boolean, "true", "HALO_SOCIAL_SHOW_PRESENCE", _environment_value, _platform_all,
+		"Broadcast your current menu, map, and joinable lobby status to\n"
+		"friends on halostats.cc." },
 
 	{ "update.auto", _config_boolean, "true", "HALO_UPDATE_AUTO", _environment_value, _platform_all,
 		"Look for a new version when the game starts, and offer to update to it;\n"
@@ -1441,6 +1484,10 @@ static const struct config_setting config_settings[] =
 	{ "update.repository", _config_string, "\"SutlabSol/OpenCE-Faber\"", "HALO_UPDATE_REPOSITORY", _environment_value, _platform_all,
 		"GitHub repository (<owner>/<repo>) checked for OpenCE : Faber releases\n"
 		"at startup when update.auto is true." },
+	{ "update.faber_repository", _config_string, "\"SutlabSol/OpenCE-Faber\"", "HALO_FABER_UPDATE_REPOSITORY",
+		_environment_value, _platform_all,
+		"GitHub repository (<owner>/<repo>) checked for FaberCE releases\n"
+		"at startup when update.auto is true; never follows OpenCE's repo." },
 	/* (a dedicated server's: halo --server, port/linux/src/server_mode.c;
 	written into the file only by one) */
 	{ "server.enabled", _config_boolean, "false", "HALO_SERVER", _environment_set_is_true, _platform_server,
@@ -2186,6 +2233,20 @@ static const struct config_setting config_settings[] =
 		"Sample every game thread this many times a second into profile.bin\n"
 		"(port/android/host/host_debug.c); 0 off." },
 #endif
+	{ "debug.editor_bridge_port", _config_integer, "0", "HALO_EDITOR_BRIDGE_PORT", _environment_value,
+		_platform_desktop,
+		"Localhost Mantle Editor Bridge TCP port (127.0.0.1 only). 0 keeps the\n"
+		"bridge dormant; requires debug.editor_bridge_token to enable." },
+	{ "debug.editor_bridge_token", _config_string, "\"\"", "HALO_EDITOR_BRIDGE_TOKEN", _environment_value,
+		_platform_desktop,
+		"Bearer token required for all Mantle Editor Bridge HTTP requests. Empty\n"
+		"keeps the bridge dormant." },
+	{ "debug.boot_map", _config_string, "\"\"", "HALO_BOOT_MAP", _environment_value, _platform_desktop,
+		"Optional startup map name (e.g. custom_maps\\my_map) queued directly on\n"
+		"boot without modifying init.txt." },
+	{ "debug.boot_spawn", _config_string, "\"\"", "HALO_BOOT_SPAWN", _environment_value, _platform_desktop,
+		"Optional one-shot Player 0 spawn override applied once after booting\n"
+		"HALO_BOOT_MAP: \"x,y,z,yaw_deg[,bsp_index]\"." },
 };
 
 #define NUMBER_OF_CONFIG_SETTINGS (sizeof(config_settings) / sizeof(config_settings[0]))
@@ -3054,6 +3115,7 @@ static const struct
 	{ "display.hud_button_style_ps", { "ps_classic", "ps_gems", "ps_dark_gems", "ps_modern", NULL }, NULL },
 	{ "display.hud_button_style_switch", { "switch_classic", "switch_gems", "switch_modern", NULL }, NULL },
 	{ "display.menus", { "pc", "xbox", NULL }, NULL },
+	{ "display.nameplate_corner", { "top_right", "top_left", "bottom_left", "bottom_right", NULL }, NULL },
 	{ "display.player_names", { "all", "allies", "enemies", "none", NULL }, NULL },
 	{ "display.scoreboard_team_layout", { "teams", "score", NULL }, NULL },
 	{ "display.chat_style", { "colors", "white", NULL }, NULL },

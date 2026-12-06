@@ -21,6 +21,7 @@ port/linux/game/firefight_network.c):
 
 typedef unsigned short word;
 typedef unsigned long dword;
+typedef unsigned long pixel32;
 
 #define TICKS_PER_SECOND 30
 #define HALO_PORT_MAXIMUM_NETWORK_PLAYERS 128
@@ -66,6 +67,7 @@ enum
 	_game_team_flood = 4,
 	_game_team_sentinel = 5,
 	_friendly_fire_off = 0,
+	_friendly_fire_on = 1,
 	_game_variant_draw_object_in_motion_sensor_bit = 0,
 	_game_variant_allow_friendly_navpoints_bit = 1,
 	NUMBER_OF_GAME_DIFFICULTY_LEVELS = 4,
@@ -95,6 +97,9 @@ enum
 	_skull_ghost,
 	_skull_boom,
 	_skull_sputnik,
+	_skull_scarab = 33,
+	_skull_streaking = 38,
+	_skull_swarm = 39,
 };
 
 struct game_variant;
@@ -164,6 +169,29 @@ struct game_variant_options
 	byte firefight_ai_weapon_sandbox;
 	byte firefight_friendly_ai;
 	byte firefight_ragdolls;
+	byte firefight_submode;
+	byte firefight_bonus_duration_sec;
+	byte firefight_enemy_hp_mult;
+	byte firefight_enemy_shield_mult;
+	byte firefight_round_1_vehicle;
+	byte firefight_round_2_vehicle;
+	byte firefight_wave_twists;
+	byte firefight_bonus_round_style;
+	byte firefight_hvt_bosses;
+	byte firefight_combo_scoring;
+	byte firefight_koth_hill_time;
+	byte firefight_req_start_credits;
+	byte firefight_req_earn_rate;
+	byte firefight_escalation_kills;
+	byte firefight_escalation_ladder;
+	byte firefight_versus_raider_lives;
+	byte firefight_director_budget_rate;
+	byte firefight_enemy_vehicle_salvage;
+	byte firefight_custom_tags_pool;
+	byte firefight_audio_cues;
+	byte firefight_straggler_rescue;
+	byte firefight_map_overrides_mode;
+	byte firefight_v3_reserved[10];
 };
 
 struct player_datum
@@ -267,6 +295,7 @@ static struct weapon_magazine_definition fake_mag_defs[2] = { { 600, 60 }, { 600
 static struct weapon_definition fake_weap_def = { { { 1, fake_mag_defs } } };
 static struct weapon_definition *weapon_definition_get(long idx) { (void)idx; return &fake_weap_def; }
 static boolean skulls_unlock_next_by_milestone(char const *reason) { (void)reason; return FALSE; }
+static real bots_score_multiplier_penalty(void) { return 0.0f; }
 
 static struct game_variant test_variant;
 static struct game_variant_options test_options;
@@ -296,6 +325,10 @@ static long campaign_score_team_points(void) { return fake_team_score; }
 static long campaign_score_player_points(long p) { (void)p; return fake_team_score; }
 static void campaign_score_level_won(void) {}
 static void firefight_stats_record_match_end(char const *m) { (void)m; }
+static void firefight_stats_notify_enemy_kill(short category, boolean headshot, boolean melee, boolean grenade, boolean boss_or_heavy, long points)
+{
+	(void)category; (void)headshot; (void)melee; (void)grenade; (void)boss_or_heavy; (void)points;
+}
 static void firefight_hud_post_rasterize(void) {}
 
 static void game_allegiance_create(short t1, boolean b1, short t2, boolean b2, short a, short b, boolean c)
@@ -495,9 +528,35 @@ struct firefight_net_packet
 	short banner_type;
 	short banner_data;
 	short banner_timer_ticks;
+	byte koth_active;
+	byte koth_contested;
+	byte active_wave_twist;
+	byte active_bonus_style;
+	short koth_hill_index;
+	short koth_progress_ticks;
+	short koth_target_ticks;
+	real koth_hill_x;
+	real koth_hill_y;
+	real koth_hill_z;
+	real koth_hill_radius;
+	byte hvt_active;
+	byte hvt_hp_pct;
+	byte hvt_shd_pct;
+	byte net_pad0;
+	short hvt_title_id;
+	short combo_tier;
+	short combo_timer_ticks;
+	real combo_multiplier;
+	short versus_raider_lives_remaining;
+	short director_budget;
+	short director_skull_trap_id;
+	short director_skull_trap_ticks;
 	long player_score[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 	short player_kills[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 	short player_assists[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
+	unsigned short req_credits[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
+	byte esc_tier[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
+	byte esc_tier_kills[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 };
 
 static struct firefight_globals ff_state;
@@ -506,6 +565,23 @@ static short g_roster_count = 0;
 
 void firefight_spawner_initialize_map(void) {}
 void firefight_spawner_dispose_map(void) {}
+void firefight_play_audio_cue(short cue_id) { (void)cue_id; }
+void firefight_trigger_wave_twist_restore(void) {}
+void firefight_evaluate_map_triggers(short event_type, short event_param) { (void)event_type; (void)event_param; }
+static void firefight_phase2_on_map_init(void) {}
+static void firefight_phase2_on_wave_start(short set_num, short round_num, short wave_num) { (void)set_num; (void)round_num; (void)wave_num; }
+static void firefight_phase2_on_wave_clear(void) {}
+static void firefight_phase2_update(void) {}
+static void firefight_phase2_on_enemy_killed(long dead_unit_index, long killer_player_index, byte tier, boolean headshot)
+{
+	(void)dead_unit_index; (void)killer_player_index; (void)tier; (void)headshot;
+}
+static boolean firefight_phase2_allow_player_team_preservation(short team_index)
+{
+	(void)team_index;
+	return FALSE;
+}
+static void firefight_phase2_on_bonus_round_start(void) {}
 void firefight_prune_dead_tracked_enemies(void)
 {
 	short i, alive = 0;
@@ -616,6 +692,9 @@ int main(int argc, char **argv)
 			sizeof(struct game_engine_firefight_variant) <= 0x20,
 			"expected game_engine_firefight_variant size 0x18 (<= 0x20 union cap), got 0x%zx",
 			sizeof(struct game_engine_firefight_variant));
+		CHECK(sizeof(struct game_variant_options) == 0x54,
+			"expected mock game_variant_options Firefight suffix size 0x54 (full struct in game_engine.h is 0x78), got 0x%zx",
+			sizeof(struct game_variant_options));
 		CHECK(NUMBER_OF_FIREFIGHT_SKULLS == 13,
 			"expected 13 Reach skulls, got %d", NUMBER_OF_FIREFIGHT_SKULLS);
 		CHECK(NUMBER_OF_FIREFIGHT_UNIT_TOGGLES == 12,
@@ -885,7 +964,7 @@ int main(int argc, char **argv)
 	CASE("scoring_sprees_multikills_and_network_sync")
 	{
 		long p0, enemy_u;
-		byte net_buf[2048];
+		byte net_buf[3840];
 		long written;
 
 		reset_world();

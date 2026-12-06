@@ -75,8 +75,10 @@ worker) */
 #else
 #define PATH_SEPARATOR "/"
 #endif
-#define UPDATE_ASSET "halo-" UPDATE_PLATFORM "-" HALO_BUILD_FLAVOR ".zip"
-#define UPDATE_DIRECTORY "update.partial"
+#define UPDATE_ASSET "FaberCE-" UPDATE_PLATFORM "-" HALO_BUILD_FLAVOR ".zip"
+#define UPDATE_DIRECTORY "faber-update.partial"
+#define UPDATE_CHECK_FILE "faber-update-check.json"
+#define UPDATE_OLD_MANIFEST "faber-update-old.txt"
 #define MAXIMUM_UPDATE_FILES 256
 /* the most a download may be: GitHub's answer about the latest release, a
 release's zip (about 30 MB) */
@@ -104,11 +106,37 @@ static long updater_release_network_version;
 static char updater_directory[1024];
 static char updater_executable[1024];
 
+static int updater_repo_allowed(const char *repo)
+{
+	const char *p;
+	int slashes = 0;
+
+	if (!repo || !repo[0])
+		return 0;
+	if (SDL_strncasecmp(repo, "OpenCommunityEdition/", 21) == 0)
+		return 0;
+	if (strstr(repo, "..") != NULL)
+		return 0;
+	for (p = repo; *p; p++)
+	{
+		if (*p == '/')
+			slashes++;
+		else if (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == '\\')
+			return 0;
+	}
+	return slashes == 1 && repo[0] != '/' && repo[strlen(repo) - 1] != '/';
+}
+
 static const char *get_configured_update_repo(void)
 {
-	const char *cfg = config_string("update.repository");
+	const char *cfg = config_string("update.faber_repository");
+
 	if (cfg && cfg[0])
-		return cfg;
+	{
+		if (updater_repo_allowed(cfg))
+			return cfg;
+		platform_log("update: ignoring disallowed update.faber_repository (%s); using " UPDATE_REPOSITORY, cfg);
+	}
 	return UPDATE_REPOSITORY;
 }
 
@@ -282,9 +310,31 @@ static int zip_extract_entry(SDL_IOStream *zip, unsigned long local_offset, int 
 	return succeeded;
 }
 
+static int updater_str_has_prefix_ci(const char *s, const char *prefix)
+{
+	size_t plen = strlen(prefix);
+
+	return SDL_strncasecmp(s, prefix, plen) == 0;
+}
+
+static int updater_contains_ci(const char *haystack, const char *needle)
+{
+	size_t nlen = strlen(needle);
+	size_t i;
+
+	if (!nlen)
+		return 1;
+	for (i = 0; haystack[i]; i++)
+	{
+		if (SDL_strncasecmp(haystack + i, needle, nlen) == 0)
+			return 1;
+	}
+	return 0;
+}
+
 /* whether an entry's name is one of a release's files, which are all at the
 zip's top, named with letters, digits and . _ + - (a folder, or a name that
-could leave update.partial/ or mean something else to the system, is not) */
+could leave faber-update.partial/ or mean something else to the system, is not) */
 static int zip_name_allowed(const char *name)
 {
 	const char *c;
@@ -295,12 +345,24 @@ static int zip_name_allowed(const char *name)
 	len = strlen(name);
 	if (name[len - 1] == '/' || name[len - 1] == '\\')
 		return 0;
-	if (strstr(name, "..") != NULL)
+	if (strstr(name, "..") != NULL || strchr(name, '\\') != NULL)
 		return 0;
-	/* Never overwrite existing stock OpenCE halo.exe or player saves/device ID */
-	if (strcmp(name, "halo.exe") == 0 ||
-		strncmp(name, "Faber_data/saves/", 17) == 0 ||
-		strcmp(name, "Faber_data/device_identity.txt") == 0)
+	/* Never overwrite stock OpenCE executables, user configs, or player data/caches */
+	if (SDL_strcasecmp(name, "halo.exe") == 0 ||
+		SDL_strcasecmp(name, "halo.pdb") == 0 ||
+		SDL_strcasecmp(name, "config.toml") == 0 ||
+		SDL_strcasecmp(name, "init.txt") == 0 ||
+		SDL_strcasecmp(name, "Faber_data/device_identity.txt") == 0 ||
+		updater_str_has_prefix_ci(name, "maps/") ||
+		updater_str_has_prefix_ci(name, "custom_maps/") ||
+		updater_str_has_prefix_ci(name, "mcc_maps/") ||
+		updater_str_has_prefix_ci(name, "saves/") ||
+		updater_str_has_prefix_ci(name, "replays/") ||
+		updater_str_has_prefix_ci(name, "mods/") ||
+		updater_str_has_prefix_ci(name, "Faber_data/saves/") ||
+		updater_str_has_prefix_ci(name, "Faber_data/cached_tags/xbox_cache/") ||
+		updater_str_has_prefix_ci(name, "Faber_data/custom_tags/") ||
+		updater_str_has_prefix_ci(name, "Faber_data/custom_bmp/"))
 	{
 		return 0;
 	}
@@ -313,6 +375,24 @@ static int zip_name_allowed(const char *name)
 		}
 	}
 	return 1;
+}
+
+static int updater_zip_has_faber_exe(char names[][256], int name_count)
+{
+#ifdef _WIN32
+	int i;
+
+	for (i = 0; i < name_count; i++)
+	{
+		if (SDL_strcasecmp(names[i], "FaberCE.exe") == 0)
+			return 1;
+	}
+	return 0;
+#else
+	(void)names;
+	(void)name_count;
+	return 1;
+#endif
 }
 
 /* the zip's files (a flat folder) into update.partial/, their names in names */
@@ -415,24 +495,92 @@ done:
 static long parse_release_version_number(const char *tag_str)
 {
 	const char *p = tag_str;
-	long num = 0;
+	char *endptr = NULL;
+	long major = 0;
+	long minor = 0;
+	long patch = 0;
 
-	if (!tag_str || !tag_str[0])
+	if (!tag_str || !tag_str[0] || !strncmp(tag_str, "build-", 6))
 		return 0;
-	if (!strncmp(tag_str, "build-", 6))
-		return strtol(tag_str + 6, NULL, 10);
-	while (*p && (*p < '0' || *p > '9'))
+	if (*p == 'v' || *p == 'V')
 		p++;
-	if (!*p)
+	if (*p < '0' || *p > '9')
 		return 0;
-	num = strtol(p, (char **)&p, 10);
-	if (*p == '.')
+	major = strtol(p, &endptr, 10);
+	if (endptr == p || major < 0 || major > 9999 || *endptr != '.')
+		return 0;
+	p = endptr + 1;
+	if (*p < '0' || *p > '9')
+		return 0;
+	minor = strtol(p, &endptr, 10);
+	if (endptr == p || minor < 0 || minor > 99)
+		return 0;
+	if (*endptr == '.')
 	{
-		long minor = strtol(p + 1, (char **)&p, 10);
-		long patch = (*p == '.') ? strtol(p + 1, NULL, 10) : 0;
-		return num * 100 + minor * 10 + patch;
+		p = endptr + 1;
+		if (*p < '0' || *p > '9')
+			return 0;
+		patch = strtol(p, &endptr, 10);
+		if (endptr == p || patch < 0 || patch > 99 || *endptr != '\0')
+			return 0;
 	}
-	return num;
+	else if (*endptr != '\0')
+	{
+		return 0;
+	}
+	return major * 10000L + minor * 100L + patch;
+}
+
+static int updater_select_asset_url(const char *json, char *out_url, size_t out_size)
+{
+	const char *dl = json;
+	int best_score = 0;
+
+	if (!json || !out_url || !out_size)
+		return 0;
+	out_url[0] = '\0';
+	while ((dl = strstr(dl, "\"browser_download_url\"")) != NULL)
+	{
+		const char *q1 = strchr(dl + 22, '"');
+		const char *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
+		if (!q1 || !q2)
+			break;
+		{
+			size_t ulen = (size_t)(q2 - (q1 + 1));
+			if (ulen > 4 && ulen < out_size && SDL_strncasecmp(q2 - 4, ".zip", 4) == 0)
+			{
+				char cand[512];
+				const char *slash;
+				const char *fname;
+				int score = 0;
+
+				memcpy(cand, q1 + 1, ulen);
+				cand[ulen] = '\0';
+				slash = strrchr(cand, '/');
+				fname = slash ? slash + 1 : cand;
+				if (!updater_contains_ci(fname, "-symbols") &&
+					!updater_contains_ci(fname, "symbols.zip") &&
+					!(strcmp(HALO_BUILD_FLAVOR, "release") == 0 && updater_contains_ci(fname, "-debug")))
+				{
+					if (SDL_strcasecmp(fname, UPDATE_ASSET) == 0)
+						score = 3;
+					else if (updater_contains_ci(fname, "FaberCE") && updater_contains_ci(fname, UPDATE_PLATFORM))
+						score = 2;
+					else if (updater_contains_ci(fname, "Faber") && updater_contains_ci(fname, UPDATE_PLATFORM))
+						score = 1;
+				}
+				if (score > best_score)
+				{
+					snprintf(out_url, out_size, "%s", cand);
+					best_score = score;
+					if (best_score == 3)
+						break;
+				}
+			}
+		}
+		dl = q2 + 1;
+	}
+	return best_score > 0;
 }
 
 static int updater_local_build_number(void)
@@ -454,11 +602,10 @@ static long updater_latest_release(void)
 	size_t size = 0;
 	char *text;
 	const char *tag;
-	const char *dl;
 	const char *repo = get_configured_update_repo();
 	long build = 0;
 
-	updater_path(path, sizeof(path), "update-check.json");
+	updater_path(path, sizeof(path), UPDATE_CHECK_FILE);
 	snprintf(api_url, sizeof(api_url), "https://api.github.com/repos/%s/releases/latest", repo);
 	snprintf(updater_active_repo, sizeof(updater_active_repo), "%s", repo);
 	if (!update_download(api_url, path, MAXIMUM_CHECK_SIZE, NULL, NULL, error, sizeof(error)))
@@ -484,7 +631,8 @@ static long updater_latest_release(void)
 	update_delete_file(path);
 	if (!text)
 		return 0;
-	/* "tag_name": "build-<number>" or "v1.2" */
+	/* "tag_name": "v2.6.1" */
+	updater_latest_tag[0] = '\0';
 	tag = strstr(text, "\"tag_name\"");
 	if (tag)
 	{
@@ -503,31 +651,12 @@ static long updater_latest_release(void)
 			}
 		}
 	}
-	/* Look for browser_download_url ending in .zip */
 	updater_asset_url[0] = '\0';
-	dl = text;
-	while ((dl = strstr(dl, "\"browser_download_url\"")) != NULL)
+	if (!updater_select_asset_url(text, updater_asset_url, sizeof(updater_asset_url)))
 	{
-		const char *q1 = strchr(dl + 22, '"');
-		const char *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
-		if (!q1 || !q2)
-			break;
-		{
-			size_t ulen = (size_t)(q2 - (q1 + 1));
-			if (ulen > 4 && ulen < sizeof(updater_asset_url) &&
-				strncmp(q2 - 4, ".zip", 4) == 0)
-			{
-				memcpy(updater_asset_url, q1 + 1, ulen);
-				updater_asset_url[ulen] = '\0';
-				if (strstr(updater_asset_url, "Faber") != NULL ||
-					strstr(updater_asset_url, "Genesis") != NULL ||
-					strstr(updater_asset_url, UPDATE_PLATFORM) != NULL)
-				{
-					break;
-				}
-			}
-		}
-		dl = q2 + 1;
+		if (build > 0)
+			platform_log("update: release %s has no matching FaberCE asset; ignoring", updater_latest_tag);
+		build = 0;
 	}
 	/* (and the network version its notes give, "Network version: <n>") */
 	{
@@ -629,7 +758,7 @@ static int updater_download_zip(const char *zip_path, char *error, size_t error_
 		snprintf(error, error_size, "could not start the download");
 		return 0;
 	}
-	window = SDL_CreateWindow("OpenCE : Faber", 640, 150, 0);
+	window = SDL_CreateWindow("FaberCE", 640, 150, 0);
 	if (window)
 		renderer = SDL_CreateRenderer(window, SDL_SOFTWARE_RENDERER);
 	while (!finished)
@@ -770,6 +899,51 @@ static int updater_replace_files(char names[][256], int name_count, char *error,
 	return 1;
 }
 
+static void updater_clean_partial_tree(char names[][256], int name_count)
+{
+	char path[1200];
+	int i;
+
+	for (i = 0; i < name_count; i++)
+	{
+		updater_partial_path(path, sizeof(path), names[i]);
+		update_delete_file(path);
+	}
+	for (i = 0; i < name_count; i++)
+	{
+		char rel[256];
+		char *slash;
+
+		snprintf(rel, sizeof(rel), "%s", names[i]);
+		while ((slash = strrchr(rel, '/')) != NULL)
+		{
+			*slash = '\0';
+			updater_partial_path(path, sizeof(path), rel);
+			update_delete_file(path);
+		}
+	}
+	updater_path(path, sizeof(path), UPDATE_DIRECTORY);
+	update_delete_file(path);
+}
+
+static void updater_record_old_files(char names[][256], int name_count)
+{
+	char manifest_path[1200];
+	SDL_IOStream *file;
+	int i;
+
+	updater_path(manifest_path, sizeof(manifest_path), UPDATE_OLD_MANIFEST);
+	file = SDL_IOFromFile(manifest_path, "wb");
+	if (!file)
+		return;
+	for (i = 0; i < name_count; i++)
+	{
+		SDL_WriteIO(file, names[i], strlen(names[i]));
+		SDL_WriteIO(file, "\n", 1);
+	}
+	SDL_CloseIO(file);
+}
+
 /* downloads, unpacks and puts in place the new build, and starts it; returns
 only if something failed */
 static void updater_update(void)
@@ -788,13 +962,19 @@ static void updater_update(void)
 	else if (updater_download_zip(zip_path, error, sizeof(error)) &&
 		updater_unpack(zip_path, names, &name_count, error, sizeof(error)))
 	{
-		if (updater_replace_files(names, name_count, error, sizeof(error)))
+		if (!updater_zip_has_faber_exe(names, name_count))
+		{
+			updater_clean_partial_tree(names, name_count);
+			snprintf(error, sizeof(error), "the download does not contain FaberCE.exe (refusing non-Faber archive)");
+		}
+		else if (updater_replace_files(names, name_count, error, sizeof(error)))
 		{
 			char faber_exe[1200];
 			const char *launch_exe = updater_executable;
 
-			update_delete_file(partial);
-			updater_path(faber_exe, sizeof(faber_exe), "OpenCE - Faber.exe");
+			updater_record_old_files(names, name_count);
+			updater_clean_partial_tree(names, name_count);
+			updater_path(faber_exe, sizeof(faber_exe), "FaberCE.exe");
 			if (SDL_GetPathInfo(faber_exe, NULL))
 				launch_exe = faber_exe;
 			platform_log("update: starting build %ld (%s)", updater_latest_build, launch_exe);
@@ -802,13 +982,17 @@ static void updater_update(void)
 				exit(EXIT_SUCCESS);
 			snprintf(error, sizeof(error), "the new version is in place, but could not be started: start it again");
 		}
+		else
+		{
+			updater_clean_partial_tree(names, name_count);
+		}
 	}
 	platform_log("update: failed: %s", error);
 	{
 		char message[800];
 
 		snprintf(message, sizeof(message), "The update failed:\n\n%s", error);
-		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Halo", message, NULL);
+		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "FaberCE", message, NULL);
 	}
 }
 
@@ -818,20 +1002,64 @@ static void updater_clean_up(void)
 {
 	static const char *const names[] =
 	{
-		"OpenCE - Faber.exe.old", "halo.old", "halo.exe.old", "SDL3.dll.old", "libSDL3.so.0.old",
+		"FaberCE.exe.old", "OpenCE - Faber.exe.old", "OpenCE - Genesis.exe.old",
+		"halo.old", "halo.exe.old", "SDL3.dll.old", "libSDL3.so.0.old",
 		"SDL3-LICENSE.txt.old", "extract-xiso-LICENSE.txt.old", "mbedtls-LICENSE.txt.old",
 		"LICENSE.txt.old", "extract-xiso-LICENSE.txt",
 	};
+	static const char *const partial_dirs[] =
+	{
+		"Faber_data/ui",
+		"Faber_data/cached_tags/markers",
+		"Faber_data/cached_tags",
+		"Faber_data/custom_tags",
+		"Faber_data",
+		"gametypes",
+	};
+	char manifest_path[1200];
 	char path[1200];
+	char old_path[1300];
+	size_t manifest_size = 0;
+	char *manifest;
 	size_t index;
 
+	updater_path(manifest_path, sizeof(manifest_path), UPDATE_OLD_MANIFEST);
+	manifest = SDL_LoadFile(manifest_path, &manifest_size);
+	if (manifest)
+	{
+		char *line = manifest;
+
+		while (line && *line)
+		{
+			char *nl = strchr(line, '\n');
+
+			if (nl)
+				*nl = '\0';
+			if (line[0] && line[0] != '/' && line[0] != '\\' && strstr(line, "..") == NULL && strlen(line) < 256)
+			{
+				updater_path(path, sizeof(path), line);
+				snprintf(old_path, sizeof(old_path), "%s.old", path);
+				update_delete_file(old_path);
+			}
+			line = nl ? nl + 1 : NULL;
+		}
+		SDL_free(manifest);
+		update_delete_file(manifest_path);
+	}
 	for (index = 0; index < sizeof(names) / sizeof(*names); index++)
 	{
 		updater_path(path, sizeof(path), names[index]);
 		update_delete_file(path);
 	}
+	updater_path(path, sizeof(path), UPDATE_CHECK_FILE);
+	update_delete_file(path);
 	updater_partial_path(path, sizeof(path), UPDATE_ASSET);
 	update_delete_file(path);
+	for (index = 0; index < sizeof(partial_dirs) / sizeof(*partial_dirs); index++)
+	{
+		updater_partial_path(path, sizeof(path), partial_dirs[index]);
+		update_delete_file(path);
+	}
 	updater_path(path, sizeof(path), UPDATE_DIRECTORY);
 	update_delete_file(path);
 }
@@ -1091,12 +1319,12 @@ void updater_poll(SDL_Window *window)
 	if (fullscreen)
 		SDL_SetWindowFullscreen(window, false);
 	snprintf(message, sizeof(message),
-		"A new version of OpenCE : Faber was detected (%s / build %ld; this is build %d).\n\n"
+		"A new version of FaberCE was detected (%s / build %ld; this is build %d).\n\n"
 		"Do you want to update now? The game will close and start the new version.",
 		updater_latest_tag[0] ? updater_latest_tag : "latest",
 		updater_latest_build, updater_local_build_number());
 	{
-		SDL_MessageBoxData question = { SDL_MESSAGEBOX_INFORMATION, window, "OpenCE : Faber - Update Available", message,
+		SDL_MessageBoxData question = { SDL_MESSAGEBOX_INFORMATION, window, "FaberCE - Update Available", message,
 			3, question_buttons, NULL };
 
 		if (!SDL_ShowMessageBox(&question, &answer))
@@ -1104,7 +1332,7 @@ void updater_poll(SDL_Window *window)
 	}
 	if (answer == 2)
 	{
-		SDL_MessageBoxData confirm = { SDL_MESSAGEBOX_WARNING, window, "OpenCE : Faber - Update Available",
+		SDL_MessageBoxData confirm = { SDL_MESSAGEBOX_WARNING, window, "FaberCE - Update Available",
 			"Stop asking about new versions?\n\n"
 			"To ask again, set auto = true in the [update] section of config.toml.",
 			2, confirm_buttons, NULL };

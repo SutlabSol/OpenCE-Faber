@@ -54,7 +54,6 @@
 	<widget name="main_menu/multiplayer_type_select/multiplayer_type_list_ext_desc" controller="1" left="275" top="78" width="320" height="322" bitmap="bitmaps/list_field" color="#FF0080FF">
 		<child widget="main_menu/multiplayer_type_select/multiplayer_options_pic"/>
 		<child widget="main_menu/multiplayer_type_select/multiplayer_options_txt" y="37"/>
-		<child widget="main_menu/current_profile_name"/>
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/multiplayer_type_select_list" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_items" description="main_menu/multiplayer_type_select/multiplayer_type_list_ext_desc">
 		<data input="multiplayer type menu update desc"/>
@@ -105,7 +104,6 @@
 	<widget name="main_menu/multiplayer_type_select/gamemode/gamemode_ext_desc" controller="1" left="275" top="78" width="320" height="322" bitmap="bitmaps/list_field" color="#FF0080FF">
 		<child widget="main_menu/multiplayer_type_select/gamemode/gamemode_options_pic"/>
 		<child widget="main_menu/multiplayer_type_select/gamemode/gamemode_options_txt"/>
-		<child widget="main_menu/current_profile_name"/>
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/gamemode/gm_standard_item" type="text" left="51" width="232" height="32" bitmap="bitmaps/list_item_bkd_top" text="STANDARD" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="5">
 		<on event="a" run="gamemode select standard" open="main_menu/multiplayer_type_select/multiplayer_type_select_screen"/>
@@ -186,6 +184,11 @@
 		<on event="start" open="main_menu/forge_select/forge_tag_options_menu"/>
 		<on event="left_mouse" run="mouse emit accept event"/>
 	</widget>
+	<widget name="main_menu/forge_select/forge_item_settings" type="text" left="51" width="232" height="32" bitmap="bitmaps/list_item_bkd" text="SETTINGS" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="5">
+		<on event="a" open="main_menu/settings_select/player_setup/player_profile_edit/forge_settings/forge_settings_screen"/>
+		<on event="start" open="main_menu/settings_select/player_setup/player_profile_edit/forge_settings/forge_settings_screen"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+	</widget>
 	<widget name="main_menu/forge_select/forge_menu_select_list" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_items" description="main_menu/multiplayer_type_select/gamemode/gamemode_ext_desc">
 		<data input="gamemode menu update"/>
 		<on event="created" run="gamemode menu init"/>
@@ -193,6 +196,7 @@
 		<child widget="main_menu/forge_select/forge_item_multiplayer" y="111"/>
 		<child widget="main_menu/forge_select/forge_item_edit_maps" y="144"/>
 		<child widget="main_menu/forge_select/forge_item_tag_options" y="177"/>
+		<child widget="main_menu/forge_select/forge_item_settings" y="210"/>
 		<child widget="main_menu/multiplayer_type_select/gamemode/gamemode_button_bar" y="414"/>
 	</widget>
 	<widget name="main_menu/forge_select/forge_menu" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
@@ -210,6 +214,16 @@
 	<widget name="main_menu/forge_select/forge_item_installed_tags" type="text" left="51" width="232" height="32" bitmap="bitmaps/list_item_bkd" text="INSTALLED TAGS" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="5">
 		<on event="a" open="main_menu/forge_select/forge_installed_tags_screen"/>
 		<on event="start" open="main_menu/forge_select/forge_installed_tags_screen"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+	</widget>
+	<widget name="main_menu/forge_select/forge_item_sync_loose_tags" type="text" left="51" width="232" height="32" bitmap="bitmaps/list_item_bkd" text="SYNC LOOSE TAGS" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="5">
+		<on event="a" run="port mods accept"/>
+		<on event="start" run="port mods accept"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+	</widget>
+	<widget name="main_menu/forge_select/forge_item_reset_loose_tags" type="text" left="51" width="232" height="32" bitmap="bitmaps/list_item_bkd" text="RESET LOOSE TAGS" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="5">
+		<on event="a" open="main_menu/forge_select/forge_confirm_reset_loose_screen"/>
+		<on event="start" open="main_menu/forge_select/forge_confirm_reset_loose_screen"/>
 		<on event="left_mouse" run="mouse emit accept event"/>
 	</widget>
 	<widget name="main_menu/forge_select/forge_item_reset_stock_tags" type="text" left="51" width="232" height="32" bitmap="bitmaps/list_item_bkd" text="RESET STOCK TAGS" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="5">
@@ -232,9 +246,11 @@
 		<on event="created" run="gamemode menu init"/>
 		<child widget="main_menu/forge_select/forge_item_add_tags" y="78"/>
 		<child widget="main_menu/forge_select/forge_item_installed_tags" y="111"/>
-		<child widget="main_menu/forge_select/forge_item_reset_stock_tags" y="144"/>
-		<child widget="main_menu/forge_select/forge_item_reset_custom_tags" y="177"/>
-		<child widget="main_menu/forge_select/forge_item_snap_points" y="210"/>
+		<child widget="main_menu/forge_select/forge_item_sync_loose_tags" y="144"/>
+		<child widget="main_menu/forge_select/forge_item_reset_loose_tags" y="177"/>
+		<child widget="main_menu/forge_select/forge_item_reset_stock_tags" y="210"/>
+		<child widget="main_menu/forge_select/forge_item_reset_custom_tags" y="243"/>
+		<child widget="main_menu/forge_select/forge_item_snap_points" y="276"/>
 		<child widget="main_menu/multiplayer_type_select/gamemode/gamemode_button_bar" y="414"/>
 	</widget>
 	<widget name="main_menu/forge_select/forge_tag_options_menu" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
@@ -458,6 +474,27 @@
 		<on event="back" close="current"/>
 		<child widget="main_menu/forge_select/forge_reset_custom_backdrop"/>
 		<child widget="main_menu/forge_select/forge_reset_custom_button_bar" x="194" y="309"/>
+	</widget>
+	<widget name="main_menu/forge_select/forge_reset_loose_text_box" type="text" controller="1" width="280" height="159" bitmap="bitmaps/alert_bkd" font="ui\small_ui" color="#FF2896FF" text_x="9" text_y="36" text="Reset synced loose Blam&#13;&#10;and shared [C] asset&#13;&#10;cache? Stock Xbox tags&#13;&#10;will be preserved.">
+	</widget>
+	<widget name="main_menu/forge_select/forge_reset_loose_backdrop" width="640" height="480" bitmap="bitmaps/semi_transparent_grey">
+		<child widget="main_menu/forge_select/forge_reset_loose_text_box" x="192" y="176"/>
+		<child widget="error/header_are_you_sure" x="201" y="180"/>
+	</widget>
+	<widget name="main_menu/forge_select/forge_reset_loose_btn_confirm" type="text" width="128" height="24" bitmap="bitmaps/text_button_background" text="CONFIRM" font="ui\small_ui" color="#FFFFFFFF" align="center" text_y="2">
+		<on event="a" run="port mods close" close="current"/>
+		<on event="start" run="port mods close" close="current"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+	</widget>
+	<widget name="main_menu/forge_select/forge_reset_loose_button_bar" type="column_list" width="256" height="20" flags="pass_unhandled_to_focused_child up_down_tabs_items left_right_tabs_items">
+		<child widget="main_menu/forge_select/forge_reset_loose_btn_confirm"/>
+		<child widget="main_menu/forge_select/forge_name_tag_btn_back" x="128"/>
+	</widget>
+	<widget name="main_menu/forge_select/forge_confirm_reset_loose_screen" width="640" height="480" flags="pass_unhandled_to_focused_child">
+		<on event="b" close="current"/>
+		<on event="back" close="current"/>
+		<child widget="main_menu/forge_select/forge_reset_loose_backdrop"/>
+		<child widget="main_menu/forge_select/forge_reset_loose_button_bar" x="194" y="309"/>
 	</widget>
 	<widget name="main_menu/forge_select/forge_snap_cat_spinner" type="spinner" width="238" height="22" flags="left_right_tabs_items" strings="SCENERY|DOORS|CUSTOM SCENERY|CUSTOM DOORS" font="ui\large_ui" color="#FF2896FF" align="center" text_y="1" header_bitmap="bitmaps/arrow_sm_left" footer_bitmap="bitmaps/arrow_sm_right" header_bounds="7 -6 19 0" footer_bounds="7 238 19 244">
 		<on event="left_mouse" run="mouse spinner 1wide click"/>
@@ -1094,7 +1131,6 @@
 		<child widget="main_menu/multiplayer_type_select/service_record/sr_arrow_left"/>
 		<child widget="main_menu/multiplayer_type_select/service_record/sr_box_footer"/>
 		<child widget="main_menu/multiplayer_type_select/service_record/sr_arrow_right"/>
-		<child widget="main_menu/current_profile_name"/>
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/service_record/service_record_list" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_items" description="main_menu/multiplayer_type_select/service_record/service_record_ext_desc">
 		<data input="service record update"/>

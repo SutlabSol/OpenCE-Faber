@@ -224,7 +224,9 @@ struct cache_file_header
 	byte reserved18[8];
 	char name[0x20];
 	char build[0x20];
-	byte reserved60[4];
+	/* port: Halo cache header scenario type at offset 0x60 */
+	short scenario_type;
+	short pad62;
 	unsigned long checksum;
 	byte reserved68[0x794];
 	unsigned long footer_signature;
@@ -445,6 +447,57 @@ boolean cache_file_tag_cache_contains(
 	}
 
 	return tag_cache && size > 0 && cache_file_region_contains(tag_cache, tag_cache_size, address, 1, size);
+}
+
+/* port: active map tag window accessor for Mantle Editor Bridge */
+boolean cache_file_tag_window(
+	byte **base_out,
+	long *used_out,
+	long *max_out)
+{
+	if (custom_edition_cache_tags_loaded())
+	{
+		byte *ce_base = NULL;
+		unsigned long ce_used = 0;
+		unsigned long ce_max = 0;
+		if (custom_edition_cache_tag_window(&ce_base, &ce_used, &ce_max))
+		{
+			if (base_out) *base_out = ce_base;
+			if (used_out) *used_out = (long)ce_used;
+			if (max_out) *max_out = (long)ce_max;
+			return TRUE;
+		}
+		return FALSE;
+	}
+	else
+	{
+		byte *tag_cache = physical_memory_get_tag_cache_base_address();
+		long used = cache_file_globals.header.tag_data_size;
+		if (!tag_cache || used <= 0 || used > TAG_CACHE_SIZE)
+			return FALSE;
+		if (base_out) *base_out = tag_cache;
+		if (used_out) *used_out = used;
+		if (max_out) *max_out = TAG_CACHE_SIZE;
+		return TRUE;
+	}
+}
+
+/* port: resolve absolute tag index cleanly for Mantle Editor Bridge */
+boolean cache_file_resolve_absolute_tag(
+	long absolute_index,
+	unsigned long *group_tag_out,
+	long *tag_index_out)
+{
+	if (!cache_file_globals.tags_loaded || !global_tag_instances ||
+		absolute_index < 0 || absolute_index >= global_tag_count)
+	{
+		return FALSE;
+	}
+	if (group_tag_out)
+		*group_tag_out = global_tag_instances[absolute_index].group_tag;
+	if (tag_index_out)
+		*tag_index_out = global_tag_instances[absolute_index].tag_index;
+	return TRUE;
 }
 
 /* port: whether the tag header of the tags just read (tag_data_size bytes
@@ -973,6 +1026,14 @@ char const *cache_file_loaded_map_name(
 	void)
 {
 	return cache_file_loaded_name;
+}
+
+/* port: the loaded cache header's scenario_type (safe during menu_tags_loaded,
+before global_scenario is assigned), or NONE when no map is loaded */
+short cache_files_loaded_scenario_type(
+	void)
+{
+	return cache_file_globals.tags_loaded ? cache_file_globals.header.scenario_type : NONE;
 }
 
 boolean cache_file_header_verify(

@@ -48,9 +48,8 @@ read where they are.
 
 ```text
 <game folder>/
-├── OpenCE - Faber.exe        # same build as halo.exe
-├── halo.exe
-├── SDL3.dll
+├── FaberCE.exe               # primary OpenCE : Faber executable
+├── SDL3.dll                  # SDL3 runtime library
 ├── maps/                     # user-provided
 ├── custom_maps/              # user-provided; Forge exports land here too
 └── Faber_data/
@@ -66,8 +65,8 @@ read where they are.
         └── <class>/          # extracted .ftag bundles, built on first use
 ```
 
-Older installs used `OpenCE Forge/` and `forge_maps/<name>/`; Forge still
-reads those paths, and removes stale `forge_maps/<name>/` copies when a map of
+Older installs used `forge_maps/<name>/`; Forge still
+reads legacy maps and removes stale `forge_maps/<name>/` copies when a map of
 the same name is exported again.
 
 ## First-use local tag cache

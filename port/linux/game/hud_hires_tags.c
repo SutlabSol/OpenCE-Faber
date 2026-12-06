@@ -42,6 +42,8 @@ When the texture cannot be drawn, the sprites are drawn from their bitmap.
 #include "android_ce_texture_cache.h"
 #endif
 
+extern boolean game_engine_showing_postgame(void);
+
 static boolean hud_hires_bitmap_resident(struct bitmap_data const *bitmap)
 {
 #if defined(HALO_ANDROID) || defined(HALO_WEB)
@@ -67,6 +69,7 @@ void hud_hires_register_placeholder(long asset, unsigned long const *texture);
 int hud_hires_asset_custom_edition(long asset);
 int hud_hires_asset_ce_only(long asset);
 int hud_hires_asset_applies(long asset, int gameplay);
+int hud_hires_asset_is_title(long asset);
 long hud_hires_ce_stock_count_get(void);
 long hud_hires_ce_stock_find(char const *tag, long bitmap);
 char const *hud_hires_ce_stock_tag(long index);
@@ -85,6 +88,7 @@ struct bitmap_data const *hud_hires_sprite_bitmap(struct bitmap_data const *bitm
 boolean network_replay_playing(void);
 
 #include "custom_edition_hud_buttons.h"
+#include "ui_maps.h"
 
 /* ---------- constants */
 
@@ -276,6 +280,9 @@ void hud_hires_tags_loaded(
 		/* (a port's button art drawn twice, for the Switch's menus with their A and B swapped and without: the one
 		right where this map draws it, the menus'; the message icons, in a game's text and its carnage report's,
 		both, chosen as each is drawn: hud_hires_sprite_bitmap) */
+		/* Preserve custom ui.map main-menu title bitmaps when map style is active */
+		if (main_menu && ui_maps_use_map_style() && hud_hires_asset_is_title(asset))
+			continue;
 		if (!hud_hires_asset_sprites(asset) && !hud_hires_asset_applies(asset, FALSE))
 			continue;
 
@@ -487,7 +494,7 @@ long hud_hires_upscale_at(unsigned long address, long width, long height)
 		if (hud_hires_bitmap_resident(bitmap) && (unsigned long)bitmap->base_address == address &&
 			bitmap->width == width && bitmap->height == height &&
 			hud_hires_ce_stock_matches(ce_stock_bitmaps[index].signature, address, width, height,
-				(unsigned long)bitmap_mipmap_get_pixel_data_size(bitmap, 0)))
+				(unsigned long)bitmap_mipmap_get_pixel_data_size((struct bitmap_data *)bitmap, 0)))
 			return 4;
 	}
 

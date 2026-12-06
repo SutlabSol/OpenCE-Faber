@@ -47,6 +47,7 @@
 #include <stdarg.h>
 
 #include "forge_engine.h"
+#include "forge_loose_tags.h"
 
 #undef fopen
 #undef fclose
@@ -77,6 +78,12 @@ extern long bitmap_format_to_d3d_format(short format, word flags);
 extern long bitmap_format_to_d3d_linear_format(short format, word flags);
 extern void models_fix_transparent_part_links(void);
 extern boolean custom_edition_cache_tags_loaded(void);
+extern void custom_edition_cache_read(long tag_index, long offset, long size, void *buffer);
+extern short cache_files_loaded_scenario_type(void);
+extern struct scenario *global_scenario_try_and_get(void);
+extern long port_tag_profiles_bundle_open(long profile, long tag, unsigned long *size);
+extern int port_tag_profiles_bundle_read_at(long handle, unsigned long offset, void *buffer, unsigned long size);
+extern void port_tag_profiles_bundle_close(long handle);
 extern long port_tag_profiles_scan(void);
 extern long port_tag_profiles_count(void);
 extern long port_tag_profiles_find(const char *folder);
@@ -226,18 +233,35 @@ static void forge_ensure_xbox_loading_tga(void)
 		fclose(mf);
 	}
 
-	/* Extract the Halo ring + logo from the player's own Xbox ui.map (ui\shell\main_menu\halo_logo) */
+	/* Extract the Halo ring + logo from the player's own Xbox or CE ui.map (ui\shell\main_menu\halo_logo) */
 	{
 		long logo_tag = tag_loaded('bitm', "ui\\shell\\main_menu\\halo_logo");
 		long pix_off = 0x590E00L;
+		int ce_ui = custom_edition_cache_tags_loaded() ? 1 : 0;
+
 		if (logo_tag != NONE)
 		{
 			struct bitmap_group *bgrp = (struct bitmap_group *)tag_get('bitm', logo_tag);
 			if (bgrp && bgrp->bitmaps.count > 0 && bgrp->bitmaps.address)
 			{
 				struct bitmap_data *bmp = (struct bitmap_data *)bgrp->bitmaps.address;
-				if (bmp->pixels_offset > 2048L && bmp->pixels_size >= 262144L)
-					pix_off = bmp->pixels_offset;
+				if (bmp->width == 512 && bmp->height == 512 && bmp->format == 16 &&
+					bmp->pixels_size >= 262144L)
+				{
+					if (ce_ui)
+					{
+						dxt5_raw = (uint8_t *)malloc(262144u);
+						if (dxt5_raw)
+						{
+							custom_edition_cache_read(NONE, bmp->pixels_offset, 262144L, dxt5_raw);
+							have_ui_logo = 1;
+						}
+					}
+					else if (bmp->pixels_offset > 2048L)
+					{
+						pix_off = bmp->pixels_offset;
+					}
+				}
 			}
 		}
 
@@ -254,13 +278,19 @@ static void forge_ensure_xbox_loading_tga(void)
 				uint8_t chdr[2048];
 				if (fread(chdr, 1, sizeof(chdr), cf) == sizeof(chdr) &&
 					*(uint32_t const *)(chdr + 0x00) == 0x68656164u &&
-					_stricmp((char const *)(chdr + 0x20), "ui") == 0)
+					(*(int16_t const *)(chdr + 0x60) == 2 ||
+					 _stricmp((char const *)(chdr + 0x20), "ui") == 0))
 				{
 					dxt5_raw = (uint8_t *)malloc(262144u);
 					if (dxt5_raw && fseek(cf, pix_off, SEEK_SET) == 0 &&
 						fread(dxt5_raw, 1, 262144u, cf) == 262144u)
 					{
 						have_ui_logo = 1;
+					}
+					else
+					{
+						free(dxt5_raw);
+						dxt5_raw = NULL;
 					}
 				}
 				fclose(cf);
@@ -1072,12 +1102,30 @@ void forge_runtime_reload_catalogs(void)
 	add_catalog_entry('flag', _forge_cat_objectives, 1, "objective\\koth_hill", "[KOTH] Hill Marker");
 	add_catalog_entry('flag', _forge_cat_objectives, 1, "objective\\race_track", "[RACE] Race Marker / Checkpoint");
 
+	/* Firefight Builder Category (_forge_cat_firefight: 16 'ffsp' marker presets) */
+	add_catalog_entry('ffsp', _forge_cat_firefight, 1, "spawn\\ff_ai_infantry", "[FF] AI Infantry Spawn");
+	add_catalog_entry('ffsp', _forge_cat_firefight, 1, "spawn\\ff_ai_vehicles", "[FF] AI + Vehicles Spawn");
+	add_catalog_entry('ffsp', _forge_cat_firefight, 1, "spawn\\ff_enemy_vehicle", "[FF] Enemy Vehicle Spawn");
+	add_catalog_entry('ffsp', _forge_cat_firefight, 1, "spawn\\ff_enemy_ghost", "[FF] Enemy Ghost Spawn");
+	add_catalog_entry('ffsp', _forge_cat_firefight, 1, "spawn\\ff_enemy_heavy", "[FF] Enemy Heavy Veh Spawn");
+	add_catalog_entry('ffsp', _forge_cat_firefight, 1, "spawn\\ff_dropship_lz", "[FF] Dropship Landing Zone");
+	add_catalog_entry('ffsp', _forge_cat_firefight, 1, "spawn\\ff_player_veh_pad", "[FF] Player Vehicle Pad");
+	add_catalog_entry('ffsp', _forge_cat_firefight, 1, "spawn\\ff_player_spawn", "[FF] FF Player Spawn");
+	add_catalog_entry('ffsp', _forge_cat_firefight, 1, "spawn\\ff_ordnance_drop", "[FF] Ordnance Drop Pad");
+	add_catalog_entry('ffsp', _forge_cat_firefight, 1, "spawn\\ff_koth_hill", "[FF] FF KOTH Hill Zone");
+	add_catalog_entry('ffsp', _forge_cat_firefight, 1, "spawn\\ff_hvt_boss", "[FF] HVT Boss Spawn");
+	add_catalog_entry('ffsp', _forge_cat_firefight, 1, "spawn\\ff_generator_pad", "[FF] Generator Defense Pad");
+	add_catalog_entry('ffsp', _forge_cat_firefight, 1, "spawn\\ff_req_terminal", "[FF] REQ Terminal Pad");
+	add_catalog_entry('ffsp', _forge_cat_firefight, 1, "spawn\\ff_ally_reinforce", "[FF] Ally Reinforce Spawn");
+	add_catalog_entry('ffsp', _forge_cat_firefight, 1, "spawn\\ff_trigger_zone", "[FF] Event Trigger Zone");
+	add_catalog_entry('ffsp', _forge_cat_firefight, 1, "spawn\\ff_director_excl", "[FF] Director Exclusion Zone");
+
 	/* 1. Scan custom .ocetags packages in Faber_data/custom_tags/ (if not yet indexed) */
 	forge_scan_and_rip_ocetags_folders(0);
 
-	/* 2. Load Custom .ocetags catalog first (so [c] items appear at the top of each category), then Xbox default catalog */
+	/* 2. Load Loose/Custom [C] catalogs first (so [c] items appear at the top of each category), then Xbox default catalog */
 	scan_faber_tag_vault_into_catalog();
-	scan_cached_tags_manifest("OpenCE Forge/cached_tags/custom_catalog.txt");
+	scan_cached_tags_manifest("Faber_data/cached_tags/loose_manifest.txt");
 	scan_cached_tags_manifest("Faber_data/cached_tags/custom_catalog.txt");
 	scan_cached_tags_manifest("Faber_data/cached_tags/xbox_catalog.txt");
 
@@ -1241,18 +1289,14 @@ static int ensure_xbox_map_decompressed_cache(
 	/* 1. Check if persistent disk cache (Faber_data/cached_tags/xbox_cache/<map_internal_name>.map)
 	 * or OpenCE's Xbox hard-drive cache (z:\cache000.map .. z:\cache005.map or z:\cache_donor.map)
 	 * already holds this decompressed Xbox map; if so, use it directly without duplicating! */
-	for (slot = -2; slot <= 6; slot++)
+	for (slot = -1; slot <= 6; slot++)
 	{
 		char z_xbox[64];
 		char z_path[512];
 		FILE *zf;
-		if (slot == -2)
+		if (slot == -1)
 		{
 			snprintf(z_path, sizeof(z_path), "Faber_data/cached_tags/xbox_cache/%s.map", map_internal_name);
-		}
-		else if (slot == -1)
-		{
-			snprintf(z_path, sizeof(z_path), "OpenCE Forge/cached_tags/xbox_cache/%s.map", map_internal_name);
 		}
 		else
 		{
@@ -1672,27 +1716,19 @@ static void forge_delete_files_matching(char const *dir_path, char const *patter
 static int forge_has_any_xbox_cache_map(void)
 {
 #ifdef _WIN32
-	static char const *const s_patterns[] = {
-		"Faber_data\\cached_tags\\xbox_cache\\*.map",
-		"OpenCE Forge\\cached_tags\\xbox_cache\\*.map"
-	};
-	int i;
-	for (i = 0; i < 2; i++)
+	WIN32_FIND_DATAA fd;
+	HANDLE h = FindFirstFileA("Faber_data\\cached_tags\\xbox_cache\\*.map", &fd);
+	if (h != INVALID_HANDLE_VALUE)
 	{
-		WIN32_FIND_DATAA fd;
-		HANDLE h = FindFirstFileA(s_patterns[i], &fd);
-		if (h != INVALID_HANDLE_VALUE)
+		do
 		{
-			do
+			if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
 			{
-				if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-				{
-					CloseHandle(h);
-					return 1;
-				}
-			} while (FindNextFileA(h, &fd));
-			CloseHandle(h);
-		}
+				CloseHandle(h);
+				return 1;
+			}
+		} while (FindNextFileA(h, &fd));
+		CloseHandle(h);
 	}
 	return 0;
 #else
@@ -1705,8 +1741,6 @@ static void forge_ensure_local_tag_cache_built(void)
 	{
 		FILE *f = fopen("Faber_data/cached_tags/xbox_catalog.txt", "r");
 		FILE *cf = fopen("Faber_data/credits.md", "r");
-		if (!cf)
-			cf = fopen("OpenCE Forge/credits.md", "r");
 		if (!cf)
 			cf = fopen("port/forge/assets/credits.md", "r");
 		if (f && cf && forge_has_any_xbox_cache_map())
@@ -1798,6 +1832,67 @@ static void forge_ensure_local_tag_cache_built(void)
 #endif
 }
 
+#ifdef _WIN32
+static void forge_migrate_dir_recursive(char const *src_dir, char const *dst_dir)
+{
+	char pat[512];
+	WIN32_FIND_DATAA fd;
+	HANDLE h;
+
+	CreateDirectoryA(dst_dir, NULL);
+	snprintf(pat, sizeof(pat), "%s\\*", src_dir);
+	h = FindFirstFileA(pat, &fd);
+	if (h != INVALID_HANDLE_VALUE)
+	{
+		do
+		{
+			char s_sub[512], d_sub[512];
+			if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0)
+				continue;
+			snprintf(s_sub, sizeof(s_sub), "%s\\%s", src_dir, fd.cFileName);
+			snprintf(d_sub, sizeof(d_sub), "%s\\%s", dst_dir, fd.cFileName);
+			if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+			{
+				forge_migrate_dir_recursive(s_sub, d_sub);
+				RemoveDirectoryA(s_sub);
+			}
+			else
+			{
+				DWORD dst_attr = GetFileAttributesA(d_sub);
+				if (dst_attr == (DWORD)-1)
+				{
+					if (!MoveFileA(s_sub, d_sub))
+					{
+						if (CopyFileA(s_sub, d_sub, TRUE))
+							DeleteFileA(s_sub);
+					}
+				}
+				else
+				{
+					DeleteFileA(s_sub);
+				}
+			}
+		} while (FindNextFileA(h, &fd));
+		CloseHandle(h);
+	}
+	RemoveDirectoryA(src_dir);
+}
+
+static void forge_migrate_legacy_opence_forge_dir(void)
+{
+	DWORD attr = GetFileAttributesA("OpenCE Forge");
+	if (attr != (DWORD)-1 && (attr & FILE_ATTRIBUTE_DIRECTORY))
+	{
+		CreateDirectoryA("Faber_data", NULL);
+		forge_migrate_dir_recursive("OpenCE Forge", "Faber_data");
+	}
+}
+#else
+static void forge_migrate_legacy_opence_forge_dir(void)
+{
+}
+#endif
+
 void forge_runtime_init(void)
 {
 	if (g_forge.initialized)
@@ -1810,6 +1905,7 @@ void forge_runtime_init(void)
 	g_forge.snap_mode = _forge_snap_15_deg;
 	g_forge.ai_team_mode = _forge_ai_team_enemy_covenant;
 	g_forge.cam_speed = 12.0f;
+	g_forge.hide_avatar_in_no_hud = 1;
 	g_forge.grabbed_object_index = NONE;
 	g_forge.grabbed_live_index = -1;
 	g_forge.hovered_object_index = NONE;
@@ -1819,10 +1915,14 @@ void forge_runtime_init(void)
 	g_forge.save_map_name_len = (int)strlen(g_forge.save_map_name);
 
 #ifdef _WIN32
+	forge_migrate_legacy_opence_forge_dir();
 	CreateDirectoryA("Faber_data", NULL);
 	CreateDirectoryA("Faber_data/custom_tags", NULL);
+	CreateDirectoryA("Faber_data/cached_tags", NULL);
 #endif
 	forge_ensure_local_tag_cache_built();
+	if (forge_loose_tags_has_pending_sources())
+		forge_loose_tags_sync(0, NULL);
 	forge_runtime_reload_catalogs();
 	forge_snap_points_load_all();
 }
@@ -1932,13 +2032,20 @@ boolean mod_sounds_read(
 static int s_marker_meshes_loaded_flag = 0;
 static long s_monitor_bipd_handle = NONE;
 static int s_monitor_resolved = 0;
+static long s_spartan_bipd_handle = NONE;
+static int s_spartan_resolved = 0;
 static int s_local_monitor_drawn_this_frame = 0;
 static int s_mcc_hud_active = 0;
 
 void forge_runtime_on_map_unload(void)
 {
+	extern void hud_unit_set_hide_vitals(boolean hide);
 	int i;
 	s_mcc_hud_active = 0;
+	hud_unit_set_hide_vitals(FALSE);
+	g_forge.radial_active = 0;
+	g_forge.radial_prev_hold = 0;
+	g_forge.radial_locked_category_mode = 0;
 	/* Dispose converted D3D8 vertex/index buffers for injected models BEFORE freeing tag buffers */
 	custom_edition_injected_models_dispose();
 	for (i = 0; i < s_forge_phys_allocs.count; i++)
@@ -1951,7 +2058,16 @@ void forge_runtime_on_map_unload(void)
 	s_marker_meshes_loaded_flag = 0;
 	s_monitor_bipd_handle = NONE;
 	s_monitor_resolved = 0;
+	s_spartan_bipd_handle = NONE;
+	s_spartan_resolved = 0;
 	s_local_monitor_drawn_this_frame = 0;
+	g_forge.no_hud_mode = 0;
+	g_forge.photo_fov_deg = 0.0f;
+	g_forge.preview_capture_stage = 0;
+	memset(&g_forge.edit_state.ff_config, 0, sizeof(g_forge.edit_state.ff_config));
+	g_forge.edit_state.ff_config.starting_lives = 7;
+	g_forge.edit_state.ff_trigger_count = 0;
+	memset(g_forge.edit_state.ff_triggers, 0, sizeof(g_forge.edit_state.ff_triggers));
 
 	if (s_dyn_tags.saved_base_instances)
 	{
@@ -2380,7 +2496,7 @@ static void sanitize_runtime_model_lod_and_regions(struct model *m)
 	}
 }
 
-static void forge_evict_negative_dynamic_tag_cache(void)
+void forge_evict_negative_dynamic_tag_cache(void)
 {
 	int r, w = 0;
 	for (r = 0; r < s_dyn_tags.count; r++)
@@ -2519,7 +2635,7 @@ static long find_native_or_mp_variant_tag(uint32_t group_tag, char const *tag_pa
 	return NONE;
 }
 
-static struct tag_schema_group const *forge_runtime_schema_group_get(uint32_t group_tag)
+struct tag_schema_group const *forge_runtime_schema_group_get(uint32_t group_tag)
 {
 	struct tag_schema_group const *const *list;
 	struct tag_schema_group const *group;
@@ -3642,8 +3758,6 @@ static int find_donor_map_stems_from_credits(
 
 	fp = fopen("Faber_data/credits.md", "r");
 	if (!fp)
-		fp = fopen("OpenCE Forge/credits.md", "r");
-	if (!fp)
 		fp = fopen("port/forge/assets/credits.md", "r");
 	if (!fp)
 		return count;
@@ -3759,10 +3873,6 @@ static long load_native_xbox_tag_runtime(
 		hdl = load_native_xbox_tag_from_decompressed_map(direct_cache, req_group, req_path, out_actual_group);
 		if (hdl != NONE)
 			return hdl;
-		snprintf(direct_cache, sizeof(direct_cache), "OpenCE Forge/cached_tags/xbox_cache/%s.map", candidate_stems[s]);
-		hdl = load_native_xbox_tag_from_decompressed_map(direct_cache, req_group, req_path, out_actual_group);
-		if (hdl != NONE)
-			return hdl;
 
 		for (d = 0; d < num_dirs; d++)
 		{
@@ -3782,10 +3892,9 @@ static long load_native_xbox_tag_runtime(
 	/* 3. Fallback: scan pre-decompressed xbox_cache/*.map first, then Xbox maps in maps/ */
 	{
 		static char const *const s_cache_dirs[] = {
-			"Faber_data\\cached_tags\\xbox_cache",
-			"OpenCE Forge\\cached_tags\\xbox_cache"
+			"Faber_data\\cached_tags\\xbox_cache"
 		};
-		for (d = 0; d < 2; d++)
+		for (d = 0; d < 1; d++)
 		{
 			char pattern[512];
 			WIN32_FIND_DATAA fd;
@@ -4299,6 +4408,36 @@ static uint8_t *ocetags_json_decode_base64_key(
 	return out;
 }
 
+int forge_ocetags_json_find_key_range(char const *buf, size_t start, size_t end, char const *key, size_t *out_val_pos)
+{
+	return ocetags_json_find_key_range(buf, start, end, key, out_val_pos);
+}
+
+int forge_ocetags_json_skip_value(char const *buf, size_t val_pos, size_t limit, size_t *out_next_pos)
+{
+	return ocetags_json_skip_value(buf, val_pos, limit, out_next_pos);
+}
+
+int forge_ocetags_json_get_str(char const *buf, size_t start, size_t end, char const *key, char *out, size_t out_sz)
+{
+	return ocetags_json_get_str(buf, start, end, key, out, out_sz);
+}
+
+int forge_ocetags_json_get_u32(char const *buf, size_t start, size_t end, char const *key, uint32_t *out_val)
+{
+	return ocetags_json_get_u32(buf, start, end, key, out_val);
+}
+
+uint8_t *forge_ocetags_json_decode_base64_key(char const *buf, size_t start, size_t end, char const *key, size_t *out_len)
+{
+	return ocetags_json_decode_base64_key(buf, start, end, key, out_len);
+}
+
+uint32_t forge_ocetags_group_str_to_fourcc(char const *s)
+{
+	return ocetags_group_str_to_fourcc(s);
+}
+
 static int catalog_file_has_ocetags_entry(char const *gstr, char const *tag_path)
 {
 	static char const *const s_cat_files[2] = {
@@ -4730,10 +4869,11 @@ static long load_native_ocetags_package_from_json(
 		if (!decoded || decoded_len == 0)
 		{
 			free(decoded);
-			/* Only reuse an existing map tag if the .ocetags entry has no embedded raw data AND we are on a CE map */
-			if (i > 0 && custom_edition_cache_tags_loaded())
+			if (i > 0)
 			{
 				long ex = tag_loaded((long)pt->actual_group, pt->path);
+				if (ex == NONE)
+					ex = load_native_xbox_tag_runtime(pt->fourcc, pt->path, NULL);
 				if (ex != NONE)
 				{
 					pt->runtime_handle = ex;
@@ -4741,6 +4881,19 @@ static long load_native_ocetags_package_from_json(
 				}
 			}
 			continue;
+		}
+
+		/* Layer 3 runtime deduplication: reuse an identical dependency already dynamically injected in this map */
+		if (i > 0)
+		{
+			long ex = tag_loaded((long)pt->actual_group, pt->path);
+			if (ex != NONE && (uint32_t)DATUM_INDEX_TO_ABSOLUTE_INDEX(ex) >= forge_get_base_map_tag_count())
+			{
+				free(decoded);
+				pt->runtime_handle = ex;
+				pt->is_reused_existing = 1;
+				continue;
+			}
 		}
 
 		alloc_sz = (decoded_len > 4096u) ? (decoded_len + 256u) : 4096u;
@@ -4851,8 +5004,8 @@ static long load_native_ocetags_package_from_json(
 					a_start = p;
 					if (!ocetags_json_skip_value(json, a_start, assets_end, &a_end))
 						break;
-					tag_assets[tag_asset_count] = ocetags_json_decode_base64_key(
-						json, a_start, a_end, "data", &tag_asset_lens[tag_asset_count]);
+					tag_assets[tag_asset_count] = forge_decode_json_asset_blob(
+						json, a_start, a_end, "data", NULL, &tag_asset_lens[tag_asset_count], NULL);
 					tag_asset_count++;
 					p = a_end;
 				}
@@ -5040,8 +5193,8 @@ static long load_native_ocetags_package_from_json(
 					a_start = p;
 					if (!ocetags_json_skip_value(json, a_start, assets_end, &a_end))
 						break;
-					tag_assets[tag_asset_count] = ocetags_json_decode_base64_key(
-						json, a_start, a_end, "data", &tag_asset_lens[tag_asset_count]);
+					tag_assets[tag_asset_count] = forge_decode_json_asset_blob(
+						json, a_start, a_end, "data", NULL, &tag_asset_lens[tag_asset_count], NULL);
 					tag_asset_count++;
 					p = a_end;
 				}
@@ -5380,12 +5533,8 @@ static long load_native_ocetags_package_from_json(
 									ocetags_json_get_u32(json, gp_start, gp_end, "partIndex", &j_part) &&
 									j_geom == (uint32_t)g_idx && j_part == (uint32_t)p_idx)
 								{
-									verts_raw = ocetags_json_decode_base64_key(json, gp_start, gp_end, "vertexData", &verts_bytes);
-									if (!verts_raw)
-										verts_raw = ocetags_json_decode_base64_key(json, gp_start, gp_end, "vertices", &verts_bytes);
-									tris_raw = ocetags_json_decode_base64_key(json, gp_start, gp_end, "triangleData", &tris_bytes);
-									if (!tris_raw)
-										tris_raw = ocetags_json_decode_base64_key(json, gp_start, gp_end, "triangles", &tris_bytes);
+									verts_raw = forge_decode_json_asset_blob(json, gp_start, gp_end, "vertexData", "vertices", &verts_bytes, NULL);
+									tris_raw = forge_decode_json_asset_blob(json, gp_start, gp_end, "triangleData", "triangles", &tris_bytes, NULL);
 									break;
 								}
 								gp = gp_end;
@@ -5635,9 +5784,6 @@ static long load_native_ocetags_package_from_json(
 	return root_handle;
 }
 
-static void forge_make_safe_ocetags_stem(uint32_t grp, char const *tag_path, char *out_stem, size_t out_sz);
-static uint8_t *forge_read_and_decompress_ocetags_file(char const *path, size_t *out_len, int *out_was_compressed);
-
 static long load_native_ocetags_package_runtime(
 	uint32_t req_group,
 	char const *req_path,
@@ -5645,8 +5791,6 @@ static long load_native_ocetags_package_runtime(
 {
 #ifdef _WIN32
 	static char const *const s_ocetags_dirs[] = {
-		"OpenCE Forge/custom_tags",
-		"OpenCE Forge/cached_tags",
 		"Faber_data/custom_tags",
 		"custom_tags",
 		"Faber_data/ocetags",
@@ -5658,10 +5802,31 @@ static long load_native_ocetags_package_runtime(
 		"mods"
 	};
 	char safe_stem[128];
+	char floose_path[512];
 	int d;
 
 	if (!req_path || !req_path[0])
 		return NONE;
+
+	/* 0. Fast O(1) lookup in synced loose_cache/<stem>.floose first */
+	if (forge_loose_find_floose_path(req_group, req_path, floose_path, sizeof(floose_path)))
+	{
+		size_t ulen = 0;
+		int was_c = 0;
+		uint8_t *ubuf = forge_read_and_decompress_ocetags_file(floose_path, &ulen, &was_c);
+		if (ubuf && ulen > 32u)
+		{
+			long hdl = load_native_ocetags_package_from_json(
+				(char const *)ubuf, ulen, req_group, req_path, out_actual_group);
+			free(ubuf);
+			if (hdl != NONE)
+				return hdl;
+		}
+		else
+		{
+			free(ubuf);
+		}
+	}
 
 	/* Fast O(1) direct lookup by <safe_stem>.ocetags first */
 	forge_make_safe_ocetags_stem(req_group, req_path, safe_stem, sizeof(safe_stem));
@@ -5799,7 +5964,7 @@ static long load_native_ocetags_package_runtime(
 #undef compress2
 extern int compress2(Bytef *dest, uLongf *destLen, const Bytef *source, uLong sourceLen, int level);
 
-static int forge_compress_ocetags_buffer_to_file(char const *out_path, uint8_t const *raw_buf, size_t raw_len)
+int forge_compress_ocetags_buffer_to_file(char const *out_path, uint8_t const *raw_buf, size_t raw_len)
 {
 	uLongf comp_cap;
 	uint8_t *comp_buf;
@@ -5841,7 +6006,7 @@ static int forge_compress_ocetags_buffer_to_file(char const *out_path, uint8_t c
 	return 1;
 }
 
-static uint8_t *forge_read_and_decompress_ocetags_file(char const *path, size_t *out_len, int *out_was_compressed)
+uint8_t *forge_read_and_decompress_ocetags_file(char const *path, size_t *out_len, int *out_was_compressed)
 {
 	FILE *fp;
 	size_t fsz;
@@ -6090,7 +6255,6 @@ static int forge_scan_and_rip_ocetags_folders(int force_reload)
 	int extracted = 0;
 #ifdef _WIN32
 	static char const *const s_ocetags_dirs[] = {
-		"OpenCE Forge/custom_tags",
 		"Faber_data/custom_tags",
 		"custom_tags"
 	};
@@ -6100,9 +6264,6 @@ static int forge_scan_and_rip_ocetags_folders(int force_reload)
 	FILE *manifest_fp = NULL;
 	FILE *credits_fp = NULL;
 
-	CreateDirectoryA("OpenCE Forge", NULL);
-	CreateDirectoryA("OpenCE Forge/custom_tags", NULL);
-	CreateDirectoryA("OpenCE Forge/cached_tags", NULL);
 	CreateDirectoryA("Faber_data", NULL);
 	CreateDirectoryA("Faber_data/custom_tags", NULL);
 	CreateDirectoryA("Faber_data/cached_tags", NULL);
@@ -6253,8 +6414,12 @@ static int try_resolve_clean_ce_map_by_stem(char const *stem, char *out_path, si
 
 char const *forge_get_active_map_name(void)
 {
-	char const *loaded = cache_file_loaded_map_name();
+	char const *loaded;
 	char const *main_map;
+
+	if (cache_files_loaded_scenario_type() == 2 /* _scenario_type_main_menu */)
+		return "";
+	loaded = cache_file_loaded_map_name();
 	if (loaded && loaded[0] && _stricmp(loaded, "ui") != 0 && _stricmp(loaded, "levels\\ui\\ui") != 0)
 		return loaded;
 	main_map = main_get_map_name();
@@ -6444,7 +6609,7 @@ static void parse_forge_state_text_buffer(char const *text_buf, char const *leaf
 		while (*cur == '\r' || *cur == '\n')
 			cur++;
 
-		if (strcmp(line, "[OpenCE Forge Map]") == 0)
+		if (strcmp(line, "[OpenCE Forge Map]") == 0 || strcmp(line, "[FaberCE Map]") == 0)
 		{
 			/* This map is already a saved Forge map: enable quick-update on F5! */
 			snprintf(g_forge.save_map_name, sizeof(g_forge.save_map_name), "%s", leaf);
@@ -6454,6 +6619,7 @@ static void parse_forge_state_text_buffer(char const *text_buf, char const *leaf
 		else if (strcmp(line, "[ForgeState]") == 0)
 		{
 			in_forge_state = 1;
+			g_forge.edit_state.ff_trigger_count = 0;
 		}
 		else if (in_forge_state && strncmp(line, "OBJECT|", 7) == 0)
 		{
@@ -6591,9 +6757,12 @@ static void parse_forge_state_text_buffer(char const *text_buf, char const *leaf
 		}
 		else if (in_forge_state && strncmp(line, "FF_SPAWN|", 9) == 0)
 		{
-			float x = 0, y = 0, z = 0, yaw = 0;
+			float x = 0, y = 0, z = 0, yaw = 0, rad = 6.0f;
 			int usage_id = 0;
-			if (sscanf(line + 9, "%f|%f|%f|%f|%d", &x, &y, &z, &yaw, &usage_id) == 5)
+			unsigned int tc = 0, ta = 0, ch = 0;
+			int nf = sscanf(line + 9, "%f|%f|%f|%f|%d|%f|%u|%u|%u",
+				&x, &y, &z, &yaw, &usage_id, &rad, &tc, &ta, &ch);
+			if (nf >= 5)
 			{
 				int li, already_exists = 0;
 				for (li = 0; li < g_forge.live_instance_count; li++)
@@ -6607,14 +6776,62 @@ static void parse_forge_state_text_buffer(char const *text_buf, char const *leaf
 						if (dx * dx + dy * dy + dz * dz < 0.25f)
 						{
 							already_exists = 1;
+							if (nf >= 9)
+							{
+								g_forge.live_instances[li].ff_radius = (rad >= 1.5f && rad <= 40.0f) ? rad : 6.0f;
+								g_forge.live_instances[li].ff_trigger_cond = (uint8_t)tc;
+								g_forge.live_instances[li].ff_trigger_action = (uint8_t)ta;
+								g_forge.live_instances[li].ff_trigger_channel = (uint8_t)ch;
+							}
 							break;
 						}
 					}
 				}
 				if (!already_exists)
 				{
-					forge_3d_spawn_object_at('ffsp', "spawn\\firefight_spawn", 1, x, y, z, yaw, 0.0f, 0.0f, (int16_t)usage_id, 0);
+					int32_t spawned = forge_3d_spawn_object_at('ffsp', "spawn\\firefight_spawn", 1, x, y, z, yaw, 0.0f, 0.0f, (int16_t)usage_id, 0);
+					if (spawned >= 0 && spawned < g_forge.live_instance_count)
+					{
+						g_forge.live_instances[spawned].ff_radius = (nf >= 6 && rad >= 1.5f && rad <= 40.0f) ? rad : 6.0f;
+						g_forge.live_instances[spawned].ff_trigger_cond = (nf >= 9) ? (uint8_t)tc : 0;
+						g_forge.live_instances[spawned].ff_trigger_action = (nf >= 9) ? (uint8_t)ta : 0;
+						g_forge.live_instances[spawned].ff_trigger_channel = (nf >= 9) ? (uint8_t)ch : 0;
+					}
 				}
+			}
+		}
+		else if (in_forge_state && strncmp(line, "FF_CONFIG|", 10) == 0)
+		{
+			unsigned int en = 0, sub = 0, fac = 0, diff = 0, sets = 0, tw = 0, hvt = 0, bs = 0, ovr = 0;
+			int lives = 7;
+			if (sscanf(line + 10, "%u|%u|%u|%u|%u|%d|%u|%u|%u|%u",
+					&en, &sub, &fac, &diff, &sets, &lives, &tw, &hvt, &bs, &ovr) == 10)
+			{
+				g_forge.edit_state.ff_config.enabled = (uint8_t)en;
+				g_forge.edit_state.ff_config.default_submode = (uint8_t)sub;
+				g_forge.edit_state.ff_config.faction = (uint8_t)fac;
+				g_forge.edit_state.ff_config.difficulty = (uint8_t)diff;
+				g_forge.edit_state.ff_config.set_limit = (uint8_t)sets;
+				g_forge.edit_state.ff_config.starting_lives = (int8_t)lives;
+				g_forge.edit_state.ff_config.wave_twists = (uint8_t)tw;
+				g_forge.edit_state.ff_config.hvt_bosses = (uint8_t)hvt;
+				g_forge.edit_state.ff_config.bonus_style = (uint8_t)bs;
+				g_forge.edit_state.ff_config.map_overrides_mode = (uint8_t)ovr;
+			}
+		}
+		else if (in_forge_state && strncmp(line, "FF_TRIGGER|", 11) == 0)
+		{
+			int tidx = 0, tact = 0, tcond = 0, tac = 0, tch = 0, tpar = 0;
+			if (sscanf(line + 11, "%d|%d|%d|%d|%d|%d", &tidx, &tact, &tcond, &tac, &tch, &tpar) == 6 &&
+				g_forge.edit_state.ff_trigger_count < FORGE_MAX_FF_TRIGGERS)
+			{
+				struct forge_ff_trigger *tr = &g_forge.edit_state.ff_triggers[g_forge.edit_state.ff_trigger_count++];
+				tr->active = (uint8_t)(tact ? 1 : 0);
+				tr->condition = (uint8_t)tcond;
+				tr->action = (uint8_t)tac;
+				tr->channel = (uint8_t)tch;
+				tr->param = (int16_t)tpar;
+				tr->pad = 0;
 			}
 		}
 		else if (in_forge_state && strncmp(line, "DEFAULT_EDIT|", 13) == 0)
@@ -7201,14 +7418,13 @@ void forge_load_saved_map_state_if_present(char const *map_name)
 	if (!f)
 	{
 		static char const *const state_map_cands[] = {
-			"OpenCE Forge/forge_maps/%s.map",
-			"OpenCE Forge/forge_maps/%s/%s.map",
+			"Faber_data/forge_maps/%s.map",
 			"Faber_data/forge_maps/%s/%s.map",
 			"forge_maps/%s.map",
 			"forge_maps/%s/%s.map"
 		};
 		int ci;
-		for (ci = 0; ci < 5 && !f; ci++)
+		for (ci = 0; ci < 4 && !f; ci++)
 		{
 			if (strstr(state_map_cands[ci], "%s/%s"))
 				snprintf(map_path, sizeof(map_path), state_map_cands[ci], leaf, leaf);
@@ -7254,13 +7470,8 @@ void forge_load_saved_map_state_if_present(char const *map_name)
 	}
 
 	/* 2. Legacy fallback for maps saved before embedded state */
-	snprintf(txt_path, sizeof(txt_path), "OpenCE Forge/forge_maps/%s/%s.txt", leaf, leaf);
+	snprintf(txt_path, sizeof(txt_path), "Faber_data/forge_maps/%s/%s.txt", leaf, leaf);
 	f = fopen(txt_path, "rb");
-	if (!f)
-	{
-		snprintf(txt_path, sizeof(txt_path), "Faber_data/forge_maps/%s/%s.txt", leaf, leaf);
-		f = fopen(txt_path, "rb");
-	}
 	if (!f)
 	{
 		snprintf(txt_path, sizeof(txt_path), "forge_maps/%s/%s.txt", leaf, leaf);
@@ -7537,7 +7748,7 @@ static int draw_native_object_model_at(
 		if (radius < 0.25f)
 			radius = 0.25f;
 	}
-	else if (is_monitor)
+	else if (is_monitor == 1)
 	{
 		union real_point3d mpos = *pos;
 		struct real_matrix4x3 scale_pos_mat;
@@ -7558,7 +7769,7 @@ static int draw_native_object_model_at(
 		model_get_node_matrices(mdef, node_matrices, pos, forward, up);
 	}
 
-	if (is_monitor)
+	if (is_monitor == 1)
 	{
 		change_colors[0].red = 0.28f;
 		change_colors[0].green = 0.72f;
@@ -7566,6 +7777,16 @@ static int draw_native_object_model_at(
 		change_colors[1].red = 0.65f;
 		change_colors[1].green = 0.90f;
 		change_colors[1].blue = 1.0f;
+	}
+	else if (is_monitor == 2)
+	{
+		/* Master Chief olive armor for Spartan scale-reference avatar */
+		change_colors[0].red = 0.33f;
+		change_colors[0].green = 0.42f;
+		change_colors[0].blue = 0.25f;
+		change_colors[1].red = 0.46f;
+		change_colors[1].green = 0.54f;
+		change_colors[1].blue = 0.36f;
 	}
 	else
 	{
@@ -8447,15 +8668,23 @@ static void render_spawn_palette_3d_preview(long object_index, void const *light
 
 void forge_render_world_3d_overlays(void const *lighting_ptr)
 {
+	int hide_clean_ui = (g_forge.no_hud_mode || g_forge.preview_capture_stage != 0);
+
 	if (!g_forge_session_enabled || !g_forge.initialized)
 		return;
-	if (g_forge.mode == _forge_mode_3d_monitor && g_forge.third_person_view && !s_local_monitor_drawn_this_frame)
+	if (g_forge.mode == _forge_mode_3d_monitor &&
+		g_forge.third_person_view &&
+		!s_local_monitor_drawn_this_frame &&
+		g_forge.monitor_avatar_mode != 2 &&
+		!(hide_clean_ui && g_forge.hide_avatar_in_no_hud))
 	{
 		long local_unit = player_control_get_unit_index(0);
 		if (local_unit != NONE)
 			forge_monitor_render_player_unit(local_unit, lighting_ptr, 0);
 	}
 	s_local_monitor_drawn_this_frame = 0;
+	if (hide_clean_ui)
+		return;
 	render_world_objective_and_spawn_markers();
 	render_spawn_palette_3d_preview(NONE, lighting_ptr);
 }
@@ -8484,8 +8713,6 @@ int forge_monitor_render_player_unit(long object_index, void const *lighting_ptr
 		s_monitor_resolved = 1;
 		s_monitor_bipd_handle = forge_resolve_engine_tag('bipd', "characters\\monitor\\monitor", &actual_grp);
 	}
-	if (s_monitor_bipd_handle == NONE)
-		return 0;
 
 	if (object_index == player_control_get_unit_index(0))
 	{
@@ -8493,9 +8720,56 @@ int forge_monitor_render_player_unit(long object_index, void const *lighting_ptr
 		union real_vector3d fwd, up;
 		float cy, sy, cp, sp;
 
-		if (!g_forge.third_person_view)
+		if (!g_forge.third_person_view ||
+			g_forge.monitor_avatar_mode == 2 ||
+			((g_forge.no_hud_mode || g_forge.preview_capture_stage != 0) && g_forge.hide_avatar_in_no_hud))
+		{
 			return 1;
+		}
 		s_local_monitor_drawn_this_frame = 1;
+
+		if (g_forge.monitor_avatar_mode == 1)
+		{
+			if (!s_spartan_resolved || s_spartan_bipd_handle == NONE)
+			{
+				uint32_t actual_grp = 'bipd';
+				s_spartan_resolved = 1;
+				s_spartan_bipd_handle = forge_resolve_engine_tag('bipd', "characters\\cyborg_mp\\cyborg_mp", &actual_grp);
+				if (s_spartan_bipd_handle == NONE)
+					s_spartan_bipd_handle = forge_resolve_engine_tag('bipd', "characters\\cyborg\\cyborg", &actual_grp);
+				if (s_spartan_bipd_handle == NONE)
+					s_spartan_bipd_handle = unit->definition_index;
+			}
+			if (s_spartan_bipd_handle == NONE)
+				return 0;
+
+			/* Render Master Chief strictly upright (yaw-only) at true 1.0x Spartan scale with feet Z aligned */
+			pos.x = g_forge.cam_x;
+			pos.y = g_forge.cam_y;
+			pos.z = g_forge.cam_z - 0.62f;
+			cy = (float)cosine(g_forge.cam_yaw);
+			sy = (float)sine(g_forge.cam_yaw);
+			fwd.i = cy;
+			fwd.j = sy;
+			fwd.k = 0.0f;
+			up.i = 0.0f;
+			up.j = 0.0f;
+			up.k = 1.0f;
+
+			return draw_native_object_model_at(
+				s_spartan_bipd_handle,
+				NONE,
+				lighting_ptr,
+				&pos,
+				&fwd,
+				&up,
+				2,
+				0,
+				flags);
+		}
+
+		if (s_monitor_bipd_handle == NONE)
+			return 0;
 
 		/* Place local Monitor at exact live camera anchor (draw_native_object_model_at adds +0.55f to Z) */
 		pos.x = g_forge.cam_x;
@@ -8524,6 +8798,9 @@ int forge_monitor_render_player_unit(long object_index, void const *lighting_ptr
 			0,
 			flags);
 	}
+
+	if (s_monitor_bipd_handle == NONE)
+		return 0;
 
 	{
 		union real_point3d pos = unit->object.position;
@@ -8616,7 +8893,7 @@ static uint32_t forge_fnv1a_hash_ci(uint32_t grp, char const *s)
 	return h;
 }
 
-static void forge_make_safe_ocetags_stem(uint32_t grp, char const *tag_path, char *out_stem, size_t out_sz)
+void forge_make_safe_ocetags_stem(uint32_t grp, char const *tag_path, char *out_stem, size_t out_sz)
 {
 	char const *leaf = tag_path;
 	char const *p;
@@ -8662,16 +8939,12 @@ static void forge_sync_manifest_bin(void)
 {
 #ifdef _WIN32
 	static char const *const s_manifest_paths[] = {
-		"OpenCE Forge/cached_tags/manifest.bin",
 		"Faber_data/cached_tags/manifest.bin"
 	};
 	struct forge_manifest_bin_record *recs;
 	int rec_count = 0;
 	int i, m;
 
-	CreateDirectoryA("OpenCE Forge", NULL);
-	CreateDirectoryA("OpenCE Forge/custom_tags", NULL);
-	CreateDirectoryA("OpenCE Forge/cached_tags", NULL);
 	CreateDirectoryA("Faber_data", NULL);
 	CreateDirectoryA("Faber_data/custom_tags", NULL);
 	CreateDirectoryA("Faber_data/cached_tags", NULL);
@@ -8703,7 +8976,7 @@ static void forge_sync_manifest_bin(void)
 
 		forge_make_safe_ocetags_stem(ce->group_tag, ce->tag_path, stem, sizeof(stem));
 		snprintf(r->file_name, sizeof(r->file_name), "%s.ocetags", stem);
-		snprintf(test_path, sizeof(test_path), "OpenCE Forge/cached_tags/%s.ocetags", stem);
+		snprintf(test_path, sizeof(test_path), "Faber_data/cached_tags/%s.ocetags", stem);
 		fp = fopen(test_path, "rb");
 		if (!fp)
 		{
@@ -8718,7 +8991,7 @@ static void forge_sync_manifest_bin(void)
 		}
 	}
 
-	for (m = 0; m < 2; m++)
+	for (m = 0; m < 1; m++)
 	{
 		FILE *bf = fopen(s_manifest_paths[m], "wb");
 		if (bf)
@@ -9791,9 +10064,6 @@ int forge_extract_tag_from_donor_map_to_ocetags(
 		return 0;
 	}
 
-	CreateDirectoryA("OpenCE Forge", NULL);
-	CreateDirectoryA("OpenCE Forge/custom_tags", NULL);
-	CreateDirectoryA("OpenCE Forge/cached_tags", NULL);
 	CreateDirectoryA("Faber_data", NULL);
 	CreateDirectoryA("Faber_data/custom_tags", NULL);
 	CreateDirectoryA("Faber_data/cached_tags", NULL);
@@ -9801,13 +10071,11 @@ int forge_extract_tag_from_donor_map_to_ocetags(
 	forge_make_safe_ocetags_stem(root_group, root_tag_path, safe_stem, sizeof(safe_stem));
 	{
 		static char const *const s_target_dirs[] = {
-			"OpenCE Forge/custom_tags",
-			"OpenCE Forge/cached_tags",
 			"Faber_data/custom_tags",
 			"Faber_data/cached_tags"
 		};
 		int td;
-		for (td = 0; td < 4; td++)
+		for (td = 0; td < 2; td++)
 		{
 			FILE *tf;
 			snprintf(out_path, sizeof(out_path), "%s/%s.ocetags", s_target_dirs[td], safe_stem);
@@ -9841,11 +10109,10 @@ int forge_extract_tag_from_donor_map_to_ocetags(
 
 	{
 		static char const *const s_cat_paths[] = {
-			"Faber_data/cached_tags/custom_catalog.txt",
-			"OpenCE Forge/cached_tags/custom_catalog.txt"
+			"Faber_data/cached_tags/custom_catalog.txt"
 		};
 		int cp;
-		for (cp = 0; cp < 2; cp++)
+		for (cp = 0; cp < 1; cp++)
 		{
 			FILE *rf = fopen(s_cat_paths[cp], "rb");
 			struct forge_str_builder cat_sb;
@@ -9943,14 +10210,12 @@ int forge_cache_active_map_tag(uint32_t group_tag, char const *tag_path)
 	char resolved_map[512];
 	int i;
 	static char const *const s_fmt_candidates[] = {
-		"OpenCE Forge\\forge_maps\\%s.map",
-		"OpenCE Forge\\forge_maps\\%s\\%s.map",
+		"Faber_data\\forge_maps\\%s.map",
 		"Faber_data\\forge_maps\\%s\\%s.map",
 		"forge_maps\\%s.map",
 		"forge_maps\\%s\\%s.map",
 		"custom_maps\\%s.map",
 		"Faber_data\\cached_tags\\xbox_cache\\%s.map",
-		"OpenCE Forge\\cached_tags\\xbox_cache\\%s.map",
 		"maps\\%s.map"
 	};
 
@@ -10196,22 +10461,6 @@ static void forge_ensure_vault_bundle_ocetags_cached(
 		}
 		free(ubuf);
 	}
-	snprintf(check_path, sizeof(check_path), "OpenCE Forge/custom_tags/%s.ocetags", safe_stem);
-	fp = fopen(check_path, "rb");
-	if (fp)
-	{
-		size_t ulen = 0;
-		int was_c = 0;
-		uint8_t *ubuf;
-		fclose(fp);
-		ubuf = forge_read_and_decompress_ocetags_file(check_path, &ulen, &was_c);
-		if (ubuf && ulen > 32 && strstr((char const *)ubuf, "\"vaultFormat\": 2") != NULL)
-		{
-			free(ubuf);
-			return;
-		}
-		free(ubuf);
-	}
 
 	handle = port_tag_profiles_bundle_open(profile, tag_idx, &bundle_sz);
 	if (handle == NONE || bundle_sz < 0x40u || bundle_sz > 128u * 1024u * 1024u)
@@ -10432,15 +10681,10 @@ static void forge_ensure_vault_bundle_ocetags_cached(
 	if (sb.buf && sb.len >= 32u)
 	{
 #ifdef _WIN32
-		CreateDirectoryA("OpenCE Forge", NULL);
-		CreateDirectoryA("OpenCE Forge/custom_tags", NULL);
-		CreateDirectoryA("OpenCE Forge/cached_tags", NULL);
 		CreateDirectoryA("Faber_data", NULL);
 		CreateDirectoryA("Faber_data/custom_tags", NULL);
 		CreateDirectoryA("Faber_data/cached_tags", NULL);
 #endif
-		snprintf(check_path, sizeof(check_path), "OpenCE Forge/custom_tags/%s.ocetags", safe_stem);
-		forge_compress_ocetags_buffer_to_file(check_path, (uint8_t const *)sb.buf, sb.len);
 		snprintf(check_path, sizeof(check_path), "Faber_data/custom_tags/%s.ocetags", safe_stem);
 		forge_compress_ocetags_buffer_to_file(check_path, (uint8_t const *)sb.buf, sb.len);
 		forge_evict_negative_dynamic_tag_cache();
@@ -10494,8 +10738,6 @@ int forge_delete_installed_tag_entry(uint32_t group_tag, char const *tag_path, i
 	char safe_stem[128];
 	char fpath[512];
 	static char const *const s_dirs[] = {
-		"OpenCE Forge/custom_tags",
-		"OpenCE Forge/cached_tags",
 		"Faber_data/custom_tags",
 		"Faber_data/cached_tags",
 		"custom_tags"
@@ -10506,9 +10748,9 @@ int forge_delete_installed_tag_entry(uint32_t group_tag, char const *tag_path, i
 		return 0;
 
 	forge_make_safe_ocetags_stem(group_tag, tag_path, safe_stem, sizeof(safe_stem));
-	for (d = 0; d < 5; d++)
+	for (d = 0; d < 3; d++)
 	{
-		if (!is_custom && (d == 0 || d == 2 || d == 4))
+		if (!is_custom && (d == 0 || d == 2))
 			continue;
 		snprintf(fpath, sizeof(fpath), "%s/%s.ocetags", s_dirs[d], safe_stem);
 		remove(fpath);
@@ -10518,12 +10760,12 @@ int forge_delete_installed_tag_entry(uint32_t group_tag, char const *tag_path, i
 
 	/* Also scan custom_tags/cached_tags for any differently named .ocetags whose root matches (group_tag, tag_path) */
 #ifdef _WIN32
-	for (d = 0; d < 5; d++)
+	for (d = 0; d < 3; d++)
 	{
 		char pattern[512];
 		WIN32_FIND_DATAA fd;
 		HANDLE h;
-		if (!is_custom && (d == 0 || d == 2 || d == 4))
+		if (!is_custom && (d == 0 || d == 2))
 			continue;
 		snprintf(pattern, sizeof(pattern), "%s/*.ocetags", s_dirs[d]);
 		h = FindFirstFileA(pattern, &fd);
@@ -10577,7 +10819,10 @@ int forge_delete_installed_tag_entry(uint32_t group_tag, char const *tag_path, i
 #endif
 
 	if (is_custom)
+	{
 		forge_remove_tag_from_catalog_file("Faber_data/cached_tags/custom_catalog.txt", group_tag, tag_path);
+		forge_loose_remove_tag_from_cache(group_tag, tag_path);
+	}
 	else
 		forge_remove_tag_from_catalog_file("Faber_data/cached_tags/xbox_catalog.txt", group_tag, tag_path);
 
@@ -10589,9 +10834,6 @@ int forge_delete_installed_tag_entry(uint32_t group_tag, char const *tag_path, i
 int forge_reset_stock_tags_only(void)
 {
 	/* Clear stock cached tags and manifest.bin, then re-sync only custom tags from custom_tags/ */
-	forge_delete_files_matching("OpenCE Forge/cached_tags", "*.ocetags");
-	forge_delete_files_matching("OpenCE Forge/cached_tags", "*.txt");
-	remove("OpenCE Forge/cached_tags/manifest.bin");
 	remove("Faber_data/cached_tags/manifest.bin");
 	remove("Faber_data/cached_tags/xbox_catalog.txt");
 	remove("Faber_data/cached_tags/catalog.txt");
@@ -10601,12 +10843,11 @@ int forge_reset_stock_tags_only(void)
 #ifdef _WIN32
 	{
 		static char const *const s_cust_dirs[] = {
-			"OpenCE Forge/custom_tags",
 			"Faber_data/custom_tags",
 			"custom_tags"
 		};
 		int d;
-		for (d = 0; d < 3; d++)
+		for (d = 0; d < 2; d++)
 		{
 			char pattern[512];
 			WIN32_FIND_DATAA fd;
@@ -10629,7 +10870,7 @@ int forge_reset_stock_tags_only(void)
 						{
 							if (!was_comp)
 								forge_compress_ocetags_buffer_to_file(src_path, ubuf, ulen);
-							snprintf(dst_path, sizeof(dst_path), "OpenCE Forge/cached_tags/%s", fd.cFileName);
+							snprintf(dst_path, sizeof(dst_path), "Faber_data/cached_tags/%s", fd.cFileName);
 							forge_compress_ocetags_buffer_to_file(dst_path, ubuf, ulen);
 						}
 						free(ubuf);
@@ -10651,10 +10892,6 @@ int forge_reset_stock_tags_only(void)
 
 int forge_reset_custom_tags_only(void)
 {
-	forge_delete_files_matching("OpenCE Forge/custom_tags", "*.ocetags");
-	forge_delete_files_matching("OpenCE Forge/custom_tags", "*.txt");
-	forge_delete_files_matching("OpenCE Forge/cached_tags", "*.ocetags");
-	forge_delete_files_matching("OpenCE Forge/cached_tags", "*.txt");
 	forge_delete_files_matching("Faber_data/custom_tags", "*.ocetags");
 	forge_delete_files_matching("Faber_data/custom_tags", "*.txt");
 	forge_delete_files_matching("Faber_data/cached_tags", "*.ocetags");
@@ -10665,9 +10902,7 @@ int forge_reset_custom_tags_only(void)
 	forge_delete_files_matching("Faber_data/cached_tags", "c_*.*");
 	forge_delete_files_matching("Faber_data/cached_tags/markers", "c_*.*");
 	remove("Faber_data/cached_tags/custom_catalog.txt");
-
-	forge_runtime_reload_catalogs();
-	forge_sync_manifest_bin();
+	forge_reset_loose_tags_cache();
 	return 1;
 }
 
@@ -10763,7 +10998,6 @@ void forge_snap_points_load_all(void)
 {
 	static char const *const s_paths[] = {
 		"Faber_data/cached_tags/snap_points.txt",
-		"OpenCE Forge/cached_tags/snap_points.txt",
 		"Faber_data/custom_tags/snap_points.txt"
 	};
 	FILE *fp = NULL;
@@ -10773,7 +11007,7 @@ void forge_snap_points_load_all(void)
 	memset(&s_snap_db, 0, sizeof(s_snap_db));
 	s_snap_db.loaded = 1;
 
-	for (p = 0; p < 3; p++)
+	for (p = 0; p < 2; p++)
 	{
 		fp = fopen(s_paths[p], "r");
 		if (fp)
@@ -13121,18 +13355,38 @@ void forge_tag_preview_set_installed_tag(uint32_t group_tag, char const *tag_pat
 	s_forge_preview.tag_size_bytes = 0;
 	forge_preview_reset_mesh();
 
+	/* 0. Try synced loose_cache/<safe_stem>.floose first */
+	{
+		char floose_cand[512];
+		if (forge_loose_find_floose_path(group_tag, tag_path, floose_cand, sizeof(floose_cand)))
+		{
+			FILE *ffp = fopen(floose_cand, "rb");
+			if (ffp)
+			{
+				size_t ulen = 0;
+				int was_c = 0;
+				uint8_t *ubuf;
+				fseek(ffp, 0, SEEK_END);
+				s_forge_preview.tag_size_bytes = (uint32_t)ftell(ffp);
+				fclose(ffp);
+				ubuf = forge_read_and_decompress_ocetags_file(floose_cand, &ulen, &was_c);
+				if (ubuf && ulen > 32u)
+					loaded = forge_preview_load_from_ocetags_json((char const *)ubuf, ulen);
+				free(ubuf);
+			}
+		}
+	}
+
 	/* 1. Try direct <safe_stem>.ocetags or any matching .ocetags in custom_tags/ or cached_tags/ */
 	forge_make_safe_ocetags_stem(group_tag, tag_path, safe_stem, sizeof(safe_stem));
 	{
 		static char const *const s_dirs[] = {
-			"OpenCE Forge/custom_tags",
-			"OpenCE Forge/cached_tags",
 			"Faber_data/custom_tags",
 			"Faber_data/cached_tags",
 			"custom_tags"
 		};
 		int d;
-		for (d = 0; d < 5 && !loaded; d++)
+		for (d = 0; d < 3 && !loaded; d++)
 		{
 			char cand[512];
 			FILE *fp;
@@ -13153,7 +13407,7 @@ void forge_tag_preview_set_installed_tag(uint32_t group_tag, char const *tag_pat
 			}
 		}
 #ifdef _WIN32
-		for (d = 0; d < 5 && !loaded; d++)
+		for (d = 0; d < 3 && !loaded; d++)
 		{
 			char pattern[512];
 			WIN32_FIND_DATAA fd;
@@ -13218,12 +13472,6 @@ void forge_tag_preview_set_installed_tag(uint32_t group_tag, char const *tag_pat
 				loaded = 1;
 				break;
 			}
-			snprintf(mpath, sizeof(mpath), "OpenCE Forge/cached_tags/xbox_cache/%s.map", candidate_stems[si]);
-			if (forge_preview_load_from_donor_map(mpath, group_tag, tag_path))
-			{
-				loaded = 1;
-				break;
-			}
 			snprintf(mpath, sizeof(mpath), "maps/%s.map", candidate_stems[si]);
 			if (forge_preview_load_from_donor_map(mpath, group_tag, tag_path))
 			{
@@ -13246,11 +13494,10 @@ void forge_tag_preview_set_installed_tag(uint32_t group_tag, char const *tag_pat
 	{
 		static char const *const s_preview_map_dirs[] = {
 			"Faber_data\\cached_tags\\xbox_cache",
-			"OpenCE Forge\\cached_tags\\xbox_cache",
 			"maps"
 		};
 		int md;
-		for (md = 0; md < 3 && !loaded; md++)
+		for (md = 0; md < 2 && !loaded; md++)
 		{
 			char pat[512];
 			WIN32_FIND_DATAA fd;
@@ -13300,6 +13547,86 @@ struct bitmap_data *forge_tag_preview_get_bitmap(void)
 		now_ms - s_forge_preview.last_draw_ms >= 30u)
 		forge_preview_render_frame(now_ms);
 	return s_forge_preview.bitmap;
+}
+
+int forge_ff_get_map_config_raw(unsigned char *out10, int max_bytes)
+{
+	struct forge_ff_map_config const *c = &g_forge.edit_state.ff_config;
+	if (!out10 || max_bytes < 10)
+		return 0;
+	out10[0] = c->enabled;
+	out10[1] = c->default_submode;
+	out10[2] = c->faction;
+	out10[3] = c->difficulty;
+	out10[4] = c->set_limit;
+	out10[5] = (unsigned char)c->starting_lives;
+	out10[6] = c->wave_twists;
+	out10[7] = c->hvt_bosses;
+	out10[8] = c->bonus_style;
+	out10[9] = c->map_overrides_mode;
+	return 1;
+}
+
+int forge_ff_get_trigger_raw(int index, unsigned char *out_active, unsigned char *out_cond, unsigned char *out_act, unsigned char *out_chan, short *out_param)
+{
+	struct forge_ff_trigger const *tr;
+	if (index < 0 || index >= g_forge.edit_state.ff_trigger_count || index >= FORGE_MAX_FF_TRIGGERS)
+		return 0;
+	tr = &g_forge.edit_state.ff_triggers[index];
+	if (out_active) *out_active = tr->active;
+	if (out_cond) *out_cond = tr->condition;
+	if (out_act) *out_act = tr->action;
+	if (out_chan) *out_chan = tr->channel;
+	if (out_param) *out_param = (short)tr->param;
+	return 1;
+}
+
+int forge_ff_get_marker_ext(float x, float y, float z, float *out_radius, unsigned char *out_cond, unsigned char *out_act, unsigned char *out_chan)
+{
+	int i;
+	for (i = 0; i < g_forge.live_instance_count; i++)
+	{
+		struct forge_live_instance const *inst = &g_forge.live_instances[i];
+		float dx, dy, dz;
+		if (!inst->active || inst->group_tag != 'ffsp')
+			continue;
+		dx = inst->x - x;
+		dy = inst->y - y;
+		dz = inst->z - z;
+		if (dx * dx + dy * dy + dz * dz < 0.25f)
+		{
+			if (out_radius) *out_radius = (inst->ff_radius >= 1.5f) ? inst->ff_radius : 6.0f;
+			if (out_cond) *out_cond = inst->ff_trigger_cond;
+			if (out_act) *out_act = inst->ff_trigger_action;
+			if (out_chan) *out_chan = inst->ff_trigger_channel;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+int forge_ff_get_zone_markers(unsigned char ff_type, float *out_xyz3, float *out_radius, unsigned char *out_channel, int max_count)
+{
+	int i, found = 0;
+	if (!out_xyz3 || max_count <= 0)
+		return 0;
+	for (i = 0; i < g_forge.live_instance_count && found < max_count; i++)
+	{
+		struct forge_live_instance const *inst = &g_forge.live_instances[i];
+		if (!inst->active || inst->group_tag != 'ffsp')
+			continue;
+		if (FORGE_FF_UNPACK_TYPE(inst->team_designator) != (int)ff_type)
+			continue;
+		out_xyz3[found * 3 + 0] = inst->x;
+		out_xyz3[found * 3 + 1] = inst->y;
+		out_xyz3[found * 3 + 2] = inst->z;
+		if (out_radius)
+			out_radius[found] = (inst->ff_radius >= 1.5f) ? inst->ff_radius : 6.0f;
+		if (out_channel)
+			out_channel[found] = inst->ff_trigger_channel;
+		found++;
+	}
+	return found;
 }
 
 

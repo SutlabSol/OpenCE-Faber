@@ -3,7 +3,7 @@
 Like the Linux build (tools/linux_build.py), it compiles the game sources
 with clang for 32-bit x86 Windows (i686-pc-windows-msvc), adds the platform layer shared with
 Linux (``port/linux/src``) and the Windows parts in ``port/windows``, and
-links ``build/windows/halo.exe`` with lld. It is generated when
+links ``build/windows/FaberCE.exe`` with lld. It is generated when
 configure.py runs on Windows, or with configure.py --windows-cross, which
 cross-compiles it from Linux (tools/windows_cross_build.py) against the
 MSVC toolchain of --windows-vctools-dir and --windows-sdk-dir. See
@@ -65,6 +65,9 @@ FORGE_OBJCOPY_REDEFINES: Dict[str, List[str]] = {
     ],
     "port/linux/game/render_interpolation.c": [
         "--redefine-sym", "_render_interpolation_camera=_orig_render_interpolation_camera",
+    ],
+    "source/main/main.c": [
+        "--redefine-sym", "_main_framerate_render=_orig_main_framerate_render",
     ],
     "source/interface/first_person_weapons.c": [
         "--redefine-sym", "_first_person_weapon_draw=_orig_first_person_weapon_draw",
@@ -259,6 +262,7 @@ def windows_configure_inputs() -> List[Path]:
         PORT_DIR / "halo.rc",
         PORT_DIR / "src",
         FORGE_DIR / "include" / "forge_engine.h",
+        FORGE_DIR / "src",
         LINUX_DIR / "src",
         LINUX_DIR / "game",
         *hud_configure_inputs(),
@@ -431,7 +435,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
 
     tags_header = BUILD / "halo_msvc_tags.h"
     obj_dir = BUILD / "obj"
-    output = BUILD / "halo.exe"
+    output = BUILD / "FaberCE.exe"
     sdl_dll = BUILD / "SDL3.dll"
     cc = getattr(sln, "windows_cc", None) or "clang"
     prefix_header = PORT_DIR / "include" / "halo_windows_prefix.h"
@@ -745,7 +749,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         n.build(outputs=obj, rule="windows_cc", inputs=PORT_DIR / "pgo" / "halo_profile_runtime.c",
                 variables={"cflags": runtime_cflags})
         runtime_objects.append(obj)
-        instrumented = generate_dir / "halo.exe"
+        instrumented = generate_dir / "FaberCE.exe"
         instrumented_dll = generate_dir / "SDL3.dll"
         # instrumented objects ask for LLVM's own runtime library, which
         # these objects replace
@@ -777,32 +781,107 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
     n.build(outputs=brokers, rule="windows_copy", inputs=Path("port/assets/network/brokers.txt"))
     masters = BUILD / "masters.txt"
     n.build(outputs=masters, rule="windows_copy", inputs=Path("port/assets/network/masters.txt"))
-    # OpenCE : Faber drop-in package (OpenCE - Faber.exe + Faber_data/ containing only Faber-exclusive Forge/UI assets;
-    # shares SDL3.dll, brokers.txt, config.toml, maps/, custom_maps/, and saves with the OpenCE folder it drops into)
+    # FaberCE standalone Windows package (FaberCE.exe + SDL3.dll + Faber_data/ +
+    # OpenCE companion configs/gametypes/licenses; never ships stock halo.exe).
     faber_data = BUILD / "Faber_data"
     faber_marker = faber_data / "credits.md"
     n.rule(
         name="windows_faber_package",
-        command=(
-            '$python -c "import os,shutil; '
-            'os.path.isdir(\'build/windows/Faber_data\') and shutil.rmtree(\'build/windows/Faber_data\'); '
-            'os.makedirs(\'build/windows/Faber_data\', exist_ok=True); '
-            'p = \'build/windows/OpenCE - Faber.exe\'; '
-            'shutil.copyfile(\'build/windows/halo.exe\', p); '
-            '[os.path.exists(g) and os.remove(g) for g in ('
-            '\'build/windows/OpenCE - Faber.exe.old\', '
-            '\'build/windows/OpenCE - Genesis.exe\', \'build/windows/OpenCE - Genesis.exe.old\')]; '
-            'os.path.isdir(\'port/forge/assets/ui\') and shutil.copytree(\'port/forge/assets/ui\', \'build/windows/Faber_data/ui\', dirs_exist_ok=True); '
-            'os.path.isdir(\'port/forge/assets/cached_tags\') and shutil.copytree(\'port/forge/assets/cached_tags\', \'build/windows/Faber_data/cached_tags\', dirs_exist_ok=True); '
-            'os.path.isdir(\'port/forge/assets/custom_tags\') and shutil.copytree(\'port/forge/assets/custom_tags\', \'build/windows/Faber_data/custom_tags\', dirs_exist_ok=True); '
-            'os.path.exists(\'port/forge/assets/credits.md\') and shutil.copyfile(\'port/forge/assets/credits.md\', \'build/windows/Faber_data/credits.md\'); '
-            'os.makedirs(\'build/windows/Faber_data/custom_tags\', exist_ok=True); '
-            'shutil.copyfile(\'build/windows/halo.exe\', \'OpenCE - Faber.exe\'); '
-            'shutil.copyfile(\'build/windows/halo.exe\', \'halo.exe\'); '
-            'shutil.copyfile(\'build/windows/SDL3.dll\', \'SDL3.dll\')"'
-        ),
-        description="WINDOWS FABER PACKAGE build/windows/OpenCE - Faber.exe + Faber_data/",
+        command="$python -m tools.windows_build --stage-package",
+        description="WINDOWS FABER PACKAGE build/windows/FaberCE.exe + Faber_data/ + standalone files",
     )
     n.build(outputs=faber_marker, rule="windows_faber_package", inputs=[output, sdl_dll, brokers, masters])
     n.build(outputs="windows", rule="phony", inputs=[output, sdl_dll, brokers, masters, faber_marker])
     n.newline()
+
+
+WINDOWS_COMPANION_FILES = (
+    ("port/assets/network/brokers.txt", "brokers.txt"),
+    ("port/assets/network/masters.txt", "masters.txt"),
+    ("deploy/init.txt.example", "init.txt.example"),
+    ("deploy/gametypes/btb_slayer.toml", "gametypes/btb_slayer.toml"),
+    ("deploy/gametypes/ctf_classic.toml", "gametypes/ctf_classic.toml"),
+    ("deploy/gametypes/king_moving.toml", "gametypes/king_moving.toml"),
+    ("deploy/gametypes/lone_wolves.toml", "gametypes/lone_wolves.toml"),
+    ("LICENSE", "LICENSE.txt"),
+    ("port/third_party/bcdec/LICENSE", "bcdec-LICENSE.txt"),
+    ("port/third_party/expat/COPYING", "expat-COPYING.txt"),
+    ("port/third_party/jsmn/LICENSE", "jsmn-LICENSE.txt"),
+    ("port/assets/icons/lucide/LICENSE", "lucide-LICENSE.txt"),
+    ("port/third_party/mbedtls/LICENSE", "mbedtls-LICENSE.txt"),
+    ("port/third_party/miniupnpc/LICENSE", "miniupnpc-LICENSE.txt"),
+    ("port/third_party/opus/COPYING", "opus-COPYING.txt"),
+    ("port/assets/fonts/Overpass-OFL.txt", "Overpass-OFL.txt"),
+    ("port/assets/menus/controllers/Gamepad-Asset-Pack-LICENSE.txt", "Gamepad-Asset-Pack-LICENSE.txt"),
+    ("port/third_party/zlib/LICENSE", "zlib-LICENSE.txt"),
+    ("README.md", "README.md"),
+    ("AUTHORS.md", "AUTHORS.md"),
+    ("CREDITS.MD", "CREDITS.MD"),
+)
+
+
+def stage_windows_companion_files(target_dir: Path, root: Path = Path(".")) -> None:
+    """Copy all OpenCE-parity runtime configs, gametypes, docs, and third-party notices."""
+    import shutil
+    for src_rel, dst_rel in WINDOWS_COMPANION_FILES:
+        src = root / src_rel
+        dst = target_dir / dst_rel
+        if src.is_file():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+
+def stage_windows_package(root: Path = Path(".")) -> None:
+    """Populate build/windows/Faber_data/, standalone companion files, and root copies."""
+    import shutil
+    build = root / BUILD
+    faber_data = build / "Faber_data"
+    faber_data.mkdir(parents=True, exist_ok=True)
+    stale_opence_forge = build / "OpenCE Forge"
+    if stale_opence_forge.is_dir():
+        for item in stale_opence_forge.rglob("*"):
+            if item.is_file():
+                rel = item.relative_to(stale_opence_forge)
+                dst = faber_data / rel
+                if not dst.exists():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(item, dst)
+        shutil.rmtree(stale_opence_forge, ignore_errors=True)
+    for stale in (
+        build / "OpenCE - Faber.exe",
+        build / "OpenCE - Faber.exe.old",
+        build / "OpenCE - Genesis.exe",
+        build / "OpenCE - Genesis.exe.old",
+        build / "FaberCE.exe.old",
+        build / "halo.exe",
+        build / "halo.pdb",
+        root / "OpenCE - Faber.exe",
+        root / "halo.exe",
+    ):
+        if stale.is_file():
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+    for sub in ("ui", "cached_tags", "custom_tags"):
+        src_sub = root / "port/forge/assets" / sub
+        if src_sub.is_dir():
+            shutil.copytree(src_sub, faber_data / sub, dirs_exist_ok=True)
+    (faber_data / "custom_tags").mkdir(parents=True, exist_ok=True)
+    cosmetics_src = root / "Faber_data/cosmetics"
+    if cosmetics_src.is_dir():
+        shutil.copytree(cosmetics_src, faber_data / "cosmetics", dirs_exist_ok=True)
+    credits_src = root / "port/forge/assets/credits.md"
+    if credits_src.is_file():
+        shutil.copy2(credits_src, faber_data / "credits.md")
+    stage_windows_companion_files(build, root)
+    exe_src = build / "FaberCE.exe"
+    sdl_src = build / "SDL3.dll"
+    if exe_src.is_file():
+        shutil.copyfile(exe_src, root / "FaberCE.exe")
+    if sdl_src.is_file():
+        shutil.copyfile(sdl_src, root / "SDL3.dll")
+
+
+if __name__ == "__main__" and "--stage-package" in sys.argv[1:]:
+    stage_windows_package()

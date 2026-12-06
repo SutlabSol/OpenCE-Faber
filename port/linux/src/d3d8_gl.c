@@ -30,6 +30,7 @@ Conventions carried over from the Xbox:
 #include "loading_widescreen.h"
 #include "posix.h"
 #include "main/console.h"
+#include "mantle_bitmap_override.h"
 #ifdef HALO_ANDROID
 #include "../../android/include/android_render_policy.h"
 #endif
@@ -4609,6 +4610,178 @@ static GLuint feedback_copy(struct xgpu_render_target *target)
 }
 #endif
 
+#define MANTLE_BITMAP_OVERRIDE_MAX 64
+#define MANTLE_BITMAP_SENTINEL_BASE 0xFFFFFF01u
+
+struct mantle_bitmap_override_entry
+{
+	int used;
+	void const *bitmap_ptr;
+	long tag_index;
+	short bitmap_index;
+	int width;
+	int height;
+	int mip_levels;
+	GLuint gl_texture;
+	D3DBaseTexture sentinel;
+};
+
+static struct mantle_bitmap_override_entry mantle_bitmap_overrides[MANTLE_BITMAP_OVERRIDE_MAX];
+static int mantle_bitmap_override_count = 0;
+
+void *mantle_bitmap_override_get(void const *bitmap_ptr)
+{
+	int i;
+
+	if (mantle_bitmap_override_count == 0 || !bitmap_ptr)
+		return NULL;
+	for (i = 0; i < MANTLE_BITMAP_OVERRIDE_MAX; i++)
+	{
+		if (mantle_bitmap_overrides[i].used && mantle_bitmap_overrides[i].bitmap_ptr == bitmap_ptr)
+			return &mantle_bitmap_overrides[i].sentinel;
+	}
+	return NULL;
+}
+
+int mantle_bitmap_override_set(
+	void const *bitmap_ptr,
+	long tag_index,
+	short bitmap_index,
+	int width,
+	int height,
+	unsigned char const *rgba,
+	unsigned int byte_len)
+{
+	int i;
+	int free_slot = -1;
+	int slot = -1;
+	int levels = 1;
+	int m;
+	GLint prev_unpack = 4;
+
+	if (!bitmap_ptr || !rgba || width <= 0 || height <= 0 || width > 4096 || height > 4096)
+		return 0;
+	if ((unsigned long long)width * (unsigned long long)height * 4ULL != (unsigned long long)byte_len)
+		return 0;
+	if (byte_len > 16u * 1024u * 1024u)
+		return 0;
+	if (!xgpu_gl_ready())
+		return 0;
+
+	for (i = 0; i < MANTLE_BITMAP_OVERRIDE_MAX; i++)
+	{
+		if (mantle_bitmap_overrides[i].used)
+		{
+			if (mantle_bitmap_overrides[i].bitmap_ptr == bitmap_ptr ||
+				(tag_index != -1 &&
+				 mantle_bitmap_overrides[i].tag_index == tag_index &&
+				 mantle_bitmap_overrides[i].bitmap_index == bitmap_index))
+			{
+				slot = i;
+				break;
+			}
+		}
+		else if (free_slot < 0)
+		{
+			free_slot = i;
+		}
+	}
+	if (slot < 0)
+	{
+		if (free_slot < 0)
+			return 0;
+		slot = free_slot;
+		memset(&mantle_bitmap_overrides[slot], 0, sizeof(mantle_bitmap_overrides[slot]));
+		glGenTextures(1, &mantle_bitmap_overrides[slot].gl_texture);
+		if (!mantle_bitmap_overrides[slot].gl_texture)
+			return 0;
+		mantle_bitmap_overrides[slot].used = 1;
+		mantle_bitmap_override_count++;
+	}
+
+	m = width > height ? width : height;
+	while (m > 1)
+	{
+		m >>= 1;
+		levels++;
+	}
+
+	mantle_bitmap_overrides[slot].bitmap_ptr = bitmap_ptr;
+	mantle_bitmap_overrides[slot].tag_index = tag_index;
+	mantle_bitmap_overrides[slot].bitmap_index = bitmap_index;
+	mantle_bitmap_overrides[slot].width = width;
+	mantle_bitmap_overrides[slot].height = height;
+	mantle_bitmap_overrides[slot].mip_levels = levels;
+	memset(&mantle_bitmap_overrides[slot].sentinel, 0, sizeof(D3DBaseTexture));
+	mantle_bitmap_overrides[slot].sentinel.Common = 1;
+	mantle_bitmap_overrides[slot].sentinel.Data = MANTLE_BITMAP_SENTINEL_BASE + (DWORD)slot;
+
+	glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_unpack);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	glBindTexture(GL_TEXTURE_2D, mantle_bitmap_overrides[slot].gl_texture);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)width, (GLsizei)height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+	if (levels > 1)
+		glGenerateMipmap(GL_TEXTURE_2D);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)(levels - 1));
+	glPixelStorei(GL_UNPACK_ALIGNMENT, prev_unpack);
+	xgpu_gl_state_invalidate();
+	return 1;
+}
+
+void mantle_bitmap_override_clear_all(void)
+{
+	int i;
+
+	if (mantle_bitmap_override_count == 0)
+		return;
+	for (i = 0; i < MANTLE_BITMAP_OVERRIDE_MAX; i++)
+	{
+		if (mantle_bitmap_overrides[i].used)
+		{
+			if (mantle_bitmap_overrides[i].gl_texture && xgpu_gl_ready())
+			{
+				xgpu_gl_texture_deleted(mantle_bitmap_overrides[i].gl_texture);
+				glDeleteTextures(1, &mantle_bitmap_overrides[i].gl_texture);
+			}
+			memset(&mantle_bitmap_overrides[i], 0, sizeof(mantle_bitmap_overrides[i]));
+		}
+	}
+	mantle_bitmap_override_count = 0;
+	if (xgpu_gl_ready())
+		xgpu_gl_state_invalidate();
+}
+
+static int mantle_bitmap_override_resolve(
+	const D3DBaseTexture *texture,
+	GLenum *gl_target_out,
+	GLuint *gl_texture_out,
+	struct xgpu_texture_description *description_out)
+{
+	unsigned int slot;
+
+	if (mantle_bitmap_override_count == 0 || !texture)
+		return 0;
+	if (texture->Data < MANTLE_BITMAP_SENTINEL_BASE ||
+		texture->Data >= MANTLE_BITMAP_SENTINEL_BASE + MANTLE_BITMAP_OVERRIDE_MAX)
+	{
+		return 0;
+	}
+	slot = (unsigned int)(texture->Data - MANTLE_BITMAP_SENTINEL_BASE);
+	if (!mantle_bitmap_overrides[slot].used || &mantle_bitmap_overrides[slot].sentinel != texture)
+		return 0;
+
+	memset(description_out, 0, sizeof(*description_out));
+	description_out->format = D3DFMT_A8R8G8B8;
+	description_out->width = (unsigned long)mantle_bitmap_overrides[slot].width;
+	description_out->height = (unsigned long)mantle_bitmap_overrides[slot].height;
+	description_out->depth = 1;
+	description_out->levels = (unsigned long)mantle_bitmap_overrides[slot].mip_levels;
+	description_out->hires = TRUE;
+	*gl_target_out = GL_TEXTURE_2D;
+	*gl_texture_out = mantle_bitmap_overrides[slot].gl_texture;
+	return 1;
+}
+
 static void bind_textures(struct nv2a_pixel_shader_key *key, float texture_scale[4][4])
 {
 	/* Bind only after resolving every stage, since texture uploads can
@@ -4632,12 +4805,16 @@ static void bind_textures(struct nv2a_pixel_shader_key *key, float texture_scale
 			continue;
 		}
 		{
-			struct xgpu_render_target *target = xgpu_render_target_find(texture->Data);
+			struct xgpu_render_target *target = NULL;
 			struct xgpu_texture_description description;
 			GLenum gl_target;
 			GLuint gl_texture;
 
-			if (target)
+			if (mantle_bitmap_override_resolve(texture, &gl_target, &gl_texture, &description))
+			{
+				/* (live RGBA8888 GL override bound directly) */
+			}
+			else if ((target = xgpu_render_target_find(texture->Data)) != NULL)
 			{
 				/* (multisampled: its pixels drawn since, resolved) */
 				render_target_resolve(target);
@@ -7740,6 +7917,71 @@ static void write_key_screenshot(struct render_target_entry *target)
 	}
 	if (!SDL_SavePNG(surface, path))
 		goto failed;
+	{
+		char bmp_path[512];
+
+		if (platform_screenshot_take_preview_path(bmp_path, sizeof(bmp_path)) && bmp_path[0])
+		{
+			char parent[512];
+			char *slash;
+			FILE *bmp_file;
+
+			snprintf(parent, sizeof(parent), "%s", bmp_path);
+			parent[sizeof(parent) - 1] = 0;
+			slash = strrchr(parent, '/');
+			{
+				char *bslash = strrchr(parent, '\\');
+				if (bslash && (!slash || bslash > slash))
+					slash = bslash;
+			}
+			if (slash)
+			{
+				*slash = 0;
+				SDL_CreateDirectory(parent);
+			}
+			bmp_file = fopen(bmp_path, "wb");
+			if (bmp_file)
+			{
+				unsigned long row_bytes = (width * 3ul + 3ul) & ~3ul;
+				unsigned long img_bytes = row_bytes * height;
+				unsigned char hdr[54];
+				unsigned char *row_buf = (unsigned char *)malloc(row_bytes);
+
+				if (row_buf)
+				{
+					memset(hdr, 0, sizeof(hdr));
+					hdr[0] = 'B';
+					hdr[1] = 'M';
+					*(unsigned int *)(hdr + 2) = (unsigned int)(54ul + img_bytes);
+					*(unsigned int *)(hdr + 10) = 54u;
+					*(unsigned int *)(hdr + 14) = 40u;
+					*(int *)(hdr + 18) = (int)width;
+					*(int *)(hdr + 22) = (int)height; /* standard bottom-up BGR */
+					*(unsigned short *)(hdr + 26) = 1;
+					*(unsigned short *)(hdr + 28) = 24;
+					*(unsigned int *)(hdr + 34) = (unsigned int)img_bytes;
+					fwrite(hdr, 1, sizeof(hdr), bmp_file);
+					for (row = 0; row < height; row++)
+					{
+						unsigned char const *src = (unsigned char const *)surface->pixels +
+							(size_t)(height - 1ul - row) * (size_t)surface->pitch;
+
+						memset(row_buf, 0, row_bytes);
+						for (column = 0; column < width; column++)
+						{
+							row_buf[column * 3 + 0] = src[column * 4 + 0];
+							row_buf[column * 3 + 1] = src[column * 4 + 1];
+							row_buf[column * 3 + 2] = src[column * 4 + 2];
+						}
+						fwrite(row_buf, 1, row_bytes, bmp_file);
+					}
+					free(row_buf);
+					console_printf(FALSE, "Saved map preview as %s", bmp_path);
+				}
+				fclose(bmp_file);
+			}
+		}
+	}
 	SDL_DestroySurface(surface);
 	console_printf(FALSE, "Saved screenshot as %s", filename);
 	return;

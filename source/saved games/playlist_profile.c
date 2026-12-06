@@ -101,10 +101,9 @@ enum
 	which do not pass. */
 	PLAYLIST_PROFILE_OPTIONS_OFFSET = 0x100,
 	PLAYLIST_PROFILE_OPTIONS_MAGIC = 0x4F565047, /* 'GPVO' little-endian */
-	/* port: version 2 adds OpenCE's gametypes' options (game_engine.h's
-	struct game_variant_options from mode on) and Halo: Reach Firefight
-	extended options; version 1's are read too */
-	PLAYLIST_PROFILE_OPTIONS_VERSION = 2,
+	/* port: version 3 adds v3 Firefight & Arcade options (0x78 bytes total);
+	version 2 (0x2C/0x58) and version 1 (0x1C) are read too */
+	PLAYLIST_PROFILE_OPTIONS_VERSION = 3,
 	MAXIMUM_GAME_VARIANT_NAME_LENGTH = 12,
 	NUMBER_OF_DEFAULT_PLAYLIST_PROFILES = 26,
 };
@@ -253,6 +252,15 @@ static struct built_in_firefight_profile_entry const built_in_History_profiles[
 	{ L"Rocketfight",       build_game_variant_rocketfight },
 	{ L"Floodfight",        build_game_variant_floodfight },
 	{ L"Mythic Firefight",  build_game_variant_mythic_firefight },
+	{ L"Sniperfight",       build_game_variant_sniperfight },
+	{ L"Fiesta Fight",      build_game_variant_fiesta_fight },
+	{ L"Boss Rush",         build_game_variant_boss_rush },
+	{ L"Low-G Chaos",       build_game_variant_low_g_chaos },
+	{ L"FF KOTH",           build_game_variant_ff_koth },
+	{ L"FF Requisition",    build_game_variant_ff_requisition },
+	{ L"FF Escalation",     build_game_variant_ff_escalation },
+	{ L"FF Versus",         build_game_variant_ff_versus },
+	{ L"FF AI Director",    build_game_variant_ff_director },
 };
 
 wchar_t const *playlist_profile_built_in_display_name(
@@ -1002,8 +1010,9 @@ static boolean playlist_profile_options_from_block(
 
 	csmemcpy(&header, data, sizeof(header));
 	if (header.magic != PLAYLIST_PROFILE_OPTIONS_MAGIC ||
-		(!(header.version == PLAYLIST_PROFILE_OPTIONS_VERSION &&
-			(header.size == sizeof(*options) || header.size == GAME_VARIANT_OPTIONS_OPENCE_SIZE)) &&
+		(!(header.version == PLAYLIST_PROFILE_OPTIONS_VERSION && header.size == sizeof(*options)) &&
+		!(header.version == 2 &&
+			(header.size == GAME_VARIANT_OPTIONS_V2_SIZE || header.size == GAME_VARIANT_OPTIONS_OPENCE_SIZE)) &&
 		!(header.version == 1 && header.size == GAME_VARIANT_OPTIONS_V1_SIZE)))
 	{
 		return FALSE;
@@ -1012,9 +1021,20 @@ static boolean playlist_profile_options_from_block(
 	saved_game_file_generate_checksum((byte *)data, size, &checksum);
 	if (csmemcmp(&checksum, data + size, sizeof(checksum)))
 		return FALSE;
-	/* (version 1's: none of OpenCE's gametypes, their options the defaults) */
+	/* (older versions: initialize v3 Firefight defaults before copying the stored prefix) */
+	csmemset(options, 0, sizeof(*options));
+	firefight_variant_options_default(options);
 	game_modes_options_default(options);
 	csmemcpy(options, data + sizeof(header), header.size);
+	if (header.version <= 2)
+	{
+		/* Upgrade v2 firefight_late_vehicle (0=None,1=Scorpion,2=Wraith,3=Banshee,4=Warthog)
+		   to unified v3 vehicle enum (0=None,1=Warthog,2=RHog,3=Ghost,4=Scorpion,5=Banshee,6=Wraith) */
+		static byte const legacy_late_map[5] = { 0, 4, 6, 5, 1 };
+		if (options->firefight_late_vehicle < 5)
+			options->firefight_late_vehicle = legacy_late_map[options->firefight_late_vehicle];
+		options->firefight_round_2_vehicle = options->firefight_early_vehicle;
+	}
 	game_modes_options_sanitize(options);
 	options->friendly_fire = (short)PIN(options->friendly_fire, 0, NUMBER_OF_FRIENDLY_FIRE_MODES - 1);
 	options->radar_players = (byte)PIN(options->radar_players, 0, NUMBER_OF_RADAR_PLAYERS - 1);
@@ -1039,9 +1059,9 @@ static boolean playlist_profile_options_from_block(
 	options->firefight_set_escalation = (byte)PIN(options->firefight_set_escalation, 0, NUMBER_OF_FIREFIGHT_ESCALATION_MODES - 1);
 	options->firefight_dropship_mode = (byte)PIN(options->firefight_dropship_mode, 0, NUMBER_OF_FIREFIGHT_DROPSHIP_MODES - 1);
 	options->firefight_next_wave_mode = (byte)PIN(options->firefight_next_wave_mode, 0, NUMBER_OF_FIREFIGHT_NEXT_WAVE_MODES - 1);
-	options->firefight_player_faction_mode = (byte)PIN(options->firefight_player_faction_mode, 0, NUMBER_OF_FIREFIGHT_PLAYER_FACTION_MODES - 1);
-	options->firefight_early_vehicle = (byte)PIN(options->firefight_early_vehicle, 0, NUMBER_OF_FIREFIGHT_EARLY_VEHICLES - 1);
-	options->firefight_late_vehicle = (byte)PIN(options->firefight_late_vehicle, 0, NUMBER_OF_FIREFIGHT_LATE_VEHICLES - 1);
+	options->firefight_player_faction_mode = (byte)PIN(options->firefight_player_faction_mode, 0, NUMBER_OF_FIREFIGHT_LOADOUT_PRESETS - 1);
+	options->firefight_early_vehicle = (byte)PIN(options->firefight_early_vehicle, 0, NUMBER_OF_FIREFIGHT_ROUND_VEHICLES - 1);
+	options->firefight_late_vehicle = (byte)PIN(options->firefight_late_vehicle, 0, NUMBER_OF_FIREFIGHT_ROUND_VEHICLES - 1);
 	options->firefight_prep_countdown = (byte)PIN(options->firefight_prep_countdown, 0, NUMBER_OF_FIREFIGHT_PREP_MODES - 1);
 	options->firefight_skull_progression_mode = (byte)PIN(options->firefight_skull_progression_mode, 0, NUMBER_OF_FIREFIGHT_SKULL_PROG_MODES - 1);
 	options->firefight_player_shields = (byte)PIN(options->firefight_player_shields, 0, NUMBER_OF_FIREFIGHT_SHIELD_MODES - 1);
@@ -1052,6 +1072,29 @@ static boolean playlist_profile_options_from_block(
 	options->firefight_boss_wave_mode = (byte)PIN(options->firefight_boss_wave_mode, 0, NUMBER_OF_FIREFIGHT_BOSS_MODES - 1);
 	options->firefight_ai_weapon_sandbox = (byte)PIN(options->firefight_ai_weapon_sandbox, 0, NUMBER_OF_FIREFIGHT_AI_WEAPON_MODES - 1);
 	options->firefight_friendly_ai = (byte)PIN(options->firefight_friendly_ai, 0, NUMBER_OF_FIREFIGHT_FRIENDLY_AI_MODES - 1);
+	options->firefight_submode = (byte)PIN(options->firefight_submode, 0, NUMBER_OF_FIREFIGHT_SUBMODES - 1);
+	options->firefight_bonus_duration_sec = (byte)PIN(options->firefight_bonus_duration_sec, 15, 180);
+	options->firefight_enemy_hp_mult = (byte)PIN(options->firefight_enemy_hp_mult, 0, NUMBER_OF_FIREFIGHT_VITALITY_MODES - 1);
+	options->firefight_enemy_shield_mult = (byte)PIN(options->firefight_enemy_shield_mult, 0, NUMBER_OF_FIREFIGHT_VITALITY_MODES - 1);
+	options->firefight_round_1_vehicle = (byte)PIN(options->firefight_round_1_vehicle, 0, NUMBER_OF_FIREFIGHT_ROUND_VEHICLES - 1);
+	options->firefight_round_2_vehicle = (byte)PIN(options->firefight_round_2_vehicle, 0, NUMBER_OF_FIREFIGHT_ROUND_VEHICLES - 1);
+	options->firefight_wave_twists = (byte)PIN(options->firefight_wave_twists, 0, NUMBER_OF_FIREFIGHT_WAVE_TWIST_MODES - 1);
+	options->firefight_bonus_round_style = (byte)PIN(options->firefight_bonus_round_style, 0, NUMBER_OF_FIREFIGHT_BONUS_STYLES - 1);
+	options->firefight_hvt_bosses = (byte)PIN(options->firefight_hvt_bosses, 0, NUMBER_OF_FIREFIGHT_HVT_MODES - 1);
+	options->firefight_combo_scoring = options->firefight_combo_scoring != FALSE;
+	options->firefight_koth_hill_time = (byte)PIN(options->firefight_koth_hill_time, 0, NUMBER_OF_FIREFIGHT_KOTH_TIMES - 1);
+	options->firefight_req_start_credits = (byte)PIN(options->firefight_req_start_credits, 0, NUMBER_OF_FIREFIGHT_REQ_STARTS - 1);
+	options->firefight_req_earn_rate = (byte)PIN(options->firefight_req_earn_rate, 0, NUMBER_OF_FIREFIGHT_REQ_RATES - 1);
+	options->firefight_escalation_kills = (byte)PIN(options->firefight_escalation_kills, 0, NUMBER_OF_FIREFIGHT_ESC_KILLS - 1);
+	options->firefight_escalation_ladder = (byte)PIN(options->firefight_escalation_ladder, 0, NUMBER_OF_FIREFIGHT_ESC_LADDERS - 1);
+	options->firefight_versus_raider_lives = (byte)PIN(options->firefight_versus_raider_lives, 0, NUMBER_OF_FIREFIGHT_VS_LIVES - 1);
+	options->firefight_director_budget_rate = (byte)PIN(options->firefight_director_budget_rate, 0, NUMBER_OF_FIREFIGHT_DIR_RATES - 1);
+	options->firefight_enemy_vehicle_salvage = options->firefight_enemy_vehicle_salvage != FALSE;
+	options->firefight_custom_tags_pool = options->firefight_custom_tags_pool != FALSE;
+	options->firefight_audio_cues = options->firefight_audio_cues != FALSE;
+	options->firefight_straggler_rescue = options->firefight_straggler_rescue != FALSE;
+	options->firefight_map_overrides_mode = options->firefight_map_overrides_mode != FALSE;
+	csmemset(options->firefight_v3_reserved, 0, sizeof(options->firefight_v3_reserved));
 	return TRUE;
 }
 

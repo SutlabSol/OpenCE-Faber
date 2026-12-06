@@ -1226,6 +1226,20 @@ boolean director_unattended_scripted_camera(
 		game_connection() == _game_connection_network_server;
 }
 
+/* port: whether local player uses editor/flying camera mode */
+boolean director_is_flying_camera(
+	short local_player_index)
+{
+	if (director_globals.game_mode == _director_mode_editor)
+		return TRUE;
+	if (local_player_index >= 0 && local_player_index < MAXIMUM_NUMBER_OF_LOCAL_PLAYERS)
+	{
+		short mode = director_globals.local_players[local_player_index].camera_mode_index;
+		return mode == _camera_flying || mode == _camera_editor;
+	}
+	return FALSE;
+}
+
 void director_initialize_for_saved_game(
 	void)
 {

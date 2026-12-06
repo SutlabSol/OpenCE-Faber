@@ -945,6 +945,8 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 {
 	if (!text || text[0] != '!' || text[1] != 'F')
 		return 0;
+	if (text[2] == 'F')
+		return 0; /* !FF* packets belong to Firefight (REQ / Director) */
 
 	/* 1. Per-Player Monitor Mode & 3D Flight State (!FT:) */
 	if (strncmp(text, "!FT:", 4) == 0)

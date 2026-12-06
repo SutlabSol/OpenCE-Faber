@@ -1050,6 +1050,10 @@ void game_precache_new_map(
 void game_dispose_from_old_map(
 	void)
 {
+	/* port: clear live Mantle Editor Bridge GL overrides on map unload */
+	extern void mantle_bridge_on_map_unload(void);
+	mantle_bridge_on_map_unload();
+
 	/* Record and sync any active session stats before player_data/game_state are disposed */
 	firefight_stats_on_map_dispose();
 

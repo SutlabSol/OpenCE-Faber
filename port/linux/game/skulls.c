@@ -61,7 +61,9 @@ has is not kept again.
 #include "game/players.h"
 
 #include "halo_port_limits.h"
+#include "halo_skulls.h"
 #include "halo_firefight.h"
+#include "campaign_score.h"
 #include "custom_edition_cache.h"
 #include "randomizer.h"
 #include "tag_multiplayer.h"
@@ -119,6 +121,153 @@ struct skull_description const skull_descriptions[NUMBER_OF_SKULLS] =
 	{ "thunderstorm", "THUNDERSTORM", "Enemies are promoted." },
 	{ "tough_luck", "TOUGH LUCK", "Enemies always go berserk, dive from grenades, and never flee." },
 	{ "woe_is_me", "WOE IS ME", "All AI is against you. You have no allies." },
+};
+
+enum
+{
+	_sk_ms_none = 0,
+	_sk_ms_ff_sets,
+	_sk_ms_kills,
+	_sk_ms_headshots,
+	_sk_ms_leg_missions
+};
+
+struct skull_unlock_rule
+{
+	short category;
+	short milestone_kind;
+	long target;
+	boolean has_achievement;
+	boolean disables_achievements;
+	char const *source;
+	char const *how_to_unlock;
+};
+
+/* Exact deterministic 1-to-1 allocation of all 40 skulls:
+ * 1 Starter + 10 Legendary Map Spawns (50/50) + 9 Super-Elite Carrier Drops
+ * + 10 Firefight Sets + 10 Campaign & Combat Milestones = 40 total. */
+static struct skull_unlock_rule const s_skull_unlock_rules[NUMBER_OF_SKULLS] =
+{
+	/* 0: anger */
+	{ _skull_cat_firefight_set, _sk_ms_ff_sets, 1L, FALSE, FALSE, "Firefight Set 1",
+	  "Complete 1 total Firefight Set on any map." },
+	/* 1: armistice */
+	{ _skull_cat_milestone, _sk_ms_leg_missions, 1L, FALSE, FALSE, "Campaign Milestone",
+	  "Complete any 1 Campaign mission on Legendary difficulty." },
+	/* 2: assassins */
+	{ _skull_cat_super_elite, _sk_ms_none, 1L, TRUE, FALSE, "Super-Elite Carrier",
+	  "Dropped by the rare cloaked Skull-Carrier Super-Elite in Campaign (100% Legendary, 50% Heroic/Normal/Easy)." },
+	/* 3: bandanna */
+	{ _skull_cat_legendary_map, _sk_ms_none, 1L, TRUE, TRUE, "B30: Silent Cartographer",
+	  "50/50 chance to spawn at its fixed hidden spot on B30: The Silent Cartographer (Legendary). Grants SKULL: BANDANNA." },
+	/* 4: black_eye */
+	{ _skull_cat_legendary_map, _sk_ms_none, 1L, TRUE, FALSE, "C20: The Library",
+	  "50/50 chance to spawn at its fixed hidden spot on C20: The Library (Legendary). Grants SKULL: BLACK EYE." },
+	/* 5: blind */
+	{ _skull_cat_super_elite, _sk_ms_none, 1L, TRUE, FALSE, "Super-Elite Carrier",
+	  "Dropped by the rare cloaked Skull-Carrier Super-Elite in Campaign (100% Legendary, 50% Heroic/Normal/Easy)." },
+	/* 6: boom */
+	{ _skull_cat_legendary_map, _sk_ms_none, 1L, TRUE, FALSE, "A50: Truth & Recon",
+	  "50/50 chance to spawn at its fixed hidden spot on A50: Truth & Reconciliation (Legendary). Grants SKULL: BOOM." },
+	/* 7: catch */
+	{ _skull_cat_firefight_set, _sk_ms_ff_sets, 2L, FALSE, FALSE, "Firefight Set 2",
+	  "Complete 2 total Firefight Sets on any map." },
+	/* 8: confetti_party */
+	{ _skull_cat_milestone, _sk_ms_headshots, 100L, FALSE, FALSE, "Headshot Milestone",
+	  "Score 100 cumulative enemy headshots across Campaign & Firefight." },
+	/* 9: efficient */
+	{ _skull_cat_firefight_set, _sk_ms_ff_sets, 3L, FALSE, FALSE, "Firefight Set 3",
+	  "Complete 3 total Firefight Sets on any map." },
+	/* 10: envy */
+	{ _skull_cat_milestone, _sk_ms_leg_missions, 5L, FALSE, TRUE, "Campaign Milestone",
+	  "Complete 5 distinct Campaign missions on Legendary difficulty." },
+	/* 11: eye_patch */
+	{ _skull_cat_legendary_map, _sk_ms_none, 1L, TRUE, FALSE, "C40: Two Betrayals",
+	  "50/50 chance to spawn at its fixed hidden spot on C40: Two Betrayals (Legendary). Grants SKULL: EYE PATCH." },
+	/* 12: famine */
+	{ _skull_cat_legendary_map, _sk_ms_none, 1L, TRUE, FALSE, "C10: 343 Guilty Spark",
+	  "50/50 chance to spawn at its fixed hidden spot on C10: 343 Guilty Spark (Legendary). Grants SKULL: FAMINE." },
+	/* 13: floor_is_lava */
+	{ _skull_cat_milestone, _sk_ms_kills, 500L, FALSE, FALSE, "Combat Milestone",
+	  "Reach 500 cumulative enemy kills across Campaign & Firefight." },
+	/* 14: fog */
+	{ _skull_cat_legendary_map, _sk_ms_none, 1L, TRUE, FALSE, "B40: Control Room",
+	  "50/50 chance to spawn at its fixed hidden spot on B40: Assault on the Control Room (Legendary). Grants SKULL: FOG." },
+	/* 15: foreign */
+	{ _skull_cat_firefight_set, _sk_ms_ff_sets, 4L, FALSE, FALSE, "Firefight Set 4",
+	  "Complete 4 total Firefight Sets on any map." },
+	/* 16: ghost */
+	{ _skull_cat_super_elite, _sk_ms_none, 1L, TRUE, FALSE, "Super-Elite Carrier",
+	  "Dropped by the rare cloaked Skull-Carrier Super-Elite in Campaign (100% Legendary, 50% Heroic/Normal/Easy)." },
+	/* 17: give_and_take */
+	{ _skull_cat_firefight_set, _sk_ms_ff_sets, 15L, FALSE, FALSE, "Firefight Set 15",
+	  "Complete 15 total Firefight Sets on any map." },
+	/* 18: grunt_birthday_party */
+	{ _skull_cat_starter, _sk_ms_none, 1L, FALSE, FALSE, "Starter Skull",
+	  "Unlocked by default from the start of your Spartan career." },
+	/* 19: grunt_funeral */
+	{ _skull_cat_firefight_set, _sk_ms_ff_sets, 5L, FALSE, FALSE, "Firefight Set 5",
+	  "Complete 5 total Firefight Sets on any map." },
+	/* 20: iron */
+	{ _skull_cat_legendary_map, _sk_ms_none, 1L, TRUE, FALSE, "A10: Pillar of Autumn",
+	  "50/50 chance to spawn at its fixed hidden spot on A10: The Pillar of Autumn (Legendary). Grants SKULL: IRON." },
+	/* 21: johnny_ammo */
+	{ _skull_cat_firefight_set, _sk_ms_ff_sets, 6L, FALSE, FALSE, "Firefight Set 6",
+	  "Complete 6 total Firefight Sets on any map." },
+	/* 22: leadhead */
+	{ _skull_cat_milestone, _sk_ms_headshots, 300L, FALSE, FALSE, "Headshot Milestone",
+	  "Score 300 cumulative enemy headshots across Campaign & Firefight." },
+	/* 23: m_rating */
+	{ _skull_cat_milestone, _sk_ms_kills, 100L, FALSE, FALSE, "Combat Milestone",
+	  "Reach 100 cumulative enemy kills across Campaign & Firefight." },
+	/* 24: malfunction */
+	{ _skull_cat_legendary_map, _sk_ms_none, 1L, TRUE, FALSE, "D40: The Maw",
+	  "50/50 chance to spawn at its fixed hidden spot on D40: The Maw (Legendary). Grants SKULL: MALFUNC." },
+	/* 25: mythic */
+	{ _skull_cat_legendary_map, _sk_ms_none, 1L, TRUE, FALSE, "A30: Halo",
+	  "50/50 chance to spawn at its fixed hidden spot on A30: Halo (Legendary). Grants SKULL: MYTHIC." },
+	/* 26: need_glasses */
+	{ _skull_cat_milestone, _sk_ms_leg_missions, 3L, FALSE, FALSE, "Campaign Milestone",
+	  "Complete 3 distinct Campaign missions on Legendary difficulty." },
+	/* 27: outbreak */
+	{ _skull_cat_milestone, _sk_ms_kills, 1000L, FALSE, FALSE, "Combat Milestone",
+	  "Reach 1,000 cumulative enemy kills across Campaign & Firefight." },
+	/* 28: pinata */
+	{ _skull_cat_firefight_set, _sk_ms_ff_sets, 8L, FALSE, FALSE, "Firefight Set 8",
+	  "Complete 8 total Firefight Sets on any map." },
+	/* 29: protected */
+	{ _skull_cat_super_elite, _sk_ms_none, 1L, TRUE, FALSE, "Super-Elite Carrier",
+	  "Dropped by the rare cloaked Skull-Carrier Super-Elite in Campaign (100% Legendary, 50% Heroic/Normal/Easy)." },
+	/* 30: recession */
+	{ _skull_cat_legendary_map, _sk_ms_none, 1L, TRUE, FALSE, "D20: Keyes",
+	  "50/50 chance to spawn at its fixed hidden spot on D20: Keyes (Legendary). Grants SKULL: RECESSION." },
+	/* 31: rip_and_tear */
+	{ _skull_cat_milestone, _sk_ms_kills, 250L, FALSE, FALSE, "Combat Milestone",
+	  "Reach 250 cumulative enemy kills across Campaign & Firefight." },
+	/* 32: scarab */
+	{ _skull_cat_milestone, _sk_ms_leg_missions, 10L, FALSE, TRUE, "Campaign Milestone",
+	  "Complete all 10 Campaign missions on Legendary difficulty." },
+	/* 33: sputnik */
+	{ _skull_cat_firefight_set, _sk_ms_ff_sets, 10L, FALSE, FALSE, "Firefight Set 10",
+	  "Complete 10 total Firefight Sets on any map." },
+	/* 34: streaking */
+	{ _skull_cat_firefight_set, _sk_ms_ff_sets, 12L, FALSE, FALSE, "Firefight Set 12",
+	  "Complete 12 total Firefight Sets on any map." },
+	/* 35: swarm */
+	{ _skull_cat_super_elite, _sk_ms_none, 1L, TRUE, FALSE, "Super-Elite Carrier",
+	  "Dropped by the rare cloaked Skull-Carrier Super-Elite in Campaign (100% Legendary, 50% Heroic/Normal/Easy)." },
+	/* 36: thats_just_wrong */
+	{ _skull_cat_super_elite, _sk_ms_none, 1L, TRUE, FALSE, "Super-Elite Carrier",
+	  "Dropped by the rare cloaked Skull-Carrier Super-Elite in Campaign (100% Legendary, 50% Heroic/Normal/Easy)." },
+	/* 37: thunderstorm */
+	{ _skull_cat_super_elite, _sk_ms_none, 1L, TRUE, FALSE, "Super-Elite Carrier",
+	  "Dropped by the rare cloaked Skull-Carrier Super-Elite in Campaign (100% Legendary, 50% Heroic/Normal/Easy)." },
+	/* 38: tough_luck */
+	{ _skull_cat_super_elite, _sk_ms_none, 1L, TRUE, FALSE, "Super-Elite Carrier",
+	  "Dropped by the rare cloaked Skull-Carrier Super-Elite in Campaign (100% Legendary, 50% Heroic/Normal/Easy)." },
+	/* 39: woe_is_me */
+	{ _skull_cat_super_elite, _sk_ms_none, 1L, TRUE, FALSE, "Super-Elite Carrier",
+	  "Dropped by the rare cloaked Skull-Carrier Super-Elite in Campaign (100% Legendary, 50% Heroic/Normal/Easy)." }
 };
 
 #define SKULLS_LOCAL_PLAYERS 4
@@ -1352,22 +1501,8 @@ static long carriers_left(long dying_index)
 
 static boolean is_legendary_map_skull(int skull)
 {
-	switch (skull)
-	{
-	case _skull_iron:
-	case _skull_mythic:
-	case _skull_boom:
-	case _skull_bandanna:
-	case _skull_fog:
-	case _skull_famine:
-	case _skull_black_eye:
-	case _skull_eye_patch:
-	case _skull_recession:
-	case _skull_malfunction:
-		return TRUE;
-	default:
-		return FALSE;
-	}
+	return skull >= 0 && skull < NUMBER_OF_SKULLS &&
+		s_skull_unlock_rules[skull].category == _skull_cat_legendary_map;
 }
 
 /* the run's skulls: the first of the level's order not had, as many as
@@ -1552,6 +1687,13 @@ static void skull_drop(long unit_index, int skull, long left, short odds);
 (the odds' base); a player's kill, to be decided at the tick's end */
 static void skull_drop_maybe(long unit_index, long killer_player_index, int headshot)
 {
+	/* Deterministic skull unlock mode: normal enemies never randomly drop skulls */
+	(void)unit_index;
+	(void)killer_player_index;
+	(void)headshot;
+	return;
+	if (0)
+	{
 	long left;
 
 	/* (a co-op client's: the host decides the drops, and says them) */
@@ -1596,6 +1738,7 @@ static void skull_drop_maybe(long unit_index, long killer_player_index, int head
 		tick_kills[tick_kill_count].owner_object_index = killing_blow.owner_object_index;
 	}
 	tick_kill_count++;
+	}
 }
 
 /* the tick's kills decided: a group's (another of the tick's kills by the
@@ -1604,8 +1747,8 @@ static void tick_kills_decide(void)
 {
 	short index;
 
-	if (tick_kills_time != game_time_get())
-		tick_kill_count = 0;
+	tick_kill_count = 0;
+	return;
 	for (index = 0; index < tick_kill_count; index++)
 	{
 		short odds = (short)(1 + tick_kills[index].bonus);
@@ -1874,13 +2017,13 @@ static void skulls_spawn_hidden_campaign_skull_tick(void)
 		return;
 	if (!global_scenario || global_scenario->type != _scenario_type_solo || firefight_active() || global_scenario_index == NONE)
 		return;
-	/* Hidden map skulls spawn on Legendary difficulty (guaranteed in solo & co-op) */
+	/* Hidden map skulls have a 50/50 chance to spawn on Legendary difficulty (solo & co-op) */
 	if (game_difficulty_level_get() != _game_difficulty_level_impossible)
 		return;
 	if (!s_hidden_skull_rolled && finding)
 	{
 		s_hidden_skull_rolled = TRUE;
-		s_hidden_skull_wanted = TRUE;
+		s_hidden_skull_wanted = ((finding_random(0x5050UL) & 1UL) == 0);
 	}
 	if (!s_hidden_skull_wanted)
 		return;
@@ -2453,6 +2596,8 @@ int skulls_item_take(short local_player_index, long unit_index, long object_inde
 	{
 		firefight_stats_notify_skull_claimed(is_hidden_map_skull ? skull : NONE, is_carrier_drop);
 	}
+	if (instant)
+		skulls_evaluate_deterministic_unlocks(TRUE);
 	run_saved();
 	if (skull_hums[slot] != NONE)
 		sound_stop_impulse(skull_hums[slot]);
@@ -2533,35 +2678,119 @@ static void run_restored(char const *why)
 	run_lose(skull_set_difference(run.taken, run.unlocked), why);
 }
 
-void skulls_unlock_next_by_milestone(char const *reason)
+void skulls_get_unlock_info(int skull, struct skull_unlock_info *out_info)
 {
-	struct skull_set unlocked = skulls_unlocked_set();
+	static char const *const s_cat_labels[SKULL_UNLOCK_CATEGORY_COUNT] =
+	{
+		"STARTER", "LEGENDARY MAP", "SUPER-ELITE", "FIREFIGHT", "MILESTONE"
+	};
+	struct skull_unlock_rule const *rule;
+	struct skull_set unlocked;
+	long cur = 0;
+
+	if (!out_info)
+		return;
+	csmemset(out_info, 0, sizeof(*out_info));
+	if (skull < 0 || skull >= NUMBER_OF_SKULLS)
+		return;
+
+	rule = &s_skull_unlock_rules[skull];
+	unlocked = skulls_unlocked_set();
+	out_info->category = rule->category;
+	out_info->category_label = s_cat_labels[PIN(rule->category, 0, SKULL_UNLOCK_CATEGORY_COUNT - 1)];
+	out_info->how_to_unlock = rule->how_to_unlock;
+	out_info->map_or_source = rule->source;
+	out_info->progress_target = rule->target;
+	out_info->has_achievement = rule->has_achievement ? 1 : 0;
+	out_info->disables_achievements = rule->disables_achievements ? 1 : 0;
+
+	if (rule->milestone_kind != _sk_ms_none)
+	{
+		long kills = 0, headshots = 0, leg_missions = 0, ff_sets = 0;
+		firefight_stats_get_skull_milestone_progress(NONE, &kills, &headshots, &leg_missions, &ff_sets);
+		if (rule->milestone_kind == _sk_ms_ff_sets)
+			cur = ff_sets;
+		else if (rule->milestone_kind == _sk_ms_kills)
+			cur = kills;
+		else if (rule->milestone_kind == _sk_ms_headshots)
+			cur = headshots;
+		else if (rule->milestone_kind == _sk_ms_leg_missions)
+			cur = leg_missions;
+		if (skull_set_has(&unlocked, skull) && cur < rule->target)
+			cur = rule->target;
+		out_info->progress_cur = PIN(cur, 0L, rule->target);
+	}
+	else
+	{
+		out_info->progress_cur = skull_set_has(&unlocked, skull) ? 1L : 0L;
+	}
+}
+
+void skulls_evaluate_deterministic_unlocks(int announce_hud)
+{
+	struct skull_set unlocked;
+	long kills = 0, headshots = 0, leg_missions = 0, ff_sets = 0;
 	int skull;
+	int unlocked_total = 0;
 
 	if (network_game_distributed_client())
 		return;
 
+	firefight_stats_get_skull_milestone_progress(NONE, &kills, &headshots, &leg_missions, &ff_sets);
+	unlocked = skulls_unlocked_set();
+
 	for (skull = 0; skull < NUMBER_OF_SKULLS; skull++)
 	{
-		/* Never unlock the 10 hidden Legendary Campaign skulls via kill/set milestones */
-		if (is_legendary_map_skull(skull))
-			continue;
-		if (!skull_set_has(&unlocked, skull))
-		{
-			char msg[80];
-			short local_player_index;
+		struct skull_unlock_rule const *rule = &s_skull_unlock_rules[skull];
+		long cur = 0;
 
+		if (skull_set_has(&unlocked, skull))
+			continue;
+		if (rule->milestone_kind == _sk_ms_ff_sets)
+			cur = ff_sets;
+		else if (rule->milestone_kind == _sk_ms_kills)
+			cur = kills;
+		else if (rule->milestone_kind == _sk_ms_headshots)
+			cur = headshots;
+		else if (rule->milestone_kind == _sk_ms_leg_missions)
+			cur = leg_missions;
+		else
+			continue;
+
+		if (cur >= rule->target)
+		{
 			skulls_keep(skull_set_of(skull));
 			skull_set_add(&run.unlocked, skull);
-			run_saved();
-			snprintf(msg, sizeof(msg), "%s SKULL unlocked (%s)!",
-				skull_descriptions[skull].label, reason ? reason : "Milestone");
-			for (local_player_index = 0; local_player_index < local_player_count(); local_player_index++)
-				skulls_print(local_player_index, msg);
-			error(_error_silent, "skulls: unlocked %s (%s)", skull_descriptions[skull].key, reason ? reason : "milestone");
-			break;
+			skull_set_add(&unlocked, skull);
+			if (finding)
+				run_saved();
+			if (announce_hud && game_in_progress())
+			{
+				char msg[96];
+				short lp;
+				snprintf(msg, sizeof(msg), "%s SKULL unlocked (%s)!",
+					skull_descriptions[skull].label, rule->source);
+				for (lp = 0; lp < local_player_count(); lp++)
+					skulls_print(lp, msg);
+			}
+			error(_error_silent, "skulls: unlocked %s (%s)", skull_descriptions[skull].key, rule->source);
 		}
 	}
+
+	unlocked = skulls_unlocked_set();
+	for (skull = 0; skull < NUMBER_OF_SKULLS; skull++)
+	{
+		if (skull_set_has(&unlocked, skull))
+			unlocked_total++;
+	}
+	if (unlocked_total >= NUMBER_OF_SKULLS)
+		firefight_stats_unlock_achievement(_ach_skull_collector);
+}
+
+void skulls_unlock_next_by_milestone(char const *reason)
+{
+	(void)reason;
+	skulls_evaluate_deterministic_unlocks(TRUE);
 }
 
 /* the level won: the skulls found in it, and not lost to a death or a
@@ -2575,16 +2804,17 @@ void skulls_level_won(void)
 	/* (a co-op client's: those the host unlocks now, which it says) */
 	if (network_game_distributed_client())
 		return;
-	skulls_unlock_next_by_milestone("Campaign mission completed");
-	if (skull_set_is_empty(&set))
-		return;
-	skulls_keep(set);
-	run.unlocked = skull_set_union(run.unlocked, set);
-	run_saved();
-	skulls_text_from_set(set, text, sizeof(text));
-	error(_error_silent, "skulls: the level won, %s kept", text);
-	/* (and its clients' players keep them too, before the round ends) */
-	skulls_send_state(NONE);
+	if (!skull_set_is_empty(&set))
+	{
+		skulls_keep(set);
+		run.unlocked = skull_set_union(run.unlocked, set);
+		run_saved();
+		skulls_text_from_set(set, text, sizeof(text));
+		error(_error_silent, "skulls: the level won, %s kept", text);
+		/* (and its clients' players keep them too, before the round ends) */
+		skulls_send_state(NONE);
+	}
+	skulls_evaluate_deterministic_unlocks(TRUE);
 }
 
 void skulls_game_state_reverted(void)
@@ -3027,29 +3257,18 @@ void skulls_tags_handle_message(long machine_index, unsigned short const *data, 
 
 void skulls_unit_killed(long unit_index, int headshot, long killer_player_index)
 {
-	static long s_milestone_enemy_kills = 0;
-
 	streaking_kill(unit_index, killer_player_index);
 	/* (a player's death: the skulls found and not kept are lost) */
 	if (skulls_unit_is_player(unit_index))
 		skulls_lose("a player died");
-	/* Progressive enemy kill milestones (100, 250, 500, 1000, 2500) across Campaign & Firefight */
+	/* Deterministic combat & headshot milestone unlocks (avoid double-counting when campaign_score_enabled() handles it) */
 	if (killer_player_index != NONE && skulls_unit_is_enemy(unit_index))
 	{
-		s_milestone_enemy_kills++;
-		if (s_milestone_enemy_kills == 100 ||
-			s_milestone_enemy_kills == 250 ||
-			s_milestone_enemy_kills == 500 ||
-			s_milestone_enemy_kills == 1000 ||
-			s_milestone_enemy_kills == 2500 ||
-			(s_milestone_enemy_kills > 2500 && (s_milestone_enemy_kills % 500) == 0))
-		{
-			char reason[48];
-			snprintf(reason, sizeof(reason), "%ld enemies killed", s_milestone_enemy_kills);
-			skulls_unlock_next_by_milestone(reason);
-		}
+		if (!firefight_active() && !campaign_score_enabled())
+			firefight_stats_notify_campaign_kill(headshot ? TRUE : FALSE);
+		skulls_evaluate_deterministic_unlocks(TRUE);
 	}
-	/* Skull Carrier Super-Elite guaranteed collectible Skull drop on death */
+	/* Skull Carrier Super-Elite guaranteed collectible Skull drop from fixed 9-skull Super-Elite pool */
 	if (carried_definition != NONE && unit_index != NONE && unit_index == s_legendary_carrier_unit_index)
 	{
 		struct skull_set unlocked = skulls_unlocked_set();
@@ -3062,21 +3281,12 @@ void skulls_unit_killed(long unit_index, int headshot, long killer_player_index)
 		for (idx = 0; idx < NUMBER_OF_SKULLS; idx++)
 		{
 			int candidate = finding ? finding->order[idx] : idx;
-			boolean is_fixed_map_skull = FALSE;
-			short m;
 
-			for (m = 0; m < (short)NUMBEROF(campaign_hidden_skull_locations); m++)
-			{
-				if (campaign_hidden_skull_locations[m].skull_id == candidate)
-				{
-					is_fixed_map_skull = TRUE;
-					break;
-				}
-			}
-			if (is_fixed_map_skull)
+			if (candidate < 0 || candidate >= NUMBER_OF_SKULLS)
 				continue;
-			if (candidate >= 0 && candidate < NUMBER_OF_SKULLS &&
-				!skull_set_has(&unlocked, candidate) &&
+			if (s_skull_unlock_rules[candidate].category != _skull_cat_super_elite)
+				continue;
+			if (!skull_set_has(&unlocked, candidate) &&
 				!skull_set_has(&run.taken, candidate) &&
 				!skull_set_has(&lying, candidate))
 			{
@@ -3105,8 +3315,6 @@ void skulls_unit_killed(long unit_index, int headshot, long killer_player_index)
 		confetti(unit_index, party_colors, (short)NUMBEROF(party_colors), 0.0f);
 		own_sound_play(_own_sound_party, unit_index);
 	}
-	if (carried_definition != NONE)
-		skull_drop_maybe(unit_index, killer_player_index, headshot);
 	skulls_outbreak_kill(unit_index, killer_player_index);
 }
 

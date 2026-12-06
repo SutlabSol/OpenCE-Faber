@@ -207,7 +207,7 @@ enum
 	CACHE_FILE_THREAD_STACK_SIZE = 0x4000,
 
 	SOLO_CACHE_FILE_MAXIMUM_SIZE = 0x11600000,
-	MAIN_MENU_CACHE_FILE_MAXIMUM_SIZE = 0x02300000,
+	MAIN_MENU_CACHE_FILE_MAXIMUM_SIZE = 0x08000000,
 	MULTIPLAYER_CACHE_FILE_MAXIMUM_SIZE = 0x02F00000,
 };
 
@@ -337,6 +337,64 @@ typedef char verify_cache_file_requests_offset[
 	offsetof(
 		struct cache_file_runtime_globals,
 		requests) == 0x3078 ? 1 : -1];
+
+/* port: source filenames cached in each slot (kept outside cache_file_runtime_globals
+so its original offsets hold), allowing uniquely named Xbox ui.map files whose
+header.name stays "ui" to switch cleanly in slot 2 */
+static char cached_map_source_names[NUMBER_OF_CACHED_MAP_FILES][64];
+static char copying_map_source_name[64];
+
+static void cached_map_slot2_source_save(
+	char const *name)
+{
+	struct file_reference reference;
+
+	if (!name || !name[0])
+		return;
+	if (file_reference_create_from_path(&reference, "z:\\cache002.name", FALSE) &&
+		file_create(&reference) &&
+		file_open(&reference, FLAG(_permission_write_bit)))
+	{
+		file_write(&reference, (unsigned long)strlen(name) + 1, name);
+		file_close(&reference);
+	}
+}
+
+static boolean cached_map_slot2_source_load(
+	char *out,
+	size_t out_size)
+{
+	struct file_reference reference;
+	boolean loaded = FALSE;
+
+	if (!out || !out_size)
+		return FALSE;
+	out[0] = 0;
+	if (file_reference_create_from_path(&reference, "z:\\cache002.name", FALSE) &&
+		file_open(&reference, FLAG(_permission_read_bit)))
+	{
+		unsigned long file_size = file_get_eof(&reference);
+
+		if (file_size > 0)
+		{
+			size_t to_read = file_size < (unsigned long)(out_size - 1) ?
+				(size_t)file_size : (out_size - 1);
+
+			if (file_read(&reference, (unsigned long)to_read, out))
+			{
+				out[to_read] = 0;
+				while (to_read > 0 &&
+					(out[to_read - 1] == '\0' || out[to_read - 1] == '\r' || out[to_read - 1] == '\n'))
+				{
+					out[--to_read] = 0;
+				}
+				loaded = out[0] != 0;
+			}
+		}
+		file_close(&reference);
+	}
+	return loaded;
+}
 
 /* ---------- prototypes */
 
@@ -570,10 +628,11 @@ boolean cache_files_precache_in_progress(
 boolean cache_files_precache_is_copying_map(
 	const char *map_name)
 {
+	const char *stripped = tag_name_strip_path(map_name);
+
 	if (cache_file_globals.copying_to_map_file_index != NONE &&
-		strcmp(
-			cache_file_globals.copying_to_map_file_name,
-			tag_name_strip_path(map_name)) == 0)
+		((copying_map_source_name[0] && _stricmp(copying_map_source_name, stripped) == 0) ||
+		strcmp(cache_file_globals.copying_to_map_file_name, stripped) == 0))
 	{
 		return TRUE;
 	}
@@ -647,8 +706,10 @@ boolean cache_files_precache_map_begin(
 			/* port: the cache file slots are found by the name in their
 			header (cached_map_files_find_map): a map file whose header names
 			another map would be copied again each time it was asked for, for
-			ever */
-			if (_stricmp(header.name, cache_map_name) != 0)
+			ever. Main-menu Xbox UI maps may keep header.name == "ui" under a
+			different filename and are tracked by source filename below. */
+			if (header.scenario_type != _scenario_type_main_menu &&
+				_stricmp(header.name, cache_map_name) != 0)
 			{
 				error(_error_silent, "map '%s' names itself '%s' in its header: refused", cache_map_name, header.name);
 				platform_log("map %s.map names itself '%s' in its header; a map's name must be its file's",
@@ -666,8 +727,22 @@ boolean cache_files_precache_map_begin(
 			cache's memory is taken only once one does */
 			if (map_file_index == NONE)
 			{
-				error(_error_silent, "no cache file can hold map '%s' (%08x bytes, type %d)",
-					cache_map_name, header.file_length, header.scenario_type);
+				long slot_limit =
+					(header.scenario_type == _scenario_type_main_menu) ? MAIN_MENU_CACHE_FILE_MAXIMUM_SIZE :
+					(header.scenario_type == _scenario_type_multiplayer) ? MULTIPLAYER_CACHE_FILE_MAXIMUM_SIZE :
+					SOLO_CACHE_FILE_MAXIMUM_SIZE;
+
+				error(_error_silent, "no cache file can hold map '%s' (%.1f MB / %08x bytes, type %d, limit %.1f MB)",
+					cache_map_name,
+					(double)header.file_length / 1048576.0,
+					header.file_length,
+					header.scenario_type,
+					(double)slot_limit / 1048576.0);
+				platform_log("cache_files: map '%s' (%.1f MB, type %d) exceeds cache slot limit (%.1f MB)",
+					cache_map_name,
+					(double)header.file_length / 1048576.0,
+					(int)header.scenario_type,
+					(double)slot_limit / 1048576.0);
 				if (copy_map)
 				{
 					display_error_damaged_media();
@@ -682,6 +757,9 @@ boolean cache_files_precache_map_begin(
 				&map_file->header,
 				0,
 				sizeof(struct cache_file_header));
+			cached_map_source_names[map_file_index][0] = 0;
+			strncpy(copying_map_source_name, cache_map_name, sizeof(copying_map_source_name) - 1);
+			copying_map_source_name[sizeof(copying_map_source_name) - 1] = 0;
 			cache_file_globals.copy_in_progress = TRUE;
 			cache_file_globals.copying_to_map_file_index = map_file_index;
 			strncpy(
@@ -751,6 +829,17 @@ void cache_files_precache_map_end(
 	texture_cache_return_memory();
 	cached_map_file_set_modification_date(cache_file_globals.copying_to_map_file_index);
 	cached_map_file_read_header(cache_file_globals.copying_to_map_file_index);
+	/* port: record the source filename cached in this slot */
+	if (cached_map_file_get(cache_file_globals.copying_to_map_file_index)->header.header_signature != 0 &&
+		copying_map_source_name[0])
+	{
+		strncpy(cached_map_source_names[cache_file_globals.copying_to_map_file_index], copying_map_source_name,
+			sizeof(cached_map_source_names[0]) - 1);
+		cached_map_source_names[cache_file_globals.copying_to_map_file_index][sizeof(cached_map_source_names[0]) - 1] = 0;
+		if (cache_file_globals.copying_to_map_file_index == 2)
+			cached_map_slot2_source_save(copying_map_source_name);
+	}
+	copying_map_source_name[0] = 0;
 	cache_file_globals.copy_in_progress = FALSE;
 	cache_file_globals.copying_to_map_file_index = NONE;
 
@@ -1071,6 +1160,7 @@ static void cache_files_open_cache_files(
 	boolean valid;
 	short map_file_index;
 
+	memset(&blank_header, 0, sizeof(blank_header));
 	cached_map_files_delete(NUMBER_OF_CACHED_MAP_FILES);
 	for (map_file_index = 0;
 		map_file_index < NUMBER_OF_CACHED_MAP_FILES;
@@ -1152,16 +1242,27 @@ static void cache_files_open_cache_files(
 		if (valid)
 		{
 			char *cache_map_name = cached_map_file_get(map_file_index)->header.name;
+			char slot_source[64];
 
 			cached_map_file_read_header(map_file_index);
+			if (map_file_index == 2 &&
+				cached_map_slot2_source_load(slot_source, sizeof(slot_source)))
+			{
+				cache_map_name = slot_source;
+			}
 			if (cache_file_read_header_from_dvd(cache_map_name, &dvd_header) &&
 				map_file->header.checksum == dvd_header.checksum &&
+				map_file->header.file_length == dvd_header.file_length &&
 				valid)
 			{
+				strncpy(cached_map_source_names[map_file_index], cache_map_name,
+					sizeof(cached_map_source_names[0]) - 1);
+				cached_map_source_names[map_file_index][sizeof(cached_map_source_names[0]) - 1] = 0;
 				continue;
 			}
 		}
 
+		cached_map_source_names[map_file_index][0] = 0;
 		memset(
 			&map_file->header,
 			0,
@@ -1765,6 +1866,9 @@ static void cached_map_file_invalidate(
 		CloseHandle(map_file->file);
 	}
 	map_file->file = INVALID_HANDLE_VALUE;
+	cached_map_source_names[map_file_index][0] = 0;
+	if (map_file_index == 2)
+		DeleteFileA("z:\\cache002.name");
 
 	return;
 }
@@ -1778,9 +1882,12 @@ static short cached_map_files_find_map(
 		map_file_index < NUMBER_OF_CACHED_MAP_FILES;
 		map_file_index++)
 	{
-		if (_stricmp(
-			map_name,
-			cached_map_file_get(map_file_index)->header.name) == 0)
+		/* port: compare against the tracked source filename when set */
+		char const *slot_name = cached_map_source_names[map_file_index][0] ?
+			cached_map_source_names[map_file_index] :
+			cached_map_file_get(map_file_index)->header.name;
+
+		if (slot_name[0] && _stricmp(map_name, slot_name) == 0)
 		{
 			return map_file_index;
 		}

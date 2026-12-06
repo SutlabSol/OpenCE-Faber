@@ -1083,12 +1083,23 @@ void texture_cache_debug_render(
 	return;
 }
 
+/* port: Mantle Editor Bridge live RGBA8888 texture override */
+#if !defined(HALO_ANDROID) && !defined(HALO_WEB) && !defined(HALO_SWITCH) && !defined(HALO_PS5)
+extern void *mantle_bitmap_override_get(void const *bitmap_ptr);
+#endif
+
 void *_texture_cache_bitmap_get_hardware_format(
 	struct bitmap_data *bitmap,
 	boolean block,
 	boolean load)
 {
 	void *hardware_format = NULL;
+
+#if !defined(HALO_ANDROID) && !defined(HALO_WEB) && !defined(HALO_SWITCH) && !defined(HALO_PS5)
+	hardware_format = mantle_bitmap_override_get(bitmap);
+	if (hardware_format)
+		return hardware_format;
+#endif
 
 	/* port: an MCC map's textures have hardware headers of their own
 	(port/linux/game/mcc_texture_cache.c) */

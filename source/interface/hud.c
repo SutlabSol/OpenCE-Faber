@@ -1650,7 +1650,9 @@ void hud_draw_screen(
 				firefight_hud_draw();
 		}
 
-		hud_messaging_update(render.local_player_index);
+		/* port: suppress HUD notices in Clean Screenshot / No-HUD mode (keep Blind skull behavior) */
+		if (hud_scripted_globals->show_hud || skull_active(_skull_blind))
+			hud_messaging_update(render.local_player_index);
 		/* port: network games' text chat, the lines this view's player hears */
 		network_chat_draw(render.local_player_index);
 		/* port: the players' vote running, its box (F1 yes, F2 no) */

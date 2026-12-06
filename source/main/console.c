@@ -103,6 +103,34 @@ static real_argb_color console_color = {1.f, 1.f, 0.3f, 1.f};	// Pink
 
 static struct console_globals console_globals;
 
+/* port: Mantle Editor Bridge console output capture state */
+static char *console_capture_buf = NULL;
+static unsigned int console_capture_cap = 0;
+static unsigned int console_capture_len = 0;
+
+static void console_capture_append_line(const char *line)
+{
+	unsigned int line_len;
+	unsigned int avail;
+
+	if (!console_capture_buf || console_capture_cap <= 1 || !line || !line[0])
+		return;
+	if (console_capture_len >= console_capture_cap - 1)
+		return;
+	line_len = (unsigned int)strlen(line);
+	avail = (console_capture_cap - 1) - console_capture_len;
+	if (line_len > avail)
+		line_len = avail;
+	if (line_len > 0)
+	{
+		memcpy(console_capture_buf + console_capture_len, line, line_len);
+		console_capture_len += line_len;
+	}
+	if (console_capture_len < console_capture_cap - 1)
+		console_capture_buf[console_capture_len++] = '\n';
+	console_capture_buf[console_capture_len] = '\0';
+}
+
 /* ---------- public code */
 
 void console_initialize(
@@ -178,6 +206,7 @@ void console_printf(
 	buffer[255] = '\0';
 	
 	terminal_printf(0, "%s", buffer);
+	console_capture_append_line(buffer);
 	if (console_dump_to_file)
 	{
 		strncat(buffer, "\r\n", NUMBEROF(buffer));
@@ -207,6 +236,7 @@ void console_warning(
 	says; the answer to a command someone typed, always) */
 	if (terminal_shows(terminal_command_running ? _terminal_message_serious : _terminal_message_important))
 		terminal_printf(global_real_argb_red, "%s", buffer);
+	console_capture_append_line(buffer);
 	if (console_dump_to_file)
 	{
 		csstrncat(buffer, "\r\n", NUMBEROF(buffer));
@@ -266,6 +296,33 @@ static boolean console_process_command(
 	}
 
 	return hs_compile_and_evaluate(command);
+}
+
+/* port: unrestricted console execution + capture for Mantle Editor Bridge */
+boolean console_process_command_bridge(
+	const char *command,
+	char *output,
+	unsigned int output_size)
+{
+	boolean ok;
+
+	if (output && output_size > 0)
+		output[0] = '\0';
+	if (!command || !command[0])
+		return FALSE;
+
+	console_capture_buf = (output && output_size > 1) ? output : NULL;
+	console_capture_cap = output_size;
+	console_capture_len = 0;
+
+	terminal_command_running = TRUE;
+	ok = console_process_command(command);
+	terminal_command_running = FALSE;
+
+	console_capture_buf = NULL;
+	console_capture_cap = 0;
+	console_capture_len = 0;
+	return ok;
 }
 
 static char *console_get_text_to_autocomplete(

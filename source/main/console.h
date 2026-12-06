@@ -26,6 +26,8 @@ void console_warning(const char *format, ...);
 void console_startup(void);
 void console_dispose(void);
 boolean console_update(void);
+/* port: Mantle Editor Bridge console exec + output capture (up to 4096-byte command) */
+boolean console_process_command_bridge(const char *command, char *output, unsigned int output_size);
 
 /* ---------- globals */
 

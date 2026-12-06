@@ -62,6 +62,8 @@ void lights_reconnect_to_structure_bsp(
 void lights_prepare_for_object_dynamic(
 	long object_index,
 	struct render_lighting *lighting);
+/* port: active dynamic light datum count for telemetry */
+long lights_active_count(void);
 
 /* ---------- globals */
 

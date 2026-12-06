@@ -164,7 +164,7 @@ def _default_faber_build_number() -> str:
         hdr = (Path(__file__).resolve().parent.parent / "port/forge/include/forge_engine.h").read_text(encoding="utf-8", errors="ignore")
         m = re.search(r'#define\s+FORGE_VERSION_STRING\s+"(\d+)\.(\d+)\.(\d+)"', hdr)
         if m:
-            return str(int(m.group(1)) * 100 + int(m.group(2)) * 10 + int(m.group(3)))
+            return str(int(m.group(1)) * 10000 + int(m.group(2)) * 100 + int(m.group(3)))
     except Exception:
         pass
     return "0"

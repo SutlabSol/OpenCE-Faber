@@ -110,6 +110,9 @@ void hud_render_nav_points(
 	short local_player_index);
 void hud_draw_screen(
 	void);
+/* port: hide top-right health/shield vitals while preserving motion sensor in Forge monitor mode */
+void hud_unit_set_hide_vitals(
+	boolean hide);
 
 /* ---------- prototypes/HUD_NAV_POINTS.C */
 

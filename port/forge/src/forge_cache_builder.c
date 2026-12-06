@@ -9,6 +9,7 @@ scenario exporter (.map, 140x114 .bmp, .txt).
 
 #include "cseries/cseries.h"
 #include "forge_cache_builder.h"
+#include "forge_loose_tags.h"
 #include "cache_file_formats.h"
 #include "tag_schema.h"
 #include "math/real_math.h"
@@ -2366,8 +2367,6 @@ static int cb_load_matching_ocetags_json(
 {
 #ifdef _WIN32
 	static char const *const s_dirs[] = {
-		"OpenCE Forge/custom_tags",
-		"OpenCE Forge/cached_tags",
 		"Faber_data/custom_tags",
 		"custom_tags",
 		"Faber_data/ocetags",
@@ -2386,6 +2385,25 @@ static int cb_load_matching_ocetags_json(
 	if (out_json_len) *out_json_len = 0;
 	if (!req_path || !req_path[0])
 		return 0;
+
+	/* Check synced loose_cache/*.floose O(1) first */
+	{
+		char floose_path[512];
+		if (forge_loose_find_floose_path(req_group, req_path, floose_path, sizeof(floose_path)))
+		{
+			size_t ulen = 0;
+			int wc = 0;
+			uint8_t *ubuf = forge_read_and_decompress_ocetags_file(floose_path, &ulen, &wc);
+			if (ubuf && ulen > 32u)
+			{
+				if (out_json) *out_json = (char *)ubuf;
+				else free(ubuf);
+				if (out_json_len) *out_json_len = ulen;
+				return 1;
+			}
+			free(ubuf);
+		}
+	}
 
 	for (d = 0; d < (int)(sizeof(s_dirs) / sizeof(s_dirs[0])); d++)
 	{
@@ -2771,8 +2789,8 @@ static int32_t out_map_bake_ocetags_package(
 				if (p >= assets_end || json[p] != '{') break;
 				a_start = p;
 				if (!cb_ocetags_skip_value(json, a_start, assets_end, &a_end)) break;
-				raw_assets[raw_asset_count] = cb_ocetags_decode_base64_key(
-					json, a_start, a_end, "data", &raw_asset_lens[raw_asset_count]);
+				raw_assets[raw_asset_count] = forge_decode_json_asset_blob(
+					json, a_start, a_end, "data", NULL, &raw_asset_lens[raw_asset_count], NULL);
 				raw_asset_count++;
 				p = a_end;
 			}
@@ -2941,9 +2959,8 @@ static int32_t out_map_bake_ocetags_package(
 						if (ap >= ta_end || json[ap] != '{') break;
 						a_start = ap;
 						if (!cb_ocetags_skip_value(json, a_start, ta_end, &a_end)) break;
-						t_assets[t_acount] = cb_ocetags_decode_base64_key(json, a_start, a_end, "data", &t_lens[t_acount]);
-						if (!t_assets[t_acount])
-							t_assets[t_acount] = cb_ocetags_decode_base64_key(json, a_start, a_end, "rawData", &t_lens[t_acount]);
+						t_assets[t_acount] = forge_decode_json_asset_blob(
+							json, a_start, a_end, "data", "rawData", &t_lens[t_acount], NULL);
 						t_acount++;
 						ap = a_end;
 					}
@@ -6159,9 +6176,43 @@ static int forge_build_xbox_flg1_map(
 			if (nf->type != 15)
 				continue;
 			line_len = snprintf(line, sizeof(line),
-				"FF_SPAWN|%.4f|%.4f|%.4f|%.4f|%d\r\n",
+				"FF_SPAWN|%.4f|%.4f|%.4f|%.4f|%d|%.2f|%u|%u|%u\r\n",
 				nf->x, nf->y, nf->z, nf->yaw,
-				(int)nf->usage_id);
+				(int)nf->usage_id,
+				nf->ff_radius >= 1.5f ? nf->ff_radius : 6.0f,
+				(unsigned)nf->ff_trigger_cond,
+				(unsigned)nf->ff_trigger_action,
+				(unsigned)nf->ff_trigger_channel);
+			if (line_len > 0 && state_buf.data)
+			{
+				uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
+				if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
+			}
+		}
+		line_len = snprintf(line, sizeof(line),
+			"FF_CONFIG|%u|%u|%u|%u|%u|%d|%u|%u|%u|%u\r\n",
+			(unsigned)edits->ff_config.enabled,
+			(unsigned)edits->ff_config.default_submode,
+			(unsigned)edits->ff_config.faction,
+			(unsigned)edits->ff_config.difficulty,
+			(unsigned)edits->ff_config.set_limit,
+			(int)edits->ff_config.starting_lives,
+			(unsigned)edits->ff_config.wave_twists,
+			(unsigned)edits->ff_config.hvt_bosses,
+			(unsigned)edits->ff_config.bonus_style,
+			(unsigned)edits->ff_config.map_overrides_mode);
+		if (line_len > 0 && state_buf.data)
+		{
+			uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
+			if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
+		}
+		for (i = 0; i < edits->ff_trigger_count && i < FORGE_MAX_FF_TRIGGERS; i++)
+		{
+			struct forge_ff_trigger const *tr = &edits->ff_triggers[i];
+			line_len = snprintf(line, sizeof(line),
+				"FF_TRIGGER|%d|%u|%u|%u|%u|%d\r\n",
+				i, (unsigned)tr->active, (unsigned)tr->condition,
+				(unsigned)tr->action, (unsigned)tr->channel, (int)tr->param);
 			if (line_len > 0 && state_buf.data)
 			{
 				uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
@@ -6466,12 +6517,8 @@ int forge_export_scenario_map(
 											if (!cb_ocetags_skip_value(oce_json, gp_start, gp_end, &gp_end_obj)) break;
 											cb_ocetags_get_u32(oce_json, gp_start, gp_end_obj, "geometryIndex", &j_geom);
 											cb_ocetags_get_u32(oce_json, gp_start, gp_end_obj, "partIndex", &j_part);
-											v_raw = cb_ocetags_decode_base64_key(oce_json, gp_start, gp_end_obj, "vertexData", &v_bytes);
-											if (!v_raw)
-												v_raw = cb_ocetags_decode_base64_key(oce_json, gp_start, gp_end_obj, "vertices", &v_bytes);
-											i_raw = cb_ocetags_decode_base64_key(oce_json, gp_start, gp_end_obj, "triangleData", &i_bytes);
-											if (!i_raw)
-												i_raw = cb_ocetags_decode_base64_key(oce_json, gp_start, gp_end_obj, "triangles", &i_bytes);
+											v_raw = forge_decode_json_asset_blob(oce_json, gp_start, gp_end_obj, "vertexData", "vertices", &v_bytes, NULL);
+											i_raw = forge_decode_json_asset_blob(oce_json, gp_start, gp_end_obj, "triangleData", "triangles", &i_bytes, NULL);
 											if (v_raw && i_raw && v_bytes >= 3u * 68u && i_bytes >= 6u)
 											{
 												uint32_t vc = (uint32_t)(v_bytes / 68u);
@@ -7076,9 +7123,43 @@ int forge_export_scenario_map(
 				if (nf->type != 15)
 					continue;
 				line_len = snprintf(line, sizeof(line),
-					"FF_SPAWN|%.4f|%.4f|%.4f|%.4f|%d\r\n",
+					"FF_SPAWN|%.4f|%.4f|%.4f|%.4f|%d|%.2f|%u|%u|%u\r\n",
 					nf->x, nf->y, nf->z, nf->yaw,
-					(int)nf->usage_id);
+					(int)nf->usage_id,
+					nf->ff_radius >= 1.5f ? nf->ff_radius : 6.0f,
+					(unsigned)nf->ff_trigger_cond,
+					(unsigned)nf->ff_trigger_action,
+					(unsigned)nf->ff_trigger_channel);
+				if (line_len > 0 && state_buf.data)
+				{
+					uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
+					if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
+				}
+			}
+			line_len = snprintf(line, sizeof(line),
+				"FF_CONFIG|%u|%u|%u|%u|%u|%d|%u|%u|%u|%u\r\n",
+				(unsigned)edits->ff_config.enabled,
+				(unsigned)edits->ff_config.default_submode,
+				(unsigned)edits->ff_config.faction,
+				(unsigned)edits->ff_config.difficulty,
+				(unsigned)edits->ff_config.set_limit,
+				(int)edits->ff_config.starting_lives,
+				(unsigned)edits->ff_config.wave_twists,
+				(unsigned)edits->ff_config.hvt_bosses,
+				(unsigned)edits->ff_config.bonus_style,
+				(unsigned)edits->ff_config.map_overrides_mode);
+			if (line_len > 0 && state_buf.data)
+			{
+				uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
+				if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
+			}
+			for (i = 0; i < edits->ff_trigger_count && i < FORGE_MAX_FF_TRIGGERS; i++)
+			{
+				struct forge_ff_trigger const *tr = &edits->ff_triggers[i];
+				line_len = snprintf(line, sizeof(line),
+					"FF_TRIGGER|%d|%u|%u|%u|%u|%d\r\n",
+					i, (unsigned)tr->active, (unsigned)tr->condition,
+					(unsigned)tr->action, (unsigned)tr->channel, (int)tr->param);
 				if (line_len > 0 && state_buf.data)
 				{
 					uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);

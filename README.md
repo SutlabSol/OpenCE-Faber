@@ -26,7 +26,7 @@
 
 - **Shared Root & Zero Conflicts:** OpenCE : Faber reads your existing `maps/`, `custom_maps/`, `mcc_maps/`, `saves/`, `config.toml`, `brokers.txt`, and `masters.txt` directly. All Faber-exclusive tag caches, custom UI panels, marker bundles, and creator attributions live cleanly inside `Faber_data/`.
 - **Network Cross-Play & Forge Isolation:** Standard Multiplayer supports OpenCE protocol version `44` with `43–44` cross-play compatibility, while live Forge Multiplayer sessions isolate into `FORGE_NETWORK_VERSION` (`0x4631`) so stock lobbies are never disrupted.
-- **Standalone, Drop-In & Self-Updating:** Download the **Full Standalone Release** (including `OpenCE - Faber.exe`, `halo.exe`, `SDL3.dll`, `brokers.txt`, `masters.txt`, and `Faber_data/`), drop `OpenCE - Faber.exe` and `Faber_data/` straight into an existing OpenCE directory, and stay current via built-in release update checks against `SutlabSol/OpenCE-Faber`.
+- **Standalone, Drop-In & Self-Updating:** Download **`FaberCE-windows-release.zip`** (a complete standalone replacement for OpenCE shipping `FaberCE.exe`, `SDL3.dll`, `brokers.txt`, `masters.txt`, `init.txt.example`, `gametypes/`, licenses, and `Faber_data/`), drop `FaberCE.exe` + `Faber_data/` into an existing OpenCE directory if desired, and stay current via isolated self-update checks against `SutlabSol/OpenCE-Faber` (`update.faber_repository`) that never interfere with stock OpenCE (`halo.exe`).
 - **Cross-Compatible Custom Maps & Saves:** Maps forged or modified in **OpenCE : Faber** export as standard Halo Custom Edition `.map` files in `custom_maps/` within vanilla OpenCE's memory layout (`22 MB` Xbox / `23 MB` Custom Edition tag cache, `0x81A00000` game-state base), complete with baked tags and AI encounters, so maps and mid-mission campaign checkpoint saves stay interchangeable with standard OpenCE and OpenForge installations.
 - **Original Campaign & Upgrades Intact:** All upstream OpenCE features—including 128-player P2P/LAN netcode, 4-player split-screen, Campaign Co-Op, MCC Workshop map support, the Enemy & Weapon Randomizer, 40 Skulls, Daily Challenges, and High-Res HUD/Text—remain fully intact.
 
@@ -144,18 +144,20 @@ You need your own copy of **Halo: Combat Evolved** map files (no `.map` files ar
 ---
 
 ### Option A: Full Standalone Release (Recommended)
-Use `OpenCE-Faber-Windows-Full.zip` from [Releases](https://github.com/SutlabSol/OpenCE-Faber/releases/latest) if you want a complete, ready-to-run installation:
-1. Download **`OpenCE-Faber-Windows-Full.zip`** from the [Releases](https://github.com/SutlabSol/OpenCE-Faber/releases/latest) page and extract it to a new folder (e.g. `C:\Games\OpenCE-Faber\`).
+Use `FaberCE-windows-release.zip` from [Releases](https://github.com/SutlabSol/OpenCE-Faber/releases/latest) if you want a complete, ready-to-run replacement for stock OpenCE:
+1. Download **`FaberCE-windows-release.zip`** from the [Releases](https://github.com/SutlabSol/OpenCE-Faber/releases/latest) page and extract it to a new folder (e.g. `C:\Games\FaberCE\`).
 2. Copy your `maps/` folder (or Halo Xbox `.iso` / `.xiso`) and optional `custom_maps/` / `mcc_maps/` folders into that directory.
-3. Launch **`OpenCE - Faber.exe`** (or `halo.exe`).
+3. Launch **`FaberCE.exe`**.
 
 ```text
-OpenCE-Faber/
-├── OpenCE - Faber.exe      # Primary OpenCE : Faber executable
-├── halo.exe                # Standard executable name (identical build, for launcher/URI compatibility)
+FaberCE/
+├── FaberCE.exe             # Primary OpenCE : Faber executable
 ├── SDL3.dll                # SDL3 runtime library
 ├── brokers.txt             # P2P lobby broker list
 ├── masters.txt             # Custom Edition master server list
+├── init.txt.example        # Dedicated server command template
+├── gametypes/              # Built-in server gametype templates
+├── LICENSE.txt             # AGPL-3.0 license + third-party notices (*-LICENSE.txt)
 ├── Faber_data/             # Faber UI assets, marker tags, custom_tags/, and local cached_tags/
 ├── maps/                   # (User-provided) Halo Xbox / PC campaign & multiplayer .map files
 ├── custom_maps/            # (User-provided) Halo Custom Edition .map files & resource maps
@@ -164,11 +166,10 @@ OpenCE-Faber/
 
 ---
 
-### Option B: Drop-In Overlay for an Existing OpenCE Folder
-Use `OpenCE-Faber-DropIn.zip` if you already have an existing OpenCE installation setup with your maps, saves, and `config.toml`:
-1. Download **`OpenCE-Faber-DropIn.zip`** from the [Releases](https://github.com/SutlabSol/OpenCE-Faber/releases/latest) page.
-2. Extract **`OpenCE - Faber.exe`** and the **`Faber_data/`** folder directly into your existing OpenCE folder alongside `halo.exe` and `SDL3.dll`.
-3. Launch **`OpenCE - Faber.exe`**. It will automatically use your existing `maps/`, `custom_maps/`, `saves/`, and `config.toml`.
+### Option B: Drop-In Beside an Existing OpenCE Folder
+If you already have an OpenCE folder with your maps, saves, and `config.toml`:
+1. Extract **`FaberCE.exe`** and the **`Faber_data/`** folder (plus updated `SDL3.dll` if newer) into your existing OpenCE folder.
+2. Launch **`FaberCE.exe`**. It reads your existing `maps/`, `custom_maps/`, `saves/`, and `config.toml`, and keeps its own self-updater (`update.faber_repository`) isolated from stock `halo.exe`.
 
 ---
 
@@ -182,18 +183,19 @@ Use `OpenCE-Faber-DropIn.zip` if you already have an existing OpenCE installatio
 
 *(SDL3 is downloaded and verified automatically by `configure.py` into `build/windows/third_party/`.)*
 
-### Compile
+### Compile & Package
 ```powershell
 python configure.py --release --portable
 ninja windows
+# Or build + package standalone dist/FaberCE-windows-release.zip:
+python tools/ci_build.py windows release --zip
 ```
 *(Run `python configure.py` without `--release --portable` for debug/dev builds.)*
 
 This builds:
-- `build/windows/halo.exe`
-- `build/windows/OpenCE - Faber.exe`
+- `build/windows/FaberCE.exe`
 - `build/windows/SDL3.dll`
-- `build/windows/brokers.txt` & `build/windows/masters.txt`
+- `build/windows/brokers.txt`, `masters.txt`, `init.txt.example`, `gametypes/`, and license notices
 - `build/windows/Faber_data/`
 
 ### Other platforms

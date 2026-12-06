@@ -15,9 +15,8 @@ The rules Forge code (`port/forge/`) follows, on top of the repository's
    `port:` comment; a name the shared code calls must also exist on the
    builds without Forge (`port/linux/game/forge_fallbacks.c`); symbol
    renames go in `FORGE_OBJCOPY_REDEFINES` (`tools/windows_build.py`).
-3. **Platforms.** Forge is built into the Windows build (`OpenCE - Faber.exe`,
-   identical to `halo.exe`). The Linux, Android and web builds must still
-   build and link without it. Bringing Forge to another platform starts with
+3. **Platforms.** Forge is built into the Windows build (`FaberCE.exe`).
+   The Linux, Android and web builds must still build and link without it. Bringing Forge to another platform starts with
    replacing `GetAsyncKeyState` with the engine's input.
 4. **Runtime files.** Faber-only files go in `Faber_data/` beside the
    executable (see [README.md](README.md)); the shared OpenCE files

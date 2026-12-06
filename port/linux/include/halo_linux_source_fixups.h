@@ -57,6 +57,8 @@ const char *log_address(const unsigned char *bytes, int length, int port, char *
 /* the port's menus' screen for one of ui.map's, by name, else the name
 (port/linux/game/menu_tags.c) */
 char const *pc_menus_screen(char const *name);
+/* concise OpenCE / Faber build string for __BUILD__ menu tokens (port/linux/game/menu_functions.c) */
+unsigned short const *pc_menu_build_number_replace(void);
 /* debug.fixed_step: a game of this machine alone runs a tick a frame
 (port/linux/src/port_config.c; game_time.c, main.c) */
 int halo_fixed_step(void);

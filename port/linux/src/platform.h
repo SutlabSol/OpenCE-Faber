@@ -273,4 +273,8 @@ void memory_watch_begin_frame(void);
 void platform_unix_time_to_filetime(unsigned long seconds, unsigned long nanoseconds, FILETIME *file_time);
 void platform_filetime_to_unix_time(const FILETIME *file_time, unsigned long *seconds, unsigned long *nanoseconds);
 
+/* ---------- window geometry & foreground control (sdl_platform.c) */
+int platform_window_get_rect(int *left, int *top, int *width, int *height);
+int platform_window_control(int always_on_top_mode, int focus);
+
 #endif

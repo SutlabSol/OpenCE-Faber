@@ -38,6 +38,7 @@ Implements:
 #include "networking/network_game_globals.h"
 #include "objects/damage.h"
 #include "objects/objects.h"
+#include "physics/physics.h"
 #include "scenario/scenario.h"
 #include "scenario/scenario_definitions.h"
 #include "tag_files/tag_files.h"
@@ -71,6 +72,24 @@ void firefight_server_player_scale_percent_set(
 
 extern struct game_variant global_variant;
 boolean network_game_distributed_client(void);
+void ui_play_audio_feedback_sound(short audio_feedback);
+int forge_ff_get_map_config_raw(unsigned char *out10, int max_bytes);
+int forge_ff_get_trigger_raw(int index, unsigned char *out_active, unsigned char *out_cond, unsigned char *out_act, unsigned char *out_chan, short *out_param);
+int forge_ff_get_zone_markers(unsigned char ff_type, float *out_xyz3, float *out_radius, unsigned char *out_channel, int max_count);
+
+static real_point3d g_ff_koth_hills[16];
+static real g_ff_koth_radii[16];
+static short g_ff_koth_hill_total = 0;
+static long g_ff_bonus_score_accum = 0;
+
+static void firefight_phase2_on_map_init(void);
+static void firefight_phase2_on_wave_start(short set_num, short round_num, short wave_num);
+static void firefight_phase2_on_wave_clear(void);
+static void firefight_phase2_on_bonus_round_start(void);
+static void firefight_phase2_update(void);
+static void firefight_phase2_on_enemy_killed(long dead_unit_index, long killer_player_index, byte tier, boolean headshot);
+static boolean firefight_phase2_allow_player_team_preservation(short team_index);
+static void firefight_equip_escalation_weapon(long player_index, long unit_index);
 
 /* ---------- built-in variant profiles */
 
@@ -173,6 +192,118 @@ static struct firefight_builtin_profile const built_in_firefight_profiles[NUMBER
 		_firefight_faction_covenant,
 		_firefight_generator_fail_all,
 		_firefight_ordnance_per_round,
+		TRUE, TRUE, _firefight_spawner_auto, TRUE
+	},
+	/* 6: Sniperfight */
+	{
+		"sniperfight",
+		L"Sniperfight",
+		1, 10, 1, 3, 20, 0,
+		(1UL << _firefight_skull_catch_bit),
+		_firefight_difficulty_heroic,
+		_firefight_faction_covenant,
+		_firefight_generator_fail_all,
+		_firefight_ordnance_per_round,
+		TRUE, TRUE, _firefight_spawner_auto, TRUE
+	},
+	/* 7: Fiesta Fight */
+	{
+		"fiesta_fight",
+		L"Fiesta Fight",
+		1, 10, 1, 3, 20, 0,
+		(1UL << _firefight_skull_grunt_birthday_party_bit) |
+			(1UL << _firefight_skull_cowbell_bit),
+		_firefight_difficulty_heroic,
+		_firefight_faction_mixed,
+		_firefight_generator_fail_all,
+		_firefight_ordnance_frequent,
+		TRUE, TRUE, _firefight_spawner_auto, TRUE
+	},
+	/* 8: Boss Rush */
+	{
+		"boss_rush",
+		L"Boss Rush",
+		1, 7, 1, 3, 20, 0,
+		(1UL << _firefight_skull_thunderstorm_bit) |
+			(1UL << _firefight_skull_tough_luck_bit),
+		_firefight_difficulty_heroic,
+		_firefight_faction_covenant,
+		_firefight_generator_fail_all,
+		_firefight_ordnance_frequent,
+		TRUE, TRUE, _firefight_spawner_auto, TRUE
+	},
+	/* 9: Low-G Chaos */
+	{
+		"low_g_chaos",
+		L"Low-G Chaos",
+		1, 10, 1, 3, 20, 0,
+		(1UL << _firefight_skull_cowbell_bit) |
+			(1UL << _firefight_skull_boom_bit) |
+			(1UL << _firefight_skull_grunt_birthday_party_bit),
+		_firefight_difficulty_normal,
+		_firefight_faction_mixed,
+		_firefight_generator_fail_all,
+		_firefight_ordnance_frequent,
+		TRUE, FALSE, _firefight_spawner_auto, TRUE
+	},
+	/* 10: FF KOTH */
+	{
+		"ff_koth",
+		L"FF KOTH",
+		2, 7, 1, 3, 20, 0,
+		0UL,
+		_firefight_difficulty_heroic,
+		_firefight_faction_covenant,
+		_firefight_generator_fail_all,
+		_firefight_ordnance_frequent,
+		TRUE, TRUE, _firefight_spawner_auto, TRUE
+	},
+	/* 11: FF Requisition */
+	{
+		"ff_requisition",
+		L"FF Requisition",
+		2, 7, 1, 3, 20, 0,
+		0UL,
+		_firefight_difficulty_heroic,
+		_firefight_faction_covenant,
+		_firefight_generator_fail_all,
+		_firefight_ordnance_frequent,
+		TRUE, TRUE, _firefight_spawner_auto, TRUE
+	},
+	/* 12: FF Escalation */
+	{
+		"ff_escalation",
+		L"FF Escalation",
+		1, 10, 1, 3, 25, 0,
+		0UL,
+		_firefight_difficulty_normal,
+		_firefight_faction_covenant,
+		_firefight_generator_fail_all,
+		_firefight_ordnance_off,
+		TRUE, FALSE, _firefight_spawner_auto, TRUE
+	},
+	/* 13: FF Versus */
+	{
+		"ff_versus",
+		L"FF Versus",
+		2, 7, 1, 3, 20, 0,
+		0UL,
+		_firefight_difficulty_normal,
+		_firefight_faction_covenant,
+		_firefight_generator_fail_all,
+		_firefight_ordnance_frequent,
+		TRUE, TRUE, _firefight_spawner_auto, TRUE
+	},
+	/* 14: FF AI Director */
+	{
+		"ff_director",
+		L"FF AI Director",
+		2, 7, 1, 3, 20, 0,
+		0UL,
+		_firefight_difficulty_heroic,
+		_firefight_faction_covenant,
+		_firefight_generator_fail_all,
+		_firefight_ordnance_frequent,
 		TRUE, TRUE, _firefight_spawner_auto, TRUE
 	}
 };
@@ -319,6 +450,20 @@ static void firefight_recalculate_skulls_and_multiplier(
 			(1UL << _firefight_skull_catch_bit) |
 			(1UL << _firefight_skull_cowbell_bit);
 	}
+	if (ff_state.active_wave_twist == _ff_twist_explosive_barrage)
+	{
+		combined |= (1UL << _firefight_skull_catch_bit) | (1UL << _firefight_skull_boom_bit);
+	}
+	if (ff_state.director_skull_trap_ticks > 0)
+	{
+		switch (ff_state.director_skull_trap_id)
+		{
+		case 0: combined |= (1UL << _firefight_skull_catch_bit); break;
+		case 1: combined |= (1UL << _firefight_skull_mythic_bit); break;
+		case 2: combined |= (1UL << _firefight_skull_black_eye_bit); break;
+		default: combined |= (1UL << _firefight_skull_boom_bit); break;
+		}
+	}
 	ff_state.active_skulls = combined;
 	ff_state.set_vitality_scale = firefight_compute_set_vitality_scale(ff_state.current_set);
 
@@ -334,6 +479,8 @@ static void firefight_recalculate_skulls_and_multiplier(
 	mult = MAX(0.0f, mult - bots_score_multiplier_penalty());
 	if (ff_state.current_set > 1)
 		mult *= (1.0f + 0.15f * (real)(ff_state.current_set - 1));
+	if (ff_state.active_wave_twist == _ff_twist_double_score)
+		mult *= 2.0f;
 
 	ff_state.active_multiplier = mult;
 }
@@ -354,7 +501,13 @@ real firefight_enemy_vitality_scale(
 	short team_index,
 	boolean is_shield)
 {
-	(void)is_shield;
+	static real const vitality_mult_table[NUMBER_OF_FIREFIGHT_VITALITY_MODES] = {
+		1.0f, 0.5f, 1.5f, 2.0f, 3.0f
+	};
+	struct game_variant_options const *opts = game_variant_options_get();
+	byte mult_idx;
+	real custom_scale = 1.0f;
+
 	if (!firefight_active())
 		return 1.0f;
 	if (team_index == _game_team_default || team_index == _game_team_player)
@@ -367,7 +520,14 @@ real firefight_enemy_vitality_scale(
 		return 1.0f;
 	}
 
-	return firefight_set_vitality_scale_get();
+	if (opts)
+	{
+		mult_idx = is_shield ? opts->firefight_enemy_shield_mult : opts->firefight_enemy_hp_mult;
+		if (mult_idx < NUMBER_OF_FIREFIGHT_VITALITY_MODES)
+			custom_scale = vitality_mult_table[mult_idx];
+	}
+
+	return firefight_set_vitality_scale_get() * custom_scale;
 }
 
 void firefight_apply_unit_vitality_scaling(
@@ -494,18 +654,14 @@ long firefight_resolve_player_biped_tag(
 	return default_biped_tag;
 }
 
-static void firefight_give_player_weapon(
+static void firefight_give_player_weapon_tag(
 	long unit_index,
-	char const *weapon_tag_path)
+	long weap_def)
 {
-	long weap_def;
 	long weap_obj;
 	struct object_placement_data placement;
 
-	if (unit_index == NONE || !weapon_tag_path)
-		return;
-	weap_def = tag_loaded(WEAPON_DEFINITION_TAG, weapon_tag_path);
-	if (weap_def == NONE)
+	if (unit_index == NONE || weap_def == NONE)
 		return;
 	object_placement_data_new(&placement, weap_def, NONE);
 	object_get_origin(unit_index, &placement.position);
@@ -515,6 +671,19 @@ static void firefight_give_player_weapon(
 		if (!unit_add_weapon_to_inventory(unit_index, weap_obj, 1))
 			object_delete(weap_obj);
 	}
+}
+
+static void firefight_give_player_weapon(
+	long unit_index,
+	char const *weapon_tag_path)
+{
+	long weap_def;
+
+	if (unit_index == NONE || !weapon_tag_path)
+		return;
+	weap_def = tag_loaded(WEAPON_DEFINITION_TAG, weapon_tag_path);
+	if (weap_def != NONE)
+		firefight_give_player_weapon_tag(unit_index, weap_def);
 }
 
 static char const *const s_ff_loadout_weapon_paths[] =
@@ -570,6 +739,18 @@ static char const *firefight_resolve_loadout_weapon_path(byte weapon_choice, sho
 	}
 }
 
+static short firefight_active_enemy_team(void)
+{
+	byte wf = global_variant.game_engine_variant.firefight.wave_faction;
+	if (wf == _firefight_faction_unsc_humans)
+		return _game_team_human;
+	if (wf == _firefight_faction_flood)
+		return _game_team_flood;
+	if (wf == _firefight_faction_sentinels)
+		return _game_team_sentinel;
+	return _game_team_covenant;
+}
+
 void firefight_apply_player_spawn_traits(
 	long player_index,
 	long unit_index)
@@ -605,20 +786,27 @@ void firefight_apply_player_spawn_traits(
 		switch (opts->firefight_player_shields)
 		{
 		case _firefight_shields_none:       shield_mult = 0.0f; break;
+		case _firefight_shields_half:       shield_mult = 0.5f; break;
+		case _firefight_shields_150:        shield_mult = 1.5f; break;
 		case _firefight_shields_overshield: shield_mult = 2.0f; break;
 		case _firefight_shields_super:      shield_mult = 4.0f; break;
 		default:                            shield_mult = 1.0f; break;
 		}
 	}
+	if (firefight_phase2_allow_player_team_preservation(player->team_index))
+		unit->object.owner_team_index = firefight_active_enemy_team();
+	if (ff_state.last_man_standing_announced && (!opts || opts->firefight_last_man_boost))
+		speed_mult *= 1.20f;
 	player->speed_multiplier = speed_mult;
 	if (shield_mult <= 0.0f)
 		unit->object.shield_vitality = 0.0f;
+	else if (shield_mult < 1.0f)
+		unit->object.shield_vitality = MIN(unit->object.shield_vitality, shield_mult);
 	else if (shield_mult > 1.0f)
 		unit->object.shield_vitality = shield_mult;
 
 	/* Resolve MCC Arcade Firefight Loadout Preset, Custom Item Options Loadout, or Weapon Set */
 	if (!_wcsicmp(global_variant.human_readable_game_description, L"Rocketfight") ||
-		global_variant.game_engine_variant.firefight.ordnance_drops == _firefight_ordnance_frequent ||
 		preset == _firefight_loadout_rocketfight)
 	{
 		pri_weap = "weapons\\rocket launcher\\rocket launcher";
@@ -647,6 +835,7 @@ void firefight_apply_player_spawn_traits(
 		plasma_grens = 4;
 	}
 	else if (!_wcsicmp(global_variant.human_readable_game_description, L"Fiesta") ||
+		!_wcsicmp(global_variant.human_readable_game_description, L"Fiesta Fight") ||
 		preset == _firefight_loadout_fiesta)
 	{
 		pri_weap = firefight_resolve_loadout_weapon_path(_loadout_weapon_random, 1);
@@ -697,6 +886,14 @@ void firefight_apply_player_spawn_traits(
 		}
 	}
 
+	if (opts && opts->firefight_submode == _ff_submode_escalation)
+	{
+		firefight_equip_escalation_weapon(player_index, unit_index);
+		unit->unit.grenade_counts[_unit_grenade_human_fragmentation] = 2;
+		unit->unit.grenade_counts[_unit_grenade_covenant_plasma] = 2;
+		return;
+	}
+
 	unit_delete_all_weapons(unit_index);
 	if (pri_weap)
 		firefight_give_player_weapon(unit_index, pri_weap);
@@ -735,6 +932,8 @@ static void firefight_add_shared_lives(
 static short firefight_count_living_players(
 	short *out_total_players)
 {
+	struct game_variant_options const *opts = game_variant_options_get();
+	boolean ignore_red_team = FALSE;
 	struct data_iterator iter;
 	struct player_datum *player;
 	short alive = 0;
@@ -747,10 +946,25 @@ static short firefight_count_living_players(
 		return 0;
 	}
 
+	if (opts && (opts->firefight_submode == _ff_submode_versus || opts->firefight_submode == _ff_submode_director))
+	{
+		data_iterator_new(&iter, player_data);
+		while ((player = (struct player_datum *)data_iterator_next(&iter)) != NULL)
+		{
+			if (!player->quit_out_of_game && player->team_index == 0)
+			{
+				ignore_red_team = TRUE;
+				break;
+			}
+		}
+	}
+
 	data_iterator_new(&iter, player_data);
 	while ((player = (struct player_datum *)data_iterator_next(&iter)) != NULL)
 	{
 		if (player->quit_out_of_game)
+			continue;
+		if (ignore_red_team && player->team_index == 1)
 			continue;
 		total++;
 		if (player->unit_index != NONE)
@@ -770,11 +984,17 @@ static short firefight_count_living_players(
 boolean firefight_player_out_of_lives(
 	long player_index)
 {
-	(void)player_index;
+	struct game_variant_options const *opts = game_variant_options_get();
 	if (!firefight_active())
 		return FALSE;
 	if (ff_state.match_lost || ff_state.match_won)
 		return TRUE;
+	if (opts && opts->firefight_submode == _ff_submode_versus && player_index != NONE)
+	{
+		struct player_datum *pl = player_try_and_get(player_index);
+		if (pl && pl->team_index == 1)
+			return (ff_state.versus_raider_lives_remaining == 0);
+	}
 	return ff_state.shared_lives_remaining == 0;
 }
 
@@ -1009,6 +1229,10 @@ static void firefight_begin_pre_round(
 				firefight_spawn_friendly_reinforcements(2);
 			else if (opts->firefight_friendly_ai == _firefight_friendly_ai_set_squad && round_num == 1)
 				firefight_spawn_friendly_reinforcements(4);
+			else if (opts->firefight_friendly_ai == _firefight_friendly_ai_odst_specops)
+				firefight_spawn_friendly_reinforcements(2);
+			else if (opts->firefight_friendly_ai == _firefight_friendly_ai_per_round)
+				firefight_spawn_friendly_reinforcements(2);
 		}
 	}
 
@@ -1016,6 +1240,8 @@ static void firefight_begin_pre_round(
 		round_num == 1 ? _ff_banner_set_start : _ff_banner_round_start,
 		round_num == 1 ? ff_state.current_set : round_num,
 		4 * TICKS_PER_SECOND);
+	if (!network_game_distributed_client())
+		firefight_evaluate_map_triggers(_ff_trig_cond_round_start, round_num);
 }
 
 static void firefight_begin_wave(
@@ -1042,6 +1268,8 @@ static void firefight_begin_wave(
 		wave_num == FIREFIGHT_WAVES_PER_ROUND ? _ff_banner_boss_wave : _ff_banner_wave_start,
 		wave_num,
 		3 * TICKS_PER_SECOND);
+	if (!network_game_distributed_client())
+		firefight_phase2_on_wave_start(ff_state.current_set, ff_state.current_round, wave_num);
 }
 
 /* ---------- kill & melee notifications */
@@ -1106,6 +1334,9 @@ void firefight_notify_actor_or_unit_killed(
 			(tier == _ff_tier_boss_heavy),
 			100);
 	}
+
+	if (matched_tracked)
+		firefight_phase2_on_enemy_killed(dead_unit_index, killer_player_index, tier, headshot);
 
 	firefight_prune_dead_tracked_enemies();
 	ff_state.team_score = campaign_score_team_points();
@@ -1237,6 +1468,145 @@ struct game_variant *build_game_variant_mythic_firefight(
 	return variant;
 }
 
+struct game_variant *build_game_variant_sniperfight(
+	struct game_variant *variant)
+{
+	firefight_build_variant_by_name("sniperfight", variant);
+	return variant;
+}
+
+struct game_variant *build_game_variant_fiesta_fight(
+	struct game_variant *variant)
+{
+	firefight_build_variant_by_name("fiesta_fight", variant);
+	return variant;
+}
+
+struct game_variant *build_game_variant_boss_rush(
+	struct game_variant *variant)
+{
+	firefight_build_variant_by_name("boss_rush", variant);
+	return variant;
+}
+
+struct game_variant *build_game_variant_low_g_chaos(
+	struct game_variant *variant)
+{
+	firefight_build_variant_by_name("low_g_chaos", variant);
+	return variant;
+}
+
+struct game_variant *build_game_variant_ff_koth(
+	struct game_variant *variant)
+{
+	firefight_build_variant_by_name("ff_koth", variant);
+	return variant;
+}
+
+struct game_variant *build_game_variant_ff_requisition(
+	struct game_variant *variant)
+{
+	firefight_build_variant_by_name("ff_requisition", variant);
+	return variant;
+}
+
+struct game_variant *build_game_variant_ff_escalation(
+	struct game_variant *variant)
+{
+	firefight_build_variant_by_name("ff_escalation", variant);
+	return variant;
+}
+
+struct game_variant *build_game_variant_ff_versus(
+	struct game_variant *variant)
+{
+	firefight_build_variant_by_name("ff_versus", variant);
+	return variant;
+}
+
+struct game_variant *build_game_variant_ff_director(
+	struct game_variant *variant)
+{
+	firefight_build_variant_by_name("ff_director", variant);
+	return variant;
+}
+
+void firefight_apply_builtin_options_by_name(
+	wchar_t const *display_name,
+	struct game_variant_options *options)
+{
+	if (!display_name || !options)
+		return;
+	if (!_wcsicmp(display_name, L"Rocketfight"))
+	{
+		options->firefight_player_faction_mode = _firefight_loadout_rocketfight;
+		options->firefight_infinite_ammo = _firefight_ammo_infinite_reserve;
+	}
+	else if (!_wcsicmp(display_name, L"Sniperfight"))
+	{
+		options->firefight_player_faction_mode = _firefight_loadout_sniperfight;
+		options->firefight_infinite_ammo = _firefight_ammo_infinite_reserve;
+	}
+	else if (!_wcsicmp(display_name, L"Fiesta Fight"))
+	{
+		options->firefight_player_faction_mode = _firefight_loadout_fiesta;
+		options->firefight_ai_weapon_sandbox = _firefight_ai_weapons_fiesta;
+		options->firefight_wave_twists = _ff_twists_frequent;
+	}
+	else if (!_wcsicmp(display_name, L"Boss Rush"))
+	{
+		options->firefight_boss_wave_mode = _firefight_boss_rush;
+		options->firefight_hvt_bosses = _ff_hvt_every_wave;
+		options->firefight_wave_size_scale = _firefight_wave_size_150;
+		options->firefight_player_faction_mode = _firefight_loadout_rocketfight;
+	}
+	else if (!_wcsicmp(display_name, L"Low-G Chaos"))
+	{
+		options->firefight_player_gravity = _firefight_gravity_50;
+		options->firefight_player_speed = _firefight_speed_125;
+		options->firefight_wave_twists = _ff_twists_every_wave;
+		options->firefight_infinite_ammo = _firefight_ammo_bottomless_clip;
+		options->firefight_player_faction_mode = _firefight_loadout_fiesta;
+	}
+	else if (!_wcsicmp(display_name, L"Mythic Firefight"))
+	{
+		options->firefight_enemy_hp_mult = _firefight_vitality_200;
+		options->firefight_enemy_shield_mult = _firefight_vitality_150;
+	}
+	else if (!_wcsicmp(display_name, L"FF KOTH"))
+	{
+		options->firefight_submode = _ff_submode_koth;
+		options->firefight_koth_hill_time = _ff_koth_60s;
+		options->firefight_hvt_bosses = _ff_hvt_on;
+	}
+	else if (!_wcsicmp(display_name, L"FF Requisition"))
+	{
+		options->firefight_submode = _ff_submode_requisition;
+		options->firefight_req_start_credits = _ff_req_start_500;
+		options->firefight_req_earn_rate = _ff_req_rate_100;
+		options->firefight_hvt_bosses = _ff_hvt_on;
+	}
+	else if (!_wcsicmp(display_name, L"FF Escalation"))
+	{
+		options->firefight_submode = _ff_submode_escalation;
+		options->firefight_escalation_kills = _ff_esc_kills_5;
+		options->firefight_escalation_ladder = _ff_esc_ladder_classic;
+		options->firefight_infinite_ammo = _firefight_ammo_infinite_reserve;
+	}
+	else if (!_wcsicmp(display_name, L"FF Versus"))
+	{
+		options->firefight_submode = _ff_submode_versus;
+		options->firefight_versus_raider_lives = _ff_vs_lives_5;
+		options->firefight_hvt_bosses = _ff_hvt_on;
+	}
+	else if (!_wcsicmp(display_name, L"FF AI Director"))
+	{
+		options->firefight_submode = _ff_submode_director;
+		options->firefight_director_budget_rate = _ff_dir_rate_100;
+		options->firefight_hvt_bosses = _ff_hvt_on;
+	}
+}
+
 void firefight_variant_cleanup(
 	struct game_variant *variant)
 {
@@ -1294,6 +1664,30 @@ void firefight_variant_options_default(
 	options->firefight_ai_weapon_sandbox = _firefight_ai_weapons_default;
 	options->firefight_friendly_ai = _firefight_friendly_ai_off;
 	options->firefight_ragdolls = TRUE;
+	options->firefight_submode = _ff_submode_classic;
+	options->firefight_bonus_duration_sec = 60;
+	options->firefight_enemy_hp_mult = _firefight_vitality_100;
+	options->firefight_enemy_shield_mult = _firefight_vitality_100;
+	options->firefight_round_1_vehicle = _ff_round_veh_none;
+	options->firefight_round_2_vehicle = _ff_round_veh_warthog;
+	options->firefight_late_vehicle = _ff_round_veh_scorpion;
+	options->firefight_wave_twists = _ff_twists_standard;
+	options->firefight_bonus_round_style = _ff_bonus_style_rotating;
+	options->firefight_hvt_bosses = _ff_hvt_on;
+	options->firefight_combo_scoring = TRUE;
+	options->firefight_koth_hill_time = _ff_koth_60s;
+	options->firefight_req_start_credits = _ff_req_start_500;
+	options->firefight_req_earn_rate = _ff_req_rate_100;
+	options->firefight_escalation_kills = _ff_esc_kills_8;
+	options->firefight_escalation_ladder = _ff_esc_ladder_classic;
+	options->firefight_versus_raider_lives = _ff_vs_lives_unlimited;
+	options->firefight_director_budget_rate = _ff_dir_rate_100;
+	options->firefight_enemy_vehicle_salvage = TRUE;
+	options->firefight_custom_tags_pool = TRUE;
+	options->firefight_audio_cues = TRUE;
+	options->firefight_straggler_rescue = TRUE;
+	options->firefight_map_overrides_mode = FALSE;
+	csmemset(options->firefight_v3_reserved, 0, sizeof(options->firefight_v3_reserved));
 }
 
 /* ---------- engine vtable implementation */
@@ -1334,10 +1728,23 @@ static boolean firefight_initialize_for_new_map(
 	for (i = 0; i < FIREFIGHT_MAX_GENERATORS; i++)
 		ff_state.generators[i].object_index = NONE;
 
-	/* Synchronize global campaign difficulty with Firefight variant difficulty */
+	/* Synchronize global campaign difficulty and gravity with Firefight variant options */
 	game_difficulty_level_set((short)PIN(ff->difficulty, 0, NUMBER_OF_GAME_DIFFICULTY_LEVELS - 1));
+	global_gravity = 0.0035651792f;
+	if (opts)
+	{
+		switch (opts->firefight_player_gravity)
+		{
+		case _firefight_gravity_50:  global_gravity *= 0.50f; break;
+		case _firefight_gravity_75:  global_gravity *= 0.75f; break;
+		case _firefight_gravity_150: global_gravity *= 1.50f; break;
+		default: break;
+		}
+	}
+	ff_state.baseline_gravity = global_gravity;
 
 	firefight_spawner_initialize_map();
+	firefight_phase2_on_map_init();
 	firefight_setup_faction_allegiances();
 	if (ff->generator_count > 0)
 	{
@@ -1353,8 +1760,12 @@ static boolean firefight_initialize_for_new_map(
 static void firefight_dispose_from_old_map(
 	void)
 {
+	firefight_trigger_wave_twist_restore();
+	global_gravity = 0.0035651792f;
 	cheat.bottomless_clip = FALSE;
 	cheat.infinite_ammo = FALSE;
+	g_ff_bonus_score_accum = 0;
+	g_ff_koth_hill_total = 0;
 	if (ff_state.session_elapsed_ticks > 0 && !ff_state.match_won && !ff_state.match_lost && global_scenario_index != NONE)
 	{
 		firefight_stats_record_match_end(tag_get_name(global_scenario_index));
@@ -1370,13 +1781,17 @@ static void firefight_player_added(
 
 	if (!player)
 		return;
-	player->team_index = 0;
+	if (!firefight_phase2_allow_player_team_preservation(player->team_index))
+		player->team_index = 0;
 	if (player->unit_index != NONE)
 	{
 		struct unit_datum *unit = unit_try_and_get(player->unit_index);
 
 		if (unit)
-			unit->object.owner_team_index = _game_team_player;
+		{
+			unit->object.owner_team_index = firefight_phase2_allow_player_team_preservation(player->team_index) ?
+				firefight_active_enemy_team() : _game_team_player;
+		}
 		firefight_apply_player_spawn_traits(player_index, player->unit_index);
 	}
 }
@@ -1446,14 +1861,54 @@ static void firefight_player_killed_player(
 	if (abs_idx >= 0 && abs_idx < HALO_PORT_MAXIMUM_NETWORK_PLAYERS)
 		ff_state.player_stats[abs_idx].deaths++;
 
+	{
+		struct game_variant_options const *vs_opts = game_variant_options_get();
+		if (vs_opts && vs_opts->firefight_submode == _ff_submode_versus)
+		{
+			struct player_datum *dead_pl = player_try_and_get(dead_player_index);
+			if (dead_pl && dead_pl->team_index == 1)
+			{
+				if (ff_state.versus_raider_lives_remaining > 0)
+					ff_state.versus_raider_lives_remaining--;
+				if (killing_player_index != NONE && killing_player_index != dead_player_index)
+				{
+					short k_abs = (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(killing_player_index);
+					if (k_abs >= 0 && k_abs < HALO_PORT_MAXIMUM_NETWORK_PLAYERS)
+						ff_state.player_stats[k_abs].score += 300L;
+				}
+				return;
+			}
+		}
+	}
+
 	if (ff_state.shared_lives_remaining > 0)
 		ff_state.shared_lives_remaining--;
 
 	living_players = firefight_count_living_players(&total_players);
 	if (ff_state.shared_lives_remaining == 0 && living_players == 1 && !ff_state.last_man_standing_announced)
 	{
+		struct game_variant_options const *opts = game_variant_options_get();
 		ff_state.last_man_standing_announced = TRUE;
 		firefight_announce_banner(_ff_banner_last_man_standing, 0, 4 * TICKS_PER_SECOND);
+		if (!opts || opts->firefight_last_man_boost)
+		{
+			struct data_iterator p_iter;
+			struct player_datum *p_dat;
+			data_iterator_new(&p_iter, player_data);
+			while ((p_dat = (struct player_datum *)data_iterator_next(&p_iter)) != NULL)
+			{
+				if (!p_dat->quit_out_of_game && p_dat->unit_index != NONE)
+				{
+					struct unit_datum *su = (struct unit_datum *)object_try_and_get_and_verify_type(
+						p_dat->unit_index, _object_mask_unit);
+					if (su && !TEST_FLAG(su->object.damage_flags, _object_dead_bit))
+					{
+						su->object.shield_vitality = MAX(su->object.shield_vitality, 1.5f);
+						p_dat->speed_multiplier *= 1.20f;
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -1476,15 +1931,38 @@ static void firefight_apply_tick_player_traits(
 	{
 		struct unit_datum *unit;
 
-		if (player->team_index != 0)
+		if (player->team_index != 0 && !firefight_phase2_allow_player_team_preservation(player->team_index))
 			player->team_index = 0;
 		if (player->unit_index == NONE)
 			continue;
 		unit = (struct unit_datum *)object_try_and_get_and_verify_type(player->unit_index, _object_mask_unit);
 		if (!unit)
 			continue;
-		if (unit->object.owner_team_index != _game_team_player)
+		if (unit->object.owner_team_index != _game_team_player &&
+			!firefight_phase2_allow_player_team_preservation(player->team_index))
+		{
 			unit->object.owner_team_index = _game_team_player;
+		}
+		{
+			real base_speed = 1.0f;
+			if (opts)
+			{
+				switch (opts->firefight_player_speed)
+				{
+				case _firefight_speed_75:  base_speed = 0.75f; break;
+				case _firefight_speed_125: base_speed = 1.25f; break;
+				case _firefight_speed_150: base_speed = 1.50f; break;
+				default:                   base_speed = 1.00f; break;
+				}
+			}
+			if (ff_state.active_wave_twist == _ff_twist_speed_frenzy)
+				base_speed *= 1.20f;
+			if (firefight_phase2_allow_player_team_preservation(player->team_index))
+				unit->object.owner_team_index = firefight_active_enemy_team();
+			if (ff_state.last_man_standing_announced && (!opts || opts->firefight_last_man_boost))
+				base_speed *= 1.20f;
+			player->speed_multiplier = base_speed;
+		}
 
 		if (ammo_mode != _firefight_ammo_normal && (game_time_get() % 15) == 0)
 		{
@@ -1577,6 +2055,7 @@ static void firefight_update(
 	firefight_generators_update();
 	firefight_prune_dead_tracked_enemies();
 	ff_state.team_score = campaign_score_team_points();
+	firefight_phase2_update();
 
 	/* Check wipe / defeat condition */
 	living_players = firefight_count_living_players(&total_players);
@@ -1662,6 +2141,7 @@ static void firefight_update(
 		{
 			ff_state.phase_state = _ff_phase_wave_clear;
 			ff_state.phase_timer_ticks = 3 * TICKS_PER_SECOND;
+			firefight_phase2_on_wave_clear();
 		}
 		break;
 	}
@@ -1680,14 +2160,17 @@ static void firefight_update(
 			}
 			else if (ff->bonus_round_enabled && !ff_state.in_bonus_round)
 			{
-				/* Enter 60-second Bonus Round (despawn Round 5 vehicle first, ejecting passengers) */
+				short bonus_secs = (opts && opts->firefight_bonus_duration_sec >= 15) ?
+					opts->firefight_bonus_duration_sec : 60;
+				/* Enter configured Bonus Round (despawn Round 5 vehicle first, ejecting passengers) */
 				firefight_despawn_round_vehicles();
 				ff_state.in_bonus_round = TRUE;
 				ff_state.phase_state = _ff_phase_bonus_round;
-				ff_state.phase_timer_ticks = FIREFIGHT_BONUS_ROUND_TICKS;
+				ff_state.phase_timer_ticks = bonus_secs * TICKS_PER_SECOND;
+				firefight_phase2_on_bonus_round_start();
 				firefight_recalculate_skulls_and_multiplier();
 				firefight_spawn_wave(ff_state.current_set, ff_state.current_round, 1, TRUE);
-				firefight_announce_banner(_ff_banner_bonus_round, 0, 4 * TICKS_PER_SECOND);
+				firefight_announce_banner(_ff_banner_bonus_round, ff_state.active_bonus_style, 4 * TICKS_PER_SECOND);
 			}
 			else
 			{
@@ -1786,8 +2269,11 @@ static boolean firefight_allow_pick_up(
 	long unit_index,
 	long weapon_index)
 {
+	struct game_variant_options const *opts = game_variant_options_get();
 	(void)unit_index;
 	(void)weapon_index;
+	if (firefight_active() && opts && opts->firefight_submode == _ff_submode_escalation)
+		return FALSE;
 	return TRUE;
 }
 
@@ -1821,7 +2307,7 @@ static void firefight_prespawn_player_update(
 {
 	struct player_datum *player = player_try_and_get(player_index);
 
-	if (player)
+	if (player && !firefight_phase2_allow_player_team_preservation(player->team_index))
 		player->team_index = 0;
 }
 
@@ -1875,3 +2361,946 @@ struct game_engine firefight_engine =
 	NULL,
 	firefight_did_player_win
 };
+
+/* ---------- Phase 2: KOTH, HVT Bosses, Wave Twists, Combo, Map Triggers & Audio */
+
+char const *firefight_wave_twist_name(byte twist_id)
+{
+	static char const *const names[NUMBER_OF_FF_WAVE_TWISTS] = {
+		"NONE",
+		"LOW GRAVITY SURGE",
+		"BLACKOUT / CLOAK",
+		"HEAVY ARMOR",
+		"SPEED FRENZY",
+		"EXPLOSIVE BARRAGE",
+		"ORDNANCE RAIN",
+		"CHAMPION SQUAD",
+		"DOUBLE SCORE"
+	};
+	return (twist_id < NUMBER_OF_FF_WAVE_TWISTS) ? names[twist_id] : "NONE";
+}
+
+char const *firefight_hvt_title_name(short title_id)
+{
+	static char const *const names[NUMBER_OF_FF_HVT_TITLES] = {
+		"WARLORD 'VADUM",
+		"ALPHA HUNTER",
+		"CARRIER PRIME",
+		"MONITOR GUARDIAN",
+		"COMMANDER KEYES",
+		"ZEALOT FIELD MASTER",
+		"SPEC-OPS COMMANDER",
+		"FLOOD JUGGERNAUT",
+		"SENTINEL ENFORCER",
+		"HERETIC LEADER"
+	};
+	return (title_id >= 0 && title_id < NUMBER_OF_FF_HVT_TITLES) ? names[title_id] : "HIGH-VALUE TARGET";
+}
+
+char const *firefight_bonus_style_name(byte style_id)
+{
+	static char const *const names[NUMBER_OF_FIREFIGHT_BONUS_STYLES] = {
+		"ROTATING",
+		"GRUNTPOCALYPSE",
+		"SNIPER PINATA",
+		"FLOOD FRENZY",
+		"BANSHEE SWARM",
+		"ELITE ZEALOT DUEL",
+		"VEHICLE STAMPEDE"
+	};
+	return (style_id < NUMBER_OF_FIREFIGHT_BONUS_STYLES) ? names[style_id] : "GRUNTPOCALYPSE";
+}
+
+void firefight_play_audio_cue(short cue_id)
+{
+	struct game_variant_options const *opts = game_variant_options_get();
+	short sound_idx = 0;
+
+	if (opts && !opts->firefight_audio_cues)
+		return;
+	switch (cue_id)
+	{
+	case _ff_cue_boss_incoming:
+	case _ff_cue_generator_alert:
+	case _ff_cue_defeat:
+		sound_idx = 2; /* error / alert ping */
+		break;
+	case _ff_cue_hvt_slain:
+	case _ff_cue_koth_captured:
+	case _ff_cue_victory:
+	case _ff_cue_tier_up:
+		sound_idx = 0; /* forward / positive chime */
+		break;
+	case _ff_cue_req_buy:
+		sound_idx = 4; /* click */
+		break;
+	default:
+		sound_idx = 1;
+		break;
+	}
+	ui_play_audio_feedback_sound(sound_idx);
+}
+
+void firefight_trigger_wave_twist_restore(void)
+{
+	if (ff_state.baseline_gravity > 0.0f)
+		global_gravity = ff_state.baseline_gravity;
+	if (ff_state.active_wave_twist != _ff_twist_none)
+	{
+		ff_state.active_wave_twist = _ff_twist_none;
+		firefight_recalculate_skulls_and_multiplier();
+	}
+}
+
+void firefight_evaluate_map_triggers(short event_type, short event_param)
+{
+	int t;
+
+	for (t = 0; t < 16; t++)
+	{
+		unsigned char active = 0, cond = 0, act = 0, chan = 0;
+		short param = 0;
+		real_point3d zone_pt;
+		boolean have_zone = FALSE;
+		zone_pt.x = 0.0f; zone_pt.y = 0.0f; zone_pt.z = 0.0f;
+
+		if (!forge_ff_get_trigger_raw(t, &active, &cond, &act, &chan, &param))
+			continue;
+		if (!active || cond != (unsigned char)event_type)
+			continue;
+		if ((cond == _ff_trig_cond_player_enter_zone ||
+			 cond == _ff_trig_cond_wave_start ||
+			 cond == _ff_trig_cond_round_start ||
+			 cond == _ff_trig_cond_boss_wave ||
+			 cond == _ff_trig_cond_generator_lost) &&
+			chan != 0 && (short)chan != event_param)
+		{
+			continue;
+		}
+		if ((ff_state.map_triggers_fired_mask & (1U << t)) != 0 &&
+			cond != _ff_trig_cond_wave_start &&
+			cond != _ff_trig_cond_round_start)
+		{
+			continue;
+		}
+		ff_state.map_triggers_fired_mask |= (1U << t);
+
+		{
+			float xyz[96];
+			float rads[32];
+			unsigned char chans[32];
+			int n = forge_ff_get_zone_markers(14, xyz, rads, chans, 32);
+			int m;
+			for (m = 0; m < n; m++)
+			{
+				if (chans[m] == chan || chan == 0)
+				{
+					zone_pt.x = xyz[m * 3 + 0];
+					zone_pt.y = xyz[m * 3 + 1];
+					zone_pt.z = xyz[m * 3 + 2];
+					have_zone = TRUE;
+					break;
+				}
+			}
+		}
+
+		switch (act)
+		{
+		case _ff_trig_act_spawn_ordnance:
+			firefight_spawn_ordnance_drop(param > 0);
+			break;
+		case _ff_trig_act_spawn_squad:
+			firefight_spawner_spawn_custom_trigger_squad(have_zone ? &zone_pt : NULL, param > 0 ? param : 4, FALSE);
+			break;
+		case _ff_trig_act_spawn_boss:
+			firefight_spawner_spawn_hvt_boss(ff_state.current_set, ff_state.current_round, ff_state.current_wave);
+			break;
+		case _ff_trig_act_activate_twist:
+			firefight_trigger_wave_twist_restore();
+			ff_state.active_wave_twist = (byte)PIN(param > 0 ? param : 1, 1, NUMBER_OF_FF_WAVE_TWISTS - 1);
+			if (ff_state.active_wave_twist == _ff_twist_low_grav && ff_state.baseline_gravity > 0.0f)
+				global_gravity = ff_state.baseline_gravity * 0.45f;
+			firefight_recalculate_skulls_and_multiplier();
+			firefight_announce_banner(_ff_banner_wave_twist, ff_state.active_wave_twist, 4 * TICKS_PER_SECOND);
+			break;
+		case _ff_trig_act_bonus_life:
+			firefight_add_shared_lives(param > 0 ? param : 1);
+			firefight_announce_banner(_ff_banner_bonus_life, param > 0 ? param : 1, 3 * TICKS_PER_SECOND);
+			break;
+		case _ff_trig_act_grant_req:
+		{
+			short p;
+			long cr = (param > 0) ? (long)param : 250L;
+			for (p = 0; p < HALO_PORT_MAXIMUM_NETWORK_PLAYERS; p++)
+				ff_state.req_credits[p] += cr;
+			break;
+		}
+		case _ff_trig_act_banner_alert:
+			firefight_announce_banner(_ff_banner_trigger_event, param, 4 * TICKS_PER_SECOND);
+			break;
+		default:
+			break;
+		}
+	}
+}
+
+static void firefight_phase2_on_map_init(void)
+{
+	struct game_variant_options const *opts = game_variant_options_get();
+	unsigned char cfg[10];
+	short p;
+
+	g_ff_bonus_score_accum = 0;
+	g_ff_koth_hill_total = 0;
+	ff_state.map_triggers_fired_mask = 0;
+
+	/* Apply authored [FirefightMapConfig] if enabled & map defaults take precedence */
+	csmemset(cfg, 0, sizeof(cfg));
+	if (forge_ff_get_map_config_raw(cfg, sizeof(cfg)) && cfg[0] != 0)
+	{
+		if (!opts || !opts->firefight_map_overrides_mode || cfg[9] != 0)
+		{
+			struct game_variant_options updated;
+			if (opts)
+			{
+				updated = *opts;
+				updated.firefight_submode = cfg[1];
+				updated.firefight_wave_twists = cfg[6];
+				updated.firefight_hvt_bosses = cfg[7];
+				updated.firefight_bonus_round_style = cfg[8];
+				game_set_game_variant_options(&updated);
+				opts = game_variant_options_get();
+			}
+			global_variant.game_engine_variant.firefight.wave_faction = cfg[2];
+			global_variant.game_engine_variant.firefight.difficulty = cfg[3];
+			if (cfg[4] <= 10)
+				global_variant.game_engine_variant.firefight.set_limit = cfg[4];
+			if ((signed char)cfg[5] != 0)
+				ff_state.shared_lives_remaining = (signed char)cfg[5];
+		}
+	}
+
+	/* Initialize KOTH hills if _ff_submode_koth */
+	if (opts && opts->firefight_submode == _ff_submode_koth)
+	{
+		g_ff_koth_hill_total = firefight_spawner_collect_markers_by_type(
+			9, g_ff_koth_hills, g_ff_koth_radii, 16);
+		if (g_ff_koth_hill_total == 0)
+		{
+			struct scenario *scen = global_scenario_try_and_get();
+			if (scen)
+			{
+				short i;
+				for (i = 0; i < scen->players.count && g_ff_koth_hill_total < 4; i += 2)
+				{
+					struct player_starting_location *loc = TAG_BLOCK_GET_ELEMENT(
+						&scen->players, i, struct player_starting_location);
+					if (loc)
+					{
+						g_ff_koth_hills[g_ff_koth_hill_total] = loc->position;
+						g_ff_koth_radii[g_ff_koth_hill_total] = 6.5f;
+						g_ff_koth_hill_total++;
+					}
+				}
+			}
+		}
+		if (g_ff_koth_hill_total > 0)
+		{
+			ff_state.koth_active = TRUE;
+			ff_state.koth_hill_index = 0;
+			ff_state.koth_hill_count = g_ff_koth_hill_total;
+			ff_state.koth_hill_pos = g_ff_koth_hills[0];
+			ff_state.koth_hill_radius = (g_ff_koth_radii[0] >= 1.5f) ? g_ff_koth_radii[0] : 6.5f;
+			ff_state.koth_progress_ticks = 0;
+			ff_state.koth_captures = 0;
+			ff_state.koth_target_ticks = (opts->firefight_koth_hill_time == _ff_koth_120s) ? (120 * TICKS_PER_SECOND) :
+				((opts->firefight_koth_hill_time == _ff_koth_90s) ? (90 * TICKS_PER_SECOND) : (60 * TICKS_PER_SECOND));
+		}
+	}
+
+	/* Initialize Requisition Credits, Escalation Ladder, Versus Lives, Director Budget */
+	{
+		long start_cr = 500;
+		if (opts)
+		{
+			switch (opts->firefight_req_start_credits)
+			{
+			case _ff_req_start_0:    start_cr = 0; break;
+			case _ff_req_start_1000: start_cr = 1000; break;
+			case _ff_req_start_2000: start_cr = 2000; break;
+			default:                 start_cr = 500; break;
+			}
+		}
+		for (p = 0; p < HALO_PORT_MAXIMUM_NETWORK_PLAYERS; p++)
+		{
+			ff_state.req_credits[p] = start_cr;
+			ff_state.esc_tier[p] = 0;
+			ff_state.esc_tier_kills[p] = 0;
+		}
+		if (opts && opts->firefight_submode == _ff_submode_escalation)
+		{
+			unsigned long seed = (unsigned long)(game_time_get() + 0xA3C5UL);
+			for (p = 0; p < 14; p++)
+				ff_state.esc_ladder_weap_tags[p] = firefight_spawner_find_esc_weapon_tag(p, opts->firefight_escalation_ladder, seed);
+		}
+		if (opts && opts->firefight_submode == _ff_submode_versus)
+		{
+			switch (opts->firefight_versus_raider_lives)
+			{
+			case _ff_vs_lives_3:  ff_state.versus_raider_lives_remaining = 3; break;
+			case _ff_vs_lives_5:  ff_state.versus_raider_lives_remaining = 5; break;
+			case _ff_vs_lives_10: ff_state.versus_raider_lives_remaining = 10; break;
+			default:              ff_state.versus_raider_lives_remaining = -1; break;
+			}
+		}
+		ff_state.director_max_budget = 1000;
+		ff_state.director_budget = 500;
+	}
+}
+
+static void firefight_phase2_on_wave_start(short set_num, short round_num, short wave_num)
+{
+	struct game_variant_options const *opts = game_variant_options_get();
+	byte twist_mode = opts ? opts->firefight_wave_twists : _ff_twists_standard;
+	byte hvt_mode = opts ? opts->firefight_hvt_bosses : _ff_hvt_on;
+	boolean is_boss = firefight_wave_will_have_heavy_or_boss(set_num, round_num, wave_num);
+
+	firefight_trigger_wave_twist_restore();
+
+	if (twist_mode != _ff_twists_off)
+	{
+		unsigned long roll = (unsigned long)(game_time_get() * 1103515245UL + (unsigned long)wave_num * 97UL + (unsigned long)round_num * 31UL);
+		short pct = (short)((roll >> 8) % 100UL);
+		short threshold = (twist_mode == _ff_twists_every_wave) ? 100 :
+			((twist_mode == _ff_twists_frequent) ? 65 : 35);
+		if (pct < threshold)
+		{
+			byte tid = (byte)(((roll >> 16) % (NUMBER_OF_FF_WAVE_TWISTS - 1)) + 1);
+			ff_state.active_wave_twist = tid;
+			if (tid == _ff_twist_low_grav && ff_state.baseline_gravity > 0.0f)
+				global_gravity = ff_state.baseline_gravity * 0.45f;
+			else if (tid == _ff_twist_ordnance_rain)
+			{
+				firefight_spawn_ordnance_drop(FALSE);
+				firefight_spawn_ordnance_drop(TRUE);
+			}
+			firefight_recalculate_skulls_and_multiplier();
+			firefight_announce_banner(_ff_banner_wave_twist, tid, 4 * TICKS_PER_SECOND);
+		}
+	}
+
+	if ((hvt_mode == _ff_hvt_every_wave) || (hvt_mode == _ff_hvt_on && is_boss))
+		firefight_spawner_spawn_hvt_boss(set_num, round_num, wave_num);
+
+	firefight_evaluate_map_triggers(_ff_trig_cond_wave_start, wave_num);
+	if (is_boss)
+		firefight_evaluate_map_triggers(_ff_trig_cond_boss_wave, wave_num);
+	firefight_play_audio_cue(is_boss ? _ff_cue_boss_incoming : _ff_cue_wave_start);
+}
+
+static void firefight_phase2_on_wave_clear(void)
+{
+	struct game_variant_options const *opts = game_variant_options_get();
+	short p;
+	long rate_pct = 100;
+
+	firefight_trigger_wave_twist_restore();
+	if (opts)
+	{
+		switch (opts->firefight_req_earn_rate)
+		{
+		case _ff_req_rate_50:  rate_pct = 50; break;
+		case _ff_req_rate_150: rate_pct = 150; break;
+		case _ff_req_rate_200: rate_pct = 200; break;
+		default:               rate_pct = 100; break;
+		}
+	}
+	for (p = 0; p < HALO_PORT_MAXIMUM_NETWORK_PLAYERS; p++)
+		ff_state.req_credits[p] += (150L * rate_pct) / 100L;
+}
+
+static void firefight_phase2_on_bonus_round_start(void)
+{
+	struct game_variant_options const *opts = game_variant_options_get();
+	byte cfg_style = opts ? opts->firefight_bonus_round_style : _ff_bonus_style_rotating;
+
+	firefight_trigger_wave_twist_restore();
+	if (cfg_style == _ff_bonus_style_rotating)
+	{
+		ff_state.active_bonus_style = (byte)((ff_state.bonus_style_rotation_idx % 6) + 1);
+		ff_state.bonus_style_rotation_idx++;
+	}
+	else
+	{
+		ff_state.active_bonus_style = (byte)PIN(cfg_style, 1, NUMBER_OF_FIREFIGHT_BONUS_STYLES - 1);
+	}
+	firefight_play_audio_cue(_ff_cue_bonus_round);
+}
+
+static void firefight_phase2_update(void)
+{
+	struct game_variant_options const *opts = game_variant_options_get();
+
+	/* 1. Kill-Streak Combo decay timer (6s window) */
+	if (ff_state.combo_timer_ticks > 0)
+	{
+		ff_state.combo_timer_ticks--;
+		if (ff_state.combo_timer_ticks == 0)
+		{
+			ff_state.combo_tier = 0;
+			ff_state.combo_kill_count = 0;
+			ff_state.combo_multiplier = 1.0f;
+		}
+	}
+
+	/* 2. HVT Boss vitality tracking & fallback death check */
+	if (ff_state.hvt_active && ff_state.hvt_unit_index != NONE)
+	{
+		struct unit_datum *hu = (struct unit_datum *)object_try_and_get_and_verify_type(
+			ff_state.hvt_unit_index, _object_mask_unit);
+		if (!hu || TEST_FLAG(hu->object.damage_flags, _object_dead_bit) || hu->object.body_vitality <= 0.0f)
+		{
+			real_point3d dpos;
+			if (hu)
+				object_get_origin(ff_state.hvt_unit_index, &dpos);
+			else if (ff_state.wave_spawn_zone_count > 0)
+				dpos = ff_state.wave_spawn_zones[0];
+			else
+				csmemset(&dpos, 0, sizeof(dpos));
+
+			ff_state.hvt_active = FALSE;
+			ff_state.hvt_unit_index = NONE;
+			ff_state.hvt_total_slain++;
+			g_ff_bonus_score_accum += 1500L;
+			firefight_spawner_drop_hvt_loot(&dpos);
+			firefight_announce_banner(_ff_banner_hvt_slain, ff_state.hvt_title_id, 4 * TICKS_PER_SECOND);
+			firefight_evaluate_map_triggers(_ff_trig_cond_hvt_slain, 1);
+			firefight_play_audio_cue(_ff_cue_hvt_slain);
+		}
+		else
+		{
+			ff_state.hvt_hp_frac = PIN(hu->object.body_vitality, 0.0f, 1.0f);
+			ff_state.hvt_shd_frac = PIN(hu->object.shield_vitality, 0.0f, 1.0f);
+		}
+	}
+
+	/* 3. KOTH Hill capture / contest / rotation */
+	if (ff_state.koth_active && ff_state.koth_hill_count > 0)
+	{
+		boolean player_in = FALSE;
+		boolean enemy_in = FALSE;
+		short i;
+
+		if (player_data)
+		{
+			struct data_iterator iter;
+			struct player_datum *pl;
+			data_iterator_new(&iter, player_data);
+			while ((pl = (struct player_datum *)data_iterator_next(&iter)) != NULL)
+			{
+				if (pl->unit_index != NONE && (!opts || opts->firefight_submode != _ff_submode_versus || pl->team_index == 0))
+				{
+					struct unit_datum *pu = unit_try_and_get(pl->unit_index);
+					if (pu && !TEST_FLAG(pu->object.damage_flags, _object_dead_bit))
+					{
+						real_point3d ppos;
+						object_get_origin(pl->unit_index, &ppos);
+						if (distance3d(&ppos, &ff_state.koth_hill_pos) <= ff_state.koth_hill_radius)
+						{
+							player_in = TRUE;
+							break;
+						}
+					}
+				}
+			}
+		}
+
+		for (i = 0; i < FIREFIGHT_MAX_TRACKED_ENEMIES; i++)
+		{
+			long e_idx = ff_state.tracked_enemy_units[i];
+			struct unit_datum *eu;
+			real_point3d epos;
+			if (e_idx == NONE)
+				continue;
+			eu = unit_try_and_get(e_idx);
+			if (!eu || TEST_FLAG(eu->object.damage_flags, _object_dead_bit))
+				continue;
+			object_get_origin(e_idx, &epos);
+			if (distance3d(&epos, &ff_state.koth_hill_pos) <= ff_state.koth_hill_radius)
+			{
+				enemy_in = TRUE;
+				break;
+			}
+		}
+
+		ff_state.koth_contested = (player_in && enemy_in);
+		if (player_in && !enemy_in)
+		{
+			ff_state.koth_progress_ticks++;
+			if ((ff_state.koth_progress_ticks % TICKS_PER_SECOND) == 0)
+				g_ff_bonus_score_accum += 50L;
+			if (ff_state.koth_progress_ticks >= ff_state.koth_target_ticks)
+			{
+				ff_state.koth_captures++;
+				ff_state.koth_progress_ticks = 0;
+				firefight_add_shared_lives(1);
+				firefight_spawn_ordnance_drop(TRUE);
+				ff_state.koth_hill_index = (short)((ff_state.koth_hill_index + 1) % ff_state.koth_hill_count);
+				ff_state.koth_hill_pos = g_ff_koth_hills[ff_state.koth_hill_index];
+				ff_state.koth_hill_radius = (g_ff_koth_radii[ff_state.koth_hill_index] >= 1.5f) ?
+					g_ff_koth_radii[ff_state.koth_hill_index] : 6.5f;
+				firefight_announce_banner(_ff_banner_koth_captured, ff_state.koth_captures, 4 * TICKS_PER_SECOND);
+				firefight_evaluate_map_triggers(_ff_trig_cond_hill_captured, ff_state.koth_captures);
+				firefight_play_audio_cue(_ff_cue_koth_captured);
+			}
+		}
+	}
+
+	/* 4. 20s Anti-Stuck Straggler Rescue & Zone Triggers every 1s */
+	if ((ff_state.session_elapsed_ticks % TICKS_PER_SECOND) == 0)
+	{
+		if (ff_state.phase_state == _ff_phase_wave_active && (!opts || opts->firefight_straggler_rescue))
+			firefight_spawner_rescue_stuck_stragglers();
+
+		if (player_data)
+		{
+			float xyz[96], rads[32];
+			unsigned char chans[32];
+			int nz = forge_ff_get_zone_markers(14, xyz, rads, chans, 32);
+			if (nz > 0)
+			{
+				struct data_iterator iter;
+				struct player_datum *pl;
+				data_iterator_new(&iter, player_data);
+				while ((pl = (struct player_datum *)data_iterator_next(&iter)) != NULL)
+				{
+					real_point3d ppos;
+					int zi;
+					if (pl->unit_index == NONE)
+						continue;
+					object_get_origin(pl->unit_index, &ppos);
+					for (zi = 0; zi < nz; zi++)
+					{
+						real_point3d zp;
+						zp.x = xyz[zi * 3]; zp.y = xyz[zi * 3 + 1]; zp.z = xyz[zi * 3 + 2];
+						if (distance3d(&ppos, &zp) <= (rads[zi] >= 1.5f ? rads[zi] : 6.0f))
+							firefight_evaluate_map_triggers(_ff_trig_cond_player_enter_zone, (short)chans[zi]);
+					}
+				}
+			}
+		}
+	}
+
+	/* 5. AI Director Threat Budget regen & 20s Skull Trap expiration */
+	if (ff_state.director_skull_trap_ticks > 0)
+	{
+		ff_state.director_skull_trap_ticks--;
+		if (ff_state.director_skull_trap_ticks == 0)
+			firefight_recalculate_skulls_and_multiplier();
+	}
+	if (opts && opts->firefight_submode == _ff_submode_director && (ff_state.session_elapsed_ticks % 15) == 0)
+	{
+		short gain = 12;
+		switch (opts->firefight_director_budget_rate)
+		{
+		case _ff_dir_rate_75:  gain = 9; break;
+		case _ff_dir_rate_150: gain = 18; break;
+		case _ff_dir_rate_200: gain = 24; break;
+		default:               gain = 12; break;
+		}
+		ff_state.director_budget = (short)MIN((int)ff_state.director_max_budget, (int)ff_state.director_budget + gain);
+	}
+
+	ff_state.team_score = campaign_score_team_points() + g_ff_bonus_score_accum;
+}
+
+static void firefight_phase2_on_enemy_killed(long dead_unit_index, long killer_player_index, byte tier, boolean headshot)
+{
+	struct game_variant_options const *opts = game_variant_options_get();
+	short abs_idx = (killer_player_index != NONE) ?
+		(short)DATUM_INDEX_TO_ABSOLUTE_INDEX(killer_player_index) : NONE;
+
+	/* 1. Kill-Streak Combo (x1.0 .. x4.0) */
+	if (!opts || opts->firefight_combo_scoring)
+	{
+		ff_state.combo_kill_count++;
+		ff_state.combo_timer_ticks = 6 * TICKS_PER_SECOND;
+		ff_state.combo_tier = (short)MIN(5, ff_state.combo_kill_count / 3);
+		ff_state.combo_multiplier = 1.0f + (real)ff_state.combo_tier * 0.5f;
+		if (ff_state.combo_tier >= 5)
+			ff_state.combo_multiplier = 4.0f;
+	}
+	else
+	{
+		ff_state.combo_tier = 0;
+		ff_state.combo_multiplier = 1.0f;
+	}
+
+	if (abs_idx >= 0 && abs_idx < HALO_PORT_MAXIMUM_NETWORK_PLAYERS)
+	{
+		long base_pts = (tier == _ff_tier_boss_heavy) ? 250L : ((tier == _ff_tier_commander) ? 100L : 50L);
+		long add_pts = (long)((real)base_pts * MAX(1.0f, ff_state.combo_multiplier) + (headshot ? 25.0f : 0.0f));
+		ff_state.player_stats[abs_idx].score += add_pts;
+		g_ff_bonus_score_accum += (add_pts - base_pts);
+
+		/* Requisition Credit award */
+		if (opts && opts->firefight_submode == _ff_submode_requisition)
+		{
+			long base_cr = (tier == _ff_tier_boss_heavy) ? 200L : ((tier == _ff_tier_commander) ? 100L : ((tier == _ff_tier_infantry) ? 50L : 25L));
+			long rate_pct = 100;
+			if (opts->firefight_req_earn_rate == _ff_req_rate_50) rate_pct = 50;
+			else if (opts->firefight_req_earn_rate == _ff_req_rate_150) rate_pct = 150;
+			else if (opts->firefight_req_earn_rate == _ff_req_rate_200) rate_pct = 200;
+			if (dead_unit_index == ff_state.hvt_unit_index)
+				base_cr += 500L;
+			ff_state.req_credits[abs_idx] += (base_cr * rate_pct) / 100L;
+		}
+
+		/* Escalation tier progression */
+		if (opts && opts->firefight_submode == _ff_submode_escalation)
+		{
+			short req_k = firefight_escalation_required_kills();
+			ff_state.esc_tier_kills[abs_idx]++;
+			if (ff_state.esc_tier_kills[abs_idx] >= req_k)
+			{
+				struct player_datum *kpl = player_try_and_get(killer_player_index);
+				ff_state.esc_tier_kills[abs_idx] = 0;
+				ff_state.esc_tier[abs_idx]++;
+				if (ff_state.esc_tier[abs_idx] >= 14)
+				{
+					g_ff_bonus_score_accum += 2500L;
+					ff_state.player_stats[abs_idx].score += 2500L;
+					firefight_add_shared_lives(1);
+					if (global_variant.game_engine_variant.firefight.set_limit == 1)
+					{
+						ff_state.match_won = TRUE;
+						ff_state.phase_state = _ff_phase_victory;
+						firefight_announce_banner(_ff_banner_victory, 0, 5 * TICKS_PER_SECOND);
+						firefight_play_audio_cue(_ff_cue_victory);
+						return;
+					}
+					ff_state.esc_tier[abs_idx] = 0;
+				}
+				firefight_announce_banner(_ff_banner_escalation_tier, ff_state.esc_tier[abs_idx], 3 * TICKS_PER_SECOND);
+				firefight_play_audio_cue(_ff_cue_tier_up);
+				if (kpl && kpl->unit_index != NONE)
+					firefight_equip_escalation_weapon(killer_player_index, kpl->unit_index);
+			}
+		}
+	}
+
+	/* 2. Direct HVT death check */
+	if (ff_state.hvt_active && dead_unit_index == ff_state.hvt_unit_index)
+	{
+		real_point3d dpos;
+		object_get_origin(dead_unit_index, &dpos);
+		ff_state.hvt_active = FALSE;
+		ff_state.hvt_unit_index = NONE;
+		ff_state.hvt_total_slain++;
+		g_ff_bonus_score_accum += 1500L;
+		firefight_spawner_drop_hvt_loot(&dpos);
+		firefight_announce_banner(_ff_banner_hvt_slain, ff_state.hvt_title_id, 4 * TICKS_PER_SECOND);
+		firefight_evaluate_map_triggers(_ff_trig_cond_hvt_slain, 1);
+		firefight_play_audio_cue(_ff_cue_hvt_slain);
+	}
+}
+
+static boolean firefight_phase2_allow_player_team_preservation(short team_index)
+{
+	struct game_variant_options const *opts = game_variant_options_get();
+	return (opts && (opts->firefight_submode == _ff_submode_versus || opts->firefight_submode == _ff_submode_director) && team_index == 1);
+}
+
+static void firefight_equip_escalation_weapon(long player_index, long unit_index)
+{
+	struct game_variant_options const *opts = game_variant_options_get();
+	short slot = (player_index != NONE) ? (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index) : 0;
+	short tier = (slot >= 0 && slot < HALO_PORT_MAXIMUM_NETWORK_PLAYERS) ?
+		(short)PIN(ff_state.esc_tier[slot], 0, 13) : 0;
+	long weap_tag = ff_state.esc_ladder_weap_tags[tier];
+	byte ladder = opts ? opts->firefight_escalation_ladder : _ff_esc_ladder_classic;
+
+	if (unit_index == NONE)
+		return;
+	if (weap_tag == NONE)
+	{
+		weap_tag = firefight_spawner_find_esc_weapon_tag(tier, ladder, 0xA3C5UL);
+		ff_state.esc_ladder_weap_tags[tier] = weap_tag;
+	}
+	if (weap_tag == NONE)
+		return;
+
+	unit_delete_all_weapons(unit_index);
+	firefight_give_player_weapon_tag(unit_index, weap_tag);
+	{
+		long pistol_tag = tag_loaded(WEAPON_DEFINITION_TAG, "weapons\\pistol\\pistol");
+		if (tier == 13 && pistol_tag != NONE && pistol_tag != weap_tag)
+			firefight_give_player_weapon_tag(unit_index, pistol_tag);
+	}
+}
+
+short firefight_escalation_required_kills(void)
+{
+	struct game_variant_options const *opts = game_variant_options_get();
+	if (!opts)
+		return 5;
+	switch (opts->firefight_escalation_kills)
+	{
+	case _ff_esc_kills_8:  return 8;
+	case _ff_esc_kills_10: return 10;
+	case _ff_esc_kills_15: return 15;
+	default:               return 5;
+	}
+}
+
+void firefight_escalation_get_weapon_name(short tier_idx, char *out_name, size_t name_sz)
+{
+	short tier = (short)PIN(tier_idx, 0, 13);
+	long tag_idx = ff_state.esc_ladder_weap_tags[tier];
+	if (!out_name || name_sz == 0)
+		return;
+	if (tag_idx != NONE)
+	{
+		char const *raw = tag_get_name(tag_idx);
+		if (raw && raw[0])
+		{
+			char const *leaf = strrchr(raw, '\\');
+			snprintf(out_name, name_sz, "%.28s", leaf ? (leaf + 1) : raw);
+			return;
+		}
+	}
+	snprintf(out_name, name_sz, "TIER %d WEAPON", (int)tier + 1);
+}
+
+short firefight_req_tab_item_count(short tab)
+{
+	switch (tab)
+	{
+	case 0: /* 6 stock + up to 4 [C] custom weapons */
+	{
+		short extra = 0;
+		for (extra = 0; extra < 4; extra++)
+		{
+			if (firefight_spawner_get_custom_weapon_tag(extra, NULL, 0) == NONE)
+				break;
+		}
+		return (short)(6 + extra);
+	}
+	case 1: return 4; /* Gear */
+	case 2: return 6; /* Vehicles */
+	case 3: return 4; /* Strikes */
+	default: return 0;
+	}
+}
+
+boolean firefight_req_get_item_info(short tab, short item_idx, char *out_name, size_t name_sz, long *out_cost)
+{
+	static char const *const weap_names[6] = {
+		"Magnum Pistol", "Assault Rifle", "Shotgun", "Sniper Rifle", "Rocket Launcher", "Fuel Rod / Cannon"
+	};
+	static long const weap_costs[6] = { 100, 150, 250, 400, 600, 750 };
+	static char const *const gear_names[4] = {
+		"Full Ammo & Grenades", "Health + Overshield", "Active Camouflage", "Emergency Shield Charge"
+	};
+	static long const gear_costs[4] = { 100, 300, 350, 200 };
+	static char const *const veh_names[6] = {
+		"Chain Warthog", "Rocket Warthog", "Covenant Ghost", "Scorpion Tank", "Banshee", "Wraith"
+	};
+	static long const veh_costs[6] = { 450, 650, 400, 1200, 900, 1100 };
+	static char const *const strike_names[4] = {
+		"ODST Pelican Drop", "Orbital MAC Strike", "+1 Team Bonus Life", "Heavy Ordnance Crate"
+	};
+	static long const strike_costs[4] = { 800, 1000, 1500, 500 };
+
+	if (out_name && name_sz > 0)
+		out_name[0] = '\0';
+	if (out_cost)
+		*out_cost = 0;
+
+	switch (tab)
+	{
+	case 0:
+		if (item_idx >= 0 && item_idx < 6)
+		{
+			if (out_name) snprintf(out_name, name_sz, "%s", weap_names[item_idx]);
+			if (out_cost) *out_cost = weap_costs[item_idx];
+			return TRUE;
+		}
+		else if (item_idx >= 6 && item_idx < 10)
+		{
+			char cname[40];
+			if (firefight_spawner_get_custom_weapon_tag((short)(item_idx - 6), cname, sizeof(cname)) != NONE)
+			{
+				if (out_name) snprintf(out_name, name_sz, "%s", cname);
+				if (out_cost) *out_cost = 500;
+				return TRUE;
+			}
+		}
+		return FALSE;
+	case 1:
+		if (item_idx < 0 || item_idx >= 4) return FALSE;
+		if (out_name) snprintf(out_name, name_sz, "%s", gear_names[item_idx]);
+		if (out_cost) *out_cost = gear_costs[item_idx];
+		return TRUE;
+	case 2:
+		if (item_idx < 0 || item_idx >= 6) return FALSE;
+		if (out_name) snprintf(out_name, name_sz, "%s", veh_names[item_idx]);
+		if (out_cost) *out_cost = veh_costs[item_idx];
+		return TRUE;
+	case 3:
+		if (item_idx < 0 || item_idx >= 4) return FALSE;
+		if (out_name) snprintf(out_name, name_sz, "%s", strike_names[item_idx]);
+		if (out_cost) *out_cost = strike_costs[item_idx];
+		return TRUE;
+	default:
+		return FALSE;
+	}
+}
+
+boolean firefight_handle_req_purchase(long player_index, short tab, short item_idx)
+{
+	struct game_variant_options const *opts = game_variant_options_get();
+	short slot;
+	long cost = 0;
+	char name_buf[48];
+	long custom_tag = NONE;
+
+	if (!firefight_active() || (opts && opts->firefight_submode != _ff_submode_requisition))
+		return FALSE;
+	if (player_index == NONE)
+		return FALSE;
+	slot = (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index);
+	if (slot < 0 || slot >= HALO_PORT_MAXIMUM_NETWORK_PLAYERS)
+		return FALSE;
+
+	if (!firefight_req_get_item_info(tab, item_idx, name_buf, sizeof(name_buf), &cost))
+		return FALSE;
+	if (ff_state.req_credits[slot] < cost)
+	{
+		firefight_play_audio_cue(_ff_cue_generator_alert);
+		return FALSE;
+	}
+
+	if (tab == 3 && item_idx == 2) /* +1 Team Life */
+	{
+		ff_state.req_credits[slot] -= cost;
+		firefight_add_shared_lives(1);
+		firefight_announce_banner(_ff_banner_req_purchased, (short)(tab * 16 + item_idx), 3 * TICKS_PER_SECOND);
+		firefight_play_audio_cue(_ff_cue_req_buy);
+		return TRUE;
+	}
+
+	if (tab == 0 && item_idx >= 6)
+		custom_tag = firefight_spawner_get_custom_weapon_tag((short)(item_idx - 6), NULL, 0);
+
+	if (!firefight_spawner_deliver_req_item(player_index, tab, item_idx, custom_tag))
+	{
+		firefight_play_audio_cue(_ff_cue_generator_alert);
+		return FALSE;
+	}
+
+	ff_state.req_credits[slot] -= cost;
+	firefight_announce_banner(_ff_banner_req_purchased, (short)(tab * 16 + item_idx), 3 * TICKS_PER_SECOND);
+	firefight_play_audio_cue(_ff_cue_req_buy);
+	return TRUE;
+}
+
+boolean firefight_handle_director_command(short action_idx, real x, real y, real z)
+{
+	static short const dir_costs[8] = { 40, 60, 100, 160, 140, 220, 260, 120 };
+	static short const trap_skulls[4] = {
+		_firefight_skull_catch_bit,
+		_firefight_skull_mythic_bit,
+		_firefight_skull_black_eye_bit,
+		_firefight_skull_boom_bit
+	};
+	struct game_variant_options const *opts = game_variant_options_get();
+	short cost;
+	real_point3d pt;
+
+	if (!firefight_active() || !opts || opts->firefight_submode != _ff_submode_director)
+		return FALSE;
+	if (action_idx < 0 || action_idx >= 8)
+		return FALSE;
+	cost = dir_costs[action_idx];
+	if (ff_state.director_budget < cost)
+	{
+		firefight_play_audio_cue(_ff_cue_generator_alert);
+		return FALSE;
+	}
+
+	if (action_idx == 7)
+	{
+		static byte trap_rot = 0;
+		short trap_slot = (short)(trap_rot % 4);
+		short skull_id = trap_skulls[trap_slot];
+		trap_rot++;
+		ff_state.director_budget -= cost;
+		ff_state.director_skull_trap_id = trap_slot;
+		ff_state.director_skull_trap_ticks = 20 * TICKS_PER_SECOND;
+		firefight_recalculate_skulls_and_multiplier();
+		firefight_announce_banner(_ff_banner_skull_activated, skull_id, 4 * TICKS_PER_SECOND);
+		firefight_play_audio_cue(_ff_cue_boss_incoming);
+		return TRUE;
+	}
+
+	pt.x = x;
+	pt.y = y;
+	pt.z = z;
+
+	/* Enforce >= 12.0 wu clearance from all living Blue/Spartan defenders */
+	if (player_data)
+	{
+		struct data_iterator iter;
+		struct player_datum *pl;
+		data_iterator_new(&iter, player_data);
+		while ((pl = (struct player_datum *)data_iterator_next(&iter)) != NULL)
+		{
+			if (!pl->quit_out_of_game && pl->team_index == 0 && pl->unit_index != NONE)
+			{
+				struct unit_datum *u = (struct unit_datum *)object_try_and_get_and_verify_type(
+					pl->unit_index, _object_mask_unit);
+				if (u && !TEST_FLAG(u->object.damage_flags, _object_dead_bit))
+				{
+					real_point3d ppos;
+					object_get_origin(pl->unit_index, &ppos);
+					if (distance3d(&ppos, &pt) < 12.0f)
+					{
+						firefight_play_audio_cue(_ff_cue_generator_alert);
+						return FALSE;
+					}
+				}
+			}
+		}
+	}
+
+	/* Enforce exclusion outside 'ffsp' type 15 Director Exclusion Zones */
+	{
+		float xyz[96], rads[32];
+		unsigned char chans[32];
+		int n_ex = forge_ff_get_zone_markers(15, xyz, rads, chans, 32);
+		int ei;
+		for (ei = 0; ei < n_ex; ei++)
+		{
+			real_point3d ep;
+			real r = (rads[ei] >= 1.5f) ? rads[ei] : 6.0f;
+			ep.x = xyz[ei * 3]; ep.y = xyz[ei * 3 + 1]; ep.z = xyz[ei * 3 + 2];
+			if (distance3d(&pt, &ep) <= r)
+			{
+				firefight_play_audio_cue(_ff_cue_generator_alert);
+				return FALSE;
+			}
+		}
+	}
+
+	if (!firefight_spawner_spawn_director_unit_or_vehicle(action_idx, &pt))
+	{
+		firefight_play_audio_cue(_ff_cue_generator_alert);
+		return FALSE;
+	}
+
+	ff_state.director_budget -= cost;
+	firefight_announce_banner(_ff_banner_director_drop, action_idx, 3 * TICKS_PER_SECOND);
+	firefight_play_audio_cue(_ff_cue_boss_incoming);
+	return TRUE;
+}

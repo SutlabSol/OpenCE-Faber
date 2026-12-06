@@ -3,7 +3,6 @@
 <menus>
 	<widget name="main_menu/campaign_select/campaign_menu" width="640" height="480" flags="pass_unhandled_to_focused_child">
 		<child widget="main_menu/halo_logo" y="28"/>
-		<child widget="main_menu/faber_logo"/>
 		<child widget="main_menu/campaign_select/campaign_menu_select_list"/>
 	</widget>
 	<widget name="main_menu/campaign_select/campaign_menu_select_list" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_items">
@@ -17,7 +16,6 @@
 	<widget name="main_menu/campaign_select/header_load_game" controller="1" left="35" top="11" width="605" height="59" bitmap="main_menu/campaign_select/header_load_game">
 	</widget>
 	<widget name="main_menu/campaign_select/load_level_extended_desc" width="640" height="480">
-		<child widget="main_menu/current_profile_name"/>
 		<child widget="main_menu/campaign_select/load_level_right_item" x="22" y="2"/>
 	</widget>
 	<widget name="main_menu/campaign_select/load_level_right_data" type="text" controller="1" left="417" top="258" width="146" height="136" font="ui\large_ui" color="#FF2896FF">

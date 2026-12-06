@@ -1479,14 +1479,16 @@ void object_set_visibility(
 	{
 		if (TEST_FLAG(object->object.flags, _object_invisible_bit) && visible_flag)
 		{
-			object_connect_lights(object_index, FALSE, TRUE);
+			if (!TEST_FLAG(object_header_get(object_index)->flags, _object_header_being_deleted_bit))
+				object_connect_lights(object_index, FALSE, TRUE);
 		}
 		else if (!TEST_FLAG(object->object.flags, _object_invisible_bit) && !visible_flag)
 		{
 			object_connect_lights(object_index, TRUE, FALSE);
 		}
 	}
-	else if (!visible_flag && TEST_FLAG(object->object.flags, _object_has_attached_lights_bit))
+	else if (!visible_flag && !TEST_FLAG(object->object.flags, _object_invisible_bit) &&
+		TEST_FLAG(object->object.flags, _object_has_attached_lights_bit))
 	{
 		object_connect_lights(object_index, TRUE, FALSE);
 	}
@@ -4901,8 +4903,17 @@ static void object_connect_lights(
 	boolean disconnect,
 	boolean reconnect)
 {
-	struct object_datum *object = object_get(object_index);
+	struct object_header_datum const *header = object_header_try_and_get(object_index);
+	struct object_datum *object;
 
+	if (!header || !header->datum)
+		return;
+	if (reconnect && TEST_FLAG(header->flags, _object_header_being_deleted_bit))
+		reconnect = FALSE;
+	if (!disconnect && !reconnect)
+		return;
+
+	object = object_get(object_index);
 	if (TEST_FLAG(object->object.flags, _object_has_attached_lights_bit))
 	{
 		short i;
@@ -4911,7 +4922,8 @@ static void object_connect_lights(
 		/* port: the attachments attachments_new made (a map's count) */
 		for (i =0; i<MIN(object_definition->object.attachments.count, MAXIMUM_NUMBER_OF_ATTACHMENTS_PER_OBJECT); ++i)
 		{
-			if (!object->object.attachment_types[i] && object->object.attachment_indices[i]!=NONE)
+			if (object->object.attachment_types[i] == _object_attachment_type_light &&
+				object->object.attachment_indices[i] != NONE)
 			{
 				if (disconnect)
 				{
@@ -5373,6 +5385,7 @@ static void attachments_delete(
 			{
 			case _object_attachment_type_light:
 				light_delete(object->object.attachment_indices[attachment_index]);
+				object->object.attachment_indices[attachment_index] = NONE;
 				break;
 			case _object_attachment_type_looping_sound:
 				game_looping_sound_delete(object->object.attachment_indices[attachment_index]);

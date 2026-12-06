@@ -412,6 +412,7 @@ symbols in this file:
 #include "mcc_cache.h" /* port: port/linux/game/mcc_cache.h */
 #include "mcc_main.h" /* port: port/linux/game/mcc_main.h */
 #include "custom_edition_maps.h" /* port: main_script_map_name, a Custom Edition campaign's maps */
+#include "ui_maps.h" /* port: port/linux/game/ui_maps.c */
 #include "view_fov.h" /* port: display.fov, before the projection and culling */
 
 #if defined(HALO_WINDOWS) || defined(HALO_ANDROID) || defined(__linux__)
@@ -876,7 +877,11 @@ static void create_local_players(
 		if (!main_globals.main_menu_scenario_loaded &&
 			game_connection() == _game_connection_local)
 		{
-			long bot_count = PIN(bots_wanted_count(), 0, 3);
+			char const *bridge_port_env = getenv("HALO_EDITOR_BRIDGE_PORT");
+			char const *bots_env = getenv("HALO_BOTS");
+			boolean tag_test_skip_bots = (bridge_port_env && atoi(bridge_port_env) > 0) &&
+				(!bots_env || !bots_env[0]);
+			long bot_count = tag_test_skip_bots ? 0L : PIN(bots_wanted_count(), 0, 3);
 			long b;
 
 			for (b = 0; b < bot_count; b++)
@@ -1584,8 +1589,8 @@ map was disposed of before it, and nothing of the new one was made, so the
 main menu's map is loaded without disposing of one again */
 static boolean main_map_load_failed = FALSE;
 
-/* port: says `text` (ASCII) when the main menu loads, and goes back to it */
-static void main_return_to_menu_saying(
+/* port: says `text` (ASCII) when the main menu loads */
+static void main_queue_ascii_error_for_menu(
 	char const *text)
 {
 	wchar_t wide[512];
@@ -1595,7 +1600,40 @@ static void main_return_to_menu_saying(
 		wide[index] = (wchar_t)(unsigned char)text[index];
 	wide[index] = 0;
 	display_error_text_when_main_menu_loaded(wide);
+}
+
+/* port: says `text` (ASCII) when the main menu loads, and goes back to it */
+static void main_return_to_menu_saying(
+	char const *text)
+{
+	main_queue_ascii_error_for_menu(text);
 	main_goto_main_menu();
+}
+
+/* port: post-game_load initialization shared by main_new_map and main_load_ui_scenario */
+static void main_new_map_finish(
+	void)
+{
+	create_local_players();
+	game_time_start();
+	game_initial_pulse();
+
+	main_globals.reset_map = FALSE;
+	main_globals.defer_map_change = FALSE;
+	main_globals.revert_map = FALSE;
+	main_globals.skip_cinematic = FALSE;
+	main_globals.saving_map = FALSE;
+	main_globals.won_map = FALSE;
+	main_globals.lost_map = FALSE;
+	main_globals.respawn = FALSE;
+	main_globals.save_core = FALSE;
+	main_globals.switch_to_structure_bsp_index = NONE;
+	main_globals.load_core = main_globals.load_core_at_startup;
+	main_globals.load_core_at_startup = FALSE;
+
+	if (main_globals.allow_persistent_storage)
+		game_state_try_and_load_from_persistent_storage();
+	ui_widgets_disable_pause_game(30);
 }
 
 static void main_new_map(
@@ -1640,33 +1678,9 @@ static void main_new_map(
 		error(_error_immediate, "game_load() failed.");
 	}
 
-	if (!errors_handle())
-	{
-		create_local_players();
-		game_time_start();
-	}
-	else
-	{
+	if (errors_handle())
 		error(_error_immediate, "main_new_map() failed.");
-	}
-	game_initial_pulse();
-
-	main_globals.reset_map = FALSE;
-	main_globals.defer_map_change = FALSE;
-	main_globals.revert_map = FALSE;
-	main_globals.skip_cinematic = FALSE;
-	main_globals.saving_map = FALSE;
-	main_globals.won_map = FALSE;
-	main_globals.lost_map = FALSE;
-	main_globals.respawn = FALSE;
-	main_globals.save_core = FALSE;
-	main_globals.switch_to_structure_bsp_index = NONE;
-	main_globals.load_core = main_globals.load_core_at_startup;
-	main_globals.load_core_at_startup = FALSE;
-
-	if (main_globals.allow_persistent_storage)
-		game_state_try_and_load_from_persistent_storage();
-	ui_widgets_disable_pause_game(30);
+	main_new_map_finish();
 
 	return;
 }
@@ -2066,12 +2080,63 @@ void main_load_ui_scenario(
 	boolean precache_resources)
 {
 	struct game_options options;
+	/* port: route main-menu scenario through display.ui_map with automatic fallback */
+	char const *target;
+	char const *fallback_reason;
+	char preflight_reason[256];
+	boolean is_default;
+	boolean fell_back = FALSE;
+	struct scenario *scenario;
 
-	game_precache_new_map("levels\\ui\\ui", TRUE);
+	ui_maps_consume_reload_requested();
+	target = ui_maps_selected_level_name();
+	fallback_reason = ui_maps_last_fallback_reason();
+	is_default = (_stricmp(target, "levels\\ui\\ui") == 0);
+	if (fallback_reason)
+	{
+		fell_back = TRUE;
+		main_queue_ascii_error_for_menu(fallback_reason);
+	}
+	if (!is_default && !ui_maps_selected_playable(target, preflight_reason, sizeof(preflight_reason)))
+	{
+		error(_error_silent, "ui_maps: %s", preflight_reason);
+		ui_maps_note_load_failed(target);
+		main_queue_ascii_error_for_menu(preflight_reason);
+		target = "levels\\ui\\ui";
+		is_default = TRUE;
+		fell_back = TRUE;
+	}
+	if (!is_default && !cache_files_precache_map_loaded(target) && !cache_files_precache_map_begin(target, FALSE))
+	{
+		snprintf(preflight_reason, sizeof(preflight_reason),
+			"UI map '%.64s' failed precache validation or exceeded cache limit. Loaded default Xbox ui.map.",
+			tag_name_strip_path(target));
+		error(_error_silent, "ui_maps: %s", preflight_reason);
+		ui_maps_note_load_failed(target);
+		main_queue_ascii_error_for_menu(preflight_reason);
+		target = "levels\\ui\\ui";
+		is_default = TRUE;
+		fell_back = TRUE;
+	}
+
+	game_precache_new_map((char *)target, TRUE);
+	if (!is_default && !cache_files_precache_map_loaded(target))
+	{
+		snprintf(preflight_reason, sizeof(preflight_reason),
+			"UI map '%.64s' failed to precache cleanly. Loaded default Xbox ui.map.",
+			tag_name_strip_path(target));
+		error(_error_silent, "ui_maps: %s", preflight_reason);
+		ui_maps_note_load_failed(target);
+		main_queue_ascii_error_for_menu(preflight_reason);
+		target = "levels\\ui\\ui";
+		is_default = TRUE;
+		fell_back = TRUE;
+		game_precache_new_map((char *)target, TRUE);
+	}
 	match_assert("c:\\halo\\SOURCE\\main\\main.c", 1092,
 		!main_globals.main_menu_scenario_loaded);
 	game_options_new(&options);
-	csstrncpy(options.map_name, "levels\\ui\\ui", NUMBEROF(options.map_name) - 1);
+	csstrncpy(options.map_name, target, NUMBEROF(options.map_name) - 1);
 	options.map_name[NUMBEROF(options.map_name) - 1] = 0;
 	game_precache_new_map(options.map_name, TRUE);
 	/* port: (not again after a map that could not load: main_new_map) */
@@ -2082,9 +2147,53 @@ void main_load_ui_scenario(
 	game_engine_dispose();
 	game_set_game_variant(NULL);
 	main_globals.main_menu_scenario_loaded = TRUE;
-	main_new_map(&options);
+	ui_maps_note_active_load(target, fell_back);
+	if (is_default)
+	{
+		main_new_map(&options);
+	}
+	else
+	{
+		boolean initialized = FALSE;
+		boolean loaded_ok = FALSE;
+
+		input_flush();
+		if (game_load(&options))
+		{
+			game_initialize_for_new_map();
+			initialized = TRUE;
+			if (!errors_handle() && cache_files_loaded_scenario_type() == _scenario_type_main_menu)
+			{
+				main_new_map_finish();
+				loaded_ok = TRUE;
+			}
+		}
+		if (!loaded_ok)
+		{
+			char msg[192];
+
+			snprintf(msg, sizeof(msg),
+				"UI map '%.64s' could not be loaded. Loaded default Xbox ui.map.",
+				tag_name_strip_path(target));
+			error(_error_silent, "ui_maps: %s", msg);
+			if (initialized)
+				game_dispose_from_old_map();
+			game_unload();
+			ui_maps_note_load_failed(target);
+			main_queue_ascii_error_for_menu(msg);
+			game_options_new(&options);
+			csstrncpy(options.map_name, "levels\\ui\\ui", NUMBEROF(options.map_name) - 1);
+			options.map_name[NUMBEROF(options.map_name) - 1] = 0;
+			ui_maps_note_active_load("levels\\ui\\ui", TRUE);
+			game_precache_new_map(options.map_name, TRUE);
+			main_new_map(&options);
+		}
+	}
 	director_script_camera(TRUE);
-	scripted_camera_set(0, 0, NONE);
+	/* port: custom UI maps without cutscene camera points must not assert */
+	scenario = global_scenario_try_and_get();
+	if (scenario && scenario->cutscene_camera_points.count > 0)
+		scripted_camera_set(0, 0, NONE);
 	main_menu_active(TRUE);
 	main_globals.load_last_solo_level = TRUE;
 	if (precache_resources)
@@ -2485,7 +2594,7 @@ static void main_port_core_dump(
 	if (tick < 0)
 		tick = config_integer("debug.core_dump_tick");
 	if (tick <= 0 || written || global_scenario_index == NONE || !game_in_progress() ||
-		!strcmp(tag_get_name(global_scenario_index), "levels\\ui\\ui") || game_time_get() < tick)
+		cache_files_loaded_scenario_type() == _scenario_type_main_menu || game_time_get() < tick) /* port: any UI map */
 	{
 		return;
 	}
@@ -2774,6 +2883,11 @@ void main_set_map_name(
 	return;
 }
 
+/* port: Mantle Editor Bridge (Protocol v1; dormant unless configured) */
+extern void mantle_bridge_initialize(void);
+extern void mantle_bridge_process(void);
+extern void mantle_bridge_dispose(void);
+
 static void main_exit(
 	void)
 {
@@ -2793,6 +2907,7 @@ static void main_exit(
 	}
 
 	game_dispose_from_old_map();
+	mantle_bridge_dispose();
 	game_dispose();
 	debug_keys_dispose();
 	console_dispose();
@@ -3677,6 +3792,7 @@ void main_loop_of_death(
 		shell_idle();
 		event_manager_update();
 		telnet_console_process();
+		mantle_bridge_process();
 		overlay_menu_update();
 		link_page_update();
 		/* port: the Theater's replay page (port/linux/game/network_replay_page.c) */
@@ -3855,6 +3971,7 @@ void main_loop(
 	debug_keys_initialize();
 	game_initialize();
 	console_startup();
+	mantle_bridge_initialize();
 	main_setup_connection();
 	main_initialize_time();
 
@@ -3931,6 +4048,18 @@ static boolean main_loop_iteration(
 				main_load_core_private();
 			}
 
+			/* port: hot-reload main menu when UI map or style changed (port/linux/game/ui_maps.c) */
+			if (main_globals.main_menu_scenario_loaded && ui_maps_consume_reload_requested())
+			{
+				ui_widgets_close_all();
+				if (!main_map_load_failed)
+					game_dispose_from_old_map();
+				main_map_load_failed = TRUE;
+				game_unload();
+				main_menu_unload();
+				main_globals.want_to_be_at_main_menu = TRUE;
+			}
+
 			if (main_globals.want_to_be_at_main_menu)
 			{
 				main_menu_load();
@@ -3971,6 +4100,7 @@ static boolean main_loop_iteration(
 		shell_idle();
 		event_manager_update();
 		telnet_console_process();
+		mantle_bridge_process();
 		overlay_menu_update();
 		link_page_update();
 		/* port: the Theater's replay page (port/linux/game/network_replay_page.c) */

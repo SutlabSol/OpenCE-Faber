@@ -21,6 +21,7 @@
 #include "game/players.h"
 #include "tag_files/tag_files.h"
 #include "tag_files/tag_groups.h"
+#include "cache/cache_files.h"
 #include "camera/director.h"
 #include "camera/observer.h"
 #include "objects/objects.h"
@@ -44,7 +45,24 @@
 #include "objects/widgets/widgets.h"
 #include "devices/devices.h"
 #include "devices/device_light_fixtures.h"
+#include "game/cheats.h"
+#include "hs/hs.h"
+#include "ai/ai.h"
+#include "ai/ai_globals.h"
+#include "ai/actors.h"
+#include "interface/hud.h"
+#include "main/main.h"
+#include "main/console.h"
+#include "rasterizer/rasterizer_console_vars.h"
+#include "structures/structure_visibility.h"
+#include "units/bipeds.h"
 #include "forge_engine.h"
+#include "ui_maps.h"
+
+extern boolean debug_structure;
+extern boolean debug_objects;
+extern boolean orig_network_chat_typing(void);
+extern void platform_screenshot_request_preview(char const *optional_bmp_path);
 
 extern unsigned long system_milliseconds(void);
 extern void halo_linux_mouse_look(short controller_index, float *yaw_delta, float *pitch_delta);
@@ -60,6 +78,8 @@ extern long hud_hires_asset_count(void);
 extern char const *hud_hires_asset_tag(long asset);
 extern void hud_hires_register_placeholder(long asset, unsigned long const *texture);
 extern int config_boolean(char const *name);
+extern char const *config_string(char const *name);
+extern void hud_unit_set_hide_vitals(boolean hide);
 
 typedef uint32_t forge_sdl_joystick_id;
 typedef struct SDL_Gamepad forge_sdl_gamepad;
@@ -99,6 +119,8 @@ void forge_controls_init_defaults(void)
 	g_forge.bind_vk[FORGE_BIND_OBJECT_OPTIONS] = 'V';
 	g_forge.bind_vk[FORGE_BIND_DELETE_OBJECT]  = 0x2E; /* VK_DELETE */
 	g_forge.bind_vk[FORGE_BIND_COPY_OBJECT]    = 'C';
+	g_forge.bind_vk[FORGE_BIND_RADIAL_HOLD]    = 'B';
+	g_forge.bind_vk[FORGE_BIND_NO_HUD]         = VK_F6;
 
 	g_forge.bind_gp[FORGE_BIND_TOGGLE_MODE]    = FORGE_GP_DPAD_UP;
 	g_forge.bind_gp[FORGE_BIND_PALETTE]        = FORGE_GP_X;
@@ -111,6 +133,8 @@ void forge_controls_init_defaults(void)
 	g_forge.bind_gp[FORGE_BIND_OBJECT_OPTIONS] = FORGE_GP_X;
 	g_forge.bind_gp[FORGE_BIND_DELETE_OBJECT]  = FORGE_GP_Y;
 	g_forge.bind_gp[FORGE_BIND_COPY_OBJECT]    = FORGE_GP_DPAD_RIGHT;
+	g_forge.bind_gp[FORGE_BIND_RADIAL_HOLD]    = FORGE_GP_LTRIGGER;
+	g_forge.bind_gp[FORGE_BIND_NO_HUD]         = FORGE_GP_NONE;
 
 	g_forge.controller_look_sens = 1.0f;
 	g_forge.controller_fly_speed = 1.0f;
@@ -641,9 +665,7 @@ static void draw_box_border(short x0, short y0, short x1, short y1, short thick,
 
 static long get_small_forge_font(long fallback_font)
 {
-	long f = tag_loaded('font', "ui\\small_ui");
-	if (f == NONE)
-		f = tag_loaded('font', "ui\\large_ui");
+	long f = ui_theme_font(FALSE);
 	if (f == NONE)
 		f = interface_get_tag_index(_interface_font_system);
 	if (f == NONE)
@@ -653,9 +675,7 @@ static long get_small_forge_font(long fallback_font)
 
 static long get_large_forge_font(long fallback_font)
 {
-	long f = tag_loaded('font', "ui\\large_ui");
-	if (f == NONE)
-		f = tag_loaded('font', "ui\\small_ui");
+	long f = ui_theme_font(TRUE);
 	if (f == NONE)
 		f = interface_get_tag_index(_interface_font_system);
 	if (f == NONE)
@@ -790,18 +810,102 @@ static int extract_xml_attr(char const *tag_start, char const *tag_end, char con
 	return 0;
 }
 
+struct forge_radial_png_slot
+{
+	struct bitmap_data bitmap;
+	uint32_t dummy_pixels[4];
+	int initialized;
+	int valid;
+};
+
+static struct forge_radial_png_slot s_radial_icon_slots[NUMBER_OF_FORGE_PALETTE_CATEGORIES];
+static struct forge_radial_png_slot s_radial_ring_slots[2];
+static struct forge_radial_png_slot s_radial_wedge9_slots[9];
+static struct forge_radial_png_slot s_radial_wedge11_slots[11];
+
+static char const *const s_radial_icon_files[NUMBER_OF_FORGE_PALETTE_CATEGORIES] = {
+	"radial/icon_weapons.png",
+	"radial/icon_equipment.png",
+	"radial/icon_vehicles.png",
+	"radial/icon_bipeds.png",
+	"radial/icon_scenery.png",
+	"radial/icon_doors.png",
+	"radial/icon_lights.png",
+	"radial/icon_spawns.png",
+	"radial/icon_objectives.png",
+	"radial/icon_ai_squads.png",
+	"radial/icon_firefight.png"
+};
+
+static void register_radial_png_slot(struct forge_radial_png_slot *slot, char const *subpath)
+{
+	char src_path[256];
+	char rel_png[128];
+	FILE *in_f;
+
+	slot->valid = 0;
+	snprintf(src_path, sizeof(src_path), "Faber_data/ui/%s", subpath);
+	in_f = fopen(src_path, "rb");
+	if (!in_f)
+		return;
+	fclose(in_f);
+
+	snprintf(rel_png, sizeof(rel_png), "ui/%s", subpath);
+	if (!slot->initialized)
+	{
+		memset(&slot->bitmap, 0, sizeof(slot->bitmap));
+		memset(slot->dummy_pixels, 0xFF, sizeof(slot->dummy_pixels));
+		slot->bitmap.signature = 'bitm';
+		slot->bitmap.width = 2;
+		slot->bitmap.height = 2;
+		slot->bitmap.depth = 1;
+		slot->bitmap.type = 0;
+		slot->bitmap.format = 11;
+		slot->bitmap.flags = 1;
+		slot->bitmap.base_address = slot->dummy_pixels;
+		if (rasterizer_bitmap_new(&slot->bitmap) && slot->bitmap.hardware_format)
+			slot->initialized = 1;
+	}
+	if (slot->initialized && slot->bitmap.hardware_format)
+	{
+		halo_menus_art_register(slot->bitmap.hardware_format, rel_png);
+		slot->valid = 1;
+	}
+}
+
+static void forge_radial_register_all_pngs(void)
+{
+	int i;
+	char sub[64];
+
+	for (i = 0; i < NUMBER_OF_FORGE_PALETTE_CATEGORIES; i++)
+		register_radial_png_slot(&s_radial_icon_slots[i], s_radial_icon_files[i]);
+	register_radial_png_slot(&s_radial_ring_slots[0], "radial/radial_ring_9.png");
+	register_radial_png_slot(&s_radial_ring_slots[1], "radial/radial_ring_11.png");
+	for (i = 0; i < 9; i++)
+	{
+		snprintf(sub, sizeof(sub), "radial/radial_wedge_9_%d.png", i);
+		register_radial_png_slot(&s_radial_wedge9_slots[i], sub);
+	}
+	for (i = 0; i < 11; i++)
+	{
+		snprintf(sub, sizeof(sub), "radial/radial_wedge_11_%d.png", i);
+		register_radial_png_slot(&s_radial_wedge11_slots[i], sub);
+	}
+}
+
 static void init_default_area_style(struct forge_ui_area_style *st, char const *default_png)
 {
 	snprintf(st->font_name, sizeof(st->font_name), "large");
 	st->font_style = NONE;
 	st->font_scale = 1.0f;
 	st->title_color = 0xFFFFFFFFu;
-	st->text_color = 0xFF2896FFu;
+	st->text_color = ui_theme_accent_color();
 	st->selected_color = 0xFFFFFFFFu;
-	st->bg_color = 0xC00A2649u;
+	st->bg_color = ui_theme_panel_fill();
 	st->header_color = 0x00000000u;
 	st->highlight_color = 0xD8225C9Cu;
-	st->border_color = 0xFF2896FFu;
+	st->border_color = ui_theme_accent_color();
 	st->image_tint = 0xFFFFFFFFu;
 	snprintf(st->bg_image, sizeof(st->bg_image), "%s", default_png ? default_png : "none");
 	st->use_image = (default_png && default_png[0] && _stricmp(default_png, "none") != 0) ? 1 : 0;
@@ -960,6 +1064,7 @@ static void forge_ui_theme_load(int is_hot_reload)
 
 	for (i = 0; i < NUMBER_OF_FORGE_UI_AREAS; i++)
 		sync_and_register_area_png(&s_ui_theme.areas[i], i);
+	forge_radial_register_all_pngs();
 
 	snprintf(s_ui_theme.registered_map, sizeof(s_ui_theme.registered_map), "%s",
 		forge_get_active_map_name() ? forge_get_active_map_name() : "");
@@ -979,8 +1084,692 @@ static void forge_ui_theme_ensure_loaded(void)
 		int i;
 		for (i = 0; i < NUMBER_OF_FORGE_UI_AREAS; i++)
 			sync_and_register_area_png(&s_ui_theme.areas[i], i);
+		forge_radial_register_all_pngs();
 		snprintf(s_ui_theme.registered_map, sizeof(s_ui_theme.registered_map), "%s", cur_map);
 	}
+}
+
+static int get_filtered_catalog_indices_for_cat(enum forge_palette_category cat, int *out_indices, int max_out);
+
+static int forge_radial_selection_enabled(void)
+{
+	char const *mode = config_string("forge.selection_mode");
+	return (mode && strcmp(mode, "radial") == 0) ? 1 : 0;
+}
+
+static int forge_radial_sector_list(int *out_cats)
+{
+	int has_ai = (get_filtered_catalog_indices_for_cat(_forge_cat_bipeds, NULL, 1) > 0 ||
+				  get_filtered_catalog_indices_for_cat(_forge_cat_ai_squads, NULL, 1) > 0);
+	if (has_ai)
+	{
+		int i;
+		if (out_cats)
+		{
+			for (i = 0; i < 11; i++)
+				out_cats[i] = i;
+		}
+		return 11;
+	}
+	else
+	{
+		static int const mp_cats[9] = {
+			_forge_cat_weapons,
+			_forge_cat_equipment,
+			_forge_cat_vehicles,
+			_forge_cat_scenery,
+			_forge_cat_barriers_devices,
+			_forge_cat_lights,
+			_forge_cat_spawns_teleporters,
+			_forge_cat_objectives,
+			_forge_cat_firefight
+		};
+		if (out_cats)
+			memcpy(out_cats, mp_cats, sizeof(mp_cats));
+		return 9;
+	}
+}
+
+static int forge_radial_hold_is_down(void)
+{
+	char const *bind = config_string("forge.radial_bind");
+	if (bind && strcmp(bind, "f2_x") == 0)
+		return forge_action_down(FORGE_BIND_PALETTE);
+	if (bind && strcmp(bind, "custom") == 0)
+		return forge_action_down(FORGE_BIND_RADIAL_HOLD);
+	return ((GetAsyncKeyState('B') & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_LTRIGGER);
+}
+
+static char const *forge_radial_prompt_str(void)
+{
+	char const *bind = config_string("forge.radial_bind");
+	if (bind && strcmp(bind, "f2_x") == 0)
+		return forge_action_prompt(FORGE_BIND_PALETTE);
+	if (bind && strcmp(bind, "custom") == 0)
+		return forge_action_prompt(FORGE_BIND_RADIAL_HOLD);
+	return g_forge.using_controller ? "{LT}" : "[B]";
+}
+
+char const *forge_version_string(void)
+{
+	return FORGE_VERSION_STRING;
+}
+
+void forge_set_no_hud_mode(int enabled, int announce)
+{
+	int want = enabled ? 1 : 0;
+	if (want == g_forge.no_hud_mode)
+		return;
+	if (want)
+	{
+		g_forge.no_hud_saved_show_hud = hud_scripted_globals ? (hud_scripted_globals->show_hud ? 1 : 0) : 1;
+		if (hud_scripted_globals)
+			hud_scripted_globals->show_hud = FALSE;
+		g_forge.no_hud_mode = 1;
+	}
+	else
+	{
+		if (hud_scripted_globals)
+			hud_scripted_globals->show_hud = (boolean)(g_forge.no_hud_saved_show_hud != 0);
+		g_forge.no_hud_mode = 0;
+		if (announce)
+			forge_set_status("Clean Screenshot Mode: OFF");
+	}
+}
+
+void forge_request_map_preview_capture(int write_custom_bmp)
+{
+	char const *raw_name = (g_forge.has_saved_map_once && g_forge.save_map_name[0])
+		? g_forge.save_map_name
+		: forge_get_active_map_name();
+	char leaf[96];
+	char const *slash;
+	char *dot;
+
+	if (!raw_name || !raw_name[0])
+		raw_name = "forge_map";
+	slash = strrchr(raw_name, '\\');
+	{
+		char const *fslash = strrchr(raw_name, '/');
+		if (fslash && (!slash || fslash > slash))
+			slash = fslash;
+	}
+	snprintf(leaf, sizeof(leaf), "%s", slash ? (slash + 1) : raw_name);
+	leaf[sizeof(leaf) - 1] = 0;
+	dot = strrchr(leaf, '.');
+	if (dot && _stricmp(dot, ".map") == 0)
+		*dot = 0;
+	if (!leaf[0])
+		snprintf(leaf, sizeof(leaf), "forge_map");
+
+	g_forge.preview_capture_bmp_path[0] = 0;
+	if (write_custom_bmp)
+	{
+		snprintf(g_forge.preview_capture_bmp_path, sizeof(g_forge.preview_capture_bmp_path),
+			"Faber_data/forge_maps/%s/custom.bmp", leaf);
+	}
+	g_forge.preview_capture_write_bmp = write_custom_bmp ? 1 : 0;
+	g_forge.preview_capture_prev_no_hud = g_forge.no_hud_mode;
+	g_forge.active_modal = _forge_modal_none;
+	g_forge.preview_capture_stage = 1;
+}
+
+int forge_spartan_third_person_active(void)
+{
+	long unit_idx;
+	struct unit_datum *u;
+
+	if (!g_forge_session_enabled || !g_forge.initialized || forge_is_main_menu_active())
+		return 0;
+	if (g_forge.mode != _forge_mode_play || !g_forge.third_person_view)
+		return 0;
+
+	unit_idx = player_control_get_unit_index(0);
+	if (unit_idx == NONE)
+		return 0;
+	u = (struct unit_datum *)object_try_and_get_and_verify_type(unit_idx, _object_mask_biped);
+	if (!u)
+		return 0;
+	if (TEST_FLAG(u->object.damage_flags, _object_dead_bit))
+		return 0;
+	if (u->object.parent_object_index != NONE || u->unit.parent_seat_index != NONE)
+		return 0;
+	if (u->unit.current_zoom_level != NONE || u->unit.desired_zoom_level != NONE)
+		return 0;
+	return 1;
+}
+
+#define DEV_CUSTOM_MAX 64
+static struct
+{
+	char label[48];
+	char command[192];
+} s_dev_custom_cmds[DEV_CUSTOM_MAX];
+static int s_dev_custom_count = 0;
+
+#define DEV_BOX_W 392
+#define DEV_BOX_H 336
+#define DEV_VISIBLE_ROWS 10
+
+static float s_dev_cursor_lx = 196.0f;
+static float s_dev_cursor_ly = 168.0f;
+static int s_dev_cursor_moved = 0;
+static int s_dev_modal_just_opened = 0;
+
+static int dev_tab_row_count(int tab)
+{
+	switch (tab)
+	{
+	case 0: return 10; /* Camera & Visuals */
+	case 1: return 11; /* Player & Cheats */
+	case 2: return 4;  /* World & AI */
+	case 3: return 6;  /* Mapper Debug */
+	case 4: return s_dev_custom_count > 0 ? s_dev_custom_count : 1; /* Custom */
+	default: return 0;
+	}
+}
+
+static void euler_to_forward_up(float yaw, float pitch, float roll, real_vector3d *forward, real_vector3d *up);
+static void forge_compute_safe_spartan_stand_pos(float cam_x, float cam_y, float cam_z, real_point3d *out_pos);
+
+static void dev_teleport_spartan_to_camera(void)
+{
+	long unit_idx = player_control_get_unit_index(0);
+	if (g_forge_session_enabled && g_forge.mode == _forge_mode_3d_monitor && unit_idx != NONE)
+	{
+		struct unit_datum *u = (struct unit_datum *)object_try_and_get_and_verify_type(unit_idx, _object_mask_unit);
+		if (u)
+		{
+			real_point3d sp_pos;
+			real_vector3d fwd, up;
+			forge_compute_safe_spartan_stand_pos(g_forge.cam_x, g_forge.cam_y, g_forge.cam_z, &sp_pos);
+			euler_to_forward_up(g_forge.cam_yaw, 0.0f, 0.0f, &fwd, &up);
+			object_set_position(unit_idx, &sp_pos, &fwd, &up);
+			u->object.translational_velocity.i = 0.0f;
+			u->object.translational_velocity.j = 0.0f;
+			u->object.translational_velocity.k = 0.0f;
+			object_activate(unit_idx);
+			forge_set_status("Teleported Spartan to Monitor Camera");
+			return;
+		}
+	}
+	hs_compile_and_evaluate("cheat_teleport_to_camera");
+	forge_set_status("Teleported to Camera");
+}
+
+static void dev_kill_all_enemies(void)
+{
+	long a_idx;
+	int killed = 0;
+	if (!actor_data)
+	{
+		forge_set_status("No active AI units");
+		return;
+	}
+	for (a_idx = data_next_index(actor_data, NONE);
+		 a_idx != NONE;
+		 a_idx = data_next_index(actor_data, a_idx))
+	{
+		struct actor_datum *act = actor_try_and_get(a_idx);
+		if (act && act->meta.unit_index != NONE &&
+			act->meta.team_index != 0 /* _game_team_player */ &&
+			act->meta.team_index != 1 /* _game_team_human */)
+		{
+			struct unit_datum *u = (struct unit_datum *)object_try_and_get_and_verify_type(act->meta.unit_index, _object_mask_unit);
+			if (u && !TEST_FLAG(u->object.damage_flags, _object_dead_bit))
+			{
+				unit_kill(act->meta.unit_index);
+				killed++;
+			}
+		}
+	}
+	forge_set_status("Killed %d enemy AI", killed);
+}
+
+static void dev_row_label_and_value(int tab, int row, char *label_out, size_t label_sz, char *val_out, size_t val_sz, int *out_is_on)
+{
+	int is_on = -1; /* -1 = neutral/value, 0 = OFF, 1 = ON */
+	label_out[0] = 0;
+	val_out[0] = 0;
+
+	if (tab == 0)
+	{
+		switch (row)
+		{
+		case 0:
+			snprintf(label_out, label_sz, "CLEAN SCREENSHOT / NO-HUD (F6)");
+			is_on = g_forge.no_hud_mode ? 1 : 0;
+			break;
+		case 1:
+			snprintf(label_out, label_sz, "3RD-PERSON VIEW (F4)");
+			is_on = g_forge.third_person_view ? 1 : 0;
+			break;
+		case 2:
+			snprintf(label_out, label_sz, "FORGE AVATAR");
+			snprintf(val_out, val_sz, "%s",
+				(g_forge.monitor_avatar_mode == 1) ? "MASTER CHIEF" :
+				(g_forge.monitor_avatar_mode == 2) ? "HIDDEN" : "343 MONITOR");
+			break;
+		case 3:
+			snprintf(label_out, label_sz, "HIDE AVATAR IN NO-HUD");
+			is_on = g_forge.hide_avatar_in_no_hud ? 1 : 0;
+			break;
+		case 4:
+			snprintf(label_out, label_sz, "CAPTURE MAP PREVIEW");
+			snprintf(val_out, val_sz, "PNG+BMP");
+			break;
+		case 5:
+			snprintf(label_out, label_sz, "CAPTURE CLEAN SCREENSHOT");
+			snprintf(val_out, val_sz, "PNG");
+			break;
+		case 6:
+			snprintf(label_out, label_sz, "PHOTO FOV ([ / ])");
+			if (g_forge.photo_fov_deg >= 25.0f)
+				snprintf(val_out, val_sz, "%.0f DEG", g_forge.photo_fov_deg);
+			else
+				snprintf(val_out, val_sz, "DEFAULT");
+			break;
+		case 7:
+			{
+				real spd = game_time_get_speed();
+				snprintf(label_out, label_sz, "TIME SCALE");
+				if (spd < 0.05f)
+					snprintf(val_out, val_sz, "0.0x FREEZE");
+				else
+					snprintf(val_out, val_sz, "%.2fx", (double)spd);
+			}
+			break;
+		case 8:
+			snprintf(label_out, label_sz, "SAVE DEBUG CAMERA");
+			snprintf(val_out, val_sz, "RUN");
+			break;
+		case 9:
+			snprintf(label_out, label_sz, "LOAD DEBUG CAMERA");
+			snprintf(val_out, val_sz, "RUN");
+			break;
+		}
+	}
+	else if (tab == 1)
+	{
+		switch (row)
+		{
+		case 0: snprintf(label_out, label_sz, "DEATHLESS PLAYER"); is_on = cheat.deathless_player ? 1 : 0; break;
+		case 1: snprintf(label_out, label_sz, "INFINITE AMMO");    is_on = cheat.infinite_ammo ? 1 : 0; break;
+		case 2: snprintf(label_out, label_sz, "BOTTOMLESS CLIP");  is_on = cheat.bottomless_clip ? 1 : 0; break;
+		case 3: snprintf(label_out, label_sz, "SUPER JUMP");       is_on = cheat.super_jump ? 1 : 0; break;
+		case 4: snprintf(label_out, label_sz, "JETPACK");          is_on = cheat.jetpack ? 1 : 0; break;
+		case 5: snprintf(label_out, label_sz, "BUMP POSSESSION");  is_on = cheat.bump_possession ? 1 : 0; break;
+		case 6: snprintf(label_out, label_sz, "SPAWN ALL WEAPONS");  snprintf(val_out, val_sz, "RUN"); break;
+		case 7: snprintf(label_out, label_sz, "SPAWN ALL VEHICLES"); snprintf(val_out, val_sz, "RUN"); break;
+		case 8: snprintf(label_out, label_sz, "GRANT ACTIVE CAMO");  snprintf(val_out, val_sz, "RUN"); break;
+		case 9: snprintf(label_out, label_sz, "GRANT OVERSHIELD");   snprintf(val_out, val_sz, "RUN"); break;
+		case 10: snprintf(label_out, label_sz, "TELEPORT TO CAMERA"); snprintf(val_out, val_sz, "RUN"); break;
+		}
+	}
+	else if (tab == 2)
+	{
+		switch (row)
+		{
+		case 0:
+			snprintf(label_out, label_sz, "AI ENABLED");
+			is_on = (ai_globals && ai_globals->ai_active) ? 1 : 0;
+			break;
+		case 1: snprintf(label_out, label_sz, "ERASE ALL AI");     snprintf(val_out, val_sz, "RUN"); break;
+		case 2: snprintf(label_out, label_sz, "KILL ALL ENEMIES"); snprintf(val_out, val_sz, "RUN"); break;
+		case 3: snprintf(label_out, label_sz, "RESTART LEVEL");    snprintf(val_out, val_sz, "RUN"); break;
+		}
+	}
+	else if (tab == 3)
+	{
+		switch (row)
+		{
+		case 0: snprintf(label_out, label_sz, "WIREFRAME");       is_on = rasterizer_debug_options.wireframe_enabled ? 1 : 0; break;
+		case 1: snprintf(label_out, label_sz, "COLLISION BSP");   is_on = debug_structure ? 1 : 0; break;
+		case 2: snprintf(label_out, label_sz, "PORTALS");         is_on = debug_portals ? 1 : 0; break;
+		case 3: snprintf(label_out, label_sz, "TRIGGER VOLUMES"); is_on = debug_trigger_volumes ? 1 : 0; break;
+		case 4: snprintf(label_out, label_sz, "OBJECT BOUNDS");   is_on = debug_objects ? 1 : 0; break;
+		case 5: snprintf(label_out, label_sz, "FPS COUNTER");     is_on = display_framerate ? 1 : 0; break;
+		}
+	}
+	else if (tab == 4)
+	{
+		if (s_dev_custom_count <= 0)
+		{
+			snprintf(label_out, label_sz, "CREATE FABER_DATA\\DEV_COMMANDS.INI");
+			snprintf(val_out, val_sz, "LABEL=CMD");
+		}
+		else if (row >= 0 && row < s_dev_custom_count)
+		{
+			snprintf(label_out, label_sz, "%s", s_dev_custom_cmds[row].label);
+			snprintf(val_out, val_sz, "RUN");
+		}
+	}
+
+	if (is_on == 1)
+		snprintf(val_out, val_sz, "ON");
+	else if (is_on == 0)
+		snprintf(val_out, val_sz, "OFF");
+
+	if (out_is_on)
+		*out_is_on = is_on;
+}
+
+static void dev_execute_row(int tab, int row, int dir)
+{
+	if (tab == 0)
+	{
+		switch (row)
+		{
+		case 0:
+			forge_set_no_hud_mode(!g_forge.no_hud_mode, 1);
+			forge_set_status("No-HUD Mode: %s", g_forge.no_hud_mode ? "ON" : "OFF");
+			break;
+		case 1:
+			if (!g_forge_session_enabled)
+			{
+				forge_set_status("3rd-Person View available in Forge sessions");
+				break;
+			}
+			g_forge.third_person_view = !g_forge.third_person_view;
+			forge_set_status("3rd-Person View: %s", g_forge.third_person_view ? "ON" : "OFF");
+			break;
+		case 2:
+			if (!g_forge_session_enabled)
+			{
+				forge_set_status("Forge Avatar available in Forge sessions");
+				break;
+			}
+			g_forge.monitor_avatar_mode = (g_forge.monitor_avatar_mode + 3 + (dir < 0 ? -1 : 1)) % 3;
+			forge_set_status("Forge Avatar: %s",
+				(g_forge.monitor_avatar_mode == 1) ? "Master Chief" :
+				(g_forge.monitor_avatar_mode == 2) ? "Hidden" : "343 Monitor");
+			break;
+		case 3:
+			g_forge.hide_avatar_in_no_hud = !g_forge.hide_avatar_in_no_hud;
+			forge_set_status("Hide Avatar in No-HUD: %s", g_forge.hide_avatar_in_no_hud ? "ON" : "OFF");
+			break;
+		case 4:
+			forge_request_map_preview_capture(1);
+			break;
+		case 5:
+			forge_request_map_preview_capture(0);
+			break;
+		case 6:
+			if (dir == 0)
+			{
+				g_forge.photo_fov_deg = (g_forge.photo_fov_deg >= 25.0f) ? 0.0f : 80.0f;
+			}
+			else
+			{
+				float cur = (g_forge.photo_fov_deg >= 25.0f) ? g_forge.photo_fov_deg : 80.0f;
+				cur += (float)dir * 5.0f;
+				if (cur < 30.0f) cur = 30.0f;
+				if (cur > 120.0f) cur = 120.0f;
+				g_forge.photo_fov_deg = cur;
+			}
+			if (g_forge.photo_fov_deg >= 25.0f)
+				forge_set_status("Photo FOV: %.0f deg", g_forge.photo_fov_deg);
+			else
+				forge_set_status("Photo FOV: Default");
+			break;
+		case 7:
+			{
+				static float const s_speeds[5] = { 0.0f, 0.25f, 0.5f, 1.0f, 2.0f };
+				static char const *const s_cmds[5] = {
+					"game_speed 0", "game_speed 0.25", "game_speed 0.5", "game_speed 1", "game_speed 2"
+				};
+				real cur = game_time_get_speed();
+				int best = 3, i, nxt;
+				float best_d = 999.0f;
+				for (i = 0; i < 5; i++)
+				{
+					float d = (float)fabs((double)(cur - s_speeds[i]));
+					if (d < best_d) { best_d = d; best = i; }
+				}
+				nxt = (best + 5 + (dir < 0 ? -1 : 1)) % 5;
+				hs_compile_and_evaluate(s_cmds[nxt]);
+				forge_set_status("Time Scale: %.2fx", (double)s_speeds[nxt]);
+			}
+			break;
+		case 8:
+			hs_compile_and_evaluate("debug_camera_save");
+			forge_set_status("Saved Debug Camera");
+			break;
+		case 9:
+			hs_compile_and_evaluate("debug_camera_load");
+			forge_set_status("Loaded Debug Camera");
+			break;
+		}
+	}
+	else if (tab == 1)
+	{
+		switch (row)
+		{
+		case 0:
+			hs_compile_and_evaluate(cheat.deathless_player ? "cheat_deathless_player false" : "cheat_deathless_player true");
+			forge_set_status("Deathless Player: %s", cheat.deathless_player ? "ON" : "OFF");
+			break;
+		case 1:
+			hs_compile_and_evaluate(cheat.infinite_ammo ? "cheat_infinite_ammo false" : "cheat_infinite_ammo true");
+			forge_set_status("Infinite Ammo: %s", cheat.infinite_ammo ? "ON" : "OFF");
+			break;
+		case 2:
+			hs_compile_and_evaluate(cheat.bottomless_clip ? "cheat_bottomless_clip false" : "cheat_bottomless_clip true");
+			forge_set_status("Bottomless Clip: %s", cheat.bottomless_clip ? "ON" : "OFF");
+			break;
+		case 3:
+			hs_compile_and_evaluate(cheat.super_jump ? "cheat_super_jump false" : "cheat_super_jump true");
+			forge_set_status("Super Jump: %s", cheat.super_jump ? "ON" : "OFF");
+			break;
+		case 4:
+			hs_compile_and_evaluate(cheat.jetpack ? "cheat_jetpack false" : "cheat_jetpack true");
+			forge_set_status("Jetpack: %s", cheat.jetpack ? "ON" : "OFF");
+			break;
+		case 5:
+			hs_compile_and_evaluate(cheat.bump_possession ? "cheat_bump_possession false" : "cheat_bump_possession true");
+			forge_set_status("Bump Possession: %s", cheat.bump_possession ? "ON" : "OFF");
+			break;
+		case 6:
+			hs_compile_and_evaluate("cheat_all_weapons");
+			forge_set_status("Spawned All Weapons");
+			break;
+		case 7:
+			hs_compile_and_evaluate("cheat_all_vehicles");
+			forge_set_status("Spawned All Vehicles");
+			break;
+		case 8:
+			{
+				long unit_idx = player_control_get_unit_index(0);
+				struct unit_datum *u = (unit_idx != NONE)
+					? (struct unit_datum *)object_try_and_get_and_verify_type(unit_idx, _object_mask_unit)
+					: NULL;
+				if (u)
+				{
+					u->unit.active_camouflage = 1.0f;
+					SET_FLAG(u->unit.flags, _unit_active_camouflaged_bit, TRUE);
+				}
+				cheat_active_camouflage_local_player(0);
+				forge_set_status("Granted Active Camo");
+			}
+			break;
+		case 9:
+			{
+				long unit_idx = player_control_get_unit_index(0);
+				struct unit_datum *u = (unit_idx != NONE)
+					? (struct unit_datum *)object_try_and_get_and_verify_type(unit_idx, _object_mask_unit)
+					: NULL;
+				if (u)
+				{
+					u->object.body_vitality = 1.0f;
+					u->object.shield_vitality = 3.0f;
+					SET_FLAG(u->object.damage_flags, _object_shield_depleted_bit, FALSE);
+					forge_set_status("Granted Overshield");
+				}
+				else
+				{
+					hs_compile_and_evaluate("cheat_all_powerups");
+					forge_set_status("Spawned Powerups");
+				}
+			}
+			break;
+		case 10:
+			dev_teleport_spartan_to_camera();
+			break;
+		}
+	}
+	else if (tab == 2)
+	{
+		switch (row)
+		{
+		case 0:
+			{
+				boolean cur = (ai_globals && ai_globals->ai_active) ? TRUE : FALSE;
+				ai_globals_ai_active(!cur);
+				forge_set_status("AI Enabled: %s", !cur ? "ON" : "OFF");
+			}
+			break;
+		case 1:
+			hs_compile_and_evaluate("ai_erase_all");
+			forge_set_status("Erased All AI");
+			break;
+		case 2:
+			dev_kill_all_enemies();
+			break;
+		case 3:
+			g_forge.active_modal = _forge_modal_none;
+			hs_compile_and_evaluate("map_reset");
+			break;
+		}
+	}
+	else if (tab == 3)
+	{
+		switch (row)
+		{
+		case 0:
+			hs_compile_and_evaluate(rasterizer_debug_options.wireframe_enabled ? "rasterizer_wireframe false" : "rasterizer_wireframe true");
+			forge_set_status("Wireframe: %s", rasterizer_debug_options.wireframe_enabled ? "ON" : "OFF");
+			break;
+		case 1:
+			hs_compile_and_evaluate(debug_structure ? "debug_structure false" : "debug_structure true");
+			forge_set_status("Collision BSP: %s", debug_structure ? "ON" : "OFF");
+			break;
+		case 2:
+			hs_compile_and_evaluate(debug_portals ? "debug_portals false" : "debug_portals true");
+			forge_set_status("Portals: %s", debug_portals ? "ON" : "OFF");
+			break;
+		case 3:
+			hs_compile_and_evaluate(debug_trigger_volumes ? "debug_trigger_volumes false" : "debug_trigger_volumes true");
+			forge_set_status("Trigger Volumes: %s", debug_trigger_volumes ? "ON" : "OFF");
+			break;
+		case 4:
+			hs_compile_and_evaluate(debug_objects ? "debug_objects false" : "debug_objects true");
+			forge_set_status("Object Bounds: %s", debug_objects ? "ON" : "OFF");
+			break;
+		case 5:
+			hs_compile_and_evaluate(display_framerate ? "display_framerate false" : "display_framerate true");
+			forge_set_status("FPS Counter: %s", display_framerate ? "ON" : "OFF");
+			break;
+		}
+	}
+	else if (tab == 4 && s_dev_custom_count > 0 && row >= 0 && row < s_dev_custom_count)
+	{
+		hs_compile_and_evaluate(s_dev_custom_cmds[row].command);
+		forge_set_status("Ran: %s", s_dev_custom_cmds[row].label);
+	}
+}
+
+void forge_dev_commands_reload_ini(void)
+{
+	FILE *fp;
+	char line[256];
+
+	s_dev_custom_count = 0;
+	fp = fopen("Faber_data/dev_commands.ini", "r");
+	if (!fp)
+		return;
+	while (fgets(line, sizeof(line), fp) && s_dev_custom_count < DEV_CUSTOM_MAX)
+	{
+		char *p = line;
+		char *eq;
+		char *lbl;
+		char *cmd;
+		size_t len = strlen(line);
+		while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t'))
+			line[--len] = 0;
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (!*p || *p == '#' || *p == ';' || *p == '[')
+			continue;
+		eq = strchr(p, '=');
+		if (!eq)
+			continue;
+		*eq = 0;
+		lbl = p;
+		cmd = eq + 1;
+		while (*lbl && (lbl[strlen(lbl) - 1] == ' ' || lbl[strlen(lbl) - 1] == '\t'))
+			lbl[strlen(lbl) - 1] = 0;
+		while (*cmd == ' ' || *cmd == '\t')
+			cmd++;
+		if (!lbl[0] || !cmd[0])
+			continue;
+		snprintf(s_dev_custom_cmds[s_dev_custom_count].label,
+			sizeof(s_dev_custom_cmds[0].label), "%s", lbl);
+		snprintf(s_dev_custom_cmds[s_dev_custom_count].command,
+			sizeof(s_dev_custom_cmds[0].command), "%s", cmd);
+		s_dev_custom_count++;
+	}
+	fclose(fp);
+}
+
+int forge_radial_look_locked(void)
+{
+	return (g_forge_session_enabled &&
+			g_forge.initialized &&
+			g_forge.mode == _forge_mode_3d_monitor &&
+			g_forge.active_modal == _forge_modal_none &&
+			g_forge.radial_active != 0) ? 1 : 0;
+}
+
+static void forge_compute_ui_anchor(
+	short box_w, short box_h,
+	short win_x0, short win_y0,
+	short win_x1, short win_y1,
+	short bar_top_y,
+	short *out_x0, short *out_y0)
+{
+	char const *pos = config_string("forge.ui_position");
+	int is_right = (pos && (strcmp(pos, "upper_right") == 0 || strcmp(pos, "lower_right") == 0));
+	int is_lower = (pos && (strcmp(pos, "lower_left") == 0 || strcmp(pos, "lower_right") == 0));
+	short margin_x = 16;
+	short top_y = is_right ? (short)(win_y0 + 54) : (short)(win_y0 + 14);
+	short bottom_safe_y = (short)(bar_top_y - 10);
+	short radar_safe_y = (short)(win_y1 - 120);
+	short x0, y0;
+
+	x0 = is_right ? (short)(win_x1 - margin_x - box_w) : (short)(win_x0 + margin_x);
+	if (is_lower)
+	{
+		short max_y1 = (!is_right && radar_safe_y < bottom_safe_y) ? radar_safe_y : bottom_safe_y;
+		y0 = (short)(max_y1 - box_h);
+		if (y0 < top_y)
+			y0 = top_y;
+	}
+	else
+	{
+		y0 = top_y;
+	}
+
+	if (x0 < win_x0 + 8)
+		x0 = (short)(win_x0 + 8);
+	if (x0 + box_w > win_x1 - 8)
+		x0 = (short)(win_x1 - 8 - box_w);
+	if (y0 < win_y0 + 12)
+		y0 = (short)(win_y0 + 12);
+	if (y0 + box_h > bottom_safe_y && bottom_safe_y > win_y0 + 12 + box_h)
+		y0 = (short)(bottom_safe_y - box_h);
+
+	*out_x0 = x0;
+	*out_y0 = y0;
 }
 
 static void draw_ui_png_quad_uv(
@@ -1175,17 +1964,18 @@ static void draw_ce_pause_box(short x0, short y0, short width, short height, int
 
 	/* Fallback if menu tags are not present */
 	{
+		uint32_t acc = ui_theme_accent_color();
 		rectangle2d body, hdr;
 		body.x0 = x0; body.y0 = y0; body.x1 = x1; body.y1 = y1;
-		draw_quad(&body, 0xC00A2649u);
+		draw_quad(&body, ui_theme_panel_fill());
 		if (with_header)
 		{
 			hdr.x0 = (short)(x0 + 2); hdr.y0 = (short)(y0 + 2); hdr.x1 = (short)(x1 - 2); hdr.y1 = (short)(y0 + 28);
 			draw_quad(&hdr, 0xE0000000u);
 			hdr.y0 = (short)(y0 + 28); hdr.y1 = (short)(y0 + 29);
-			draw_quad(&hdr, 0xFF2896FFu);
+			draw_quad(&hdr, acc);
 		}
-		draw_box_border(x0, y0, x1, y1, 2, 0xFF2896FFu);
+		draw_box_border(x0, y0, x1, y1, 2, acc);
 	}
 }
 
@@ -1197,7 +1987,7 @@ static void draw_ce_blue_line(short x0, short y0, short x1, short height)
 	{
 		rectangle2d r;
 		r.x0 = x0; r.y0 = y0; r.x1 = x1; r.y1 = (short)(y0 + height);
-		draw_quad(&r, 0xFF2896FFu);
+		draw_quad(&r, ui_theme_accent_color());
 	}
 }
 
@@ -1758,14 +2548,14 @@ static void draw_ce_text_button(
 	short x1 = (short)(x0 + width);
 	short y1 = (short)(y0 + height);
 	short text_y = (short)(y0 + (height - 18) / 2);
-	uint32_t text_col = focused ? 0xFFFFFFFFu : 0xFF2896FFu;
+	uint32_t text_col = focused ? 0xFFFFFFFFu : ui_theme_accent_color();
 
 	if (!draw_ce_menu_bitmap_cropped("pc\\bitmaps\\text_button_background", (short)(focused ? 1 : 0), x0, y0, x1, y1, 128, 21, 0xFFFFFFFFu))
 	{
 		rectangle2d r;
 		r.x0 = x0; r.y0 = y0; r.x1 = x1; r.y1 = y1;
-		draw_quad(&r, focused ? 0xD8143C70u : 0xB007162Cu);
-		draw_box_border(x0, y0, x1, y1, 1, 0xFF2896FFu);
+		draw_quad(&r, focused ? 0xD8143C70u : ui_theme_panel_bottom());
+		draw_box_border(x0, y0, x1, y1, 1, ui_theme_accent_color());
 	}
 	draw_ce_menu_str_box(0, fallback_font, x0, text_y, x1, (short)(y1 + 4), 2 /* center */, label, text_col);
 }
@@ -2355,8 +3145,35 @@ static char const *forge_ff_spawn_type_label(int type)
 	case _forge_ff_spawn_enemy_heavy_veh:    return "ENEMY HEAVY VEH";
 	case _forge_ff_spawn_dropship_zone:      return "DROPSHIP ZONE";
 	case _forge_ff_spawn_player_vehicle:     return "PLAYER VEH PAD";
+	case _forge_ff_spawn_player_spawn:       return "PLAYER SPAWN";
+	case _forge_ff_spawn_ordnance:           return "ORDNANCE DROP";
+	case _forge_ff_spawn_koth_hill:          return "FF KOTH HILL";
+	case _forge_ff_spawn_hvt_boss:           return "HVT BOSS SPAWN";
+	case _forge_ff_spawn_generator:          return "GENERATOR PAD";
+	case _forge_ff_spawn_req_terminal:       return "REQ TERMINAL";
+	case _forge_ff_spawn_ally_reinforce:     return "ALLY REINFORCE";
+	case _forge_ff_spawn_trigger_zone:       return "TRIGGER ZONE";
+	case _forge_ff_spawn_director_excl:      return "DIRECTOR EXCL.";
 	default:                                 return "AI INFANTRY";
 	}
+}
+
+static char const *forge_ff_trig_cond_label(int cond)
+{
+	static char const *const s_conds[8] = {
+		"NONE", "ON WAVE START", "ON ROUND START", "ON BOSS WAVE",
+		"ON HVT SLAIN", "ON HILL CAP", "ENTER ZONE", "GEN DESTROYED"
+	};
+	return (cond >= 0 && cond < 8) ? s_conds[cond] : "NONE";
+}
+
+static char const *forge_ff_trig_act_label(int act)
+{
+	static char const *const s_acts[8] = {
+		"NONE", "ORDNANCE DROP", "SPAWN SQUAD", "SPAWN HVT BOSS",
+		"WAVE TWIST", "BONUS LIFE", "GRANT REQ CR", "BANNER ALERT"
+	};
+	return (act >= 0 && act < 8) ? s_acts[act] : "NONE";
 }
 
 static char const *forge_ff_round_filter_label(int rnd)
@@ -2426,6 +3243,10 @@ static void sync_live_netgame_flags_to_scenario(void)
 		nf->yaw = inst->yaw;
 		nf->type = inst->netgame_flag_type;
 		nf->usage_id = inst->team_designator;
+		nf->ff_radius = (inst->ff_radius >= 1.5f) ? inst->ff_radius : 6.0f;
+		nf->ff_trigger_cond = inst->ff_trigger_cond;
+		nf->ff_trigger_action = inst->ff_trigger_action;
+		nf->ff_trigger_channel = inst->ff_trigger_channel;
 		inst->edit_entry_index = out_count;
 		out_count++;
 	}
@@ -2566,13 +3387,34 @@ int32_t forge_3d_spawn_object_at_slot(
 	}
 	else if (group_tag == 'ffsp')
 	{
+		int16_t resolved_td = team_designator;
+		if (resolved_td <= 0 && tag_path && strstr(tag_path, "ff_") != NULL)
+		{
+			int ff_t = 0;
+			if (strstr(tag_path, "ff_ai_vehicles")) ff_t = _forge_ff_spawn_ai_and_vehicles;
+			else if (strstr(tag_path, "ff_enemy_vehicle")) ff_t = _forge_ff_spawn_enemy_vehicle_only;
+			else if (strstr(tag_path, "ff_enemy_ghost")) ff_t = _forge_ff_spawn_enemy_ghost_only;
+			else if (strstr(tag_path, "ff_enemy_heavy")) ff_t = _forge_ff_spawn_enemy_heavy_veh;
+			else if (strstr(tag_path, "ff_dropship")) ff_t = _forge_ff_spawn_dropship_zone;
+			else if (strstr(tag_path, "ff_player_veh")) ff_t = _forge_ff_spawn_player_vehicle;
+			else if (strstr(tag_path, "ff_player_spawn")) ff_t = _forge_ff_spawn_player_spawn;
+			else if (strstr(tag_path, "ff_ordnance")) ff_t = _forge_ff_spawn_ordnance;
+			else if (strstr(tag_path, "ff_koth_hill")) ff_t = _forge_ff_spawn_koth_hill;
+			else if (strstr(tag_path, "ff_hvt_boss")) ff_t = _forge_ff_spawn_hvt_boss;
+			else if (strstr(tag_path, "ff_generator")) ff_t = _forge_ff_spawn_generator;
+			else if (strstr(tag_path, "ff_req_terminal")) ff_t = _forge_ff_spawn_req_terminal;
+			else if (strstr(tag_path, "ff_ally_reinforce")) ff_t = _forge_ff_spawn_ally_reinforce;
+			else if (strstr(tag_path, "ff_trigger_zone")) ff_t = _forge_ff_spawn_trigger_zone;
+			else if (strstr(tag_path, "ff_director_excl")) ff_t = _forge_ff_spawn_director_excl;
+			resolved_td = FORGE_FF_PACK_USAGE(ff_t, 0, 0);
+		}
 		inst->netgame_flag_type = FORGE_NETGAME_FLAG_FIREFIGHT_SPAWN;
-		inst->team_designator = (team_designator >= 0) ? team_designator : 0;
+		inst->team_designator = (resolved_td >= 0) ? resolved_td : 0;
+		if (inst->ff_radius < 1.5f)
+			inst->ff_radius = 6.0f;
 		sync_live_netgame_flags_to_scenario();
-		forge_set_status("Placed Firefight Spawn [%s | %s | %s] (Press X to configure Wave/Round/Vehicle options)",
-			forge_ff_spawn_type_label(FORGE_FF_UNPACK_TYPE(inst->team_designator)),
-			forge_ff_round_filter_label(FORGE_FF_UNPACK_ROUND(inst->team_designator)),
-			forge_ff_wave_filter_label(FORGE_FF_UNPACK_WAVE(inst->team_designator)));
+		forge_set_status("Placed FF: %s (Hold+X to configure Type/Radius/Trigger)",
+			forge_ff_spawn_type_label(FORGE_FF_UNPACK_TYPE(inst->team_designator)));
 	}
 	else if (group_tag == 'tele')
 	{
@@ -4178,9 +5020,741 @@ static boolean forge_collision_test_vector(
 	return hit;
 }
 
+static void update_dev_commands_modal(
+	int allow_mouse,
+	float gp_lx,
+	float gp_ly,
+	int cur_esc, int prev_esc,
+	int cur_bk, int prev_bk)
+{
+	static int s_prev_up = 0, s_prev_down = 0, s_prev_left = 0, s_prev_right = 0;
+	static int s_prev_enter = 0, s_prev_lb = 0, s_prev_rb = 0, s_prev_lmb = 0, s_prev_rmb = 0;
+	static int s_prev_tab = 0;
+	static uint32_t s_last_stick_ms = 0;
+	int cur_up, cur_down, cur_left, cur_right, cur_enter, cur_lb, cur_rb, cur_lmb, cur_rmb, cur_tab_k;
+	int row_count, visible_rows = DEV_VISIBLE_ROWS;
+	int wheel_notches = 0;
+	float mdx = 0.0f, mdy = 0.0f;
+	uint32_t now_ms = (uint32_t)system_milliseconds();
+
+	if (g_forge.dev_menu_tab < 0 || g_forge.dev_menu_tab >= 5)
+		g_forge.dev_menu_tab = 0;
+
+	cur_up = ((GetAsyncKeyState(VK_UP) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_DPAD_UP);
+	cur_down = ((GetAsyncKeyState(VK_DOWN) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_DPAD_DOWN);
+	cur_left = ((GetAsyncKeyState(VK_LEFT) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_DPAD_LEFT);
+	cur_right = ((GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_DPAD_RIGHT);
+	if (now_ms - s_last_stick_ms >= 150u)
+	{
+		if (gp_ly > 0.55f)       { cur_up = 1; s_prev_up = 0; s_last_stick_ms = now_ms; }
+		else if (gp_ly < -0.55f) { cur_down = 1; s_prev_down = 0; s_last_stick_ms = now_ms; }
+		else if (gp_lx < -0.55f) { cur_left = 1; s_prev_left = 0; s_last_stick_ms = now_ms; }
+		else if (gp_lx > 0.55f)  { cur_right = 1; s_prev_right = 0; s_last_stick_ms = now_ms; }
+	}
+	cur_enter = ((GetAsyncKeyState(VK_RETURN) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_A);
+	cur_lb = forge_gp_button_down(FORGE_GP_WHITE);
+	cur_rb = forge_gp_button_down(FORGE_GP_BLACK);
+	cur_tab_k = ((GetAsyncKeyState(VK_TAB) & 0x8000) != 0);
+	cur_lmb = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+	cur_rmb = ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0);
+
+	if (s_dev_modal_just_opened)
+	{
+		s_dev_modal_just_opened = 0;
+		goto dev_done;
+	}
+
+	if ((cur_esc && !prev_esc) || (cur_bk && !prev_bk) || (cur_rmb && !s_prev_rmb))
+	{
+		g_forge.active_modal = _forge_modal_none;
+		goto dev_done;
+	}
+
+	if (cur_lb && !s_prev_lb)
+	{
+		g_forge.dev_menu_tab = (g_forge.dev_menu_tab + 4) % 5;
+		g_forge.dev_menu_cursor = 0;
+		g_forge.dev_menu_scroll = 0;
+	}
+	if ((cur_rb && !s_prev_rb) || (cur_tab_k && !s_prev_tab))
+	{
+		int step = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 && cur_tab_k) ? 4 : 1;
+		g_forge.dev_menu_tab = (g_forge.dev_menu_tab + step) % 5;
+		g_forge.dev_menu_cursor = 0;
+		g_forge.dev_menu_scroll = 0;
+	}
+
+	row_count = dev_tab_row_count(g_forge.dev_menu_tab);
+	if (g_forge.dev_menu_cursor >= row_count)
+		g_forge.dev_menu_cursor = (row_count > 0) ? (row_count - 1) : 0;
+	if (g_forge.dev_menu_scroll > g_forge.dev_menu_cursor)
+		g_forge.dev_menu_scroll = g_forge.dev_menu_cursor;
+
+	if (cur_up && !s_prev_up && g_forge.dev_menu_cursor > 0)
+	{
+		g_forge.dev_menu_cursor--;
+		if (g_forge.dev_menu_cursor < g_forge.dev_menu_scroll)
+			g_forge.dev_menu_scroll = g_forge.dev_menu_cursor;
+	}
+	if (cur_down && !s_prev_down && g_forge.dev_menu_cursor + 1 < row_count)
+	{
+		g_forge.dev_menu_cursor++;
+		if (g_forge.dev_menu_cursor >= g_forge.dev_menu_scroll + visible_rows)
+			g_forge.dev_menu_scroll = g_forge.dev_menu_cursor - (visible_rows - 1);
+	}
+
+	/* Left / Right either adjusts value-type rows on Tab 0 or switches tabs on other tabs */
+	if (cur_left && !s_prev_left)
+	{
+		if (g_forge.dev_menu_tab == 0 &&
+			(g_forge.dev_menu_cursor == 2 || g_forge.dev_menu_cursor == 6 || g_forge.dev_menu_cursor == 7))
+		{
+			dev_execute_row(0, g_forge.dev_menu_cursor, -1);
+		}
+		else
+		{
+			g_forge.dev_menu_tab = (g_forge.dev_menu_tab + 4) % 5;
+			g_forge.dev_menu_cursor = 0;
+			g_forge.dev_menu_scroll = 0;
+			row_count = dev_tab_row_count(g_forge.dev_menu_tab);
+		}
+	}
+	if (cur_right && !s_prev_right)
+	{
+		if (g_forge.dev_menu_tab == 0 &&
+			(g_forge.dev_menu_cursor == 2 || g_forge.dev_menu_cursor == 6 || g_forge.dev_menu_cursor == 7))
+		{
+			dev_execute_row(0, g_forge.dev_menu_cursor, 1);
+		}
+		else
+		{
+			g_forge.dev_menu_tab = (g_forge.dev_menu_tab + 1) % 5;
+			g_forge.dev_menu_cursor = 0;
+			g_forge.dev_menu_scroll = 0;
+			row_count = dev_tab_row_count(g_forge.dev_menu_tab);
+		}
+	}
+
+	if (allow_mouse)
+	{
+		halo_linux_mouse_look(0, &mdx, &mdy);
+		if (fabs((double)mdx) > 0.0005 || fabs((double)mdy) > 0.0005)
+		{
+			s_dev_cursor_moved = 1;
+			s_dev_cursor_lx -= mdx * 420.0f;
+			s_dev_cursor_ly -= mdy * 420.0f;
+			if (s_dev_cursor_lx < 2.0f) s_dev_cursor_lx = 2.0f;
+			if (s_dev_cursor_lx > (float)(DEV_BOX_W - 2)) s_dev_cursor_lx = (float)(DEV_BOX_W - 2);
+			if (s_dev_cursor_ly < 2.0f) s_dev_cursor_ly = 2.0f;
+			if (s_dev_cursor_ly > (float)(DEV_BOX_H - 2)) s_dev_cursor_ly = (float)(DEV_BOX_H - 2);
+		}
+		platform_scoreboard_scroll(1, &wheel_notches, NULL);
+		if (wheel_notches > 0 && g_forge.dev_menu_cursor > 0)
+		{
+			g_forge.dev_menu_cursor--;
+			if (g_forge.dev_menu_cursor < g_forge.dev_menu_scroll)
+				g_forge.dev_menu_scroll = g_forge.dev_menu_cursor;
+		}
+		else if (wheel_notches < 0 && g_forge.dev_menu_cursor + 1 < row_count)
+		{
+			g_forge.dev_menu_cursor++;
+			if (g_forge.dev_menu_cursor >= g_forge.dev_menu_scroll + visible_rows)
+				g_forge.dev_menu_scroll = g_forge.dev_menu_cursor - (visible_rows - 1);
+		}
+
+		if (s_dev_cursor_moved)
+		{
+			/* Row hover highlight */
+			if (s_dev_cursor_lx >= 14.0f && s_dev_cursor_lx <= (float)(DEV_BOX_W - 14) &&
+				s_dev_cursor_ly >= 62.0f && s_dev_cursor_ly < (float)(62 + visible_rows * 23))
+			{
+				int hr = ((int)(s_dev_cursor_ly - 62.0f)) / 23;
+				int target_idx = g_forge.dev_menu_scroll + hr;
+				if (target_idx >= 0 && target_idx < row_count)
+					g_forge.dev_menu_cursor = target_idx;
+			}
+			if (cur_lmb && !s_prev_lmb)
+			{
+				/* Tab click */
+				if (s_dev_cursor_ly >= 32.0f && s_dev_cursor_ly <= 54.0f &&
+					s_dev_cursor_lx >= 12.0f && s_dev_cursor_lx <= (float)(DEV_BOX_W - 12))
+				{
+					int ht = (int)((s_dev_cursor_lx - 12.0f) / 74.0f);
+					if (ht >= 0 && ht < 5)
+					{
+						g_forge.dev_menu_tab = ht;
+						g_forge.dev_menu_cursor = 0;
+						g_forge.dev_menu_scroll = 0;
+						goto dev_done;
+					}
+				}
+				/* Row click */
+				if (s_dev_cursor_lx >= 14.0f && s_dev_cursor_lx <= (float)(DEV_BOX_W - 14) &&
+					s_dev_cursor_ly >= 62.0f && s_dev_cursor_ly < (float)(62 + visible_rows * 23))
+				{
+					int hr = ((int)(s_dev_cursor_ly - 62.0f)) / 23;
+					int target_idx = g_forge.dev_menu_scroll + hr;
+					if (target_idx >= 0 && target_idx < row_count)
+					{
+						g_forge.dev_menu_cursor = target_idx;
+						dev_execute_row(g_forge.dev_menu_tab, target_idx, 1);
+						goto dev_done;
+					}
+				}
+				/* Footer RUN / DONE clicks */
+				if (s_dev_cursor_ly >= (float)(DEV_BOX_H - 34) && s_dev_cursor_ly <= (float)(DEV_BOX_H - 6))
+				{
+					if (s_dev_cursor_lx >= 14.0f && s_dev_cursor_lx <= 186.0f && row_count > 0)
+					{
+						dev_execute_row(g_forge.dev_menu_tab, g_forge.dev_menu_cursor, 1);
+						goto dev_done;
+					}
+					if (s_dev_cursor_lx >= (float)(DEV_BOX_W - 150) && s_dev_cursor_lx <= (float)(DEV_BOX_W - 14))
+					{
+						g_forge.active_modal = _forge_modal_none;
+						goto dev_done;
+					}
+				}
+			}
+		}
+	}
+
+	if (cur_enter && !s_prev_enter && row_count > 0)
+	{
+		dev_execute_row(g_forge.dev_menu_tab, g_forge.dev_menu_cursor, 0);
+	}
+
+dev_done:
+	s_prev_up = cur_up;
+	s_prev_down = cur_down;
+	s_prev_left = cur_left;
+	s_prev_right = cur_right;
+	s_prev_enter = cur_enter;
+	s_prev_lb = cur_lb;
+	s_prev_rb = cur_rb;
+	s_prev_tab = cur_tab_k;
+	s_prev_lmb = cur_lmb;
+	s_prev_rmb = cur_rmb;
+}
+
+static void draw_dev_commands_modal(
+	short window_x0,
+	short window_y0,
+	short window_x1,
+	short window_y1,
+	long font_index)
+{
+	static char const *const s_tab_names[5] = {
+		"CAMERA", "PLAYER", "WORLD/AI", "DEBUG", "CUSTOM"
+	};
+	short cx = (short)((window_x0 + window_x1) / 2);
+	short cy = (short)((window_y0 + window_y1) / 2);
+	short px0 = (short)(cx - DEV_BOX_W / 2);
+	short py0 = (short)(cy - DEV_BOX_H / 2 - 4);
+	short px1 = (short)(px0 + DEV_BOX_W);
+	short py1 = (short)(py0 + DEV_BOX_H);
+	int row_count, r, t;
+	char label[96], val[48];
+
+	if (g_forge.dev_menu_tab < 0 || g_forge.dev_menu_tab >= 5)
+		g_forge.dev_menu_tab = 0;
+	row_count = dev_tab_row_count(g_forge.dev_menu_tab);
+
+	set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)cx, (float)cy);
+
+	draw_ce_pause_box(px0, py0, DEV_BOX_W, DEV_BOX_H, 1);
+
+	draw_ce_menu_str(1, font_index, (short)(px0 + 14), (short)(py0 + 4),
+		"DEV COMMANDS", 0xFFFFFFFFu);
+	draw_ce_menu_str_box(0, font_index, (short)(px1 - 120), (short)(py0 + 6), (short)(px1 - 14), (short)(py0 + 28), 1,
+		g_forge.using_controller ? "{LB}/{RB} TAB" : "[F7] CLOSE", ui_theme_accent_color());
+
+	/* 5 Category Tabs */
+	for (t = 0; t < 5; t++)
+	{
+		short tx0 = (short)(px0 + 12 + t * 74);
+		short ty0 = (short)(py0 + 32);
+		short tx1 = (short)(tx0 + 70);
+		short ty1 = (short)(ty0 + 21);
+		int is_tab_sel = (g_forge.dev_menu_tab == t);
+		draw_ce_rounded_row_bar((short)(is_tab_sel ? 1 : 0), tx0, ty0, tx1, ty1);
+		draw_ce_menu_str_box(0, font_index, (short)(tx0 + 2), (short)(ty0 + 1), (short)(tx1 - 2), ty1, 2,
+			s_tab_names[t], is_tab_sel ? 0xFFFFFFFFu : 0xFF88BCEEu);
+	}
+
+	draw_ce_blue_line((short)(px0 + 14), (short)(py0 + 56), (short)(px1 - 14), 2);
+
+	/* Rows */
+	for (r = 0; r < DEV_VISIBLE_ROWS && (g_forge.dev_menu_scroll + r) < row_count; r++)
+	{
+		int idx = g_forge.dev_menu_scroll + r;
+		int sel = (idx == g_forge.dev_menu_cursor);
+		int is_on = -1;
+		short rx0 = (short)(px0 + 14);
+		short ry0 = (short)(py0 + 62 + r * 23);
+		short rx1 = (short)(px1 - 14);
+		short ry1 = (short)(ry0 + 21);
+		uint32_t lbl_col = sel ? 0xFFFFFFFFu : ui_theme_accent_color();
+		uint32_t val_col;
+
+		if (sel)
+			draw_ce_rounded_row_bar(1, rx0, ry0, rx1, ry1);
+
+		dev_row_label_and_value(g_forge.dev_menu_tab, idx, label, sizeof(label), val, sizeof(val), &is_on);
+		val_col = (is_on == 1) ? 0xFF55F088u : (is_on == 0 ? 0xFF7FA6CCu : (sel ? 0xFFFFFFFFu : 0xFFFFD866u));
+
+		draw_ce_menu_str_box(0, font_index, (short)(rx0 + 10), (short)(ry0 + 1), (short)(rx1 - 98), ry1, 0,
+			label, lbl_col);
+		if (val[0])
+		{
+			char badge[56];
+			snprintf(badge, sizeof(badge), "[%s]", val);
+			draw_ce_menu_str_box(0, font_index, (short)(rx1 - 102), (short)(ry0 + 1), (short)(rx1 - 8), ry1, 1,
+				badge, val_col);
+		}
+	}
+
+	if (g_forge.dev_menu_scroll > 0)
+	{
+		draw_ce_menu_bitmap_cropped("pc\\bitmaps\\arrow_sm_up", 1,
+			(short)(px1 - 24), (short)(py0 + 62), (short)(px1 - 12), (short)(py0 + 74), 16, 16, 0xFFFFFFFFu);
+	}
+	if (g_forge.dev_menu_scroll + DEV_VISIBLE_ROWS < row_count)
+	{
+		draw_ce_menu_bitmap_cropped("pc\\bitmaps\\arrow_sm_down", 1,
+			(short)(px1 - 24), (short)(py1 - 52), (short)(px1 - 12), (short)(py1 - 40), 16, 16, 0xFFFFFFFFu);
+	}
+
+	draw_ce_text_button(font_index, (short)(px0 + 14), (short)(py1 - 32), 172, 24, 1,
+		g_forge.using_controller ? "{A} RUN/TOGGLE" : "[ENTER] RUN/TOGGLE");
+	draw_ce_text_button(font_index, (short)(px1 - 142), (short)(py1 - 32), 128, 24, 0,
+		g_forge.using_controller ? "{B} DONE" : "[ESC] DONE");
+
+	if (s_dev_cursor_moved)
+	{
+		short mx = (short)(px0 + (short)s_dev_cursor_lx);
+		short my = (short)(py0 + (short)s_dev_cursor_ly);
+		rectangle2d cr;
+		cr.x0 = (short)(mx - 4); cr.y0 = (short)(my - 1); cr.x1 = (short)(mx + 5); cr.y1 = (short)(my + 2);
+		draw_quad(&cr, 0xFF2896FFu);
+		cr.x0 = (short)(mx - 1); cr.y0 = (short)(my - 4); cr.x1 = (short)(mx + 2); cr.y1 = (short)(my + 5);
+		draw_quad(&cr, 0xFF2896FFu);
+		cr.x0 = (short)(mx - 1); cr.y0 = (short)(my - 1); cr.x1 = (short)(mx + 2); cr.y1 = (short)(my + 2);
+		draw_quad(&cr, 0xFFFFFFFFu);
+	}
+	set_forge_hud_ui_scale(1.0f, 0.0f, 0.0f);
+}
+
+static int ff_count_markers_of_type(int ff_type)
+{
+	int i, c = 0;
+	for (i = 0; i < g_forge.live_instance_count; i++)
+	{
+		struct forge_live_instance const *inst = &g_forge.live_instances[i];
+		if (inst->active && inst->group_tag == 'ffsp' && FORGE_FF_UNPACK_TYPE(inst->team_designator) == ff_type)
+			c++;
+	}
+	return c;
+}
+
+static void ff_teleport_monitor_to_marker_type(int ff_type)
+{
+	int i;
+	for (i = 0; i < g_forge.live_instance_count; i++)
+	{
+		struct forge_live_instance const *inst = &g_forge.live_instances[i];
+		if (inst->active && inst->group_tag == 'ffsp' && FORGE_FF_UNPACK_TYPE(inst->team_designator) == ff_type)
+		{
+			g_forge.cam_x = inst->x;
+			g_forge.cam_y = inst->y;
+			g_forge.cam_z = inst->z + 1.5f;
+			g_forge.active_modal = _forge_modal_none;
+			forge_set_status("Teleported to FF: %s", forge_ff_spawn_type_label(ff_type));
+			return;
+		}
+	}
+	forge_set_status("No placed %s markers on this map", forge_ff_spawn_type_label(ff_type));
+}
+
+static int ff_config_tab_row_count(int tab)
+{
+	if (tab == 0) return 10; /* Map Rules */
+	if (tab == 1) return NUMBER_OF_FORGE_FF_SPAWN_TYPES; /* 16 spawn types audit */
+	return g_forge.edit_state.ff_trigger_count + 1; /* Existing triggers + [ADD NEW TRIGGER] */
+}
+
+static void update_ff_config_modal(
+	float gp_lx,
+	float gp_ly,
+	int cur_esc, int prev_esc,
+	int cur_bk, int prev_bk)
+{
+	static int s_prev_up = 0, s_prev_down = 0, s_prev_left = 0, s_prev_right = 0;
+	static int s_prev_enter = 0, s_prev_lb = 0, s_prev_rb = 0, s_prev_tab = 0, s_prev_del = 0;
+	static int s_prev_c = 0, s_prev_p = 0;
+	static uint32_t s_last_stick_ms = 0;
+	int cur_up, cur_down, cur_left, cur_right, cur_enter, cur_lb, cur_rb, cur_tab, cur_del, cur_c, cur_p;
+	int row_count, visible_rows = 8;
+	uint32_t now_ms = (uint32_t)system_milliseconds();
+	struct forge_ff_map_config *cfg = &g_forge.edit_state.ff_config;
+
+	if (g_forge.ff_config_tab < 0 || g_forge.ff_config_tab >= 3)
+		g_forge.ff_config_tab = 0;
+
+	cur_up = ((GetAsyncKeyState(VK_UP) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_DPAD_UP);
+	cur_down = ((GetAsyncKeyState(VK_DOWN) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_DPAD_DOWN);
+	cur_left = ((GetAsyncKeyState(VK_LEFT) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_DPAD_LEFT);
+	cur_right = ((GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_DPAD_RIGHT);
+	if (now_ms - s_last_stick_ms >= 150u)
+	{
+		if (gp_ly > 0.55f)       { cur_up = 1; s_prev_up = 0; s_last_stick_ms = now_ms; }
+		else if (gp_ly < -0.55f) { cur_down = 1; s_prev_down = 0; s_last_stick_ms = now_ms; }
+		else if (gp_lx < -0.55f) { cur_left = 1; s_prev_left = 0; s_last_stick_ms = now_ms; }
+		else if (gp_lx > 0.55f)  { cur_right = 1; s_prev_right = 0; s_last_stick_ms = now_ms; }
+	}
+	cur_enter = ((GetAsyncKeyState(VK_RETURN) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_A);
+	cur_lb = forge_gp_button_down(FORGE_GP_WHITE);
+	cur_rb = forge_gp_button_down(FORGE_GP_BLACK);
+	cur_tab = ((GetAsyncKeyState(VK_TAB) & 0x8000) != 0);
+	cur_del = ((GetAsyncKeyState(VK_DELETE) & 0x8000) != 0) || ((GetAsyncKeyState(VK_BACK) & 0x8000) != 0);
+	cur_c = ((GetAsyncKeyState(0x43) & 0x8000) != 0);
+	cur_p = ((GetAsyncKeyState(0x50) & 0x8000) != 0);
+
+	if ((cur_esc && !prev_esc) || (cur_bk && !prev_bk))
+	{
+		g_forge.active_modal = _forge_modal_none;
+		goto ff_cfg_done;
+	}
+
+	if (cur_lb && !s_prev_lb)
+	{
+		g_forge.ff_config_tab = (g_forge.ff_config_tab + 2) % 3;
+		g_forge.ff_config_cursor = 0;
+		g_forge.ff_config_scroll = 0;
+	}
+	if ((cur_rb && !s_prev_rb) || (cur_tab && !s_prev_tab))
+	{
+		g_forge.ff_config_tab = (g_forge.ff_config_tab + 1) % 3;
+		g_forge.ff_config_cursor = 0;
+		g_forge.ff_config_scroll = 0;
+	}
+
+	row_count = ff_config_tab_row_count(g_forge.ff_config_tab);
+	if (g_forge.ff_config_cursor >= row_count)
+		g_forge.ff_config_cursor = (row_count > 0) ? (row_count - 1) : 0;
+	if (g_forge.ff_config_scroll > g_forge.ff_config_cursor)
+		g_forge.ff_config_scroll = g_forge.ff_config_cursor;
+
+	if (cur_up && !s_prev_up && g_forge.ff_config_cursor > 0)
+	{
+		g_forge.ff_config_cursor--;
+		if (g_forge.ff_config_cursor < g_forge.ff_config_scroll)
+			g_forge.ff_config_scroll = g_forge.ff_config_cursor;
+	}
+	if (cur_down && !s_prev_down && g_forge.ff_config_cursor + 1 < row_count)
+	{
+		g_forge.ff_config_cursor++;
+		if (g_forge.ff_config_cursor >= g_forge.ff_config_scroll + visible_rows)
+			g_forge.ff_config_scroll = g_forge.ff_config_cursor - visible_rows + 1;
+	}
+
+	{
+		int dir = (cur_left && !s_prev_left) ? -1 : ((cur_right && !s_prev_right) || (cur_enter && !s_prev_enter) ? 1 : 0);
+		if (g_forge.ff_config_tab == 0 && dir != 0)
+		{
+			switch (g_forge.ff_config_cursor)
+			{
+			case 0: cfg->enabled = cfg->enabled ? 0 : 1; break;
+			case 1: cfg->default_submode = (uint8_t)((cfg->default_submode + 6 + dir) % 6); break;
+			case 2: cfg->faction = (uint8_t)((cfg->faction + 10 + dir) % 10); break;
+			case 3: cfg->difficulty = (uint8_t)((cfg->difficulty + 4 + dir) % 4); break;
+			case 4: cfg->set_limit = (uint8_t)((cfg->set_limit + 11 + dir) % 11); break;
+			case 5:
+			{
+				static int8_t const s_lives[7] = { -1, 3, 5, 7, 10, 15, 20 };
+				int k, idx = 3;
+				for (k = 0; k < 7; k++) if (s_lives[k] == cfg->starting_lives) { idx = k; break; }
+				cfg->starting_lives = s_lives[(idx + 7 + dir) % 7];
+				break;
+			}
+			case 6: cfg->wave_twists = (uint8_t)((cfg->wave_twists + 4 + dir) % 4); break;
+			case 7: cfg->hvt_bosses = (uint8_t)((cfg->hvt_bosses + 3 + dir) % 3); break;
+			case 8: cfg->bonus_style = (uint8_t)((cfg->bonus_style + 7 + dir) % 7); break;
+			case 9: cfg->map_overrides_mode = cfg->map_overrides_mode ? 0 : 1; break;
+			}
+		}
+		else if (g_forge.ff_config_tab == 1)
+		{
+			if (cur_enter && !s_prev_enter)
+				ff_teleport_monitor_to_marker_type(g_forge.ff_config_cursor);
+		}
+		else if (g_forge.ff_config_tab == 2)
+		{
+			int c = g_forge.ff_config_cursor;
+			if (c == g_forge.edit_state.ff_trigger_count)
+			{
+				if (cur_enter && !s_prev_enter && g_forge.edit_state.ff_trigger_count < FORGE_MAX_FF_TRIGGERS)
+				{
+					struct forge_ff_trigger *tr = &g_forge.edit_state.ff_triggers[g_forge.edit_state.ff_trigger_count++];
+					memset(tr, 0, sizeof(*tr));
+					tr->active = 1;
+					tr->condition = 1;
+					tr->action = 1;
+					tr->channel = 0;
+					tr->param = 1;
+				}
+			}
+			else if (c >= 0 && c < g_forge.edit_state.ff_trigger_count)
+			{
+				struct forge_ff_trigger *tr = &g_forge.edit_state.ff_triggers[c];
+				if (cur_del && !s_prev_del)
+				{
+					int k;
+					for (k = c; k + 1 < g_forge.edit_state.ff_trigger_count; k++)
+						g_forge.edit_state.ff_triggers[k] = g_forge.edit_state.ff_triggers[k + 1];
+					g_forge.edit_state.ff_trigger_count--;
+				}
+				else if (cur_c && !s_prev_c)
+				{
+					int d = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) ? -1 : 1;
+					tr->channel = (uint8_t)((tr->channel + 16 + d) % 16);
+				}
+				else if (cur_p && !s_prev_p)
+				{
+					int d = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) ? -1 : 1;
+					tr->param = (int16_t)((tr->param + 11 + d) % 11);
+				}
+				else if (dir != 0)
+				{
+					if (cur_enter && !s_prev_enter)
+						tr->active = tr->active ? 0 : 1;
+					else if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)
+						tr->action = (uint8_t)((tr->action + 8 + dir) % 8);
+					else
+						tr->condition = (uint8_t)((tr->condition + 8 + dir) % 8);
+				}
+			}
+		}
+	}
+
+ff_cfg_done:
+	s_prev_up = cur_up;
+	s_prev_down = cur_down;
+	s_prev_left = cur_left;
+	s_prev_right = cur_right;
+	s_prev_enter = cur_enter;
+	s_prev_lb = cur_lb;
+	s_prev_rb = cur_rb;
+	s_prev_tab = cur_tab;
+	s_prev_del = cur_del;
+	s_prev_c = cur_c;
+	s_prev_p = cur_p;
+}
+
+static void draw_ff_config_modal(
+	short window_x0,
+	short window_y0,
+	short window_x1,
+	short window_y1,
+	long font_index)
+{
+	static char const *const s_tabs[3] = { "MAP RULES", "SPAWN AUDIT", "TRIGGERS" };
+	static char const *const s_submodes[6] = { "CLASSIC", "KOTH", "REQUISITION", "ESCALATION", "VERSUS", "AI DIRECTOR" };
+	static char const *const s_factions[10] = { "COVENANT", "MIXED", "FLOOD", "GRUNTS", "ELITES", "SENTINELS", "COV+FLOOD", "COV+SENT", "FLD+SENT", "UNSC" };
+	static char const *const s_diffs[4] = { "EASY", "NORMAL", "HEROIC", "LEGENDARY" };
+	static char const *const s_twists[4] = { "OFF", "STANDARD", "FREQUENT", "EVERY WAVE" };
+	static char const *const s_hvts[3] = { "OFF", "BOSS WAVES", "EVERY WAVE" };
+	static char const *const s_bonus[7] = { "ROTATING", "GRUNTPOC.", "SNIPER PIN.", "FLOOD FRZ.", "BANSHEE SW.", "ZEALOT DUEL", "VEH STAMP." };
+	short cx = (short)((window_x0 + window_x1) / 2);
+	short cy = (short)((window_y0 + window_y1) / 2);
+	short box_w = 408, box_h = 310;
+	short px0 = (short)(cx - box_w / 2), py0 = (short)(cy - box_h / 2 - 4);
+	short px1 = (short)(px0 + box_w), py1 = (short)(py0 + box_h);
+	int t, r, visible_rows = 8;
+	int row_count = ff_config_tab_row_count(g_forge.ff_config_tab);
+	struct forge_ff_map_config const *cfg = &g_forge.edit_state.ff_config;
+
+	set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)cx, (float)cy);
+	draw_ce_pause_box(px0, py0, box_w, box_h, 1);
+
+	draw_ce_menu_str(1, font_index, (short)(px0 + 14), (short)(py0 + 4),
+		"FIREFIGHT BUILDER", 0xFFFFFFFFu);
+	draw_ce_menu_str_box(0, font_index, (short)(px1 - 126), (short)(py0 + 6), (short)(px1 - 14), (short)(py0 + 28), 1,
+		"[TAB] TAB  [F8] CLOSE", ui_theme_accent_color());
+
+	for (t = 0; t < 3; t++)
+	{
+		short tx0 = (short)(px0 + 14 + t * 128);
+		short ty0 = (short)(py0 + 32);
+		short tx1 = (short)(tx0 + 122);
+		short ty1 = (short)(ty0 + 21);
+		int is_sel = (g_forge.ff_config_tab == t);
+		draw_ce_rounded_row_bar((short)(is_sel ? 1 : 0), tx0, ty0, tx1, ty1);
+		draw_ce_menu_str_box(0, font_index, (short)(tx0 + 2), (short)(ty0 + 1), (short)(tx1 - 2), ty1, 2,
+			s_tabs[t], is_sel ? 0xFFFFFFFFu : ui_theme_accent_color());
+	}
+
+	draw_ce_blue_line((short)(px0 + 14), (short)(py0 + 56), (short)(px1 - 14), 2);
+
+	for (r = 0; r < visible_rows && (g_forge.ff_config_scroll + r) < row_count; r++)
+	{
+		int idx = g_forge.ff_config_scroll + r;
+		int sel = (idx == g_forge.ff_config_cursor);
+		short rx0 = (short)(px0 + 14), ry0 = (short)(py0 + 62 + r * 24);
+		short rx1 = (short)(px1 - 14), ry1 = (short)(ry0 + 22);
+		uint32_t col = sel ? 0xFFFFFFFFu : ui_theme_accent_color();
+		char lbl[72], val[48];
+
+		lbl[0] = 0;
+		val[0] = 0;
+		if (sel)
+			draw_ce_rounded_row_bar(1, rx0, ry0, rx1, ry1);
+
+		if (g_forge.ff_config_tab == 0)
+		{
+			switch (idx)
+			{
+			case 0: snprintf(lbl, sizeof(lbl), "MAP CONFIG ENABLED:"); snprintf(val, sizeof(val), "%s", cfg->enabled ? "ON" : "OFF"); break;
+			case 1: snprintf(lbl, sizeof(lbl), "DEFAULT SUB-MODE:"); snprintf(val, sizeof(val), "%s", s_submodes[cfg->default_submode % 6]); break;
+			case 2: snprintf(lbl, sizeof(lbl), "DEFAULT FACTION:"); snprintf(val, sizeof(val), "%s", s_factions[cfg->faction % 10]); break;
+			case 3: snprintf(lbl, sizeof(lbl), "DIFFICULTY:"); snprintf(val, sizeof(val), "%s", s_diffs[cfg->difficulty % 4]); break;
+			case 4: snprintf(lbl, sizeof(lbl), "SET LIMIT:"); snprintf(val, sizeof(val), cfg->set_limit == 0 ? "UNLIMITED" : "%d SETS", (int)cfg->set_limit); break;
+			case 5: snprintf(lbl, sizeof(lbl), "STARTING LIVES:"); snprintf(val, sizeof(val), cfg->starting_lives < 0 ? "UNLIMITED" : "%d", (int)cfg->starting_lives); break;
+			case 6: snprintf(lbl, sizeof(lbl), "WAVE TWISTS:"); snprintf(val, sizeof(val), "%s", s_twists[cfg->wave_twists % 4]); break;
+			case 7: snprintf(lbl, sizeof(lbl), "HVT BOSSES:"); snprintf(val, sizeof(val), "%s", s_hvts[cfg->hvt_bosses % 3]); break;
+			case 8: snprintf(lbl, sizeof(lbl), "BONUS STYLE:"); snprintf(val, sizeof(val), "%s", s_bonus[cfg->bonus_style % 7]); break;
+			case 9: snprintf(lbl, sizeof(lbl), "PRIORITY OVER MODE:"); snprintf(val, sizeof(val), "%s", cfg->map_overrides_mode ? "FORCE MAP" : "USE MODE IF SET"); break;
+			}
+		}
+		else if (g_forge.ff_config_tab == 1)
+		{
+			int cnt = ff_count_markers_of_type(idx);
+			snprintf(lbl, sizeof(lbl), "%s", forge_ff_spawn_type_label(idx));
+			snprintf(val, sizeof(val), "%d PLACED", cnt);
+		}
+		else
+		{
+			if (idx == g_forge.edit_state.ff_trigger_count)
+			{
+				snprintf(lbl, sizeof(lbl), "+ ADD NEW TRIGGER (%d/%d)", g_forge.edit_state.ff_trigger_count, FORGE_MAX_FF_TRIGGERS);
+			}
+			else
+			{
+				struct forge_ff_trigger const *tr = &g_forge.edit_state.ff_triggers[idx];
+				snprintf(lbl, sizeof(lbl), "#%d [%s] %s (CH%d)", idx + 1, tr->active ? "ON" : "OFF", forge_ff_trig_cond_label(tr->condition), (int)tr->channel);
+				snprintf(val, sizeof(val), "%s (%d)", forge_ff_trig_act_label(tr->action), (int)tr->param);
+			}
+		}
+
+		draw_ce_menu_str_box(0, font_index, (short)(rx0 + 10), (short)(ry0 + 2), (short)(rx1 - 120), ry1, 0, lbl, col);
+		if (val[0])
+			draw_ce_menu_str_box(0, font_index, (short)(rx1 - 122), (short)(ry0 + 2), (short)(rx1 - 10), ry1, 1, val, sel ? 0xFFFFFFFFu : 0xFFFFD866u);
+	}
+
+	draw_ce_text_button(font_index, (short)(px0 + 14), (short)(py1 - 32), 258, 24, 1,
+		g_forge.ff_config_tab == 1 ? "[ENTER] TELEPORT TO MARKER" : (g_forge.ff_config_tab == 2 ? "[<-/->] COND [SHF] ACT [C] CH [P] VAL" : "[<-/->] CHANGE  [TAB] SWITCH"));
+	draw_ce_text_button(font_index, (short)(px1 - 120), (short)(py1 - 32), 106, 24, 0, "[ESC] DONE");
+}
+
+void forge_3d_toggle_mode(void)
+{
+	int local_p_abs = forge_get_local_player_abs_index();
+	long unit_idx = player_control_get_unit_index(0);
+
+	if (g_forge.grabbed_live_index >= 0)
+		forge_cancel_or_release_held_item();
+	g_forge.active_modal = _forge_modal_none;
+	if (g_forge.mode == _forge_mode_3d_monitor)
+	{
+		real_point3d sp_pos;
+		sp_pos.x = g_forge.cam_x;
+		sp_pos.y = g_forge.cam_y;
+		sp_pos.z = g_forge.cam_z - 0.65f;
+		g_forge.mode = _forge_mode_play;
+		if (local_p_abs >= 0 && local_p_abs < 128)
+		{
+			g_forge.player_is_monitor[local_p_abs] = 0;
+			g_forge.player_has_monitor_pos[local_p_abs] = 0;
+		}
+		if (unit_idx != NONE)
+		{
+			struct unit_datum *u = (struct unit_datum *)object_try_and_get_and_verify_type(unit_idx, _object_mask_unit);
+			if (u)
+			{
+				real_vector3d fwd, up;
+				forge_compute_safe_spartan_stand_pos(g_forge.cam_x, g_forge.cam_y, g_forge.cam_z, &sp_pos);
+				euler_to_forward_up(g_forge.cam_yaw, 0.0f, 0.0f, &fwd, &up);
+				SET_FLAG(u->object.flags, _object_no_collisions_bit, FALSE);
+				SET_FLAG(u->object.flags, _object_at_rest_bit, FALSE);
+				SET_FLAG(u->object.damage_flags, _object_cannot_take_damage_bit, FALSE);
+				forge_hide_spartan_linked_attachments_and_children(unit_idx, 0);
+				object_set_position(unit_idx, &sp_pos, &fwd, &up);
+				u->unit.desired_facing_vector = fwd;
+				u->unit.desired_aiming_vector = fwd;
+				u->unit.aiming_vector = fwd;
+				u->unit.desired_looking_vector = fwd;
+				u->unit.looking_vector = fwd;
+				u->object.translational_velocity.i = 0.0f;
+				u->object.translational_velocity.j = 0.0f;
+				u->object.translational_velocity.k = 0.0f;
+				u->object.angular_velocity.i = 0.0f;
+				u->object.angular_velocity.j = 0.0f;
+				u->object.angular_velocity.k = 0.0f;
+				object_activate(unit_idx);
+			}
+		}
+		forge_network_send_monitor_mode(0, g_forge.cam_x, g_forge.cam_y, g_forge.cam_z, g_forge.cam_yaw, g_forge.cam_pitch);
+		forge_set_status("Spartan Mode   %s Forge", forge_action_prompt(FORGE_BIND_TOGGLE_MODE));
+	}
+	else
+	{
+		struct unit_datum *u = (unit_idx != NONE)
+			? (struct unit_datum *)object_try_and_get_and_verify_type(unit_idx, _object_mask_unit)
+			: NULL;
+		if (u && (u->object.parent_object_index != NONE || u->unit.parent_seat_index != NONE))
+		{
+			forge_set_status("Exit vehicle before entering Monitor Mode");
+		}
+		else
+		{
+			if (u)
+			{
+				if (scenario_leaf_index_from_point(&u->object.position) != NONE)
+				{
+					s_last_valid_spartan_pos = u->object.position;
+					s_has_valid_spartan_pos = 1;
+				}
+				g_forge.cam_x = u->object.position.x;
+				g_forge.cam_y = u->object.position.y;
+				g_forge.cam_z = u->object.position.z + 0.65f;
+				g_forge.cam_yaw = (float)atan2((double)u->unit.aiming_vector.j, (double)u->unit.aiming_vector.i);
+				g_forge.cam_pitch = (float)asin((double)u->unit.aiming_vector.k);
+				g_forge.monitor_cam_initialized = 1;
+				forge_hide_spartan_linked_attachments_and_children(unit_idx, 1);
+			}
+			g_forge.mode = _forge_mode_3d_monitor;
+			if (local_p_abs >= 0 && local_p_abs < 128)
+			{
+				g_forge.player_is_monitor[local_p_abs] = 1;
+				g_forge.player_has_monitor_pos[local_p_abs] = 1;
+				g_forge.player_monitor_pos[local_p_abs][0] = g_forge.cam_x;
+				g_forge.player_monitor_pos[local_p_abs][1] = g_forge.cam_y;
+				g_forge.player_monitor_pos[local_p_abs][2] = g_forge.cam_z;
+				g_forge.player_monitor_yaw[local_p_abs] = g_forge.cam_yaw;
+				g_forge.player_monitor_pitch[local_p_abs] = g_forge.cam_pitch;
+			}
+			forge_network_send_monitor_mode(1, g_forge.cam_x, g_forge.cam_y, g_forge.cam_z, g_forge.cam_yaw, g_forge.cam_pitch);
+			forge_set_status("Forge Mode   %s Objects   %s View   %s Save",
+				forge_action_prompt(FORGE_BIND_PALETTE),
+				forge_action_prompt(FORGE_BIND_THIRD_PERSON),
+				forge_action_prompt(FORGE_BIND_QUICK_SAVE));
+		}
+	}
+}
+
 void forge_3d_update(float dt)
 {
-	static int prev_f1, prev_f2, prev_f4, prev_f5, prev_f8, prev_esc, prev_x, prev_bk, prev_lmb;
+	static int prev_f1, prev_f2, prev_f4, prev_f5, prev_f6, prev_f7, prev_f8, prev_esc, prev_x, prev_bk, prev_lmb;
 	static int prev_up, prev_down, prev_left, prev_right, prev_enter, prev_g, prev_z, prev_f, prev_del, prev_rot;
 	static int prev_copy, prev_tab_cache;
 	static uint32_t s_gp_b_hold_start_ms = 0;
@@ -4189,25 +5763,45 @@ void forge_3d_update(float dt)
 	static uint32_t s_last_stick_nav_ms = 0;
 	static int s_init_wait_ticks = 0;
 	static struct scenario *s_last_scen = NULL;
+	static struct scenario *s_non_forge_state_scen = NULL;
+	static int s_non_forge_defaults_set = 0;
 	static int s_prev_modal = 0;
 	static long s_player_last_unit_index[128];
 	struct scenario *scen;
-	int cur_f1, cur_f2, cur_f4, cur_f5, cur_f8, cur_esc, cur_x, cur_bk, cur_lmb, cur_rot;
+	int cur_f1, cur_f2, cur_f4, cur_f5, cur_f6, cur_f7, cur_f8, cur_esc, cur_x, cur_bk, cur_lmb, cur_rot;
 	int cur_up, cur_down, cur_left, cur_right, cur_enter, cur_g, cur_z, cur_f, cur_del, cur_copy, cur_tab_cache;
 	float gp_lx = 0.0f, gp_ly = 0.0f, gp_rx = 0.0f, gp_ry = 0.0f, gp_lt = 0.0f, gp_rt = 0.0f;
 
 	if (g_forge_session_enabled)
 	{
 		forge_runtime_init();
-		forge_poll_controller_state(&gp_lx, &gp_ly, &gp_rx, &gp_ry, &gp_lt, &gp_rt);
 	}
+	else if (!s_non_forge_defaults_set)
+	{
+		s_non_forge_defaults_set = 1;
+		g_forge.hide_avatar_in_no_hud = 1;
+	}
+	if (g_forge_session_enabled || forge_dev_commands_allowed())
+		forge_poll_controller_state(&gp_lx, &gp_ly, &gp_rx, &gp_ry, &gp_lt, &gp_rt);
 
 	if (g_forge.active_modal == _forge_modal_save_copy_as && s_prev_modal != _forge_modal_save_copy_as)
 		s_save_modal_just_opened = 1;
+	if (g_forge.active_modal == _forge_modal_dev_commands && s_prev_modal != _forge_modal_dev_commands)
+	{
+		s_dev_cursor_lx = DEV_BOX_W * 0.5f;
+		s_dev_cursor_ly = DEV_BOX_H * 0.5f;
+		s_dev_cursor_moved = 0;
+		s_dev_modal_just_opened = 1;
+	}
 	s_prev_modal = g_forge.active_modal;
 
 	if (forge_is_main_menu_active())
 	{
+		if (g_forge.no_hud_mode)
+			forge_set_no_hud_mode(0, 0);
+		g_forge.active_modal = _forge_modal_none;
+		g_forge.photo_fov_deg = 0.0f;
+		hud_unit_set_hide_vitals(FALSE);
 		s_last_scen = NULL;
 		return;
 	}
@@ -4221,25 +5815,92 @@ void forge_3d_update(float dt)
 	{
 		int k;
 		s_last_scen = scen;
+		s_non_forge_state_scen = NULL;
 		s_init_wait_ticks = 0;
 		s_has_valid_spartan_pos = 0;
 		for (k = 0; k < 128; k++)
 			s_player_last_unit_index[k] = NONE;
 		g_forge.monitor_cam_initialized = 0;
 		g_forge.live_instance_count = 0;
+		g_forge.photo_fov_deg = 0.0f;
+		g_forge.active_modal = _forge_modal_none;
 	}
 
-	/* Only run Forge editor controls when inside a Forge session */
+	/* Clean 2-frame map preview capture state machine (armed frame presents clean, next frame restores UI) */
+	if (g_forge.preview_capture_stage == 2)
+	{
+		forge_set_no_hud_mode(g_forge.preview_capture_prev_no_hud, 0);
+		g_forge.preview_capture_stage = 0;
+		forge_set_status(g_forge.preview_capture_write_bmp ? "Saved Map Preview + Screenshot" : "Saved Clean Screenshot");
+	}
+	else if (g_forge.preview_capture_stage == 1)
+	{
+		forge_set_no_hud_mode(1, 0);
+		g_forge.preview_capture_stage = 2;
+		platform_screenshot_request_preview(g_forge.preview_capture_write_bmp ? g_forge.preview_capture_bmp_path : NULL);
+	}
+
+	/* Handle Dev Commands & F6/F7 even in non-Forge local SP / local-host sessions */
 	if (!g_forge_session_enabled)
 	{
-		if (!g_forge.monitor_cam_initialized)
+		if (s_non_forge_state_scen != scen)
 		{
 			/* When playing a saved Forge map in normal Multiplayer / Splitscreen / Firefight outside Forge mode,
 			 * load any non-baked, AI, or FF_SPAWN objects from [ForgeState] once on map load! */
-			g_forge.monitor_cam_initialized = 1;
+			s_non_forge_state_scen = scen;
 			g_forge.live_instance_count = 0;
 			forge_init_map_scenario_entities();
 			forge_load_saved_map_state_if_present(forge_get_active_map_name());
+		}
+		hud_unit_set_hide_vitals(forge_dev_commands_allowed() && (g_forge.no_hud_mode || g_forge.preview_capture_stage != 0));
+		if (forge_dev_commands_allowed() && !ui_widgets_active())
+		{
+			cur_f6 = forge_action_down(FORGE_BIND_NO_HUD);
+			cur_f7 = (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
+			cur_esc = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+			cur_bk = ((GetAsyncKeyState(VK_BACK) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_B);
+
+			if (!console_is_active() && !orig_network_chat_typing())
+			{
+				if (cur_f6 && !prev_f6 && g_forge.active_modal == _forge_modal_none)
+					forge_set_no_hud_mode(!g_forge.no_hud_mode, 1);
+				if (cur_f7 && !prev_f7)
+				{
+					if (g_forge.active_modal == _forge_modal_dev_commands)
+					{
+						g_forge.active_modal = _forge_modal_none;
+					}
+					else
+					{
+						forge_dev_commands_reload_ini();
+						g_forge.dev_menu_cursor = 0;
+						g_forge.dev_menu_scroll = 0;
+						g_forge.active_modal = _forge_modal_dev_commands;
+					}
+				}
+				else if (g_forge.active_modal == _forge_modal_dev_commands)
+				{
+					update_dev_commands_modal(1, gp_lx, gp_ly, cur_esc, prev_esc, cur_bk, prev_bk);
+				}
+				/* Smooth Photo FOV adjust with [ / ] while in Clean Screenshot / No-HUD mode */
+				if (g_forge.no_hud_mode && g_forge.active_modal == _forge_modal_none)
+				{
+					int fov_dec = (GetAsyncKeyState(VK_OEM_4) & 0x8000) != 0;
+					int fov_inc = (GetAsyncKeyState(VK_OEM_6) & 0x8000) != 0;
+					if (fov_dec != fov_inc)
+					{
+						float fcur = (g_forge.photo_fov_deg >= 25.0f) ? g_forge.photo_fov_deg : 80.0f;
+						fcur += (fov_inc ? 45.0f : -45.0f) * dt;
+						if (fcur < 30.0f) fcur = 30.0f;
+						if (fcur > 120.0f) fcur = 120.0f;
+						g_forge.photo_fov_deg = fcur;
+					}
+				}
+			}
+			prev_f6 = cur_f6;
+			prev_f7 = cur_f7;
+			prev_esc = cur_esc;
+			prev_bk = cur_bk;
 		}
 		return;
 	}
@@ -4550,6 +6211,8 @@ void forge_3d_update(float dt)
 	cur_f2 = forge_action_down(FORGE_BIND_PALETTE);
 	cur_f4 = forge_action_down(FORGE_BIND_THIRD_PERSON);
 	cur_f5 = forge_action_down(FORGE_BIND_QUICK_SAVE);
+	cur_f6 = forge_action_down(FORGE_BIND_NO_HUD);
+	cur_f7 = (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
 	cur_f8 = (GetAsyncKeyState(0x77) & 0x8000) != 0; /* VK_F8 */
 	cur_esc = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
 	cur_x = forge_action_down(FORGE_BIND_OBJECT_OPTIONS);
@@ -4557,6 +6220,23 @@ void forge_3d_update(float dt)
 	cur_lmb = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) ||
 			  (g_forge.active_modal == _forge_modal_none && forge_gp_button_down(FORGE_GP_A));
 	cur_tab_cache = ((GetAsyncKeyState(VK_TAB) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_BACK);
+
+	if (console_is_active() || orig_network_chat_typing())
+	{
+		prev_f1 = cur_f1;
+		prev_f2 = cur_f2;
+		prev_f4 = cur_f4;
+		prev_f5 = cur_f5;
+		prev_f6 = cur_f6;
+		prev_f7 = cur_f7;
+		prev_f8 = cur_f8;
+		prev_esc = cur_esc;
+		prev_x = cur_x;
+		prev_bk = cur_bk;
+		prev_lmb = cur_lmb;
+		prev_tab_cache = cur_tab_cache;
+		return;
+	}
 
 	/* When holding an item on controller and both Palette & Object Options share FORGE_GP_X,
 	 * route FORGE_GP_X to Object Properties instead of opening the Spawn Palette (unless keyboard F2 is pressed). */
@@ -4568,15 +6248,34 @@ void forge_3d_update(float dt)
 		cur_f2 = 0;
 	}
 
-	/* Hot-reload Forge UI XML & PNG backgrounds live in-game with F8 */
+	/* F8 toggles Firefight Map Config & Trigger Modal in Forge 3D Mode; Shift+F8 hot-reloads UI Theme */
 	if (cur_f8 && !prev_f8)
 	{
-		forge_ui_theme_load(1);
-		forge_set_status("Reloaded Forge UI Theme");
+		if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)
+		{
+			forge_ui_theme_load(1);
+			forge_set_status("Reloaded Forge UI Theme");
+		}
+		else if (g_forge_session_enabled && g_forge.mode == _forge_mode_3d_monitor && g_forge.active_modal != _forge_modal_save_copy_as)
+		{
+			if (g_forge.active_modal == _forge_modal_firefight_config)
+			{
+				g_forge.active_modal = _forge_modal_none;
+			}
+			else
+			{
+				if (g_forge.grabbed_live_index >= 0)
+					forge_cancel_or_release_held_item();
+				g_forge.active_modal = _forge_modal_firefight_config;
+			}
+		}
 	}
 
 	{
 		int modal_before_hotkeys = g_forge.active_modal;
+		int radial_uses_f2 = (forge_radial_selection_enabled() &&
+							  config_string("forge.radial_bind") &&
+							  strcmp(config_string("forge.radial_bind"), "f2_x") == 0);
 		int allow_f1 = !(modal_before_hotkeys != _forge_modal_none && g_forge.using_controller &&
 						 !(g_forge.bind_vk[FORGE_BIND_TOGGLE_MODE] > 0 &&
 						   (GetAsyncKeyState(g_forge.bind_vk[FORGE_BIND_TOGGLE_MODE]) & 0x8000)));
@@ -4587,113 +6286,97 @@ void forge_3d_update(float dt)
 						 !(g_forge.bind_vk[FORGE_BIND_QUICK_SAVE] > 0 &&
 						   (GetAsyncKeyState(g_forge.bind_vk[FORGE_BIND_QUICK_SAVE]) & 0x8000)));
 
+		/* Suppress top-right health & shield bars while in Monitor mode or Clean Screenshot mode (preserve bottom-left radar otherwise) */
+		hud_unit_set_hide_vitals(
+			g_forge_session_enabled &&
+			g_forge.initialized &&
+			!forge_is_main_menu_active() &&
+			(g_forge.mode == _forge_mode_3d_monitor ||
+			 g_forge.no_hud_mode ||
+			 g_forge.preview_capture_stage != 0));
+
+		/* Radial Wheel hold-to-open and exclusive look-lock selection */
+		if (forge_radial_selection_enabled() &&
+			g_forge.mode == _forge_mode_3d_monitor &&
+			modal_before_hotkeys == _forge_modal_none &&
+			g_forge.grabbed_live_index < 0 &&
+			!forge_action_down(FORGE_BIND_ROTATE_HOLD))
+		{
+			int cats[11];
+			int nsectors = forge_radial_sector_list(cats);
+			int hold_down = forge_radial_hold_is_down();
+
+			g_forge.radial_sector_count = nsectors;
+			if (hold_down && !g_forge.radial_prev_hold)
+			{
+				int k, found = 0;
+				g_forge.radial_active = 1;
+				g_forge.radial_cursor_x = 0.0f;
+				g_forge.radial_cursor_y = 0.0f;
+				for (k = 0; k < nsectors; k++)
+				{
+					if (cats[k] == (int)g_forge.current_category)
+					{
+						g_forge.radial_hovered_sector = k;
+						found = 1;
+						break;
+					}
+				}
+				if (!found)
+					g_forge.radial_hovered_sector = 0;
+			}
+			else if (g_forge.radial_active)
+			{
+				if (cur_esc && !prev_esc)
+				{
+					g_forge.radial_active = 0;
+					prev_esc = 1;
+				}
+				else if (!hold_down || (cur_lmb && !prev_lmb))
+				{
+					int sec = g_forge.radial_hovered_sector;
+					if (sec < 0 || sec >= nsectors)
+						sec = 0;
+					g_forge.current_category = (enum forge_palette_category)cats[sec];
+					g_forge.palette_cursor = 0;
+					g_forge.palette_scroll = 0;
+					g_forge.radial_locked_category_mode = 1;
+					g_forge.radial_locked_category = (int)g_forge.current_category;
+					g_forge.active_modal = _forge_modal_spawn_palette;
+					g_forge.h3_menu_stage = 1;
+					g_forge.radial_active = 0;
+					prev_lmb = 1;
+				}
+			}
+			g_forge.radial_prev_hold = hold_down;
+		}
+		else
+		{
+			g_forge.radial_active = 0;
+			g_forge.radial_prev_hold = 0;
+		}
+
 		/* Mode & Modal Hotkeys (Point 2: Seamless location continuity between Spartan and Forge Mode; Point 11: Overhead viewer removed) */
 		if (cur_f1 && !prev_f1 && allow_f1)
 		{
-			int local_p_abs = forge_get_local_player_abs_index();
-			long unit_idx = player_control_get_unit_index(0);
-			if (g_forge.grabbed_live_index >= 0)
-				forge_cancel_or_release_held_item();
-			g_forge.active_modal = _forge_modal_none;
-			if (g_forge.mode == _forge_mode_3d_monitor)
-			{
-				real_point3d sp_pos;
-				sp_pos.x = g_forge.cam_x;
-				sp_pos.y = g_forge.cam_y;
-				sp_pos.z = g_forge.cam_z - 0.65f;
-				g_forge.mode = _forge_mode_play;
-				if (local_p_abs >= 0 && local_p_abs < 128)
-				{
-					g_forge.player_is_monitor[local_p_abs] = 0;
-					g_forge.player_has_monitor_pos[local_p_abs] = 0;
-				}
-				if (unit_idx != NONE)
-				{
-					struct unit_datum *u = (struct unit_datum *)object_try_and_get_and_verify_type(unit_idx, _object_mask_unit);
-					if (u)
-					{
-						real_vector3d fwd, up;
-						forge_compute_safe_spartan_stand_pos(g_forge.cam_x, g_forge.cam_y, g_forge.cam_z, &sp_pos);
-						euler_to_forward_up(g_forge.cam_yaw, 0.0f, 0.0f, &fwd, &up);
-						SET_FLAG(u->object.flags, _object_no_collisions_bit, FALSE);
-						SET_FLAG(u->object.flags, _object_at_rest_bit, FALSE);
-						SET_FLAG(u->object.damage_flags, _object_cannot_take_damage_bit, FALSE);
-						forge_hide_spartan_linked_attachments_and_children(unit_idx, 0);
-						object_set_position(unit_idx, &sp_pos, &fwd, &up);
-						u->unit.desired_facing_vector = fwd;
-						u->unit.desired_aiming_vector = fwd;
-						u->unit.aiming_vector = fwd;
-						u->unit.desired_looking_vector = fwd;
-						u->unit.looking_vector = fwd;
-						u->object.translational_velocity.i = 0.0f;
-						u->object.translational_velocity.j = 0.0f;
-						u->object.translational_velocity.k = 0.0f;
-						u->object.angular_velocity.i = 0.0f;
-						u->object.angular_velocity.j = 0.0f;
-						u->object.angular_velocity.k = 0.0f;
-						object_activate(unit_idx);
-					}
-				}
-				forge_network_send_monitor_mode(0, g_forge.cam_x, g_forge.cam_y, g_forge.cam_z, g_forge.cam_yaw, g_forge.cam_pitch);
-				forge_set_status("Spartan Mode   %s Forge", forge_action_prompt(FORGE_BIND_TOGGLE_MODE));
-			}
-			else
-			{
-				struct unit_datum *u = (unit_idx != NONE)
-					? (struct unit_datum *)object_try_and_get_and_verify_type(unit_idx, _object_mask_unit)
-					: NULL;
-				if (u && (u->object.parent_object_index != NONE || u->unit.parent_seat_index != NONE))
-				{
-					forge_set_status("Exit vehicle before entering Monitor Mode");
-				}
-				else
-				{
-					if (u)
-					{
-						if (scenario_leaf_index_from_point(&u->object.position) != NONE)
-						{
-							s_last_valid_spartan_pos = u->object.position;
-							s_has_valid_spartan_pos = 1;
-						}
-						g_forge.cam_x = u->object.position.x;
-						g_forge.cam_y = u->object.position.y;
-						g_forge.cam_z = u->object.position.z + 0.65f;
-						g_forge.cam_yaw = (float)atan2((double)u->unit.aiming_vector.j, (double)u->unit.aiming_vector.i);
-						g_forge.cam_pitch = (float)asin((double)u->unit.aiming_vector.k);
-						forge_hide_spartan_linked_attachments_and_children(unit_idx, 1);
-					}
-					g_forge.mode = _forge_mode_3d_monitor;
-					if (local_p_abs >= 0 && local_p_abs < 128)
-					{
-						g_forge.player_is_monitor[local_p_abs] = 1;
-						g_forge.player_has_monitor_pos[local_p_abs] = 1;
-						g_forge.player_monitor_pos[local_p_abs][0] = g_forge.cam_x;
-						g_forge.player_monitor_pos[local_p_abs][1] = g_forge.cam_y;
-						g_forge.player_monitor_pos[local_p_abs][2] = g_forge.cam_z;
-						g_forge.player_monitor_yaw[local_p_abs] = g_forge.cam_yaw;
-						g_forge.player_monitor_pitch[local_p_abs] = g_forge.cam_pitch;
-					}
-					forge_network_send_monitor_mode(1, g_forge.cam_x, g_forge.cam_y, g_forge.cam_z, g_forge.cam_yaw, g_forge.cam_pitch);
-					forge_set_status("Forge Mode   %s Objects   %s View   %s Save",
-						forge_action_prompt(FORGE_BIND_PALETTE),
-						forge_action_prompt(FORGE_BIND_THIRD_PERSON),
-						forge_action_prompt(FORGE_BIND_QUICK_SAVE));
-				}
-			}
+			forge_3d_toggle_mode();
 		}
 		/* Point 1: Only allow F2 / Controller B to toggle Forge Menu when the player is in Forge Mode (_forge_mode_3d_monitor)! */
-		if (cur_f2 && !prev_f2)
+		if (cur_f2 && !prev_f2 &&
+			!(radial_uses_f2 && modal_before_hotkeys == _forge_modal_none))
 		{
 			if (g_forge.mode == _forge_mode_3d_monitor)
 			{
 				if (modal_before_hotkeys == _forge_modal_spawn_palette)
 				{
 					g_forge.active_modal = _forge_modal_none;
+					g_forge.radial_locked_category_mode = 0;
 				}
 				else
 				{
 					if (g_forge.grabbed_live_index >= 0)
 						forge_cancel_or_release_held_item();
+					g_forge.radial_locked_category_mode = 0;
 					g_forge.active_modal = _forge_modal_spawn_palette;
 					g_forge.h3_menu_stage = 1; /* Unified single-stage tabbed menu: cycle categories with [<-] / [->] */
 					if (g_forge.current_category == _forge_cat_bipeds ||
@@ -4704,10 +6387,46 @@ void forge_3d_update(float dt)
 				}
 			}
 		}
-		if (cur_f4 && !prev_f4 && allow_f4 && g_forge.mode == _forge_mode_3d_monitor)
+		if (cur_f4 && !prev_f4 && allow_f4)
 		{
 			g_forge.third_person_view = !g_forge.third_person_view;
 			forge_set_status("3rd-Person View: %s", g_forge.third_person_view ? "ON" : "OFF");
+		}
+		/* F6 toggles Clean Screenshot / No-HUD Mode in both Monitor & Spartan modes */
+		if (cur_f6 && !prev_f6 && modal_before_hotkeys != _forge_modal_save_copy_as)
+		{
+			forge_set_no_hud_mode(!g_forge.no_hud_mode, 1);
+		}
+		/* F7 toggles Dev Commands menu (gated to Forge / local-host sessions) */
+		if (cur_f7 && !prev_f7 && forge_dev_commands_allowed() && modal_before_hotkeys != _forge_modal_save_copy_as)
+		{
+			if (modal_before_hotkeys == _forge_modal_dev_commands)
+			{
+				g_forge.active_modal = _forge_modal_none;
+			}
+			else
+			{
+				if (g_forge.grabbed_live_index >= 0)
+					forge_cancel_or_release_held_item();
+				forge_dev_commands_reload_ini();
+				g_forge.dev_menu_cursor = 0;
+				g_forge.dev_menu_scroll = 0;
+				g_forge.active_modal = _forge_modal_dev_commands;
+			}
+		}
+		/* Smooth Photo FOV adjust with [ / ] while in Clean Screenshot / No-HUD mode */
+		if (g_forge.no_hud_mode && g_forge.active_modal == _forge_modal_none)
+		{
+			int fov_dec = (GetAsyncKeyState(VK_OEM_4) & 0x8000) != 0;
+			int fov_inc = (GetAsyncKeyState(VK_OEM_6) & 0x8000) != 0;
+			if (fov_dec != fov_inc)
+			{
+				float fcur = (g_forge.photo_fov_deg >= 25.0f) ? g_forge.photo_fov_deg : 80.0f;
+				fcur += (fov_inc ? 45.0f : -45.0f) * dt;
+				if (fcur < 30.0f) fcur = 30.0f;
+				if (fcur > 120.0f) fcur = 120.0f;
+				g_forge.photo_fov_deg = fcur;
+			}
 		}
 		/* F5 in-game is strictly for Quick Save only (available after initial save via Esc -> SAVE MAP..) */
 		if (cur_f5 && !prev_f5 && allow_f5)
@@ -4732,6 +6451,7 @@ void forge_3d_update(float dt)
 			modal_before_hotkeys != _forge_modal_save_copy_as)
 		{
 			g_forge.active_modal = _forge_modal_none;
+			g_forge.radial_locked_category_mode = 0;
 		}
 		else if (cur_esc && !prev_esc &&
 				 modal_before_hotkeys == _forge_modal_none &&
@@ -4767,6 +6487,8 @@ void forge_3d_update(float dt)
 	prev_f2 = cur_f2;
 	prev_f4 = cur_f4;
 	prev_f5 = cur_f5;
+	prev_f6 = cur_f6;
+	prev_f7 = cur_f7;
 	prev_f8 = cur_f8;
 	prev_esc = cur_esc;
 	prev_x = cur_x;
@@ -4774,6 +6496,20 @@ void forge_3d_update(float dt)
 	if (g_forge.active_modal == _forge_modal_save_copy_as)
 	{
 		update_save_modal_input();
+		prev_bk = cur_bk;
+		prev_lmb = cur_lmb;
+		return;
+	}
+	if (g_forge.active_modal == _forge_modal_dev_commands)
+	{
+		update_dev_commands_modal(1, gp_lx, gp_ly, 0, 1, 0, 1);
+		prev_bk = cur_bk;
+		prev_lmb = cur_lmb;
+		return;
+	}
+	if (g_forge.active_modal == _forge_modal_firefight_config)
+	{
+		update_ff_config_modal(gp_lx, gp_ly, 0, 1, 0, 1);
 		prev_bk = cur_bk;
 		prev_lmb = cur_lmb;
 		return;
@@ -4812,34 +6548,41 @@ void forge_3d_update(float dt)
 		int const visible_rows = 10;
 
 		g_forge.h3_menu_stage = 1;
-		if ((g_forge.current_category == _forge_cat_bipeds ||
-			 g_forge.current_category == _forge_cat_ai_squads) &&
-			get_filtered_catalog_indices_for_cat(g_forge.current_category, NULL, 1) <= 0)
+		if (g_forge.radial_locked_category_mode)
 		{
-			g_forge.current_category = _forge_cat_weapons;
+			g_forge.current_category = (enum forge_palette_category)g_forge.radial_locked_category;
 		}
+		else
+		{
+			if ((g_forge.current_category == _forge_cat_bipeds ||
+				 g_forge.current_category == _forge_cat_ai_squads) &&
+				get_filtered_catalog_indices_for_cat(g_forge.current_category, NULL, 1) <= 0)
+			{
+				g_forge.current_category = _forge_cat_weapons;
+			}
 
-		if (cur_left && !prev_left)
-		{
-			do {
-				g_forge.current_category = (enum forge_palette_category)(
-					(g_forge.current_category + NUMBER_OF_FORGE_PALETTE_CATEGORIES - 1) % NUMBER_OF_FORGE_PALETTE_CATEGORIES);
-			} while ((g_forge.current_category == _forge_cat_bipeds ||
-					  g_forge.current_category == _forge_cat_ai_squads) &&
-					 get_filtered_catalog_indices_for_cat(g_forge.current_category, NULL, 1) <= 0);
-			g_forge.palette_cursor = 0;
-			g_forge.palette_scroll = 0;
-		}
-		if (cur_right && !prev_right)
-		{
-			do {
-				g_forge.current_category = (enum forge_palette_category)(
-					(g_forge.current_category + 1) % NUMBER_OF_FORGE_PALETTE_CATEGORIES);
-			} while ((g_forge.current_category == _forge_cat_bipeds ||
-					  g_forge.current_category == _forge_cat_ai_squads) &&
-					 get_filtered_catalog_indices_for_cat(g_forge.current_category, NULL, 1) <= 0);
-			g_forge.palette_cursor = 0;
-			g_forge.palette_scroll = 0;
+			if (cur_left && !prev_left)
+			{
+				do {
+					g_forge.current_category = (enum forge_palette_category)(
+						(g_forge.current_category + NUMBER_OF_FORGE_PALETTE_CATEGORIES - 1) % NUMBER_OF_FORGE_PALETTE_CATEGORIES);
+				} while ((g_forge.current_category == _forge_cat_bipeds ||
+						  g_forge.current_category == _forge_cat_ai_squads) &&
+						 get_filtered_catalog_indices_for_cat(g_forge.current_category, NULL, 1) <= 0);
+				g_forge.palette_cursor = 0;
+				g_forge.palette_scroll = 0;
+			}
+			if (cur_right && !prev_right)
+			{
+				do {
+					g_forge.current_category = (enum forge_palette_category)(
+						(g_forge.current_category + 1) % NUMBER_OF_FORGE_PALETTE_CATEGORIES);
+				} while ((g_forge.current_category == _forge_cat_bipeds ||
+						  g_forge.current_category == _forge_cat_ai_squads) &&
+						 get_filtered_catalog_indices_for_cat(g_forge.current_category, NULL, 1) <= 0);
+				g_forge.palette_cursor = 0;
+				g_forge.palette_scroll = 0;
+			}
 		}
 
 		fcount = get_filtered_catalog_indices(filtered, 512);
@@ -4991,6 +6734,7 @@ void forge_3d_update(float dt)
 			if (!(GetAsyncKeyState(VK_SHIFT) & 0x8000))
 			{
 				g_forge.active_modal = _forge_modal_none;
+				g_forge.radial_locked_category_mode = 0;
 				if (spawned_idx >= 0 && g_forge.mode == _forge_mode_3d_monitor)
 				{
 					g_forge.grabbed_live_index = spawned_idx;
@@ -5029,7 +6773,7 @@ void forge_3d_update(float dt)
 							 inst->group_tag != 'spwn' &&
 							 inst->group_tag != 'tele' &&
 							 inst->group_tag != 'flag');
-		int max_props_row = (is_ff_spawn || can_cache_tag) ? 5 : 4;
+		int max_props_row = is_ff_spawn ? 8 : (can_cache_tag ? 5 : 4);
 		int dir = (cur_left && !prev_left) ? -1 : ((cur_right && !prev_right) || (cur_enter && !prev_enter) ? 1 : 0);
 		if (g_forge.props_cursor > max_props_row)
 			g_forge.props_cursor = max_props_row;
@@ -5064,13 +6808,33 @@ void forge_3d_update(float dt)
 				}
 				else if (g_forge.props_cursor == 3)
 				{
-					g_forge.snap_mode = (enum forge_snap_angle_mode)((g_forge.snap_mode + NUMBER_OF_FORGE_SNAP_MODES + dir) % NUMBER_OF_FORGE_SNAP_MODES);
+					float r = (inst->ff_radius >= 2.0f) ? inst->ff_radius : 6.0f;
+					r += (float)dir * 1.0f;
+					if (r < 2.0f) r = 30.0f;
+					else if (r > 30.0f) r = 2.0f;
+					inst->ff_radius = r;
+					sync_live_netgame_flags_to_scenario();
 				}
 				else if (g_forge.props_cursor == 4)
 				{
+					inst->ff_trigger_channel = (uint8_t)((inst->ff_trigger_channel + 8 + dir) % 8);
+					sync_live_netgame_flags_to_scenario();
+				}
+				else if (g_forge.props_cursor == 5)
+				{
+					inst->ff_trigger_cond = (uint8_t)((inst->ff_trigger_cond + 8 + dir) % 8);
+					sync_live_netgame_flags_to_scenario();
+				}
+				else if (g_forge.props_cursor == 6)
+				{
+					inst->ff_trigger_action = (uint8_t)((inst->ff_trigger_action + 8 + dir) % 8);
+					sync_live_netgame_flags_to_scenario();
+				}
+				else if (g_forge.props_cursor == 7)
+				{
 					cur_z = 1;
 				}
-				else if (g_forge.props_cursor == 5 && cur_enter && !prev_enter)
+				else if (g_forge.props_cursor == 8 && cur_enter && !prev_enter)
 				{
 					forge_3d_delete_instance(g_forge.grabbed_live_index, 1);
 					g_forge.grabbed_live_index = -1;
@@ -5306,6 +7070,48 @@ void forge_3d_update(float dt)
 					inst->x, inst->y, inst->z,
 					syaw, spitch, sroll,
 					1, 1);
+			}
+		}
+		else if (g_forge.radial_active)
+		{
+			int nsectors = (g_forge.radial_sector_count > 0) ? g_forge.radial_sector_count : 8;
+			float rlen;
+
+			/* Consume look deltas exclusively for radial wheel cursor selection without turning camera */
+			g_forge.radial_cursor_x -= dyaw * 2.2f;
+			g_forge.radial_cursor_y -= dpitch * 2.2f;
+			if ((float)fabs((double)gp_rx) > 0.22f || (float)fabs((double)gp_ry) > 0.22f)
+			{
+				g_forge.radial_cursor_x = gp_rx;
+				g_forge.radial_cursor_y = -gp_ry;
+			}
+			if (GetAsyncKeyState(VK_LEFT) & 0x8000)  g_forge.radial_cursor_x -= 2.4f * dt;
+			if (GetAsyncKeyState(VK_RIGHT) & 0x8000) g_forge.radial_cursor_x += 2.4f * dt;
+			if (GetAsyncKeyState(VK_UP) & 0x8000)    g_forge.radial_cursor_y -= 2.4f * dt;
+			if (GetAsyncKeyState(VK_DOWN) & 0x8000)  g_forge.radial_cursor_y += 2.4f * dt;
+
+			rlen = (float)sqrt((double)(g_forge.radial_cursor_x * g_forge.radial_cursor_x +
+										g_forge.radial_cursor_y * g_forge.radial_cursor_y));
+			if (rlen > 1.0f)
+			{
+				g_forge.radial_cursor_x /= rlen;
+				g_forge.radial_cursor_y /= rlen;
+				rlen = 1.0f;
+			}
+			if (rlen > 0.16f)
+			{
+				float span = 6.283185307f / (float)nsectors;
+				float ang = (float)atan2((double)g_forge.radial_cursor_y, (double)g_forge.radial_cursor_x);
+				float shifted = ang + 1.570796327f + span * 0.5f;
+				int sec;
+				while (shifted < 0.0f)
+					shifted += 6.283185307f;
+				while (shifted >= 6.283185307f)
+					shifted -= 6.283185307f;
+				sec = (int)(shifted / span);
+				if (sec < 0) sec = 0;
+				if (sec >= nsectors) sec = nsectors - 1;
+				g_forge.radial_hovered_sector = sec;
 			}
 		}
 		else
@@ -6315,7 +8121,9 @@ static void forge_compute_live_monitor_camera_pose(
 	euler_to_forward_up(g_forge.cam_yaw, g_forge.cam_pitch, g_forge.cam_roll, out_fwd, out_up);
 	if (g_forge.third_person_view)
 	{
-		/* Pull camera back 2.4 world units behind Monitor, clamped against BSP/skybox walls */
+		/* Pull camera back behind Monitor (slightly wider for Master Chief scale reference), clamped against BSP/skybox walls */
+		float pullback_dist = (g_forge.monitor_avatar_mode == 1) ? 2.65f : 2.4f;
+		float cam_lift = (g_forge.monitor_avatar_mode == 1) ? 0.08f : 0.25f;
 		real_point3d mon_pt, cam_pt;
 		real_vector3d pullback_vec;
 		struct collision_result cam_coll;
@@ -6328,9 +8136,9 @@ static void forge_compute_live_monitor_camera_pose(
 		mon_pt.y = g_forge.cam_y;
 		mon_pt.z = g_forge.cam_z;
 
-		pullback_vec.i = -out_fwd->i * 2.4f;
-		pullback_vec.j = -out_fwd->j * 2.4f;
-		pullback_vec.k = -out_fwd->k * 2.4f + 0.25f;
+		pullback_vec.i = -out_fwd->i * pullback_dist;
+		pullback_vec.j = -out_fwd->j * pullback_dist;
+		pullback_vec.k = -out_fwd->k * pullback_dist + cam_lift;
 
 		memset(&cam_coll, 0, sizeof(cam_coll));
 		if (collision_test_pill(FLAG(_collision_test_structure_bit), &mon_pt, &pullback_vec, 0.22f, NONE, &cam_coll) ||
@@ -6389,10 +8197,17 @@ void forge_3d_apply_monitor_camera(short local_player_index)
 	 * Therefore s_cmd MUST be static (never a stack local). */
 	static struct observer_command s_cmd;
 
-	if (!g_forge_session_enabled || local_player_index != 0)
+	if (local_player_index != 0 || forge_is_main_menu_active())
 		return;
-	if (forge_is_main_menu_active())
+	if (!g_forge_session_enabled)
+	{
+		if (forge_dev_commands_allowed() && g_forge.active_modal == _forge_modal_dev_commands)
+		{
+			director_inhibit_input(0);
+			director_inhibit_facing(0);
+		}
 		return;
+	}
 	if (g_forge.mode == _forge_mode_play && g_forge.active_modal == _forge_modal_none)
 		return;
 
@@ -6401,11 +8216,14 @@ void forge_3d_apply_monitor_camera(short local_player_index)
 
 	if (g_forge.mode == _forge_mode_3d_monitor)
 	{
+		float fov_rad = (g_forge.photo_fov_deg >= 25.0f && g_forge.photo_fov_deg <= 130.0f)
+			? (g_forge.photo_fov_deg * 0.0174532925f)
+			: 1.3962634f; /* 80 degrees */
 		memset(&s_cmd, 0, sizeof(s_cmd));
 		s_cmd.flags = FLAG(_observer_command_valid_bit) | FLAG(_observer_command_ignore_obstructions_bit);
 		forge_compute_live_monitor_camera_pose(&s_cmd.focus_position, &s_cmd.forward, &s_cmd.up);
 		s_cmd.focus_distance = 0.0f;
-		s_cmd.field_of_view = 1.3962634f; /* 80 degrees */
+		s_cmd.field_of_view = fov_rad;
 		observer_set_camera(0, &s_cmd);
 	}
 }
@@ -6421,6 +8239,8 @@ int forge_3d_fill_live_observer_result(void *out_observer_result)
 		return 0;
 
 	forge_compute_live_monitor_camera_pose(&obs->position, &obs->forward, &obs->up);
+	if (g_forge.photo_fov_deg >= 25.0f && g_forge.photo_fov_deg <= 130.0f)
+		obs->field_of_view = g_forge.photo_fov_deg * 0.0174532925f;
 	obs->velocity.i = 0.0f;
 	obs->velocity.j = 0.0f;
 	obs->velocity.k = 0.0f;
@@ -6433,6 +8253,161 @@ int forge_3d_fill_live_observer_result(void *out_observer_result)
 	{
 		real_point3d mon_pt = { g_forge.cam_x, g_forge.cam_y, g_forge.cam_z };
 		scenario_location_from_point(&loc, &mon_pt);
+		if (loc.leaf_index != NONE)
+			obs->location = loc;
+	}
+	return 1;
+}
+
+int forge_3d_fill_spartan_third_person_observer(void *out_observer_result)
+{
+	struct observer_result *obs = (struct observer_result *)out_observer_result;
+	long unit_idx;
+	struct unit_datum *u;
+	struct biped_datum *b;
+	real_vector3d aim, world_up, right, cam_up, offset_vec, pullback_vec;
+	real_point3d head_pt, anchor_pt, cam_pt;
+	struct collision_result coll;
+	struct structure_bsp const *bsp;
+	struct location loc;
+	unsigned long cflags = FLAG(_collision_test_structure_bit) |
+						   FLAG(_collision_test_front_facing_surfaces_bit) |
+						   FLAG(_collision_test_back_facing_surfaces_bit);
+	float eye_z, aim_len, right_len, up_len;
+
+	if (!obs || !forge_spartan_third_person_active())
+		return 0;
+
+	unit_idx = player_control_get_unit_index(0);
+	u = (struct unit_datum *)object_try_and_get_and_verify_type(unit_idx, _object_mask_biped);
+	if (!u)
+		return 0;
+	b = (struct biped_datum *)u;
+
+	aim = u->unit.aiming_vector;
+	aim_len = (float)sqrt((double)(aim.i * aim.i + aim.j * aim.j + aim.k * aim.k));
+	if (aim_len > 0.001f)
+	{
+		aim.i /= aim_len;
+		aim.j /= aim_len;
+		aim.k /= aim_len;
+	}
+	else
+	{
+		aim.i = 1.0f; aim.j = 0.0f; aim.k = 0.0f;
+	}
+
+	world_up.i = 0.0f; world_up.j = 0.0f; world_up.k = 1.0f;
+	cross_product3d(&aim, &world_up, &right);
+	right_len = (float)sqrt((double)(right.i * right.i + right.j * right.j + right.k * right.k));
+	if (right_len > 0.001f)
+	{
+		right.i /= right_len;
+		right.j /= right_len;
+		right.k /= right_len;
+	}
+	else
+	{
+		right.i = 0.0f; right.j = -1.0f; right.k = 0.0f;
+	}
+	cross_product3d(&right, &aim, &cam_up);
+	up_len = (float)sqrt((double)(cam_up.i * cam_up.i + cam_up.j * cam_up.j + cam_up.k * cam_up.k));
+	if (up_len > 0.001f)
+	{
+		cam_up.i /= up_len;
+		cam_up.j /= up_len;
+		cam_up.k /= up_len;
+	}
+	else
+	{
+		cam_up = world_up;
+	}
+
+	eye_z = 0.62f - b->biped.crouch * 0.20f;
+	head_pt.x = u->object.position.x;
+	head_pt.y = u->object.position.y;
+	head_pt.z = u->object.position.z + eye_z;
+
+	/* Slight over-the-shoulder right offset clamped against BSP walls */
+	offset_vec.i = right.i * 0.22f;
+	offset_vec.j = right.j * 0.22f;
+	offset_vec.k = right.k * 0.22f;
+	memset(&coll, 0, sizeof(coll));
+	if (collision_test_vector(cflags, &head_pt, &offset_vec, unit_idx, &coll))
+	{
+		float frac = coll.t - 0.12f;
+		if (frac < 0.0f) frac = 0.0f;
+		anchor_pt.x = head_pt.x + offset_vec.i * frac;
+		anchor_pt.y = head_pt.y + offset_vec.j * frac;
+		anchor_pt.z = head_pt.z + offset_vec.k * frac;
+	}
+	else
+	{
+		anchor_pt.x = head_pt.x + offset_vec.i;
+		anchor_pt.y = head_pt.y + offset_vec.j;
+		anchor_pt.z = head_pt.z + offset_vec.k;
+	}
+
+	pullback_vec.i = -aim.i * 2.15f;
+	pullback_vec.j = -aim.j * 2.15f;
+	pullback_vec.k = -aim.k * 2.15f + 0.14f;
+
+	memset(&coll, 0, sizeof(coll));
+	if (collision_test_pill(FLAG(_collision_test_structure_bit), &anchor_pt, &pullback_vec, 0.20f, unit_idx, &coll) ||
+		collision_test_vector(cflags, &anchor_pt, &pullback_vec, unit_idx, &coll))
+	{
+		float frac = coll.t - 0.12f;
+		if (frac < 0.0f) frac = 0.0f;
+		cam_pt.x = anchor_pt.x + pullback_vec.i * frac;
+		cam_pt.y = anchor_pt.y + pullback_vec.j * frac;
+		cam_pt.z = anchor_pt.z + pullback_vec.k * frac;
+	}
+	else
+	{
+		cam_pt.x = anchor_pt.x + pullback_vec.i;
+		cam_pt.y = anchor_pt.y + pullback_vec.j;
+		cam_pt.z = anchor_pt.z + pullback_vec.k;
+	}
+
+	bsp = global_structure_bsp_get();
+	if (bsp)
+	{
+		if (bsp->world_bounds.x1 - bsp->world_bounds.x0 > 2.0f)
+		{
+			if (cam_pt.x < bsp->world_bounds.x0 + 0.35f) cam_pt.x = bsp->world_bounds.x0 + 0.35f;
+			if (cam_pt.x > bsp->world_bounds.x1 - 0.35f) cam_pt.x = bsp->world_bounds.x1 - 0.35f;
+		}
+		if (bsp->world_bounds.y1 - bsp->world_bounds.y0 > 2.0f)
+		{
+			if (cam_pt.y < bsp->world_bounds.y0 + 0.35f) cam_pt.y = bsp->world_bounds.y0 + 0.35f;
+			if (cam_pt.y > bsp->world_bounds.y1 - 0.35f) cam_pt.y = bsp->world_bounds.y1 - 0.35f;
+		}
+		if (bsp->world_bounds.z1 - bsp->world_bounds.z0 > 2.0f)
+		{
+			if (cam_pt.z < bsp->world_bounds.z0 + 0.35f) cam_pt.z = bsp->world_bounds.z0 + 0.35f;
+			if (cam_pt.z > bsp->world_bounds.z1 - 0.45f) cam_pt.z = bsp->world_bounds.z1 - 0.45f;
+		}
+	}
+
+	if (scenario_leaf_index_from_point(&cam_pt) == NONE)
+		cam_pt = anchor_pt;
+
+	obs->position = cam_pt;
+	obs->forward = aim;
+	obs->up = cam_up;
+	obs->velocity.i = 0.0f;
+	obs->velocity.j = 0.0f;
+	obs->velocity.k = 0.0f;
+	if (g_forge.photo_fov_deg >= 25.0f && g_forge.photo_fov_deg <= 130.0f)
+		obs->field_of_view = g_forge.photo_fov_deg * 0.0174532925f;
+	scenario_location_from_point(&loc, &obs->position);
+	if (loc.leaf_index != NONE)
+	{
+		obs->location = loc;
+	}
+	else
+	{
+		scenario_location_from_point(&loc, &head_pt);
 		if (loc.leaf_index != NONE)
 			obs->location = loc;
 	}
@@ -6708,7 +8683,8 @@ void forge_3d_draw_hud(
 		"LIGHTS",
 		"SPAWNS",
 		"OBJECTIVES",
-		"AI SQUADS"
+		"AI SQUADS",
+		"FIREFIGHT"
 	};
 	static char const *const snap_names[4] = { "OFF", "15 DEG", "45 DEG", "90 DEG" };
 	char buf[256];
@@ -6717,9 +8693,19 @@ void forge_3d_draw_hud(
 
 	(void)line_height;
 
-	/* Never draw any Forge overlay on the main menu (levels\ui\ui) or when not in a Forge session */
-	if (!g_forge_session_enabled || local_player_index != 0 || w <= 0 || h <= 0)
+	/* Never draw any Forge overlay on the main menu (levels\ui\ui) or when disallowed */
+	if (local_player_index != 0 || w <= 0 || h <= 0)
 		return;
+	{
+		int allow_dev_modal = (forge_dev_commands_allowed() && g_forge.active_modal == _forge_modal_dev_commands);
+		int allow_dev_toast = (forge_dev_commands_allowed() &&
+							   !g_forge.no_hud_mode &&
+							   g_forge.preview_capture_stage == 0 &&
+							   g_forge.status_message[0] &&
+							   (uint32_t)system_milliseconds() < g_forge.status_message_until_ms);
+		if (!g_forge_session_enabled && !allow_dev_modal && !allow_dev_toast)
+			return;
+	}
 	if (forge_is_main_menu_active())
 		return;
 	if (ui_widgets_active())
@@ -6727,6 +8713,30 @@ void forge_3d_draw_hud(
 
 	/* Ensure customizable UI theme & PNG backgrounds from Faber_data/ui/ are loaded */
 	forge_ui_theme_ensure_loaded();
+
+	/* Clean Screenshot / No-HUD Mode: suppress 100% of Forge 2D UI unless Dev Commands modal is open */
+	if (g_forge.no_hud_mode || g_forge.preview_capture_stage != 0)
+	{
+		if (g_forge.active_modal == _forge_modal_dev_commands && forge_dev_commands_allowed())
+			draw_dev_commands_modal(window_x0, window_y0, window_x1, window_y1, font_index);
+		set_forge_hud_ui_scale(1.0f, 0.0f, 0.0f);
+		return;
+	}
+
+	/* Non-Forge local SP / local host: only render Dev Commands modal when open */
+	if (!g_forge_session_enabled)
+	{
+		if (g_forge.active_modal == _forge_modal_dev_commands && forge_dev_commands_allowed())
+			draw_dev_commands_modal(window_x0, window_y0, window_x1, window_y1, font_index);
+		if (g_forge.status_message[0] && (uint32_t)system_milliseconds() < g_forge.status_message_until_ms)
+		{
+			draw_sized_bottom_pill_bar(
+				font_index, window_x0, window_x1, (short)(window_y1 - 26),
+				g_forge.status_message, NULL, 1, _forge_ui_area_toast_bar, 0xFFFFFFFFu, NULL);
+		}
+		set_forge_hud_ui_scale(1.0f, 0.0f, 0.0f);
+		return;
+	}
 
 	/* Draw 3D-projected Player Spawns & Teleporter / Objective floating labels */
 	draw_teleporter_and_objective_markers(window_x0, window_y0, window_x1, window_y1, font_index);
@@ -6758,7 +8768,7 @@ void forge_3d_draw_hud(
 				snprintf(buf, sizeof(buf), "%s FORGE", p_toggle);
 			draw_sized_bottom_pill_bar(
 				font_index, window_x0, window_x1, (short)(window_y1 - 2),
-				buf, NULL, 0, _forge_ui_area_bottom_bar, 0xFF2896FFu, &bar_top_y);
+				buf, NULL, 0, _forge_ui_area_bottom_bar, ui_theme_accent_color(), &bar_top_y);
 		}
 		else if (g_forge.mode == _forge_mode_3d_monitor)
 		{
@@ -6766,7 +8776,7 @@ void forge_3d_draw_hud(
 			short cx = (short)((window_x0 + window_x1) / 2);
 			short cy = (short)((window_y0 + window_y1) / 2);
 			uint32_t ret_col = (g_forge.grabbed_live_index >= 0 || g_forge.hovered_live_index >= 0 || g_forge.hovered_object_index != NONE || g_forge.hovered_object_label[0])
-				? 0xFFFFFFFFu : 0xFF2896FFu;
+				? 0xFFFFFFFFu : ui_theme_accent_color();
 			rectangle2d rt;
 			short px0, py0, px1, py1;
 
@@ -6794,10 +8804,10 @@ void forge_3d_draw_hud(
 				draw_ce_menu_str_box(0, font_index, (short)(cx - 180), (short)(cy + 16), (short)(cx + 180), (short)(cy + 42), 2, buf, 0xFFFFFFFFu);
 			}
 
-			/* Top-Right Forge Mode Status & Budget Box (positioned right below the health/shield HUD,
+			/* Top-Right Forge Mode Status & Budget Box (positioned cleanly near top-right since Monitor hides vitals,
 			 * scaled down an additional 50% and styled with 9-slice rounded Halo CE box & UI fonts) */
 			px0 = (short)(window_x1 - 236);
-			py0 = (short)(window_y0 + 52);
+			py0 = (short)(window_y0 + 14);
 			px1 = (short)(window_x1 - 12);
 			py1 = (short)(py0 + 54);
 			set_forge_hud_ui_scale(FORGE_COUNTER_HUD_SCALE, (float)px1, (float)py0);
@@ -6812,7 +8822,7 @@ void forge_3d_draw_hud(
 			snprintf(buf, sizeof(buf), "%s SNAP: %s",
 				p_snap, snap_names[g_forge.snap_mode]);
 			draw_ce_menu_str_box(0, font_index, (short)(px0 + 14), (short)(py0 + 28), (short)(px1 - 14), (short)(py1 - 6), 0,
-				buf, 0xFF2896FFu);
+				buf, ui_theme_accent_color());
 
 			/* Bottom Control Strip dynamically sized to fit exact pixel width (and 2 lines when holding an item) */
 			if (g_forge.active_modal == _forge_modal_none)
@@ -6829,25 +8839,106 @@ void forge_3d_draw_hud(
 						p_floor, p_opts, p_del, p_cancel);
 					draw_sized_bottom_pill_bar(
 						font_index, window_x0, window_x1, (short)(window_y1 - 2),
-						line1, line2, 0, _forge_ui_area_bottom_bar, 0xFF2896FFu, &bar_top_y);
+						line1, line2, 0, _forge_ui_area_bottom_bar, ui_theme_accent_color(), &bar_top_y);
 				}
 				else
 				{
+					char const *pal_lbl = forge_radial_selection_enabled() ? forge_radial_prompt_str() : p_pal;
 					if (g_forge.has_saved_map_once)
 					{
 						snprintf(buf, sizeof(buf),
 							"%s OBJECTS  %s GRAB  %s COPY  %s VIEW  %s SAVE  %s PLAY",
-							p_pal, p_click, p_copy, p_view, p_qsave, p_toggle);
+							pal_lbl, p_click, p_copy, p_view, p_qsave, p_toggle);
 					}
 					else
 					{
 						snprintf(buf, sizeof(buf),
-							"%s OBJECTS  %s GRAB  %s COPY  %s VIEW  %s SAVE  %s PLAY",
-							p_pal, p_click, p_copy, p_view, p_esc_save, p_toggle);
+							"%s OBJECTS  %s GRAB  %s COPY  %s VIEW  %s SAVE  [F8] FF CFG  %s PLAY",
+							pal_lbl, p_click, p_copy, p_view, p_esc_save, p_toggle);
 					}
 					draw_sized_bottom_pill_bar(
 						font_index, window_x0, window_x1, (short)(window_y1 - 2),
-						buf, NULL, 0, _forge_ui_area_bottom_bar, 0xFF2896FFu, &bar_top_y);
+						buf, NULL, 0, _forge_ui_area_bottom_bar, ui_theme_accent_color(), &bar_top_y);
+				}
+			}
+
+			/* Halo CE Radial Category Selection Wheel (Corner or Hold-Only) */
+			if (forge_radial_selection_enabled() && g_forge.active_modal == _forge_modal_none)
+			{
+				char const *vis = config_string("forge.radial_visibility");
+				int hold_only = (vis && strcmp(vis, "hold_only") == 0);
+				if (g_forge.radial_active || !hold_only)
+				{
+					int cats[11];
+					int nsectors = forge_radial_sector_list(cats);
+					short wheel_sz = g_forge.radial_active ? 228 : 148;
+					short wx0, wy0, wx1, wy1, cx_w, cy_w;
+					struct forge_radial_png_slot *ring_slot = &s_radial_ring_slots[nsectors == 11 ? 1 : 0];
+					struct forge_radial_png_slot *wedge_arr = (nsectors == 11) ? s_radial_wedge11_slots : s_radial_wedge9_slots;
+					int active_sec = g_forge.radial_hovered_sector;
+					int si;
+
+					if (active_sec < 0 || active_sec >= nsectors)
+						active_sec = 0;
+
+					forge_compute_ui_anchor(wheel_sz, wheel_sz, window_x0, window_y0, window_x1, window_y1, bar_top_y, &wx0, &wy0);
+					wx1 = (short)(wx0 + wheel_sz);
+					wy1 = (short)(wy0 + wheel_sz);
+					cx_w = (short)((wx0 + wx1) / 2);
+					cy_w = (short)((wy0 + wy1) / 2);
+
+					set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)cx_w, (float)cy_w);
+					if (ring_slot->valid)
+					{
+						uint32_t ring_tint = g_forge.radial_active ? 0xFFFFFFFFu : 0xD8E8F8FFu;
+						draw_ui_png_quad(&ring_slot->bitmap, wx0, wy0, wx1, wy1, ring_tint);
+					}
+					if (g_forge.radial_active && wedge_arr[active_sec].valid)
+					{
+						draw_ui_png_quad(&wedge_arr[active_sec].bitmap, wx0, wy0, wx1, wy1, 0xFFFFFFFFu);
+					}
+
+					/* Crisp 128x128 category icons centered inside each wedge */
+					for (si = 0; si < nsectors; si++)
+					{
+						int cat_idx = cats[si];
+						float theta = -1.570796327f + (float)si * (6.283185307f / (float)nsectors);
+						float r_icon = (float)wheel_sz * 0.275f;
+						short icx = (short)(cx_w + (short)(r_icon * (float)cos((double)theta)));
+						short icy = (short)(cy_w + (short)(r_icon * (float)sin((double)theta)));
+						int is_sel = (g_forge.radial_active && si == active_sec) || (!g_forge.radial_active && cat_idx == (int)g_forge.current_category);
+						short icon_half = g_forge.radial_active ? (is_sel ? 14 : 11) : (is_sel ? 9 : 8);
+						if (cat_idx >= 0 && cat_idx < NUMBER_OF_FORGE_PALETTE_CATEGORIES && s_radial_icon_slots[cat_idx].valid)
+						{
+							draw_ui_png_quad(
+								&s_radial_icon_slots[cat_idx].bitmap,
+								(short)(icx - icon_half), (short)(icy - icon_half),
+								(short)(icx + icon_half), (short)(icy + icon_half),
+								is_sel ? 0xFFFFFFFFu : 0xD8BEE8FFu);
+						}
+					}
+
+					/* Center hub status label + directional cursor dot when active */
+					{
+						int hub_cat = g_forge.radial_active ? cats[active_sec] : (int)g_forge.current_category;
+						char const *hub_name = (hub_cat >= 0 && hub_cat < NUMBER_OF_FORGE_PALETTE_CATEGORIES) ? cat_names[hub_cat] : "FORGE";
+						if (g_forge.radial_active)
+						{
+							short dx = (short)(cx_w + (short)(g_forge.radial_cursor_x * 16.0f));
+							short dy = (short)(cy_w + (short)(g_forge.radial_cursor_y * 16.0f));
+							rectangle2d cdot = { (short)(dy - 2), (short)(dx - 2), (short)(dy + 3), (short)(dx + 3) };
+							draw_quad(&cdot, 0xFF8CE2FFu);
+							draw_ce_menu_str_box(0, font_index, (short)(cx_w - 36), (short)(cy_w - 14), (short)(cx_w + 36), (short)(cy_w + 2), 2, hub_name, 0xFFFFFFFFu);
+							draw_ce_menu_str_box(0, font_index, (short)(cx_w - 36), (short)(cy_w + 2), (short)(cx_w + 36), (short)(cy_w + 18), 2, "RELEASE", 0xFF8CE2FFu);
+						}
+						else
+						{
+							char prompt_buf[32];
+							snprintf(prompt_buf, sizeof(prompt_buf), "HOLD %s", forge_radial_prompt_str());
+							draw_ce_menu_str_box(0, font_index, (short)(cx_w - 30), (short)(cy_w - 8), (short)(cx_w + 30), (short)(cy_w + 10), 2, prompt_buf, 0xFF8CE2FFu);
+						}
+					}
+					set_forge_hud_ui_scale(1.0f, 0.0f, 0.0f);
 				}
 			}
 		}
@@ -6862,16 +8953,18 @@ void forge_3d_draw_hud(
 			int r, max_rows = 10;
 			short box_w = 296;
 			short box_h = 336;
-			short px0 = (short)(window_x0 + 16);
-			short py0 = (short)(window_y0 + 34);
-			short px1 = (short)(px0 + box_w);
-			short py1 = (short)(py0 + box_h);
-			short spin_x0 = (short)(px0 + 14);
-			short spin_y0 = (short)(py0 + 32);
-			short spin_x1 = (short)(px1 - 14);
-			short spin_y1 = (short)(spin_y0 + 26);
+			short px0, py0, px1, py1;
+			short spin_x0, spin_y0, spin_x1, spin_y1;
 			short y_cur;
 			char clean_name[64];
+
+			forge_compute_ui_anchor(box_w, box_h, window_x0, window_y0, window_x1, window_y1, bar_top_y, &px0, &py0);
+			px1 = (short)(px0 + box_w);
+			py1 = (short)(py0 + box_h);
+			spin_x0 = (short)(px0 + 14);
+			spin_y0 = (short)(py0 + 32);
+			spin_x1 = (short)(px1 - 14);
+			spin_y1 = (short)(spin_y0 + 26);
 
 			set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)px0, (float)py0);
 
@@ -6880,15 +8973,18 @@ void forge_3d_draw_hud(
 
 			/* Top Header Bar Text in ui\large_ui */
 			draw_ce_menu_str(1, font_index, (short)(px0 + 14), (short)(py0 + 4),
-				"FORGE PALETTE", 0xFFFFFFFFu);
+				g_forge.radial_locked_category_mode ? "FORGE RADIAL" : "FORGE PALETTE", 0xFFFFFFFFu);
 			snprintf(buf, sizeof(buf), "%d / %d", count_active_live_instances(), FORGE_MAX_LIVE_INSTANCES);
 			draw_ce_menu_str_box(0, font_index, (short)(px1 - 110), (short)(py0 + 6), (short)(px1 - 14), (short)(py0 + 28), 1 /* right */,
-				buf, 0xFF2896FFu);
+				buf, ui_theme_accent_color());
 
 			/* Category Spinner Row (3-slice rounded option_bkds_sm + arrow_sm_left + arrow_sm_right + ui\large_ui) */
 			draw_ce_rounded_row_bar(1, spin_x0, spin_y0, spin_x1, spin_y1);
-			draw_ce_menu_bitmap_cropped("pc\\bitmaps\\arrow_sm_left", 0, (short)(spin_x0 + 6), (short)(spin_y0 + 7), (short)(spin_x0 + 12), (short)(spin_y0 + 19), 6, 12, 0xFFFFFFFFu);
-			draw_ce_menu_bitmap_cropped("pc\\bitmaps\\arrow_sm_right", 0, (short)(spin_x1 - 12), (short)(spin_y0 + 7), (short)(spin_x1 - 6), (short)(spin_y0 + 19), 6, 12, 0xFFFFFFFFu);
+			if (!g_forge.radial_locked_category_mode)
+			{
+				draw_ce_menu_bitmap_cropped("pc\\bitmaps\\arrow_sm_left", 0, (short)(spin_x0 + 6), (short)(spin_y0 + 7), (short)(spin_x0 + 12), (short)(spin_y0 + 19), 6, 12, 0xFFFFFFFFu);
+				draw_ce_menu_bitmap_cropped("pc\\bitmaps\\arrow_sm_right", 0, (short)(spin_x1 - 12), (short)(spin_y0 + 7), (short)(spin_x1 - 6), (short)(spin_y0 + 19), 6, 12, 0xFFFFFFFFu);
+			}
 
 			snprintf(buf, sizeof(buf), "%s (%d/%d)",
 				cat_names[g_forge.current_category],
@@ -6908,7 +9004,7 @@ void forge_3d_draw_hud(
 				struct forge_catalog_entry const *ce = &g_forge.catalog[filtered[idx]];
 				int sel = (idx == g_forge.palette_cursor);
 				int placed_cnt = count_active_instances_for_catalog_entry(ce);
-				uint32_t row_col = sel ? 0xFFFFFFFFu : 0xFF2896FFu;
+				uint32_t row_col = sel ? 0xFFFFFFFFu : ui_theme_accent_color();
 				short rx0 = (short)(px0 + 14);
 				short ry0 = y_cur;
 				short rx1 = (short)(px1 - 14);
@@ -6975,16 +9071,17 @@ void forge_3d_draw_hud(
 								 inst->group_tag != 'spwn' &&
 								 inst->group_tag != 'tele' &&
 								 inst->group_tag != 'flag');
-			int row_count = (is_ff_spawn || can_cache_tag) ? 6 : 5;
-			short box_w = 312;
-			short box_h = (short)((is_ff_spawn || can_cache_tag) ? 252 : 224);
-			short px0 = (short)(window_x0 + 16);
-			short py0 = (short)(window_y0 + 34);
-			short px1 = (short)(px0 + box_w);
-			short py1 = (short)(py0 + box_h);
-			char labels[6][40];
-			char values[6][48];
+			int row_count = is_ff_spawn ? 9 : (can_cache_tag ? 6 : 5);
+			short box_w = 324;
+			short box_h = (short)(is_ff_spawn ? 336 : (can_cache_tag ? 252 : 224));
+			short px0, py0, px1, py1;
+			char labels[9][40];
+			char values[9][48];
 			int r;
+
+			forge_compute_ui_anchor(box_w, box_h, window_x0, window_y0, window_x1, window_y1, bar_top_y, &px0, &py0);
+			px1 = (short)(px0 + box_w);
+			py1 = (short)(py0 + box_h);
 
 			set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)px0, (float)py0);
 
@@ -7004,12 +9101,18 @@ void forge_3d_draw_hud(
 				snprintf(labels[2], sizeof(labels[2]), "WAVES:");
 				snprintf(values[2], sizeof(values[2]), "%s",
 					forge_ff_wave_filter_label(FORGE_FF_UNPACK_WAVE(inst->team_designator)));
-				snprintf(labels[3], sizeof(labels[3]), "ROT SNAP:");
-				snprintf(values[3], sizeof(values[3]), "%s", snap_names[g_forge.snap_mode]);
-				snprintf(labels[4], sizeof(labels[4]), "%s DROP TO FLOOR", p_floor);
-				values[4][0] = 0;
-				snprintf(labels[5], sizeof(labels[5]), "%s DELETE OBJECT", p_del);
-				values[5][0] = 0;
+				snprintf(labels[3], sizeof(labels[3]), "ZONE RADIUS:");
+				snprintf(values[3], sizeof(values[3]), "%.0f WU", inst->ff_radius >= 2.0f ? inst->ff_radius : 6.0f);
+				snprintf(labels[4], sizeof(labels[4]), "CHANNEL:");
+				snprintf(values[4], sizeof(values[4]), "#%d", (int)inst->ff_trigger_channel);
+				snprintf(labels[5], sizeof(labels[5]), "TRIG COND:");
+				snprintf(values[5], sizeof(values[5]), "%s", forge_ff_trig_cond_label(inst->ff_trigger_cond));
+				snprintf(labels[6], sizeof(labels[6]), "TRIG ACTION:");
+				snprintf(values[6], sizeof(values[6]), "%s", forge_ff_trig_act_label(inst->ff_trigger_action));
+				snprintf(labels[7], sizeof(labels[7]), "%s DROP TO FLOOR", p_floor);
+				values[7][0] = 0;
+				snprintf(labels[8], sizeof(labels[8]), "%s DELETE OBJECT", p_del);
+				values[8][0] = 0;
 			}
 			else
 			{
@@ -7056,7 +9159,7 @@ void forge_3d_draw_hud(
 				short rx1 = (short)(px1 - 14);
 				short ry1 = (short)(ry0 + 25);
 				int sel = (g_forge.props_cursor == r);
-				uint32_t col = sel ? 0xFFFFFFFFu : 0xFF2896FFu;
+				uint32_t col = sel ? 0xFFFFFFFFu : ui_theme_accent_color();
 
 				draw_ce_rounded_row_bar((short)(sel ? 1 : 0), rx0, ry0, rx1, ry1);
 
@@ -7114,13 +9217,13 @@ void forge_3d_draw_hud(
 				"SAVE MAP..", 0xFFFFFFFFu);
 
 			draw_ce_menu_str(1, font_index, in_x0, (short)(py0 + 44),
-				"ENTER FORGE MAP NAME:", 0xFF2896FFu);
+				"ENTER FORGE MAP NAME:", ui_theme_accent_color());
 
 			if (!draw_ce_rounded_row_bar(1, in_x0, in_y0, in_x1, in_y1))
 			{
 				rectangle2d ib = { in_y0, in_x0, in_y1, in_x1 };
-				draw_quad(&ib, 0xE8040C1Cu);
-				draw_box_border(in_x0, in_y0, in_x1, in_y1, 1, 0xFF2896FFu);
+				draw_quad(&ib, ui_theme_panel_bottom());
+				draw_box_border(in_x0, in_y0, in_x1, in_y1, 1, ui_theme_accent_color());
 			}
 
 			snprintf(buf, sizeof(buf), "%s_", visible_input);
@@ -7131,16 +9234,25 @@ void forge_3d_draw_hud(
 
 			snprintf(buf, sizeof(buf), "Saves as: custom_maps\\%s.map", short_name);
 			draw_ce_menu_str_box(0, font_index, in_x0, (short)(py0 + 124), in_x1, (short)(py0 + 144), 0,
-				buf, 0xFF2896FFu);
+				buf, ui_theme_accent_color());
 
 			snprintf(buf, sizeof(buf), "After initial save, press %s in-game for Quick Save.", p_qsave);
 			draw_ce_menu_str_box(0, font_index, in_x0, (short)(py0 + 146), in_x1, (short)(py0 + 168), 0,
-				buf, 0xFF2896FFu);
+				buf, ui_theme_accent_color());
 
 			draw_ce_text_button(font_index, (short)(cx - 138), (short)(py1 - 34), 128, 24, 1,
 				g_forge.using_controller ? "{A} SAVE" : "[ENTER] SAVE");
 			draw_ce_text_button(font_index, (short)(cx + 10), (short)(py1 - 34), 128, 24, 0,
 				g_forge.using_controller ? "{B} CANCEL" : "[ESC] CANCEL");
+		}
+
+		if (g_forge.active_modal == _forge_modal_dev_commands && forge_dev_commands_allowed())
+		{
+			draw_dev_commands_modal(window_x0, window_y0, window_x1, window_y1, font_index);
+		}
+		if (g_forge.active_modal == _forge_modal_firefight_config)
+		{
+			draw_ff_config_modal(window_x0, window_y0, window_x1, window_y1, font_index);
 		}
 
 		/* Status Toast Banner dynamically sized to fit text pixel width */

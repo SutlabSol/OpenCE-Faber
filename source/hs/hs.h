@@ -266,6 +266,14 @@ boolean hs_scenario_global_initializer_disabled(
 /* port: the external globals a map's scripts may set */
 boolean hs_external_global_settable_by_maps(
 	short global_index);
+/* port: read-only hs thread inspector for Mantle telemetry */
+long hs_runtime_inspect_threads(
+	long *used_out,
+	long *max_out,
+	char (*names_out)[32],
+	char (*states_out)[16],
+	long *sleep_ticks_out,
+	long max_entries);
 /* ---------- prototypes/HS_COMPILE.C */
 
 void hs_compile_initialize(

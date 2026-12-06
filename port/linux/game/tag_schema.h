@@ -312,6 +312,14 @@ boolean tag_validate_custom_edition_tags(
 	struct tag_validate_file_range const *file_ranges,
 	short file_range_count,
 	char const *map_name);
+boolean tag_validate_custom_edition_bundle_tags(
+	void *tag_header,
+	long loaded_size,
+	unsigned long tag_cache_size,
+	struct tag_validate_file_range const *file_ranges,
+	short file_range_count,
+	char const *map_name,
+	long *corrections_out);
 	
 /* A protected map's tags have their groups scrambled in the tag table
 (extractors show them as INVALID), while the references to them keep the

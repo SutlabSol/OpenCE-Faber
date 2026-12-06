@@ -133,8 +133,12 @@ is why that module's state is only touched from the main thread */
 void platform_pump_events(void);
 /* request a capture from the bound Screenshot action */
 void platform_screenshot_request(void);
+/* request a one-shot capture (also writing an uncompressed 24-bit BMP if non-NULL) */
+void platform_screenshot_request_preview(char const *optional_bmp_path);
 /* consume the request; call on the render thread with a completed frame */
 BOOL platform_screenshot_take_request(void);
+/* consume and clear any pending preview BMP destination path */
+BOOL platform_screenshot_take_preview_path(char *out_path, size_t out_size);
 /* a snapshot of the input state; consume_motion resets the mouse deltas */
 void platform_input_read(struct platform_input_state *state, BOOL consume_motion);
 /* the pointer in the menus (d3d8_gl.c, halo_ui_pointer_update) */

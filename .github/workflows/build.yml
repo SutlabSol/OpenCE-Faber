@@ -267,27 +267,27 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: halo-windows-debug
-          path: dist/halo-windows-debug
+          name: FaberCE-windows-debug
+          path: dist/FaberCE-windows-debug
           retention-days: 3
 
       - uses: actions/upload-artifact@v4
         with:
-          name: halo-windows-release
-          path: dist/halo-windows-release
+          name: FaberCE-windows-release
+          path: dist/FaberCE-windows-release
           retention-days: 3
 
       # the PDBs, for crash reports' backtraces (tools/ci_build.py)
       - uses: actions/upload-artifact@v4
         with:
-          name: halo-windows-debug-symbols
-          path: dist/halo-windows-debug-symbols
+          name: FaberCE-windows-debug-symbols
+          path: dist/FaberCE-windows-debug-symbols
           retention-days: 3
 
       - uses: actions/upload-artifact@v4
         with:
-          name: halo-windows-release-symbols
-          path: dist/halo-windows-release-symbols
+          name: FaberCE-windows-release-symbols
+          path: dist/FaberCE-windows-release-symbols
           retention-days: 3
 
   web:
@@ -392,6 +392,11 @@ jobs:
           pattern: halo-*
           path: artifacts
 
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: FaberCE-*
+          path: artifacts
+
       - name: Package
         run: |
           mkdir release
@@ -443,8 +448,8 @@ jobs:
           curl -fsSL -o sentry-cli "https://github.com/getsentry/sentry-cli/releases/download/$SENTRY_CLI_VERSION/sentry-cli-Linux-x86_64"
           chmod +x sentry-cli
           ./sentry-cli debug-files upload --wait \
-            artifacts/halo-windows-release artifacts/halo-windows-release-symbols \
-            artifacts/halo-windows-debug artifacts/halo-windows-debug-symbols
+            artifacts/FaberCE-windows-release artifacts/FaberCE-windows-release-symbols \
+            artifacts/FaberCE-windows-debug artifacts/FaberCE-windows-debug-symbols
 
       - name: Keep the last five
         run: |
@@ -575,7 +580,7 @@ jobs:
             title="Build failed"; color=15548997
           fi
           latest="$SERVER/$REPOSITORY/releases/latest"
-          downloads="[Linux]($latest/download/halo-linux-release.zip) · [Windows]($latest/download/halo-windows-release.zip) · [Android]($latest/download/halo-android-release.zip) · [Web]($SITE_URL) ([all builds]($latest))"
+          downloads="[Linux]($latest/download/halo-linux-release.zip) · [Windows]($latest/download/FaberCE-windows-release.zip) · [Android]($latest/download/halo-android-release.zip) · [Web]($SITE_URL) ([all builds]($latest))"
           if [ -n "$RELEASE_TAG" ]; then
             release="[$RELEASE_TAG]($SERVER/$REPOSITORY/releases/tag/$RELEASE_TAG)"
             if [ "$PAGES" = success ]; then

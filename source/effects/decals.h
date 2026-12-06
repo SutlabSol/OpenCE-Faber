@@ -84,5 +84,8 @@ void decals_disconnect_from_structure_bsp(
 	void);
 void decals_reconnect_to_structure_bsp(
 	void);
+/* port: active decal datum count for telemetry */
+long decals_active_count(
+	void);
 
 #endif // __DECALS_H

@@ -13,7 +13,6 @@
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/direct_ip/direct_ip_help" controller="1" left="68" top="321" width="482" height="79" color="#FFFFFFFF">
 		<child widget="main_menu/multiplayer_type_select/direct_ip/direct_ip_help_text"/>
-		<child widget="main_menu/current_profile_name"/>
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/direct_ip/direct_ip_help_text" type="text" controller="1" left="68" top="321" width="482" height="79" string_list="main_menu/multiplayer_type_select/direct_ip/cap_direct_ip_options" font="ui\large_ui" color="#FFFFFFFF">
 	</widget>

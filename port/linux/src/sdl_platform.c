@@ -59,6 +59,7 @@ reads still counts as a press (input injected on Android, or a slow frame) */
 static unsigned char keys_pressed[SDL_SCANCODE_COUNT];
 /* The bound Screenshot action requests capture at the next presentation. */
 static BOOL screenshot_requested;
+static char screenshot_custom_bmp_path[512];
 /* likewise the mouse buttons pressed since the last read, so that a click
 quicker than a frame still counts */
 static unsigned char mouse_buttons_pressed[PLATFORM_MOUSE_BUTTON_COUNT];
@@ -253,7 +254,7 @@ BOOL platform_sdl_initialize(void)
 			exit(EXIT_SUCCESS);
 	}
 #endif
-	SDL_SetHint(SDL_HINT_APP_NAME, "OpenCE : Faber");
+	SDL_SetHint(SDL_HINT_APP_NAME, "FaberCE");
 #if defined(__linux__) && !defined(HALO_ARM64_GUEST) && !defined(HALO_ANDROID)
 	platform_choose_video_driver();
 #endif
@@ -1375,7 +1376,7 @@ BOOL platform_video_initialize(unsigned long width, unsigned long height)
 	(void)width;
 	(void)height;
 	platform_window_size_setting(&platform_window_width, &platform_window_height);
-	platform_window = SDL_CreateWindow("OpenCE : Faber", (int)platform_window_width, (int)platform_window_height,
+	platform_window = SDL_CreateWindow("FaberCE", (int)platform_window_width, (int)platform_window_height,
 		SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
 		(config_boolean("debug.hidden_window") ? SDL_WINDOW_HIDDEN : 0) |
 		(platform_fullscreen_setting() ? SDL_WINDOW_FULLSCREEN : 0));
@@ -1505,6 +1506,42 @@ void platform_display_apply(void)
 void platform_video_drawable_size(int *width, int *height)
 {
 	SDL_GetWindowSizeInPixels(platform_window, width, height);
+}
+
+int platform_window_get_rect(int *left, int *top, int *width, int *height)
+{
+#ifndef HALO_ANDROID
+	int x = 0, y = 0, w = 0, h = 0;
+
+	if (!platform_window)
+		return 0;
+	SDL_GetWindowPosition(platform_window, &x, &y);
+	SDL_GetWindowSizeInPixels(platform_window, &w, &h);
+	if (left) *left = x;
+	if (top) *top = y;
+	if (width) *width = w;
+	if (height) *height = h;
+	return 1;
+#else
+	(void)left; (void)top; (void)width; (void)height;
+	return 0;
+#endif
+}
+
+int platform_window_control(int always_on_top_mode, int focus)
+{
+#ifndef HALO_ANDROID
+	if (!platform_window)
+		return 0;
+	if (always_on_top_mode >= 0)
+		SDL_SetWindowAlwaysOnTop(platform_window, always_on_top_mode != 0 ? true : false);
+	if (focus)
+		SDL_RaiseWindow(platform_window);
+	return 1;
+#else
+	(void)always_on_top_mode; (void)focus;
+	return 0;
+#endif
 }
 
 /* with vsync off, the time between frames display.max_fps asks for (0:
@@ -2319,6 +2356,22 @@ void platform_screenshot_request(void)
 	pthread_mutex_unlock(&input_lock);
 }
 
+void platform_screenshot_request_preview(char const *optional_bmp_path)
+{
+	pthread_mutex_lock(&input_lock);
+	screenshot_requested = TRUE;
+	if (optional_bmp_path && optional_bmp_path[0])
+	{
+		snprintf(screenshot_custom_bmp_path, sizeof(screenshot_custom_bmp_path), "%s", optional_bmp_path);
+		screenshot_custom_bmp_path[sizeof(screenshot_custom_bmp_path) - 1] = 0;
+	}
+	else
+	{
+		screenshot_custom_bmp_path[0] = 0;
+	}
+	pthread_mutex_unlock(&input_lock);
+}
+
 BOOL platform_screenshot_take_request(void)
 {
 	BOOL requested;
@@ -2328,6 +2381,25 @@ BOOL platform_screenshot_take_request(void)
 	screenshot_requested = FALSE;
 	pthread_mutex_unlock(&input_lock);
 	return requested;
+}
+
+BOOL platform_screenshot_take_preview_path(char *out_path, size_t out_size)
+{
+	BOOL has_path = FALSE;
+
+	if (!out_path || out_size == 0)
+		return FALSE;
+	out_path[0] = 0;
+	pthread_mutex_lock(&input_lock);
+	if (screenshot_custom_bmp_path[0])
+	{
+		snprintf(out_path, out_size, "%s", screenshot_custom_bmp_path);
+		out_path[out_size - 1] = 0;
+		screenshot_custom_bmp_path[0] = 0;
+		has_path = TRUE;
+	}
+	pthread_mutex_unlock(&input_lock);
+	return has_path;
 }
 
 /* debug.exit_after (seconds) ends the game that long after the window

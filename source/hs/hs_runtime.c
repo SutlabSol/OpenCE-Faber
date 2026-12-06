@@ -3717,3 +3717,62 @@ static boolean script_error(
 
 	return FALSE;
 }
+
+/* port: read-only hs thread inspector for Mantle telemetry */
+long hs_runtime_inspect_threads(
+	long *used_out,
+	long *max_out,
+	char (*names_out)[32],
+	char (*states_out)[16],
+	long *sleep_ticks_out,
+	long max_entries)
+{
+	long thread_index;
+	long count = 0;
+	long now_ticks;
+
+	if (used_out) *used_out = 0;
+	if (max_out) *max_out = hs_thread_data ? hs_thread_data->maximum_count : 256;
+	if (!hs_thread_data || !hs_thread_data->valid)
+		return 0;
+
+	if (used_out) *used_out = hs_thread_data->actual_count;
+	now_ticks = game_time_get();
+
+	for (thread_index = data_next_index(hs_thread_data, NONE);
+		thread_index != NONE && count < max_entries;
+		thread_index = data_next_index(hs_thread_data, thread_index))
+	{
+		struct hs_thread_datum *thread = (struct hs_thread_datum *)datum_get(hs_thread_data, thread_index);
+		char const *name = hs_thread_format(thread_index);
+		char const *state = "RUN";
+		long sleep_ticks = 0;
+
+		if (thread->sleep_until < 0)
+		{
+			state = (thread->sleep_until == -1) ? "DORMANT" : "DONE";
+			sleep_ticks = -1;
+		}
+		else if (thread->sleep_until > now_ticks)
+		{
+			state = "SLEEP";
+			sleep_ticks = thread->sleep_until - now_ticks;
+		}
+
+		if (names_out)
+		{
+			csstrncpy(names_out[count], name ? name : "", 31);
+			names_out[count][31] = '\0';
+		}
+		if (states_out)
+		{
+			csstrncpy(states_out[count], state, 15);
+			states_out[count][15] = '\0';
+		}
+		if (sleep_ticks_out)
+			sleep_ticks_out[count] = sleep_ticks;
+		count++;
+	}
+
+	return count;
+}

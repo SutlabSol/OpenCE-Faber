@@ -77,6 +77,15 @@ enum
 	FF_SPAWN_TYPE_ENEMY_HEAVY_VEH   = 4,
 	FF_SPAWN_TYPE_DROPSHIP_ZONE     = 5,
 	FF_SPAWN_TYPE_PLAYER_VEHICLE    = 6,
+	FF_SPAWN_TYPE_PLAYER_SPAWN      = 7,
+	FF_SPAWN_TYPE_ORDNANCE_DROP     = 8,
+	FF_SPAWN_TYPE_KOTH_HILL         = 9,
+	FF_SPAWN_TYPE_HVT_BOSS          = 10,
+	FF_SPAWN_TYPE_GENERATOR_PAD     = 11,
+	FF_SPAWN_TYPE_REQ_TERMINAL      = 12,
+	FF_SPAWN_TYPE_ALLY_REINFORCE    = 13,
+	FF_SPAWN_TYPE_TRIGGER_ZONE      = 14,
+	FF_SPAWN_TYPE_DIRECTOR_EXCL     = 15,
 
 	FF_ROUND_ALL       = 0,
 	FF_ROUND_1         = 1,
@@ -114,6 +123,23 @@ struct firefight_roster_entry
 
 extern struct game_variant global_variant;
 boolean actor_set_active(long actor_index, boolean active);
+unsigned int forge_get_base_map_tag_count(void);
+int forge_ff_get_marker_ext(float x, float y, float z, float *out_radius, unsigned char *out_cond, unsigned char *out_act, unsigned char *out_chan);
+int forge_ff_get_zone_markers(unsigned char ff_type, float *out_xyz3, float *out_radius, unsigned char *out_channel, int max_count);
+
+enum
+{
+	MAX_SALVAGE_VEHICLES = 32,
+	FF_SALVAGE_DESPAWN_TICKS = 45 * 30
+};
+
+struct firefight_salvage_entry
+{
+	long vehicle_index;
+	short empty_ticks;
+};
+
+static struct firefight_salvage_entry g_salvage_vehicles[MAX_SALVAGE_VEHICLES];
 
 static struct firefight_roster_entry g_roster[MAX_ROSTER_VARIANTS];
 static short g_roster_count = 0;
@@ -360,6 +386,121 @@ static void classify_actor_variant(long variant_index)
 	}
 }
 
+static void classify_custom_actor_variant_fallback(long variant_index)
+{
+	struct game_variant_options const *opts = game_variant_options_get();
+	unsigned int base_cnt = forge_get_base_map_tag_count();
+	unsigned int abs_idx = (unsigned int)DATUM_INDEX_TO_ABSOLUTE_INDEX(variant_index);
+	struct actor_variant_definition *v_def;
+	struct unit_definition *u_def;
+	char const *raw_name;
+	char name[256];
+	real total_vit;
+	short prev_count = g_roster_count;
+	struct firefight_roster_entry *entry;
+	short s_team = _game_team_covenant;
+	short faction = _firefight_faction_covenant;
+	short toggle = _ff_unit_covenant_elites_bit;
+	byte tier = _ff_tier_infantry;
+	byte subtype = _ff_sub_elite_minor;
+
+	classify_actor_variant(variant_index);
+	if (g_roster_count > prev_count || g_roster_count >= MAX_ROSTER_VARIANTS)
+		return;
+	if (opts && !opts->firefight_custom_tags_pool)
+		return;
+	if (base_cnt > 0 && base_cnt != 0x7FFFFFFFU && abs_idx < base_cnt)
+	{
+		raw_name = tag_get_name(variant_index);
+		if (!raw_name || !strstr(raw_name, "custom"))
+			return;
+	}
+
+	v_def = actor_variant_definition_get(variant_index);
+	if (!v_def || v_def->unit_reference.index == NONE || v_def->actor_reference.index == NONE)
+		return;
+	raw_name = tag_get_name(variant_index);
+	if (!raw_name)
+		return;
+	lowercase_copy(raw_name, name, sizeof(name));
+	if (strstr(name, "cinematic") || strstr(name, "cortana") || strstr(name, "keyes") ||
+		strstr(name, "monitor") || strstr(name, "engineer"))
+	{
+		return;
+	}
+
+	u_def = unit_definition_get(v_def->unit_reference.index);
+	if (u_def)
+		s_team = u_def->unit.default_team;
+	total_vit = v_def->unit.maximum_body_vitality + v_def->unit.maximum_shield_vitality;
+	if (total_vit <= 0.0f)
+		total_vit = 100.0f;
+
+	if (total_vit < 120.0f)
+		tier = _ff_tier_fodder;
+	else if (total_vit < 250.0f)
+		tier = _ff_tier_infantry;
+	else if (total_vit < 450.0f)
+		tier = _ff_tier_commander;
+	else
+		tier = _ff_tier_boss_heavy;
+
+	if (s_team == _game_team_flood)
+	{
+		faction = _firefight_faction_flood;
+		toggle = (tier == _ff_tier_fodder) ? _ff_unit_flood_infection_bit :
+			(tier >= _ff_tier_commander) ? _ff_unit_flood_carrier_bit : _ff_unit_flood_combat_bit;
+		subtype = (tier == _ff_tier_fodder) ? _ff_sub_grunt :
+			(tier >= _ff_tier_boss_heavy) ? _ff_sub_hunter : _ff_sub_jackal;
+	}
+	else if (s_team == _game_team_sentinel)
+	{
+		faction = _firefight_faction_sentinels;
+		toggle = _ff_unit_sentinels_bit;
+		subtype = (tier >= _ff_tier_boss_heavy) ? _ff_sub_hunter : _ff_sub_elite_major;
+	}
+	else if (s_team == _game_team_human || s_team == _game_team_player)
+	{
+		faction = _firefight_faction_unsc_humans;
+		toggle = (tier >= _ff_tier_commander) ? _ff_unit_human_odst_heavies_bit : _ff_unit_human_marines_bit;
+		subtype = (tier == _ff_tier_fodder) ? _ff_sub_grunt :
+			(tier >= _ff_tier_commander) ? _ff_sub_elite_major : _ff_sub_jackal;
+	}
+	else
+	{
+		faction = _firefight_faction_covenant;
+		if (tier == _ff_tier_fodder)
+		{
+			toggle = _ff_unit_covenant_grunts_bit;
+			subtype = _ff_sub_grunt;
+		}
+		else if (tier == _ff_tier_infantry)
+		{
+			toggle = _ff_unit_covenant_jackals_bit;
+			subtype = _ff_sub_jackal;
+		}
+		else if (tier == _ff_tier_commander)
+		{
+			toggle = _ff_unit_covenant_elites_bit;
+			subtype = _ff_sub_elite_major;
+		}
+		else
+		{
+			toggle = _ff_unit_covenant_hunters_bit;
+			subtype = _ff_sub_hunter;
+		}
+	}
+
+	entry = &g_roster[g_roster_count++];
+	csmemset(entry, 0, sizeof(*entry));
+	entry->variant_tag_index = variant_index;
+	entry->faction = faction;
+	entry->unit_toggle_bit = toggle;
+	entry->tier = tier;
+	entry->subtype = subtype;
+	entry->is_human_ally_or_enemy = (faction == _firefight_faction_unsc_humans);
+}
+
 static boolean point_is_in_valid_bsp(real_point3d const *pt)
 {
 	struct location loc;
@@ -566,7 +707,66 @@ static short count_custom_ff_spawn_markers(unsigned long allowed_type_mask)
 
 static boolean map_has_any_custom_ff_spawns(void)
 {
-	return count_custom_ff_spawn_markers(0xFFFFFFFFUL) > 0;
+	unsigned long wave_or_veh_mask =
+		(1UL << FF_SPAWN_TYPE_AI_INFANTRY) |
+		(1UL << FF_SPAWN_TYPE_AI_AND_VEHICLES) |
+		(1UL << FF_SPAWN_TYPE_ENEMY_VEHICLE) |
+		(1UL << FF_SPAWN_TYPE_ENEMY_GHOST) |
+		(1UL << FF_SPAWN_TYPE_ENEMY_HEAVY_VEH) |
+		(1UL << FF_SPAWN_TYPE_DROPSHIP_ZONE) |
+		(1UL << FF_SPAWN_TYPE_PLAYER_VEHICLE);
+	return count_custom_ff_spawn_markers(wave_or_veh_mask) > 0;
+}
+
+short firefight_spawner_collect_markers_by_type(
+	byte ff_type,
+	real_point3d *out_pts,
+	real *out_radii,
+	short max_count)
+{
+	struct scenario *scen = global_scenario_try_and_get();
+	short count = 0;
+	short i;
+
+	if (!out_pts || max_count <= 0)
+		return 0;
+
+	if (scen)
+	{
+		for (i = 0; i < scen->netgame_flags.count && count < max_count; i++)
+		{
+			struct scenario_netgame_flag *flag = TAG_BLOCK_GET_ELEMENT(
+				&scen->netgame_flags, i, struct scenario_netgame_flag);
+			float r = 6.0f;
+			if (!flag || flag->type != FF_NETGAME_FLAG_FIREFIGHT_SPAWN)
+				continue;
+			if (FF_UNPACK_SPAWN_TYPE(flag->team_index) != (int)ff_type)
+				continue;
+			out_pts[count] = flag->position;
+			forge_ff_get_marker_ext(flag->position.x, flag->position.y, flag->position.z, &r, NULL, NULL, NULL);
+			if (out_radii)
+				out_radii[count] = (real)(r >= 1.5f ? r : 6.0f);
+			count++;
+		}
+	}
+
+	if (count == 0)
+	{
+		float xyz_buf[96];
+		float rad_buf[32];
+		int n = forge_ff_get_zone_markers((unsigned char)ff_type, xyz_buf, rad_buf, NULL, MIN((int)max_count, 32));
+		for (i = 0; i < (short)n && count < max_count; i++)
+		{
+			out_pts[count].x = xyz_buf[i * 3 + 0];
+			out_pts[count].y = xyz_buf[i * 3 + 1];
+			out_pts[count].z = xyz_buf[i * 3 + 2];
+			if (out_radii)
+				out_radii[count] = (real)(rad_buf[i] >= 1.5f ? rad_buf[i] : 6.0f);
+			count++;
+		}
+	}
+
+	return count;
 }
 
 static short collect_matching_custom_ff_spawns(
@@ -776,6 +976,18 @@ boolean firefight_select_player_spawn_point(
 		ensure_active_firefight_structure_bsp();
 	}
 
+	{
+		real_point3d ff_ps[16];
+		short ff_ps_cnt = firefight_spawner_collect_markers_by_type(FF_SPAWN_TYPE_PLAYER_SPAWN, ff_ps, NULL, 16);
+		if (ff_ps_cnt > 0)
+		{
+			short pick = (short)((abs_player + (short)(spawner_rand() % (unsigned long)ff_ps_cnt)) % ff_ps_cnt);
+			*out_position = ff_ps[pick];
+			*out_facing = 0.0f;
+			return TRUE;
+		}
+	}
+
 	for (i = 0; i < scen->players.count && valid_player_count < 64; i++)
 	{
 		struct player_starting_location *loc = TAG_BLOCK_GET_ELEMENT(
@@ -862,6 +1074,24 @@ static void scan_ordnance_weapon_and_equipment_tags(void)
 			if (ff_standard_weapon_tag_count < MAX_ORDNANCE_TAG_POOL)
 				ff_standard_weapon_tags[ff_standard_weapon_tag_count++] = tag_index;
 		}
+		else
+		{
+			struct game_variant_options const *opts = game_variant_options_get();
+			unsigned int base_cnt = forge_get_base_map_tag_count();
+			unsigned int abs_idx = (unsigned int)DATUM_INDEX_TO_ABSOLUTE_INDEX(tag_index);
+
+			if ((!opts || opts->firefight_custom_tags_pool) &&
+				base_cnt > 0 && base_cnt != 0x7FFFFFFFU && abs_idx >= base_cnt)
+			{
+				boolean is_heavy = (strstr(name, "rocket") || strstr(name, "sniper") ||
+					strstr(name, "laser") || strstr(name, "cannon") ||
+					strstr(name, "shotgun") || strstr(name, "rail") || strstr(name, "sword"));
+				if (is_heavy && ff_power_weapon_tag_count < MAX_ORDNANCE_TAG_POOL)
+					ff_power_weapon_tags[ff_power_weapon_tag_count++] = tag_index;
+				else if (!is_heavy && ff_standard_weapon_tag_count < MAX_ORDNANCE_TAG_POOL)
+					ff_standard_weapon_tags[ff_standard_weapon_tag_count++] = tag_index;
+			}
+		}
 	}
 
 	tag_iterator_new(&iter, EQUIPMENT_DEFINITION_TAG);
@@ -910,11 +1140,16 @@ void firefight_spawner_initialize_map(void)
 	ff_state.enemies_queued = 0;
 	g_spawner_rng = (unsigned long)(game_time_get() + 0x5A17C3UL);
 	g_last_aggro_refresh_tick = 0;
+	for (i = 0; i < MAX_SALVAGE_VEHICLES; i++)
+	{
+		g_salvage_vehicles[i].vehicle_index = NONE;
+		g_salvage_vehicles[i].empty_ticks = 0;
+	}
 
 	tag_iterator_new(&iter, ACTOR_VARIANT_DEFINITION_TAG);
 	while ((tag_index = tag_iterator_next(&iter)) != NONE)
 	{
-		classify_actor_variant(tag_index);
+		classify_custom_actor_variant_fallback(tag_index);
 	}
 
 	scan_ordnance_weapon_and_equipment_tags();
@@ -924,6 +1159,7 @@ void firefight_spawner_initialize_map(void)
 
 void firefight_spawner_dispose_map(void)
 {
+	short i;
 	g_roster_count = 0;
 	g_spawn_point_count = 0;
 	g_friendly_unit_count = 0;
@@ -933,6 +1169,11 @@ void firefight_spawner_dispose_map(void)
 	ff_standard_weapon_tag_count = 0;
 	ff_ammo_tag_count = 0;
 	ff_grenade_tag_count = 0;
+	for (i = 0; i < MAX_SALVAGE_VEHICLES; i++)
+	{
+		g_salvage_vehicles[i].vehicle_index = NONE;
+		g_salvage_vehicles[i].empty_ticks = 0;
+	}
 }
 
 short firefight_queued_enemies_count(void)
@@ -1672,15 +1913,79 @@ static long spawn_single_actor_at(
 
 	if (is_wave_enemy)
 	{
+		struct game_variant_options const *opts = game_variant_options_get();
 		long player_units[16];
 		short player_count = get_living_player_positions(NULL, player_units, 16);
 		long target_unit = NONE;
+
+		if (opts && opts->firefight_ai_weapon_sandbox != _firefight_ai_weapons_default &&
+			!TEST_FLAG(variant_def->flags, _actor_variant_definition_cannot_use_ranged_weapons_bit) &&
+			(tier >= _ff_tier_infantry || opts->firefight_ai_weapon_sandbox == _firefight_ai_weapons_fiesta))
+		{
+			long swap_tag = NONE;
+			if (opts->firefight_ai_weapon_sandbox == _firefight_ai_weapons_fiesta)
+			{
+				short total_pool = (short)(ff_standard_weapon_tag_count + ff_power_weapon_tag_count);
+				if (total_pool > 0)
+				{
+					short pick = (short)(spawner_rand() % (unsigned long)total_pool);
+					swap_tag = (pick < ff_standard_weapon_tag_count) ?
+						ff_standard_weapon_tags[pick] :
+						ff_power_weapon_tags[pick - ff_standard_weapon_tag_count];
+				}
+			}
+			else if (opts->firefight_ai_weapon_sandbox == _firefight_ai_weapons_promoted)
+			{
+				if (tier >= _ff_tier_commander && ff_power_weapon_tag_count > 0)
+					swap_tag = ff_power_weapon_tags[spawner_rand() % (unsigned long)ff_power_weapon_tag_count];
+				else if (ff_standard_weapon_tag_count > 0)
+					swap_tag = ff_standard_weapon_tags[spawner_rand() % (unsigned long)ff_standard_weapon_tag_count];
+			}
+			if (swap_tag != NONE)
+			{
+				struct object_placement_data w_place;
+				long w_obj;
+				object_placement_data_new(&w_place, swap_tag, NONE);
+				w_place.position = pos;
+				w_obj = object_new(&w_place);
+				if (w_obj != NONE)
+				{
+					unit_delete_all_weapons(unit_index);
+					if (!unit_add_weapon_to_inventory(unit_index, w_obj, 1))
+						object_delete(w_obj);
+				}
+			}
+		}
 
 		if (player_count > 0)
 			target_unit = player_units[spawner_rand() % (unsigned long)player_count];
 
 		if (target_unit != NONE)
 			direct_actor_toward_unit(actor_index, target_unit);
+
+		if (ff_state.active_wave_twist == _ff_twist_blackout)
+		{
+			struct unit_datum *u = unit_try_and_get(unit_index);
+			if (u)
+			{
+				SET_FLAG(u->unit.flags, _unit_active_camouflaged_bit, TRUE);
+				u->unit.active_camouflage = 0.85f;
+			}
+		}
+		else if (ff_state.active_wave_twist == _ff_twist_heavy_armor)
+		{
+			struct unit_datum *u = unit_try_and_get(unit_index);
+			if (u)
+			{
+				u->object.maximum_body_vitality *= 1.35f;
+				u->object.body_vitality = 1.0f;
+				if (u->object.maximum_shield_vitality > 0.0f)
+				{
+					u->object.maximum_shield_vitality *= 1.35f;
+					u->object.shield_vitality = 1.0f;
+				}
+			}
+		}
 
 		firefight_track_enemy_unit(unit_index, tier);
 	}
@@ -2754,12 +3059,39 @@ short firefight_spawn_wave(
 
 	if (is_bonus)
 	{
-		append_wave_subtypes(
-			wave_subtypes,
-			&total_to_spawn,
-			(short)NUMBEROF(wave_subtypes),
-			_ff_sub_grunt,
-			scale_enemy_count(10, combined_mult));
+		byte b_style = ff_state.active_bonus_style;
+		if (b_style == _ff_bonus_style_sniper_pinata)
+		{
+			append_wave_subtypes(wave_subtypes, &total_to_spawn, (short)NUMBEROF(wave_subtypes),
+				_ff_sub_jackal, scale_enemy_count(10, combined_mult));
+			wave_faction = _firefight_faction_covenant;
+		}
+		else if (b_style == _ff_bonus_style_flood_frenzy)
+		{
+			append_wave_subtypes(wave_subtypes, &total_to_spawn, (short)NUMBEROF(wave_subtypes),
+				_ff_sub_grunt, scale_enemy_count(6, combined_mult));
+			append_wave_subtypes(wave_subtypes, &total_to_spawn, (short)NUMBEROF(wave_subtypes),
+				_ff_sub_jackal, scale_enemy_count(4, combined_mult));
+			wave_faction = _firefight_faction_flood;
+		}
+		else if (b_style == _ff_bonus_style_zealot_duel)
+		{
+			append_wave_subtypes(wave_subtypes, &total_to_spawn, (short)NUMBEROF(wave_subtypes),
+				_ff_sub_elite_zealot, scale_enemy_count(5, combined_mult));
+			wave_faction = _firefight_faction_covenant;
+		}
+		else if (b_style == _ff_bonus_style_banshee_swarm || b_style == _ff_bonus_style_vehicle_stampede)
+		{
+			append_wave_subtypes(wave_subtypes, &total_to_spawn, (short)NUMBEROF(wave_subtypes),
+				_ff_sub_elite_major, scale_enemy_count(6, combined_mult));
+			append_wave_subtypes(wave_subtypes, &total_to_spawn, (short)NUMBEROF(wave_subtypes),
+				_ff_sub_grunt, scale_enemy_count(6, combined_mult));
+		}
+		else
+		{
+			append_wave_subtypes(wave_subtypes, &total_to_spawn, (short)NUMBEROF(wave_subtypes),
+				_ff_sub_grunt, scale_enemy_count(10, combined_mult));
+		}
 	}
 	else
 	{
@@ -2777,6 +3109,16 @@ short firefight_spawn_wave(
 			_ff_sub_elite_zealot, scale_enemy_count(spec->sword_elites, combined_mult));
 		append_wave_subtypes(wave_subtypes, &total_to_spawn, (short)NUMBEROF(wave_subtypes),
 			_ff_sub_hunter, scale_enemy_count(spec->hunters, combined_mult));
+		if (ff_state.active_wave_twist == _ff_twist_champion_squad && total_to_spawn + 2 <= (short)NUMBEROF(wave_subtypes))
+		{
+			append_wave_subtypes(wave_subtypes, &total_to_spawn, (short)NUMBEROF(wave_subtypes), _ff_sub_elite_zealot, 1);
+			append_wave_subtypes(wave_subtypes, &total_to_spawn, (short)NUMBEROF(wave_subtypes), _ff_sub_hunter, 1);
+		}
+		if (is_boss_wave && spec->hunters == 0 && spec->sword_elites == 0 && total_to_spawn < (short)NUMBEROF(wave_subtypes))
+		{
+			append_wave_subtypes(wave_subtypes, &total_to_spawn, (short)NUMBEROF(wave_subtypes),
+				(spawner_rand() & 1UL) ? _ff_sub_hunter : _ff_sub_elite_zealot, 1);
+		}
 	}
 
 	{
@@ -3255,8 +3597,15 @@ void firefight_spawn_ordnance_drop(boolean heavy_anti_armor)
 		}
 	}
 
-	/* Calculate a safe Resupply Drop Point 5.0f-9.0f world units in front of the player base */
-	calculate_safe_player_resupply_point(&player_positions[0], player_units[0], &drop_center);
+	/* Use custom ORDNANCE DROP ('ffsp' type 8) pad if placed, otherwise calculate safe zone in front of player */
+	{
+		real_point3d ord_pads[8];
+		short pad_cnt = firefight_spawner_collect_markers_by_type(FF_SPAWN_TYPE_ORDNANCE_DROP, ord_pads, NULL, 8);
+		if (pad_cnt > 0)
+			drop_center = ord_pads[spawner_rand() % (unsigned long)pad_cnt];
+		else
+			calculate_safe_player_resupply_point(&player_positions[0], player_units[0], &drop_center);
+	}
 
 	ff_state.last_ordnance_position = drop_center;
 	ff_state.ordnance_navpoint_ticks = 20 * TICKS_PER_SECOND;
@@ -3363,9 +3712,13 @@ void firefight_spawn_friendly_reinforcements(short count)
 	{
 		long variant = candidate_variants[spawner_rand() % (unsigned long)candidate_count];
 		real_point3d spawn_pt = player_positions[0];
+		real_point3d ally_pads[8];
+		short ally_pad_cnt = firefight_spawner_collect_markers_by_type(FF_SPAWN_TYPE_ALLY_REINFORCE, ally_pads, NULL, 8);
 		short ally_team = ff_state.elite_player_mode ? _game_team_covenant : _game_team_human;
 		long unit_index;
 
+		if (ally_pad_cnt > 0)
+			spawn_pt = ally_pads[i % ally_pad_cnt];
 		spawn_pt.x += spawner_rand_range(-3.5f, 3.5f);
 		spawn_pt.y += spawner_rand_range(-3.5f, 3.5f);
 		unit_index = spawn_single_actor_at(variant, _ff_tier_infantry, &spawn_pt, 0.0f, ally_team, FALSE);
@@ -3378,7 +3731,7 @@ void firefight_spawn_friendly_reinforcements(short count)
 
 /* ---------- Round-Scheduled Player Vehicle Spawning & End-of-Round Despawning (Feature 7) */
 
-static long resolve_early_vehicle_tag(byte early_type)
+static long resolve_round_vehicle_tag(byte veh_type)
 {
 	static char const *const warthog_tags[] = {
 		"vehicles\\warthog\\mp_warthog",
@@ -3391,18 +3744,6 @@ static long resolve_early_vehicle_tag(byte early_type)
 		"vehicles\\warthog\\warthog"
 	};
 	static char const *const ghost_tags[] = { "vehicles\\ghost\\ghost_mp", "vehicles\\ghost\\ghost" };
-
-	switch (early_type)
-	{
-	case _firefight_early_vehicle_warthog:        return find_loaded_vehicle_tag(warthog_tags, 3);
-	case _firefight_early_vehicle_ghost:          return find_loaded_vehicle_tag(ghost_tags, 2);
-	case _firefight_early_vehicle_rocket_warthog: return find_loaded_vehicle_tag(rwarthog_tags, 3);
-	default:                                      return NONE;
-	}
-}
-
-static long resolve_late_vehicle_tag(byte late_type)
-{
 	static char const *const scorpion_tags[] = {
 		"vehicles\\scorpion\\scorpion_mp",
 		"vehicles\\scorpion\\scorpion",
@@ -3410,17 +3751,18 @@ static long resolve_late_vehicle_tag(byte late_type)
 		"vehicles\\warthog\\mp_warthog",
 		"vehicles\\warthog\\warthog"
 	};
-	static char const *const wraith_tags[] = { "vehicles\\wraith\\wraith" };
 	static char const *const banshee_tags[] = { "vehicles\\banshee\\banshee_mp", "vehicles\\banshee\\banshee" };
-	static char const *const warthog_tags[] = { "vehicles\\warthog\\mp_warthog", "vehicles\\warthog\\warthog" };
+	static char const *const wraith_tags[] = { "vehicles\\wraith\\wraith" };
 
-	switch (late_type)
+	switch (veh_type)
 	{
-	case _firefight_late_vehicle_scorpion: return find_loaded_vehicle_tag(scorpion_tags, 5);
-	case _firefight_late_vehicle_wraith:   return find_loaded_vehicle_tag(wraith_tags, 1);
-	case _firefight_late_vehicle_banshee:  return find_loaded_vehicle_tag(banshee_tags, 2);
-	case _firefight_late_vehicle_warthog:  return find_loaded_vehicle_tag(warthog_tags, 2);
-	default:                               return NONE;
+	case _ff_round_veh_warthog:        return find_loaded_vehicle_tag(warthog_tags, 3);
+	case _ff_round_veh_rocket_warthog: return find_loaded_vehicle_tag(rwarthog_tags, 3);
+	case _ff_round_veh_ghost:          return find_loaded_vehicle_tag(ghost_tags, 2);
+	case _ff_round_veh_scorpion:       return find_loaded_vehicle_tag(scorpion_tags, 5);
+	case _ff_round_veh_banshee:        return find_loaded_vehicle_tag(banshee_tags, 2);
+	case _ff_round_veh_wraith:         return find_loaded_vehicle_tag(wraith_tags, 1);
+	default:                           return NONE;
 	}
 }
 
@@ -3472,19 +3814,22 @@ void firefight_spawn_scheduled_round_vehicles(short round_num, boolean pre_boss)
 		}
 	}
 
-	/* Round 4 (or earlier rounds when a custom PLAYER VEH PAD is configured for that round) drops 1 Warthog;
-	 * Round 5 drops 1 Scorpion (single vehicle only, does not scale with player count) */
-	if (round_num == 5)
+	/* Round 1 -> firefight_round_1_vehicle; Round 2/4 (or custom pad) -> firefight_round_2_vehicle;
+	   Round 3/5 -> firefight_late_vehicle */
+	if (round_num == 1)
 	{
-		byte late_type = (opts && opts->firefight_late_vehicle != _firefight_late_vehicle_none) ?
-			opts->firefight_late_vehicle : _firefight_late_vehicle_scorpion;
-		vehicle_tag = resolve_late_vehicle_tag(late_type);
+		byte r1_type = opts ? opts->firefight_round_1_vehicle : _ff_round_veh_none;
+		vehicle_tag = resolve_round_vehicle_tag(r1_type);
 	}
-	else if (round_num == 4 || has_custom_pad)
+	else if (round_num == 3 || round_num == 5)
 	{
-		byte early_type = (opts && opts->firefight_early_vehicle != _firefight_early_vehicle_none) ?
-			opts->firefight_early_vehicle : _firefight_early_vehicle_warthog;
-		vehicle_tag = resolve_early_vehicle_tag(early_type);
+		byte r3_type = opts ? opts->firefight_late_vehicle : _ff_round_veh_scorpion;
+		vehicle_tag = resolve_round_vehicle_tag(r3_type);
+	}
+	else if (round_num == 2 || round_num == 4 || has_custom_pad)
+	{
+		byte r2_type = opts ? opts->firefight_round_2_vehicle : _ff_round_veh_warthog;
+		vehicle_tag = resolve_round_vehicle_tag(r2_type);
 	}
 
 	if (vehicle_tag == NONE)
@@ -3634,6 +3979,11 @@ static boolean is_tracked_firefight_vehicle(long vehicle_index)
 			if (u_obj && u_obj->object.parent_object_index == vehicle_index)
 				return TRUE;
 		}
+	}
+	for (i = 0; i < MAX_SALVAGE_VEHICLES; i++)
+	{
+		if (g_salvage_vehicles[i].vehicle_index == vehicle_index)
+			return TRUE;
 	}
 	return FALSE;
 }
@@ -3959,6 +4309,9 @@ void firefight_update_dropships_and_vehicles(void)
 
 			if (!has_living_driver)
 			{
+				struct game_variant_options const *salv_opts = game_variant_options_get();
+				boolean allow_salvage = (!salv_opts || salv_opts->firefight_enemy_vehicle_salvage != 0);
+
 				/* Immediately stop throttle and weapon triggers on any driverless vehicle */
 				v_unit->unit.throttle.i = 0.0f;
 				v_unit->unit.throttle.j = 0.0f;
@@ -3976,7 +4329,73 @@ void firefight_update_dropships_and_vehicles(void)
 				if (!is_player_set_vehicle &&
 					(is_ghost || v_unit->object.owner_team_index != _game_team_player))
 				{
-					dead_vehicles[dead_vehicle_count++] = v_idx;
+					if (!allow_salvage)
+					{
+						dead_vehicles[dead_vehicle_count++] = v_idx;
+					}
+					else
+					{
+						short s_slot = NONE;
+						short free_slot = NONE;
+						short k;
+
+						/* Neutralize ownership so players can hijack/enter empty Ghosts, Wraiths & Banshees */
+						v_unit->object.owner_team_index = _game_team_default;
+						for (k = 0; k < MAX_SALVAGE_VEHICLES; k++)
+						{
+							if (g_salvage_vehicles[k].vehicle_index == v_idx)
+							{
+								s_slot = k;
+								break;
+							}
+							if (free_slot == NONE && g_salvage_vehicles[k].vehicle_index == NONE)
+								free_slot = k;
+						}
+						if (s_slot == NONE && free_slot != NONE)
+						{
+							s_slot = free_slot;
+							g_salvage_vehicles[s_slot].vehicle_index = v_idx;
+							g_salvage_vehicles[s_slot].empty_ticks = 0;
+						}
+						if (s_slot != NONE)
+						{
+							g_salvage_vehicles[s_slot].empty_ticks++;
+							if (g_salvage_vehicles[s_slot].empty_ticks >= FF_SALVAGE_DESPAWN_TICKS)
+							{
+								g_salvage_vehicles[s_slot].vehicle_index = NONE;
+								g_salvage_vehicles[s_slot].empty_ticks = 0;
+								dead_vehicles[dead_vehicle_count++] = v_idx;
+							}
+						}
+					}
+				}
+			}
+			else
+			{
+				short k;
+				for (k = 0; k < MAX_SALVAGE_VEHICLES; k++)
+				{
+					if (g_salvage_vehicles[k].vehicle_index == v_idx)
+					{
+						g_salvage_vehicles[k].vehicle_index = NONE;
+						g_salvage_vehicles[k].empty_ticks = 0;
+					}
+				}
+			}
+		}
+
+		/* Prune stale salvage entries if occupied by player or deleted externally */
+		for (i = 0; i < MAX_SALVAGE_VEHICLES; i++)
+		{
+			long sv_idx = g_salvage_vehicles[i].vehicle_index;
+			if (sv_idx != NONE)
+			{
+				struct object_datum *sv_obj = object_try_and_get_and_verify_type(sv_idx, _object_mask_vehicle);
+				if (!sv_obj || TEST_FLAG(sv_obj->object.damage_flags, _object_dead_bit) ||
+					vehicle_has_player_rider(sv_idx))
+				{
+					g_salvage_vehicles[i].vehicle_index = NONE;
+					g_salvage_vehicles[i].empty_ticks = 0;
 				}
 			}
 		}
@@ -4203,5 +4622,632 @@ void firefight_update_dropships_and_vehicles(void)
 				}
 			}
 		}
+	}
+}
+
+/* ---------- Phase 2 + M3/M4 Public Spawner Extensions */
+
+void firefight_spawner_drop_hvt_loot(real_point3d const *pos)
+{
+	real_point3d drop;
+	long shield_tag, camo_tag;
+
+	if (!pos)
+		return;
+
+	drop = *pos;
+	snap_resupply_point_to_ground(&drop);
+	if (ff_power_weapon_tag_count > 0)
+	{
+		long w_tag = ff_power_weapon_tags[spawner_rand() % (unsigned long)ff_power_weapon_tag_count];
+		spawn_protected_resupply_item(w_tag, &drop, 0.35f, 0.0f);
+	}
+	else if (ff_standard_weapon_tag_count > 0)
+	{
+		long w_tag = ff_standard_weapon_tags[spawner_rand() % (unsigned long)ff_standard_weapon_tag_count];
+		spawn_protected_resupply_item(w_tag, &drop, 0.35f, 0.0f);
+	}
+
+	shield_tag = find_loaded_tag_by_substring(EQUIPMENT_DEFINITION_TAG, "powerups\\over shield", "over shield", NULL);
+	if (shield_tag == NONE)
+		shield_tag = find_loaded_tag_by_substring(EQUIPMENT_DEFINITION_TAG, "powerups\\overshield", "shield", NULL);
+	if (shield_tag != NONE)
+		spawn_protected_resupply_item(shield_tag, &drop, -0.35f, 0.0f);
+
+	camo_tag = find_loaded_tag_by_substring(EQUIPMENT_DEFINITION_TAG, "powerups\\active camouflage", "camouflage", NULL);
+	if (camo_tag != NONE && (spawner_rand() & 1UL))
+		spawn_protected_resupply_item(camo_tag, &drop, 0.0f, 0.35f);
+}
+
+boolean firefight_spawner_spawn_hvt_boss(short set_num, short round_num, short wave_num)
+{
+	struct game_engine_firefight_variant const *ff = &global_variant.game_engine_variant.firefight;
+	struct game_variant_options const *opts = game_variant_options_get();
+	byte wave_faction = ff->wave_faction;
+	short forced_team = (!opts || opts->firefight_faction_diplomacy == _firefight_diplomacy_allied_against_players) ?
+		((wave_faction == _firefight_faction_unsc_humans) ? _game_team_human : _game_team_covenant) : NONE;
+	real_point3d boss_pts[16];
+	short boss_cnt;
+	real_point3d spawn_pt;
+	byte out_tier = _ff_tier_boss_heavy;
+	long var_tag;
+	long unit_idx;
+	struct unit_datum *u;
+	short title_id = _ff_hvt_title_warlord;
+
+	(void)set_num;
+	(void)round_num;
+	(void)wave_num;
+
+	boss_cnt = firefight_spawner_collect_markers_by_type(FF_SPAWN_TYPE_HVT_BOSS, boss_pts, NULL, 16);
+	if (boss_cnt > 0)
+	{
+		spawn_pt = boss_pts[spawner_rand() % (unsigned long)boss_cnt];
+	}
+	else if (ff_state.wave_spawn_zone_count > 0)
+	{
+		spawn_pt = ff_state.wave_spawn_zones[0];
+	}
+	else
+	{
+		return FALSE;
+	}
+
+	var_tag = pick_wave_enemy_variant(wave_faction, FALSE, TRUE, &out_tier);
+	if (var_tag == NONE)
+		return FALSE;
+
+	unit_idx = spawn_single_actor_at(var_tag, _ff_tier_boss_heavy, &spawn_pt, 0.0f, forced_team, TRUE);
+	if (unit_idx == NONE)
+		return FALSE;
+
+	u = unit_try_and_get(unit_idx);
+	if (u)
+	{
+		char const *vname = tag_get_name(var_tag);
+		u->object.maximum_body_vitality *= 1.75f;
+		u->object.body_vitality = 1.0f;
+		if (u->object.maximum_shield_vitality <= 0.0f)
+			u->object.maximum_shield_vitality = MAX(u->object.maximum_body_vitality * 0.85f, 80.0f);
+		else
+			u->object.maximum_shield_vitality *= 1.75f;
+		u->object.shield_vitality = 1.0f;
+
+		if (vname)
+		{
+			char lower[256];
+			lowercase_copy(vname, lower, sizeof(lower));
+			if (strstr(lower, "hunter"))
+				title_id = _ff_hvt_title_alpha_hunter;
+			else if (strstr(lower, "carrier"))
+				title_id = _ff_hvt_title_carrier_prime;
+			else if (strstr(lower, "flood"))
+				title_id = _ff_hvt_title_juggernaut;
+			else if (strstr(lower, "sentinel") && strstr(lower, "major"))
+				title_id = _ff_hvt_title_enforcer;
+			else if (strstr(lower, "sentinel"))
+				title_id = _ff_hvt_title_monitor;
+			else if (strstr(lower, "marine") || strstr(lower, "odst"))
+				title_id = _ff_hvt_title_commander_keyes;
+			else if (strstr(lower, "stealth") || strstr(lower, "spec"))
+				title_id = _ff_hvt_title_specops_cmd;
+			else if (strstr(lower, "zealot") || strstr(lower, "major"))
+				title_id = _ff_hvt_title_zealot_master;
+			else
+				title_id = (short)((spawner_rand() & 1UL) ? _ff_hvt_title_warlord : _ff_hvt_title_heretic);
+		}
+	}
+
+	ff_state.hvt_active = TRUE;
+	ff_state.hvt_unit_index = unit_idx;
+	ff_state.hvt_title_id = title_id;
+	ff_state.hvt_hp_frac = 1.0f;
+	ff_state.hvt_shd_frac = 1.0f;
+	spawn_insertion_beacon_effect(&spawn_pt, unit_idx, wave_faction, TRUE);
+	firefight_announce_banner(_ff_banner_hvt_incoming, title_id, 4 * TICKS_PER_SECOND);
+	firefight_play_audio_cue(_ff_cue_boss_incoming);
+	return TRUE;
+}
+
+void firefight_spawner_rescue_stuck_stragglers(void)
+{
+	real_point3d player_positions[16];
+	long player_units[16];
+	short player_count = get_living_player_positions(player_positions, player_units, 16);
+	short moved_count = 0;
+	short alive_checked = 0;
+	short i;
+
+	if (ff_state.enemies_alive <= 0 || ff_state.enemies_alive > FIREFIGHT_STRAGGLER_THRESHOLD)
+	{
+		ff_state.straggler_stall_ticks = 0;
+		return;
+	}
+
+	for (i = 0; i < FIREFIGHT_MAX_TRACKED_ENEMIES; i++)
+	{
+		long u_idx = ff_state.tracked_enemy_units[i];
+		struct unit_datum *u;
+		real_point3d pos;
+		real d;
+
+		if (u_idx == NONE)
+			continue;
+		u = (struct unit_datum *)object_try_and_get_and_verify_type(u_idx, _object_mask_unit);
+		if (!u || TEST_FLAG(u->object.damage_flags, _object_dead_bit))
+			continue;
+
+		object_get_origin(u_idx, &pos);
+		d = distance3d(&pos, &ff_state.straggler_last_pos[i]);
+		if (d > 1.5f)
+			moved_count++;
+		ff_state.straggler_last_pos[i] = pos;
+		alive_checked++;
+	}
+
+	if (alive_checked == 0 || moved_count > 0)
+	{
+		ff_state.straggler_stall_ticks = 0;
+		return;
+	}
+
+	ff_state.straggler_stall_ticks += TICKS_PER_SECOND;
+	if (ff_state.straggler_stall_ticks < 20 * TICKS_PER_SECOND)
+		return;
+
+	ff_state.straggler_stall_ticks = 0;
+	if (ff_state.wave_spawn_zone_count <= 0)
+		return;
+
+	for (i = 0; i < FIREFIGHT_MAX_TRACKED_ENEMIES; i++)
+	{
+		long u_idx = ff_state.tracked_enemy_units[i];
+		struct unit_datum *u;
+		real_point3d dest;
+		short z, p;
+		boolean found_dest = FALSE;
+
+		if (u_idx == NONE)
+			continue;
+		u = (struct unit_datum *)object_try_and_get_and_verify_type(u_idx, _object_mask_unit);
+		if (!u || TEST_FLAG(u->object.damage_flags, _object_dead_bit) || u->object.parent_object_index != NONE)
+			continue;
+
+		dest = ff_state.wave_spawn_zones[0];
+		for (z = 0; z < ff_state.wave_spawn_zone_count; z++)
+		{
+			real min_pd = 9999.0f;
+			for (p = 0; p < player_count; p++)
+			{
+				real d = distance3d(&ff_state.wave_spawn_zones[z], &player_positions[p]);
+				if (d < min_pd)
+					min_pd = d;
+			}
+			if (player_count == 0 || min_pd >= 15.0f)
+			{
+				dest = ff_state.wave_spawn_zones[z];
+				found_dest = TRUE;
+				break;
+			}
+		}
+		if (!found_dest && player_count > 0)
+			dest = ff_state.wave_spawn_zones[spawner_rand() % (unsigned long)ff_state.wave_spawn_zone_count];
+
+		dest.x += spawner_rand_range(-1.5f, 1.5f);
+		dest.y += spawner_rand_range(-1.5f, 1.5f);
+		project_point_to_ground(&dest, 0.25f);
+		object_set_position(u_idx, &dest, &u->object.forward, global_up3d);
+		ff_state.straggler_last_pos[i] = dest;
+		if (u->unit.actor_index != NONE && player_count > 0)
+			direct_actor_toward_unit(u->unit.actor_index, player_units[0]);
+	}
+}
+
+void firefight_spawner_spawn_custom_trigger_squad(real_point3d const *pos, short count, boolean boss)
+{
+	struct game_engine_firefight_variant const *ff = &global_variant.game_engine_variant.firefight;
+	struct game_variant_options const *opts = game_variant_options_get();
+	byte wave_faction = ff->wave_faction;
+	short forced_team = (!opts || opts->firefight_faction_diplomacy == _firefight_diplomacy_allied_against_players) ?
+		((wave_faction == _firefight_faction_unsc_humans) ? _game_team_human : _game_team_covenant) : NONE;
+	real_point3d spawn_pt;
+	short i;
+
+	if (pos)
+		spawn_pt = *pos;
+	else if (ff_state.wave_spawn_zone_count > 0)
+		spawn_pt = ff_state.wave_spawn_zones[0];
+	else
+		return;
+
+	for (i = 0; i < MAX((short)1, count); i++)
+	{
+		byte out_tier = _ff_tier_infantry;
+		long var_tag = pick_wave_enemy_variant(wave_faction, FALSE, boss, &out_tier);
+		if (var_tag != NONE)
+			spawn_single_actor_at(var_tag, out_tier, &spawn_pt, 0.0f, forced_team, TRUE);
+	}
+	spawn_insertion_beacon_effect(&spawn_pt, NONE, wave_faction, boss);
+}
+
+long firefight_spawner_get_custom_weapon_tag(short slot_idx, char *out_name, size_t name_sz)
+{
+	unsigned int base_cnt = forge_get_base_map_tag_count();
+	struct tag_iterator iter;
+	long tag_index;
+	short found = 0;
+
+	if (out_name && name_sz > 0)
+		out_name[0] = '\0';
+	if (slot_idx < 0 || base_cnt == 0 || base_cnt == 0x7FFFFFFFU)
+		return NONE;
+
+	tag_iterator_new(&iter, WEAPON_DEFINITION_TAG);
+	while ((tag_index = tag_iterator_next(&iter)) != NONE)
+	{
+		unsigned int abs_idx = (unsigned int)DATUM_INDEX_TO_ABSOLUTE_INDEX(tag_index);
+		char const *raw_name = tag_get_name(tag_index);
+		char lower[256];
+
+		if (!raw_name || abs_idx < base_cnt)
+			continue;
+		lowercase_copy(raw_name, lower, sizeof(lower));
+		if (strstr(lower, "vehicles\\") || strstr(lower, "flag") || strstr(lower, "ball") || strstr(lower, "gun turret"))
+			continue;
+
+		if (found == slot_idx)
+		{
+			if (out_name && name_sz > 0)
+			{
+				char const *leaf = strrchr(raw_name, '\\');
+				snprintf(out_name, name_sz, "[C] %.24s", leaf ? (leaf + 1) : raw_name);
+			}
+			return tag_index;
+		}
+		found++;
+	}
+	return NONE;
+}
+
+boolean firefight_spawner_launch_pelican_odst_drop(real_point3d const *drop_pos)
+{
+	real_point3d landing;
+	short ally_team = ff_state.elite_player_mode ? _game_team_covenant : _game_team_human;
+
+	if (!drop_pos)
+		return FALSE;
+	landing = *drop_pos;
+	project_point_to_ground(&landing, 0.1f);
+	if (start_dropship_insertion(TRUE, &landing, 0.0f, _firefight_faction_unsc_humans, FALSE, 3, ally_team))
+	{
+		g_dropship_squad_subtypes[0] = _ff_sub_elite_major;
+		g_dropship_squad_subtypes[1] = _ff_sub_jackal;
+		g_dropship_squad_subtypes[2] = _ff_sub_jackal;
+		g_dropship_squad_subtype_count = 3;
+		return TRUE;
+	}
+	firefight_spawn_friendly_reinforcements(3);
+	return TRUE;
+}
+
+boolean firefight_spawner_trigger_orbital_strike(real_point3d const *hint_pos)
+{
+	real_point3d target;
+	boolean has_target = FALSE;
+	long jpt_tag = NONE;
+	short k;
+	target.x = 0.0f; target.y = 0.0f; target.z = 0.0f;
+
+	for (k = 0; k < FIREFIGHT_MAX_TRACKED_ENEMIES; k++)
+	{
+		long u_idx = ff_state.tracked_enemy_units[k];
+		struct unit_datum *u;
+		if (u_idx != NONE)
+		{
+			u = (struct unit_datum *)object_try_and_get_and_verify_type(u_idx, _object_mask_unit);
+			if (u && !TEST_FLAG(u->object.damage_flags, _object_dead_bit))
+			{
+				object_get_origin(u_idx, &target);
+				has_target = TRUE;
+				break;
+			}
+		}
+	}
+	if (!has_target && hint_pos)
+	{
+		target = *hint_pos;
+		has_target = TRUE;
+	}
+	if (!has_target)
+		return FALSE;
+
+	jpt_tag = tag_loaded('jpt!', "weapons\\rocket launcher\\explosion");
+	if (jpt_tag == NONE)
+		jpt_tag = tag_loaded('jpt!', "weapons\\plasma grenade\\effects\\explosion");
+
+	for (k = 0; k < 5; k++)
+	{
+		real_point3d blast = target;
+		blast.x += spawner_rand_range(-4.5f, 4.5f);
+		blast.y += spawner_rand_range(-4.5f, 4.5f);
+		project_point_to_ground(&blast, 0.4f);
+		spawn_insertion_beacon_effect(&blast, NONE, _firefight_faction_covenant, TRUE);
+		if (jpt_tag != NONE)
+		{
+			struct damage_data dmg;
+			damage_data_new(&dmg, jpt_tag);
+			SET_FLAG(dmg.flags, _damage_area_of_effect_bit, TRUE);
+			dmg.owner_team_index = _game_team_player;
+			dmg.origin = blast;
+			dmg.epicenter = blast;
+			dmg.scale = 1.0f;
+			dmg.multiplier = 2.0f;
+			area_of_effect_cause_damage(&dmg, NONE);
+		}
+	}
+	return TRUE;
+}
+
+boolean firefight_spawner_spawn_director_unit_or_vehicle(short action_idx, real_point3d const *pos)
+{
+	struct game_engine_firefight_variant const *ff = &global_variant.game_engine_variant.firefight;
+	byte wf = ff->wave_faction;
+	short enemy_team = (wf == _firefight_faction_unsc_humans) ? _game_team_human : _game_team_covenant;
+	real_point3d pt;
+	short count = 3;
+	byte subtype = _ff_sub_grunt;
+	short i;
+
+	if (!pos)
+		return FALSE;
+	pt = *pos;
+	project_point_to_ground(&pt, 0.25f);
+
+	switch (action_idx)
+	{
+	case 0: subtype = _ff_sub_grunt; count = 4; break;
+	case 1: subtype = _ff_sub_jackal; count = 3; break;
+	case 2: subtype = _ff_sub_elite_major; count = 2; break;
+	case 3: subtype = _ff_sub_hunter; count = 2; break;
+	case 4:
+		return spawn_specific_enemy_vehicle_at(FALSE, &pt, 0.0f, enemy_team, TRUE) != NONE;
+	case 5:
+		return spawn_specific_enemy_vehicle_at(TRUE, &pt, 0.0f, enemy_team, TRUE) != NONE;
+	case 6:
+		return firefight_spawner_spawn_hvt_boss(ff_state.current_set, ff_state.current_round, ff_state.current_wave);
+	default:
+		return FALSE;
+	}
+
+	for (i = 0; i < count; i++)
+	{
+		if (spawn_subtype_actor_at(subtype, wf, &pt, 0.0f, enemy_team, TRUE) == NONE)
+			break;
+	}
+	spawn_insertion_beacon_effect(&pt, NONE, wf, action_idx >= 3);
+	return TRUE;
+}
+
+long firefight_spawner_find_esc_weapon_tag(short tier_idx, byte ladder_mode, unsigned long seed)
+{
+	static char const *const classic_paths[14] = {
+		"weapons\\rocket launcher\\rocket launcher",
+		"weapons\\plasma_cannon\\plasma_cannon",
+		"weapons\\sniper rifle\\sniper rifle",
+		"weapons\\shotgun\\shotgun",
+		"weapons\\flamethrower\\flamethrower",
+		"weapons\\plasma rifle\\plasma rifle",
+		"weapons\\assault rifle\\assault rifle",
+		"weapons\\needler\\mp_needler",
+		"weapons\\plasma pistol\\plasma pistol",
+		"weapons\\pistol\\pistol",
+		"weapons\\shotgun\\shotgun",
+		"weapons\\plasma rifle\\plasma rifle",
+		"weapons\\assault rifle\\assault rifle",
+		"weapons\\pistol\\pistol"
+	};
+	short mapped = (short)PIN(tier_idx, 0, 13);
+	long tag_idx = NONE;
+
+	if (ladder_mode == _ff_esc_ladder_reverse)
+		mapped = (short)(13 - mapped);
+	else if (ladder_mode == _ff_esc_ladder_random)
+		mapped = (short)(((unsigned long)mapped * 5UL + (seed % 14UL) + 3UL) % 14UL);
+	else if (ladder_mode == _ff_esc_ladder_custom_c && (tier_idx & 1) == 0)
+	{
+		long ctag = firefight_spawner_get_custom_weapon_tag((short)(tier_idx / 2), NULL, 0);
+		if (ctag != NONE)
+			return ctag;
+	}
+
+	tag_idx = tag_loaded(WEAPON_DEFINITION_TAG, classic_paths[mapped]);
+	if (tag_idx != NONE)
+		return tag_idx;
+
+	if (ff_standard_weapon_tag_count > 0)
+		return ff_standard_weapon_tags[tier_idx % ff_standard_weapon_tag_count];
+	if (ff_power_weapon_tag_count > 0)
+		return ff_power_weapon_tags[tier_idx % ff_power_weapon_tag_count];
+	return NONE;
+}
+
+boolean firefight_spawner_deliver_req_item(
+	long player_index,
+	short tab,
+	short item_idx,
+	long custom_weap_tag)
+{
+	struct player_datum *pl;
+	struct unit_datum *unit;
+	real_point3d ppos, drop_pt;
+	long tag_idx = NONE;
+	short i;
+
+	if (player_index == NONE)
+		return FALSE;
+	pl = player_try_and_get(player_index);
+	if (!pl || pl->unit_index == NONE)
+		return FALSE;
+	unit = (struct unit_datum *)object_try_and_get_and_verify_type(pl->unit_index, _object_mask_unit);
+	if (!unit || TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+		return FALSE;
+
+	object_get_origin(pl->unit_index, &ppos);
+	drop_pt = ppos;
+	if (unit->object.forward.i != 0.0f || unit->object.forward.j != 0.0f)
+	{
+		drop_pt.x += unit->object.forward.i * 1.6f;
+		drop_pt.y += unit->object.forward.j * 1.6f;
+	}
+	else
+	{
+		drop_pt.x += 1.6f;
+	}
+	snap_resupply_point_to_ground(&drop_pt);
+	if (!point_is_in_valid_bsp(&drop_pt))
+	{
+		drop_pt = ppos;
+		drop_pt.z += 0.35f;
+	}
+
+	switch (tab)
+	{
+	case 0: /* Weapons */
+	{
+		static char const *const req_weap_paths[6] = {
+			"weapons\\pistol\\pistol",
+			"weapons\\assault rifle\\assault rifle",
+			"weapons\\shotgun\\shotgun",
+			"weapons\\sniper rifle\\sniper rifle",
+			"weapons\\rocket launcher\\rocket launcher",
+			"weapons\\plasma_cannon\\plasma_cannon"
+		};
+		if (item_idx >= 0 && item_idx < 6)
+		{
+			tag_idx = tag_loaded(WEAPON_DEFINITION_TAG, req_weap_paths[item_idx]);
+			if (tag_idx == NONE && item_idx == 5)
+				tag_idx = find_loaded_tag_by_substring(WEAPON_DEFINITION_TAG, NULL, "fuel", "rod");
+			if (tag_idx == NONE && ff_power_weapon_tag_count > 0)
+				tag_idx = ff_power_weapon_tags[item_idx % ff_power_weapon_tag_count];
+		}
+		else
+		{
+			tag_idx = custom_weap_tag;
+		}
+		if (tag_idx == NONE)
+			return FALSE;
+		return spawn_protected_resupply_item(tag_idx, &drop_pt, 0.0f, 0.0f) != NONE;
+	}
+	case 1: /* Gear */
+	{
+		if (item_idx == 0) /* Full Ammo & Grenades */
+		{
+			for (i = 0; i < MAXIMUM_WEAPONS_PER_UNIT; i++)
+			{
+				long w_idx = unit->unit.weapon_object_indices[i];
+				if (w_idx != NONE)
+				{
+					struct weapon_datum *w = weapon_try_and_get(w_idx);
+					if (w)
+					{
+						struct weapon_definition *wdef = weapon_definition_get(w->definition_index);
+						short m;
+						w->weapon.age = 0.0f;
+						w->weapon.heat = 0.0f;
+						for (m = 0; wdef && m < wdef->weapon.magazines.count && m < 2; m++)
+						{
+							struct weapon_magazine_definition *mag_def = TAG_BLOCK_GET_ELEMENT(
+								&wdef->weapon.magazines, m, struct weapon_magazine_definition);
+							if (!mag_def)
+								continue;
+							if (mag_def->rounds_total_maximum > 0)
+								w->weapon.magazines[m].rounds_total = mag_def->rounds_total_maximum;
+							if (mag_def->rounds_loaded_maximum > 0)
+							{
+								w->weapon.magazines[m].rounds_loaded = mag_def->rounds_loaded_maximum;
+								w->weapon.magazines[m].state = 0;
+								w->weapon.magazines[m].state_timer = 0;
+							}
+						}
+					}
+				}
+			}
+			unit->unit.grenade_counts[_unit_grenade_human_fragmentation] = 4;
+			unit->unit.grenade_counts[_unit_grenade_covenant_plasma] = 4;
+			return TRUE;
+		}
+		else if (item_idx == 1) /* Health + Overshield */
+		{
+			unit->object.body_vitality = 1.0f;
+			unit->object.shield_vitality = 2.0f;
+			return TRUE;
+		}
+		else if (item_idx == 2) /* Active Camo */
+		{
+			SET_FLAG(unit->unit.flags, _unit_active_camouflaged_bit, TRUE);
+			unit->unit.active_camouflage = 1.0f;
+			unit->unit.active_camouflage_super_amount = 1.0f;
+			return TRUE;
+		}
+		else if (item_idx == 3) /* Emergency Shield Overcharge */
+		{
+			unit->object.shield_vitality = 3.0f;
+			return TRUE;
+		}
+		return FALSE;
+	}
+	case 2: /* Vehicles */
+	{
+		static byte const req_veh_map[6] = {
+			_ff_round_veh_warthog,
+			_ff_round_veh_rocket_warthog,
+			_ff_round_veh_ghost,
+			_ff_round_veh_scorpion,
+			_ff_round_veh_banshee,
+			_ff_round_veh_wraith
+		};
+		struct object_placement_data placement;
+		long v_idx;
+		real_point3d v_pt;
+		if (item_idx < 0 || item_idx >= 6)
+			return FALSE;
+		tag_idx = resolve_round_vehicle_tag(req_veh_map[item_idx]);
+		if (tag_idx == NONE)
+			return FALSE;
+		calculate_safe_player_resupply_point(&ppos, pl->unit_index, &v_pt);
+		object_placement_data_new(&placement, tag_idx, NONE);
+		placement.position = v_pt;
+		placement.owner_team_index = _game_team_player;
+		v_idx = object_new(&placement);
+		if (v_idx == NONE)
+			return FALSE;
+		for (i = 0; i < FIREFIGHT_MAX_SET_VEHICLES; i++)
+		{
+			if (ff_state.deployed_set_vehicles[i] == NONE)
+			{
+				ff_state.deployed_set_vehicles[i] = v_idx;
+				ff_state.deployed_set_vehicle_count++;
+				break;
+			}
+		}
+		return TRUE;
+	}
+	case 3: /* Strikes */
+	{
+		real_point3d safe_pt;
+		calculate_safe_player_resupply_point(&ppos, pl->unit_index, &safe_pt);
+		if (item_idx == 0)
+			return firefight_spawner_launch_pelican_odst_drop(&safe_pt);
+		if (item_idx == 1)
+			return firefight_spawner_trigger_orbital_strike(&safe_pt);
+		if (item_idx == 3)
+		{
+			firefight_spawn_ordnance_drop(TRUE);
+			return TRUE;
+		}
+		return FALSE;
+	}
+	default:
+		return FALSE;
 	}
 }

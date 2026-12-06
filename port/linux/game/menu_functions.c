@@ -96,11 +96,15 @@ their handlers open opens.
 #include "text/unicode.h"
 
 #include "halo_menus.h"
+#include "halo_ui_pointer.h"
 #include "controller_remap.h"
+#include "ui_maps.h"
 #include "custom_edition_cache.h"
 #include "custom_edition_menu.h"
 #include "cache/cache_files.h"
+#include "saved games/game_state.h"
 #include "saved games/saved_game_files.h"
+#include "bitmaps/bitmap_group_lookup.h"
 #include "mcc_ui.h"
 #include "mcc_pause.h"
 #include "custom_edition_maps.h"
@@ -139,6 +143,9 @@ their handlers open opens.
 #include "firing_range.h"
 #include "network_replay.h"
 #include "community.h"
+#include "faber_events.h"
+#include "faber_armor.h"
+#include "faber_social.h"
 
 #include <ctype.h>
 #include <stdlib.h>
@@ -439,6 +446,8 @@ static boolean setting_text(char const *name, char *text, unsigned int size, boo
 		{
 			return FALSE;
 		}
+		if (!default_value && !strcmp(name, "display.ui_map"))
+			ui_maps_normalize_id(text, text, (long)size);
 		/* (display.mode empty: display.fullscreen's, as the window has it:
 		sdl_platform.c) */
 		if (!strcmp(name, "display.mode") && !text[0])
@@ -1022,40 +1031,19 @@ static void level_description(struct widget_instance *description, char const *p
 	}
 }
 
-/* player 1's profile's name (the active one, else the one used last: the
-main menu clears the active ones), on the descriptions'
-current_profile_name */
+/* Bottom-left legacy profile name widget removed across menus; keep hidden defensively if a custom ui.map loads one */
 static void profile_name_show(struct widget_instance *description)
 {
-	/* (the profile read from its file at most once a second) */
-	static struct player_profile profile;
-	static long read_index = NONE;
-	static unsigned long read_time;
-	static boolean read_good;
-	long index = player_ui_get_active_player_profile_index(0);
+	struct widget_instance *w;
 
 	if (!description)
 		return;
-	if (index != NONE)
+	w = named(description, "current_profile_name", 0);
+	if (w)
 	{
-		player_ui_get_active_player_profile(0, &profile);
-		read_index = NONE;
+		w->visible = FALSE;
+		text_set(w, L"");
 	}
-	else if ((index = player_ui_get_player1_last_used_profile_index()) == NONE)
-		return;
-	else
-	{
-		/* (one that cannot be read too: tried again a second later) */
-		if (index != read_index || system_milliseconds() - read_time > 1000)
-		{
-			read_index = index;
-			read_good = player_profile_get(index, &profile);
-			read_time = system_milliseconds();
-		}
-		if (!read_good)
-			return;
-	}
-	text_set(named(description, "current_profile_name", 0), profile.player_name);
 }
 
 /* (Campaign's menu) "campaign menu init": player 1's profile and saved
@@ -2219,6 +2207,49 @@ static void settings_help(struct widget_instance *list)
 
 	if (!help)
 		return;
+	if (named(list, "ui_map_spinner", 0))
+	{
+		wchar_t wide[256];
+		char const *msg = NULL;
+
+		if (row && !strcmp(row->name, "op_ui_map"))
+		{
+			struct widget_instance *spinner = named(list, "ui_map_spinner", 0);
+			struct pc_menu_setting *setting = spinner ? pc_menu_setting_get(spinner->definition_tag_index) : NULL;
+			short sel = spinner ? spinner->parameters.list.selected_index : NONE;
+			char const *id = (setting && sel >= 0 && sel < setting->value_count) ? setting->values[sel] : "";
+
+			ui_maps_help_text(id, wide, (long)NUMBEROF(wide));
+		}
+		else if (row && !strcmp(row->name, "op_ui_style"))
+		{
+			struct widget_instance *spinner = named(list, "ui_style_spinner", 0);
+			struct pc_menu_setting *setting = spinner ? pc_menu_setting_get(spinner->definition_tag_index) : NULL;
+			short sel = spinner ? spinner->parameters.list.selected_index : NONE;
+			char const *val = (setting && sel >= 0 && sel < setting->value_count) ? setting->values[sel] : "auto";
+
+			if (!strcmp(val, "map"))
+				msg = "MAP STYLE: Sample the loaded ui.map's 2D shell art, accent color, and menu fonts while keeping OpenCE/Faber screens.";
+			else if (!strcmp(val, "opence"))
+				msg = "OPENCE STYLE: Keep the ui.map's 3D background, camera, music, and SFX while drawing OpenCE's 4x blue PNG chrome.";
+			else
+				msg = "AUTO: OpenCE 4x PNG chrome on stock maps/ui.map, and MAP STYLE on any custom Xbox or Custom Edition ui.map.";
+		}
+		else
+		{
+			msg = "Press OK to save and immediately reload the main menu.\nDEFAULTS resets UI MAP to DEFAULT (XBOX) and UI STYLE to AUTO.";
+		}
+		if (msg)
+		{
+			long i;
+
+			for (i = 0; i + 1 < (long)NUMBEROF(wide) && msg[i]; i++)
+				wide[i] = (wchar_t)(unsigned char)msg[i];
+			wide[i] = 0;
+		}
+		text_set_length(help, wide, (short)NUMBEROF(wide));
+		return;
+	}
 	if (row && row->child && row->child->type == 1 && strncmp(row->name, "button", 6))
 	{
 		short label = pc_menu_string_index(row->child->definition_tag_index);
@@ -2715,7 +2746,10 @@ static void color_own_list_update(struct widget_instance *list)
 	if ((widget = named(description, "color_right_name", 0)) != NULL)
 		widget->parameters.text_box.string_list_index = color_list.color;
 	if ((widget = named(description, "color_right_pic", 0)) != NULL)
+	{
 		widget->animation.current_frame_index = color_list.color;
+		widget->visible = FALSE;
+	}
 	profile_name_show(description);
 }
 
@@ -2741,7 +2775,10 @@ static void color_list_update(struct widget_instance *list)
 	if ((widget = named(description, "color_right_name", 0)) != NULL)
 		widget->parameters.text_box.string_list_index = color_list.color;
 	if ((widget = named(description, "color_right_pic", 0)) != NULL)
+	{
 		widget->animation.current_frame_index = color_list.color;
+		widget->visible = FALSE;
+	}
 	profile_name_show(description);
 }
 
@@ -2943,8 +2980,44 @@ enum
 	PROFILE_STEP_SELECT = 0,
 	PROFILE_STEP_EDIT_MENU = 1,
 	PROFILE_STEP_EMBLEM = 2,
-	PROFILE_STEP_COLOR = 3
+	PROFILE_STEP_COLOR = 3,
+	PROFILE_STEP_NAMEPLATE = 4,
+	PROFILE_STEP_ARMOR = 5
 };
+
+enum
+{
+	_np_corner_top_right = 0,
+	_np_corner_top_left = 1,
+	_np_corner_bottom_left = 2,
+	_np_corner_bottom_right = 3,
+	NP_CORNER_COUNT = 4
+};
+
+static char const *const g_np_corner_keys[NP_CORNER_COUNT] =
+{
+	"top_right", "top_left", "bottom_left", "bottom_right"
+};
+
+static wchar_t const *const g_np_corner_labels[NP_CORNER_COUNT] =
+{
+	L"TOP RIGHT", L"TOP LEFT", L"BOTTOM LEFT", L"BOTTOM RIGHT"
+};
+
+static short menu_nameplate_corner_get(void)
+{
+	char const *c = config_string("display.nameplate_corner");
+	short i;
+
+	if (!c || !c[0])
+		return _np_corner_top_right;
+	for (i = 0; i < NP_CORNER_COUNT; i++)
+	{
+		if (!_stricmp(c, g_np_corner_keys[i]))
+			return i;
+	}
+	return _np_corner_top_right;
+}
 
 static boolean text_field_editing(struct widget_instance *row);
 static void text_field_begin(struct widget_instance *row, char const *text, short maximum,
@@ -2955,22 +3028,38 @@ static void wide_to_text(wchar_t const *wide, char *text, short size);
 
 static wchar_t const *const g_emblem_fg_names[FIREFIGHT_EMBLEM_FOREGROUND_COUNT] =
 {
-	L"Spartan Helmet",
-	L"ODST Drop Pod",
-	L"Valkyrie Wings",
-	L"Crossed Swords",
-	L"Legendary Shield",
+	L"Mark V Helmet",
+	L"Legendary Skull",
+	L"Energy Swords",
 	L"UNSC Eagle",
+	L"Spartan Valkyrie",
+	L"Sangheili Crest",
+	L"Biohazard",
+	L"Radioactive",
+	L"7th Column",
+	L"Crosshair",
+	L"ODST Drop Pod",
+	L"Dog Tags 117",
+	L"Reclaimer",
+	L"Lone Wolf",
+	L"King Slayer",
+	L"Bulltrue",
+	L"Ninja",
+	L"UNSC Anchor",
+	L"Yin Yang",
 	L"Flaming Skull",
-	L"Covenant Mark",
-	L"Marathon Symbol",
-	L"Reclaimer Glyph",
-	L"Nova Star",
-	L"Wolf Fang",
-	L"Spartan Spear",
-	L"Phoenix Crest",
-	L"Atomic Core",
-	L"Noble Crown"
+	L"Laurel Sword",
+	L"Traffic Cone",
+	L"Quantum Atom",
+	L"Spartan Boot",
+	L"Marathon / Security",
+	L"Orbital Star",
+	L"Katana",
+	L"ONI Skull",
+	L"Warthog Wheel",
+	L"MA5B Rifle",
+	L"Plasma Grenade",
+	L"Grunt Mask"
 };
 
 static wchar_t const *const g_emblem_bg_names[FIREFIGHT_EMBLEM_BACKGROUND_COUNT] =
@@ -2982,11 +3071,15 @@ static wchar_t const *const g_emblem_bg_names[FIREFIGHT_EMBLEM_BACKGROUND_COUNT]
 	L"Hexagon",
 	L"Octagon",
 	L"Cross",
+	L"Square",
 	L"Star",
 	L"Banner",
 	L"Chevron",
 	L"Oval",
-	L"Square"
+	L"Cog Gear",
+	L"Winged Crest",
+	L"Forerunner Ring",
+	L"Mythic Laurel"
 };
 
 static wchar_t const *const g_halo_color_names[FIREFIGHT_EMBLEM_COLOR_COUNT] =
@@ -3014,15 +3107,77 @@ static wchar_t const *const g_halo_color_names[FIREFIGHT_EMBLEM_COLOR_COUNT] =
 static wchar_t const *const g_mcc_nameplate_names[FIREFIGHT_NAMEPLATE_COUNT] =
 {
 	L"UNSC Standard",
-	L"Halo Ring",
-	L"Legendary Shield",
+	L"Pillar of Autumn",
 	L"ODST Drop Pod",
+	L"Golden Warthog",
 	L"Covenant Empire",
+	L"Halo Ring",
 	L"Forerunner Glyph",
 	L"Firefight Veteran",
-	L"Golden Warthog",
-	L"Pillar of Autumn",
-	L"Reclaimer"
+	L"Legendary Shield",
+	L"Reclaimer",
+	L"[ANIM] Legendary Champion",
+	L"[ANIM] Firefight Immortal",
+	L"[ANIM] Mythic Skullmaster",
+	L"[ANIM] Slipspace Rupture",
+	L"[ANIM] Master Reclaimer",
+	L"[ANIM] Inheritor",
+	L"M6D Magnum (Bronze)",
+	L"M6D Magnum (Silver)",
+	L"M6D Magnum (Gold)",
+	L"[ANIM] M6D Magnum (Platinum)",
+	L"MA5B Assault Rifle (Bronze)",
+	L"MA5B Assault Rifle (Silver)",
+	L"MA5B Assault Rifle (Gold)",
+	L"[ANIM] MA5B Assault Rifle (Platinum)",
+	L"M90 Shotgun (Bronze)",
+	L"M90 Shotgun (Silver)",
+	L"M90 Shotgun (Gold)",
+	L"[ANIM] M90 Shotgun (Platinum)",
+	L"S2 AM Sniper (Bronze)",
+	L"S2 AM Sniper (Silver)",
+	L"S2 AM Sniper (Gold)",
+	L"[ANIM] S2 AM Sniper (Platinum)",
+	L"M19 Rocket (Bronze)",
+	L"M19 Rocket (Silver)",
+	L"M19 Rocket (Gold)",
+	L"[ANIM] M19 Rocket (Platinum)",
+	L"Plasma Pistol (Bronze)",
+	L"Plasma Pistol (Silver)",
+	L"Plasma Pistol (Gold)",
+	L"[ANIM] Plasma Pistol (Platinum)",
+	L"Plasma Rifle (Bronze)",
+	L"Plasma Rifle (Silver)",
+	L"Plasma Rifle (Gold)",
+	L"[ANIM] Plasma Rifle (Platinum)",
+	L"Needler (Bronze)",
+	L"Needler (Silver)",
+	L"Needler (Gold)",
+	L"[ANIM] Needler (Platinum)",
+	L"Flamethrower (Bronze)",
+	L"Flamethrower (Silver)",
+	L"Flamethrower (Gold)",
+	L"[ANIM] Flamethrower (Platinum)",
+	L"Fuel Rod Gun (Bronze)",
+	L"Fuel Rod Gun (Silver)",
+	L"Fuel Rod Gun (Gold)",
+	L"[ANIM] Fuel Rod Gun (Platinum)",
+	L"[EVENT] Winter Contingency",
+	L"[EVENT] The Yappening",
+	L"[EVENT] Outbreak Night",
+	L"[EVENT] Halo Anniversary Gold",
+	L"Flag: Australia",
+	L"Flag: United States",
+	L"Flag: United Kingdom",
+	L"Flag: Canada",
+	L"Flag: New Zealand",
+	L"Flag: Germany",
+	L"Flag: France",
+	L"Flag: Japan",
+	L"Flag: Brazil",
+	L"Flag: Mexico",
+	L"Flag: Sweden",
+	L"Flag: South Korea"
 };
 
 static struct
@@ -3038,8 +3193,20 @@ static struct
 	short edit_row;
 	short emblem_row;
 	struct firefight_emblem_info emblem;
+	struct firefight_emblem_info emblem_saved;
+	struct faber_armor_loadout armor;
+	struct faber_armor_loadout armor_saved;
+	short armor_cursor;
+	short armor_scroll;
 	boolean prev_left;
 	boolean prev_right;
+	short np_tab;
+	short np_cursor;
+	short np_scroll;
+	boolean np_prev_up;
+	boolean np_prev_down;
+	boolean np_prev_q;
+	boolean np_prev_e;
 } profile_list;
 
 static void profile_name_edit_done(char const *text)
@@ -3071,42 +3238,133 @@ static void profile_name_edit_done(char const *text)
 	ui_play_audio_feedback_sound(SOUND_FORWARD);
 }
 
+static short np_grid_collect(short tab, short out_ids[FIREFIGHT_NAMEPLATE_COUNT])
+{
+	short n = 0;
+	short id;
+
+	if (tab == 1)
+	{
+		for (id = 0; id <= 9; id++)
+			out_ids[n++] = id;
+	}
+	else if (tab == 2)
+	{
+		for (id = 10; id <= 15; id++)
+			out_ids[n++] = id;
+	}
+	else if (tab == 3)
+	{
+		for (id = FIREFIGHT_NAMEPLATE_EVENT_START;
+			 id < FIREFIGHT_NAMEPLATE_EVENT_START + FIREFIGHT_NAMEPLATE_EVENT_COUNT && id < FIREFIGHT_NAMEPLATE_COUNT;
+			 id++)
+			out_ids[n++] = id;
+	}
+	else if (tab == 4)
+	{
+		for (id = FIREFIGHT_NAMEPLATE_FLAG_START;
+			 id < FIREFIGHT_NAMEPLATE_FLAG_START + FIREFIGHT_NAMEPLATE_FLAG_COUNT && id < FIREFIGHT_NAMEPLATE_COUNT;
+			 id++)
+			out_ids[n++] = id;
+	}
+	else if (tab == 5)
+	{
+		for (id = 16; id < FIREFIGHT_NAMEPLATE_EVENT_START; id++)
+			out_ids[n++] = id;
+	}
+	else
+	{
+		for (id = 0; id < FIREFIGHT_NAMEPLATE_COUNT; id++)
+			out_ids[n++] = id;
+	}
+	return n;
+}
+
+static void np_grid_ensure_scroll(short count)
+{
+	short total_rows = (short)((count + 1) / 2);
+	short max_scroll = (short)MAX(0, total_rows - 5);
+	short cur_row;
+
+	profile_list.np_cursor = (short)PIN(profile_list.np_cursor, 0, MAX(0, count - 1));
+	cur_row = (short)(profile_list.np_cursor / 2);
+	if (cur_row < profile_list.np_scroll)
+		profile_list.np_scroll = cur_row;
+	else if (cur_row >= profile_list.np_scroll + 5)
+		profile_list.np_scroll = (short)(cur_row - 4);
+	profile_list.np_scroll = (short)PIN(profile_list.np_scroll, 0, max_scroll);
+}
+
+static void profile_nameplate_setting_cycle(short row, short delta)
+{
+	if (row == 7)
+	{
+		boolean next_enabled = config_boolean("display.nameplate_enabled") ? FALSE : TRUE;
+		config_write("display.nameplate_enabled", next_enabled ? "true" : "false");
+		ui_play_audio_feedback_sound(SOUND_CURSOR);
+	}
+	else if (row == 8)
+	{
+		short corner = menu_nameplate_corner_get();
+		corner = (short)((corner + delta + NP_CORNER_COUNT) % NP_CORNER_COUNT);
+		config_write("display.nameplate_corner", g_np_corner_keys[corner]);
+		ui_play_audio_feedback_sound(SOUND_CURSOR);
+	}
+}
+
 static void profile_emblem_cycle(short row, short delta)
 {
+	long pid = (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
+		? profile_list.indices[profile_list.chosen] : NONE;
+
 	switch (row)
 	{
 	case 0:
 		profile_list.emblem.foreground = (short)((profile_list.emblem.foreground + delta +
 			FIREFIGHT_EMBLEM_FOREGROUND_COUNT) % FIREFIGHT_EMBLEM_FOREGROUND_COUNT);
+		if (pid != NONE && firefight_stats_emblem_fg_unlocked(pid, profile_list.emblem.foreground, NULL, 0, NULL, NULL))
+			profile_list.emblem_saved.foreground = profile_list.emblem.foreground;
 		break;
 	case 1:
 		profile_list.emblem.secondary_layer = profile_list.emblem.secondary_layer ? 0 : 1;
+		profile_list.emblem_saved.secondary_layer = profile_list.emblem.secondary_layer;
 		break;
 	case 2:
 		profile_list.emblem.background = (short)((profile_list.emblem.background + delta +
 			FIREFIGHT_EMBLEM_BACKGROUND_COUNT) % FIREFIGHT_EMBLEM_BACKGROUND_COUNT);
+		if (pid != NONE && firefight_stats_emblem_bg_unlocked(pid, profile_list.emblem.background, NULL, 0, NULL, NULL))
+			profile_list.emblem_saved.background = profile_list.emblem.background;
 		break;
 	case 3:
 		profile_list.emblem.primary_color = (short)((profile_list.emblem.primary_color + delta +
 			FIREFIGHT_EMBLEM_COLOR_COUNT) % FIREFIGHT_EMBLEM_COLOR_COUNT);
+		profile_list.emblem_saved.primary_color = profile_list.emblem.primary_color;
 		break;
 	case 4:
 		profile_list.emblem.secondary_color = (short)((profile_list.emblem.secondary_color + delta +
 			FIREFIGHT_EMBLEM_COLOR_COUNT) % FIREFIGHT_EMBLEM_COLOR_COUNT);
+		profile_list.emblem_saved.secondary_color = profile_list.emblem.secondary_color;
 		break;
 	case 5:
 		profile_list.emblem.background_color = (short)((profile_list.emblem.background_color + delta +
 			FIREFIGHT_EMBLEM_COLOR_COUNT) % FIREFIGHT_EMBLEM_COLOR_COUNT);
+		profile_list.emblem_saved.background_color = profile_list.emblem.background_color;
 		break;
 	case 6:
 		profile_list.emblem.nameplate = (short)((profile_list.emblem.nameplate + delta +
 			FIREFIGHT_NAMEPLATE_COUNT) % FIREFIGHT_NAMEPLATE_COUNT);
+		if (pid != NONE && firefight_stats_nameplate_unlocked(pid, profile_list.emblem.nameplate, NULL, 0, NULL, NULL))
+			profile_list.emblem_saved.nameplate = profile_list.emblem.nameplate;
 		break;
+	case 7:
+	case 8:
+		profile_nameplate_setting_cycle(row, delta);
+		return;
 	default:
 		return;
 	}
-	if (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
-		firefight_stats_set_emblem(profile_list.indices[profile_list.chosen], &profile_list.emblem);
+	if (pid != NONE)
+		firefight_stats_set_emblem(pid, &profile_list.emblem_saved);
 	ui_play_audio_feedback_sound(SOUND_CURSOR);
 }
 
@@ -3137,12 +3395,139 @@ static void profile_list_read(boolean always)
 	profile_list.chosen = (short)PIN(profile_list.chosen, 0, profile_list.count);
 }
 
+static void armor_hall_adjust(long pid, short row, short delta)
+{
+	short species = (short)PIN(profile_list.armor.species, 0, FABER_SPECIES_COUNT - 1);
+
+	(void)pid;
+	if (row == 0)
+	{
+		species = (short)((species + delta + FABER_SPECIES_COUNT) % FABER_SPECIES_COUNT);
+		profile_list.armor.species = (byte)species;
+		if (species == _faber_species_elite)
+		{
+			faber_armor_ensure_xbox_elites_extracted(FALSE);
+			faber_armor_apply_elite_preset(&profile_list.armor,
+				(short)PIN(profile_list.armor.elite_preset, 0, FABER_ELITE_PRESET_COUNT - 1));
+		}
+		else
+		{
+			faber_armor_apply_spartan_preset(&profile_list.armor,
+				(short)PIN(profile_list.armor.spartan_preset, 0, FABER_SPARTAN_PRESET_COUNT - 1));
+		}
+		ui_play_audio_feedback_sound(SOUND_CURSOR);
+	}
+	else if (row == 1)
+	{
+		if (species == _faber_species_elite)
+		{
+			short p = (short)((profile_list.armor.elite_preset + delta + FABER_ELITE_PRESET_COUNT) % FABER_ELITE_PRESET_COUNT);
+			faber_armor_apply_elite_preset(&profile_list.armor, p);
+		}
+		else
+		{
+			short p = (short)((profile_list.armor.spartan_preset + delta + FABER_SPARTAN_PRESET_COUNT) % FABER_SPARTAN_PRESET_COUNT);
+			faber_armor_apply_spartan_preset(&profile_list.armor, p);
+		}
+		ui_play_audio_feedback_sound(SOUND_CURSOR);
+	}
+	else if (row >= 2 && row <= 9)
+	{
+		short slot = (short)(row - 2);
+		short cnt = faber_armor_perm_count(species, slot);
+		if (cnt <= 1)
+		{
+			ui_play_audio_feedback_sound(SOUND_ERROR);
+			return;
+		}
+		profile_list.armor.region_perms[slot] = (byte)((profile_list.armor.region_perms[slot] + delta + cnt) % cnt);
+		if (species == _faber_species_elite)
+			profile_list.armor.elite_preset = _elite_preset_custom;
+		ui_play_audio_feedback_sound(SOUND_CURSOR);
+	}
+	else if (row == 10)
+	{
+		profile_list.armor.primary_color = (byte)((profile_list.armor.primary_color + delta +
+			FIREFIGHT_EMBLEM_COLOR_COUNT) % FIREFIGHT_EMBLEM_COLOR_COUNT);
+		ui_play_audio_feedback_sound(SOUND_CURSOR);
+	}
+	else if (row == 11)
+	{
+		profile_list.armor.secondary_color = (byte)((profile_list.armor.secondary_color + delta +
+			FIREFIGHT_EMBLEM_COLOR_COUNT) % FIREFIGHT_EMBLEM_COLOR_COUNT);
+		ui_play_audio_feedback_sound(SOUND_CURSOR);
+	}
+	else if (row == 12)
+	{
+		profile_list.armor.visor_color = (byte)((profile_list.armor.visor_color + delta +
+			FIREFIGHT_EMBLEM_COLOR_COUNT) % FIREFIGHT_EMBLEM_COLOR_COUNT);
+		ui_play_audio_feedback_sound(SOUND_CURSOR);
+	}
+	else if (row == 13 && pid != NONE)
+	{
+		short cur_c = firefight_stats_get_country_code_idx(pid);
+		short next_c = (short)((cur_c + delta + FIREFIGHT_NAMEPLATE_FLAG_COUNT) % FIREFIGHT_NAMEPLATE_FLAG_COUNT);
+		firefight_stats_set_country_code_idx(pid, next_c);
+		ui_play_audio_feedback_sound(SOUND_CURSOR);
+	}
+}
+
+static boolean armor_hall_loadout_unlocked(long pid, struct faber_armor_loadout const *lo, char *out_req, size_t req_sz)
+{
+	short s;
+
+	if (out_req && req_sz > 0)
+		out_req[0] = '\0';
+	if (!lo || pid == NONE)
+		return TRUE;
+	if (lo->species == _faber_species_elite)
+		return faber_armor_elite_preset_unlocked(pid, lo->elite_preset, out_req, req_sz);
+	for (s = 0; s < FABER_ARMOR_REGION_SLOTS; s++)
+	{
+		if (!faber_armor_spartan_slot_unlocked(pid, s, lo->region_perms[s], out_req, req_sz))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static boolean armor_hall_commit_and_exit(struct widget_instance *list)
+{
+	long pid = (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
+		? profile_list.indices[profile_list.chosen] : NONE;
+	char req_buf[128] = "";
+
+	if (pid != NONE && !armor_hall_loadout_unlocked(pid, &profile_list.armor, req_buf, sizeof(req_buf)))
+	{
+		ui_play_audio_feedback_sound(SOUND_ERROR);
+		return FALSE;
+	}
+	profile_list.armor_saved = profile_list.armor;
+	if (pid != NONE && profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
+	{
+		struct player_profile *chosen = &profile_list.profiles[profile_list.chosen];
+		chosen->primary_color_index = (short)PIN(profile_list.armor.primary_color, 0, COLOR_COUNT - 1);
+		player_profile_save(pid, chosen);
+		player_ui_set_active_player_profile(0, pid, chosen);
+		player_ui_remember_player1_profile(TRUE);
+		faber_armor_set_loadout(pid, &profile_list.armor);
+		firefight_stats_force_save(pid);
+	}
+	profile_list.step = PROFILE_STEP_EDIT_MENU;
+	profile_list.edit_row = 3;
+	if (list)
+		focus_row(list, 3);
+	ui_play_audio_feedback_sound(SOUND_FORWARD);
+	return TRUE;
+}
+
 static short profile_list_rows(void)
 {
 	if (profile_list.step == PROFILE_STEP_EDIT_MENU)
-		return 3;
+		return 4;
 	if (profile_list.step == PROFILE_STEP_EMBLEM)
-		return 8;
+		return 10;
+	if (profile_list.step == PROFILE_STEP_NAMEPLATE || profile_list.step == PROFILE_STEP_ARMOR)
+		return 1;
 	if (profile_list.step == PROFILE_STEP_COLOR)
 		return COLOR_ROWS;
 	return (short)MIN(profile_list.count + 1, PROFILE_ROWS);
@@ -3205,33 +3590,45 @@ static void profile_row_text(short row, wchar_t *text)
 			ustrncpy(text, L"Customise Emblem", ROW_TEXT_LENGTH - 1);
 			text[ROW_TEXT_LENGTH - 1] = 0;
 		}
-		else
+		else if (row == 2)
 		{
 			ustrncpy(text, L"Change Colour", ROW_TEXT_LENGTH - 1);
+			text[ROW_TEXT_LENGTH - 1] = 0;
+		}
+		else
+		{
+			ustrncpy(text, L"Armor Hall (Spartan / Elite)", ROW_TEXT_LENGTH - 1);
 			text[ROW_TEXT_LENGTH - 1] = 0;
 		}
 		return;
 	}
 	if (profile_list.step == PROFILE_STEP_EMBLEM)
 	{
+		long pid = (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
+			? profile_list.indices[profile_list.chosen] : NONE;
 		short fg = (short)PIN(profile_list.emblem.foreground, 0, FIREFIGHT_EMBLEM_FOREGROUND_COUNT - 1);
 		short bg = (short)PIN(profile_list.emblem.background, 0, FIREFIGHT_EMBLEM_BACKGROUND_COUNT - 1);
 		short c1 = (short)PIN(profile_list.emblem.primary_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
 		short c2 = (short)PIN(profile_list.emblem.secondary_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
 		short c3 = (short)PIN(profile_list.emblem.background_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
 		short np = (short)PIN(profile_list.emblem.nameplate, 0, FIREFIGHT_NAMEPLATE_COUNT - 1);
+		boolean fg_ok = (pid == NONE) || firefight_stats_emblem_fg_unlocked(pid, fg, NULL, 0, NULL, NULL);
+		boolean bg_ok = (pid == NONE) || firefight_stats_emblem_bg_unlocked(pid, bg, NULL, 0, NULL, NULL);
+		boolean np_ok = (pid == NONE) || firefight_stats_nameplate_unlocked(pid, np, NULL, 0, NULL, NULL);
 
 		switch (row)
 		{
 		case 0:
-			usnprintf(text, ROW_TEXT_LENGTH - 1, L"Emblem: %s", g_emblem_fg_names[fg]);
+			usnprintf(text, ROW_TEXT_LENGTH - 1, L"Emblem: %s%s",
+				fg_ok ? L"" : L"[LOCKED] ", g_emblem_fg_names[fg]);
 			break;
 		case 1:
 			usnprintf(text, ROW_TEXT_LENGTH - 1, L"Toggle Detail: %s",
 				profile_list.emblem.secondary_layer ? L"ON" : L"OFF");
 			break;
 		case 2:
-			usnprintf(text, ROW_TEXT_LENGTH - 1, L"Background: %s", g_emblem_bg_names[bg]);
+			usnprintf(text, ROW_TEXT_LENGTH - 1, L"Background: %s%s",
+				bg_ok ? L"" : L"[LOCKED] ", g_emblem_bg_names[bg]);
 			break;
 		case 3:
 			usnprintf(text, ROW_TEXT_LENGTH - 1, L"Primary: %s", g_halo_color_names[c1]);
@@ -3243,13 +3640,27 @@ static void profile_row_text(short row, wchar_t *text)
 			usnprintf(text, ROW_TEXT_LENGTH - 1, L"BG Colour: %s", g_halo_color_names[c3]);
 			break;
 		case 6:
-			usnprintf(text, ROW_TEXT_LENGTH - 1, L"Nameplate: %s", g_mcc_nameplate_names[np]);
+			usnprintf(text, ROW_TEXT_LENGTH - 1, L"Nameplate: %s%s >",
+				np_ok ? L"" : L"[LOCKED] ", g_mcc_nameplate_names[np]);
+			break;
+		case 7:
+			usnprintf(text, ROW_TEXT_LENGTH - 1, L"Nameplate Display: %s",
+				config_boolean("display.nameplate_enabled") ? L"ON" : L"OFF");
+			break;
+		case 8:
+			usnprintf(text, ROW_TEXT_LENGTH - 1, L"Nameplate Corner: %s",
+				g_np_corner_labels[menu_nameplate_corner_get()]);
 			break;
 		default:
 			usnprintf(text, ROW_TEXT_LENGTH - 1, L"Save & Return");
 			break;
 		}
 		text[ROW_TEXT_LENGTH - 1] = 0;
+		return;
+	}
+	if (profile_list.step == PROFILE_STEP_NAMEPLATE)
+	{
+		text[0] = 0;
 		return;
 	}
 	if (profile_list.step == PROFILE_STEP_COLOR)
@@ -3302,7 +3713,7 @@ static void profile_list_update(struct widget_instance *list)
 	else if (profile_list.step == PROFILE_STEP_EDIT_MENU)
 	{
 		short r = focused_row(list);
-		if (r != NONE && r < 3)
+		if (r != NONE && r < 4)
 			profile_list.edit_row = r;
 		if (text_field_editing(NULL) && profile_list.edit_row != 0)
 			text_field_end(TRUE);
@@ -3322,9 +3733,9 @@ static void profile_list_update(struct widget_instance *list)
 				right_down = right_down || gp->buttons[_gamepad_binary_button_dpad_right] > 0;
 			}
 		}
-		if (r != NONE && r < 8)
+		if (r != NONE && r < 10)
 			profile_list.emblem_row = r;
-		if (r != NONE && r >= 0 && r <= 6)
+		if (r != NONE && r >= 0 && r <= 8)
 		{
 			if (left_down && !profile_list.prev_left)
 				profile_emblem_cycle(r, -1);
@@ -3334,6 +3745,147 @@ static void profile_list_update(struct widget_instance *list)
 		profile_list.prev_left = left_down;
 		profile_list.prev_right = right_down;
 	}
+	else if (profile_list.step == PROFILE_STEP_NAMEPLATE)
+	{
+		short ids[FIREFIGHT_NAMEPLATE_COUNT];
+		short cnt = np_grid_collect(profile_list.np_tab, ids);
+		boolean left_down = input_key_is_down(_key_left_arrow);
+		boolean right_down = input_key_is_down(_key_right_arrow);
+		boolean up_down = input_key_is_down(_key_up_arrow);
+		boolean down_down = input_key_is_down(_key_down_arrow);
+		boolean q_down = input_key_is_down(_key_q) || input_key_is_down(_key_page_up);
+		boolean e_down = input_key_is_down(_key_e) || input_key_is_down(_key_page_down);
+
+		if (input_has_gamepad(0))
+		{
+			struct gamepad_state const *gp = input_get_gamepad_state(0);
+			if (gp)
+			{
+				left_down = left_down || gp->buttons[_gamepad_binary_button_dpad_left] > 0;
+				right_down = right_down || gp->buttons[_gamepad_binary_button_dpad_right] > 0;
+				up_down = up_down || gp->buttons[_gamepad_binary_button_dpad_up] > 0;
+				down_down = down_down || gp->buttons[_gamepad_binary_button_dpad_down] > 0;
+				q_down = q_down || gp->analog_buttons[_gamepad_analog_button_white] > 64 || gp->analog_buttons[_gamepad_analog_button_left_trigger] > 64;
+				e_down = e_down || gp->analog_buttons[_gamepad_analog_button_black] > 64 || gp->analog_buttons[_gamepad_analog_button_right_trigger] > 64;
+			}
+		}
+
+		focus_row(list, 0);
+		if (cnt > 0)
+		{
+			short prev_cur = profile_list.np_cursor;
+			short prev_tab = profile_list.np_tab;
+
+			if (q_down && !profile_list.np_prev_q)
+			{
+				profile_list.np_tab = (short)((profile_list.np_tab + 5) % 6);
+				cnt = np_grid_collect(profile_list.np_tab, ids);
+				profile_list.np_cursor = 0;
+				profile_list.np_scroll = 0;
+			}
+			else if (e_down && !profile_list.np_prev_e)
+			{
+				profile_list.np_tab = (short)((profile_list.np_tab + 1) % 6);
+				cnt = np_grid_collect(profile_list.np_tab, ids);
+				profile_list.np_cursor = 0;
+				profile_list.np_scroll = 0;
+			}
+			else if (left_down && !profile_list.prev_left)
+			{
+				if (profile_list.np_cursor > 0)
+					profile_list.np_cursor--;
+			}
+			else if (right_down && !profile_list.prev_right)
+			{
+				if (profile_list.np_cursor + 1 < cnt)
+					profile_list.np_cursor++;
+			}
+			else if (up_down && !profile_list.np_prev_up)
+			{
+				if (profile_list.np_cursor >= 2)
+					profile_list.np_cursor -= 2;
+			}
+			else if (down_down && !profile_list.np_prev_down)
+			{
+				if (profile_list.np_cursor + 2 < cnt)
+					profile_list.np_cursor += 2;
+				else if (profile_list.np_cursor < cnt - 1 && (profile_list.np_cursor % 2) == 0 && (profile_list.np_cursor + 1) < cnt)
+					profile_list.np_cursor = (short)(cnt - 1);
+			}
+
+			np_grid_ensure_scroll(cnt);
+			if (profile_list.np_cursor != prev_cur || profile_list.np_tab != prev_tab)
+				ui_play_audio_feedback_sound(SOUND_CURSOR);
+			profile_list.emblem.nameplate = ids[profile_list.np_cursor];
+		}
+
+		profile_list.prev_left = left_down;
+		profile_list.prev_right = right_down;
+		profile_list.np_prev_up = up_down;
+		profile_list.np_prev_down = down_down;
+		profile_list.np_prev_q = q_down;
+		profile_list.np_prev_e = e_down;
+	}
+	else if (profile_list.step == PROFILE_STEP_ARMOR)
+	{
+		long pid = (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
+			? profile_list.indices[profile_list.chosen] : NONE;
+		boolean left_down = input_key_is_down(_key_left_arrow);
+		boolean right_down = input_key_is_down(_key_right_arrow);
+		boolean up_down = input_key_is_down(_key_up_arrow);
+		boolean down_down = input_key_is_down(_key_down_arrow);
+		boolean q_down = input_key_is_down(_key_q);
+		boolean e_down = input_key_is_down(_key_e);
+
+		if (input_has_gamepad(0))
+		{
+			struct gamepad_state const *gp = input_get_gamepad_state(0);
+			if (gp)
+			{
+				left_down = left_down || gp->buttons[_gamepad_binary_button_dpad_left] > 0;
+				right_down = right_down || gp->buttons[_gamepad_binary_button_dpad_right] > 0;
+				up_down = up_down || gp->buttons[_gamepad_binary_button_dpad_up] > 0;
+				down_down = down_down || gp->buttons[_gamepad_binary_button_dpad_down] > 0;
+				q_down = q_down || gp->analog_buttons[_gamepad_analog_button_white] > 64;
+				e_down = e_down || gp->analog_buttons[_gamepad_analog_button_black] > 64;
+			}
+		}
+
+		focus_row(list, 0);
+		if (up_down && !profile_list.np_prev_up)
+		{
+			profile_list.armor_cursor = (short)((profile_list.armor_cursor + 13) % 14);
+			ui_play_audio_feedback_sound(SOUND_CURSOR);
+		}
+		else if (down_down && !profile_list.np_prev_down)
+		{
+			profile_list.armor_cursor = (short)((profile_list.armor_cursor + 1) % 14);
+			ui_play_audio_feedback_sound(SOUND_CURSOR);
+		}
+		else if (q_down && !profile_list.np_prev_q)
+		{
+			armor_hall_adjust(pid, 0, -1);
+		}
+		else if (e_down && !profile_list.np_prev_e)
+		{
+			armor_hall_adjust(pid, 0, 1);
+		}
+		else if (left_down && !profile_list.prev_left)
+		{
+			armor_hall_adjust(pid, profile_list.armor_cursor, -1);
+		}
+		else if (right_down && !profile_list.prev_right)
+		{
+			armor_hall_adjust(pid, profile_list.armor_cursor, 1);
+		}
+
+		profile_list.prev_left = left_down;
+		profile_list.prev_right = right_down;
+		profile_list.np_prev_up = up_down;
+		profile_list.np_prev_down = down_down;
+		profile_list.np_prev_q = q_down;
+		profile_list.np_prev_e = e_down;
+	}
 	else if (profile_list.step == PROFILE_STEP_COLOR)
 	{
 		short c = list_scroll(list, &color_list.first, COLOR_COUNT, COLOR_ROWS);
@@ -3342,45 +3894,88 @@ static void profile_list_update(struct widget_instance *list)
 	}
 
 	rows_update(list, profile_list_rows(), profile_row_text);
-	profile = profile_list.chosen < profile_list.count;
-	text_set(named(description, "player_profile_right_name", 0),
-		profile ? profile_list.profiles[profile_list.chosen].player_name : L"");
-	visible_set(named(description, "empty_profile_slot_text", 0), !profile);
-	visible_set(named(description, "qtr_screen_profile_color_pic", 0),
-		profile && profile_list.step != PROFILE_STEP_EMBLEM);
-	visible_set(named(description, "current_level_label", 0),
-		profile && profile_list.step != PROFILE_STEP_EMBLEM);
-	visible_set(named(description, "current_level", 0),
-		profile && profile_list.step != PROFILE_STEP_EMBLEM);
-	visible_set(named(description, "joystick_controls_label", 0),
-		profile && profile_list.step != PROFILE_STEP_EMBLEM);
-	visible_set(named(description, "joystick_controls", 0),
-		profile && profile_list.step != PROFILE_STEP_EMBLEM);
-	visible_set(named(description, "skill_level_label", 0), FALSE);
-	visible_set(named(description, "skill_level", 0), FALSE);
-	if (profile)
+	if (profile_list.step == PROFILE_STEP_SELECT ||
+		profile_list.step == PROFILE_STEP_NAMEPLATE ||
+		profile_list.step == PROFILE_STEP_ARMOR)
 	{
-		struct player_profile *chosen = &profile_list.profiles[profile_list.chosen];
-		short level, difficulty;
-		short shown_color = (profile_list.step == PROFILE_STEP_COLOR) ?
-			color_list.color : chosen->primary_color_index;
+		struct widget_instance *row_w;
+		short r = 0;
 
-		if ((widget = named(description, "qtr_screen_profile_color_pic", 0)) != NULL)
-			widget->animation.current_frame_index = (short)PIN(shown_color, 0, COLOR_COUNT - 1);
-		if ((widget = named(description, "current_level", 0)) != NULL)
+		for (row_w = list->child; row_w && r < PROFILE_ROWS; row_w = row_w->next, r++)
 		{
-			widget->parameters.text_box.string_list_index =
-				(short)PIN(chosen->last_single_player_map_played, 0, NUMBER_OF_SINGLE_PLAYER_LEVELS - 1);
+			short row_item = (short)(profile_list.first + r);
+
+			if (strncmp(row_w->name, "list_item_", 10))
+				break;
+			if (profile_list.step == PROFILE_STEP_NAMEPLATE || profile_list.step == PROFILE_STEP_ARMOR)
+			{
+				row_w->alpha_modifier = 0.0f;
+				visible_set(named(row_w, "list_item_text", 0), FALSE);
+			}
+			else
+			{
+				row_w->alpha_modifier = 1.0f;
+				visible_set(named(row_w, "list_item_text", 0), row_item >= profile_list.count);
+			}
 		}
-		if ((widget = named(description, "joystick_controls", 0)) != NULL)
-			widget->parameters.text_box.string_list_index = chosen->controller_settings.invert_look ? 1 : 0;
-		player_profile_get_highest_completed_solo_level(chosen, &level, &difficulty);
-		if (level != NONE && profile_list.step != PROFILE_STEP_EMBLEM &&
-			(widget = named(description, "skill_level", 0)) != NULL)
+	}
+	else if (list->child)
+	{
+		struct widget_instance *row_w;
+		short r = 0;
+
+		for (row_w = list->child; row_w && r < PROFILE_ROWS; row_w = row_w->next, r++)
 		{
-			widget->parameters.text_box.string_list_index = difficulty;
-			widget->visible = TRUE;
-			visible_set(named(description, "skill_level_label", 0), TRUE);
+			if (strncmp(row_w->name, "list_item_", 10))
+				break;
+			row_w->alpha_modifier = 1.0f;
+			visible_set(named(row_w, "list_item_text", 0), r < profile_list_rows());
+		}
+	}
+	profile = profile_list.chosen < profile_list.count;
+	{
+		boolean use_large_spartan = (profile &&
+			(profile_list.step == PROFILE_STEP_COLOR || profile_list.step == PROFILE_STEP_EDIT_MENU));
+		boolean show_stats = (profile && profile_list.step == PROFILE_STEP_SELECT);
+
+		text_set(named(description, "player_profile_right_name", 0),
+			profile ? profile_list.profiles[profile_list.chosen].player_name : L"");
+		visible_set(named(description, "empty_profile_slot_text", 0), !profile);
+		visible_set(named(description, "color_right_pic", 0), FALSE);
+		visible_set(named(description, "qtr_screen_profile_color_pic", 0), FALSE);
+		visible_set(named(description, "current_level_label", 0), show_stats);
+		visible_set(named(description, "current_level", 0), show_stats);
+		visible_set(named(description, "joystick_controls_label", 0), show_stats);
+		visible_set(named(description, "joystick_controls", 0), show_stats);
+		visible_set(named(description, "skill_level_label", 0), FALSE);
+		visible_set(named(description, "skill_level", 0), FALSE);
+		if (profile)
+		{
+			struct player_profile *chosen = &profile_list.profiles[profile_list.chosen];
+			short level, difficulty;
+			short shown_color = (profile_list.step == PROFILE_STEP_COLOR) ?
+				color_list.color : chosen->primary_color_index;
+			short clamped_color = (short)PIN(shown_color, 0, COLOR_COUNT - 1);
+
+			if ((widget = named(description, "color_right_pic", 0)) != NULL)
+				widget->animation.current_frame_index = clamped_color;
+			if ((widget = named(description, "qtr_screen_profile_color_pic", 0)) != NULL)
+				widget->animation.current_frame_index = clamped_color;
+			if ((widget = named(description, "current_level", 0)) != NULL)
+			{
+				widget->parameters.text_box.string_list_index =
+					(short)PIN(chosen->last_single_player_map_played, 0, NUMBER_OF_SINGLE_PLAYER_LEVELS - 1);
+			}
+			if ((widget = named(description, "joystick_controls", 0)) != NULL)
+				widget->parameters.text_box.string_list_index = chosen->controller_settings.invert_look ? 1 : 0;
+			player_profile_get_highest_completed_solo_level(chosen, &level, &difficulty);
+			if (level != NONE && show_stats &&
+				(widget = named(description, "skill_level", 0)) != NULL)
+			{
+				widget->parameters.text_box.string_list_index = difficulty;
+				widget->visible = TRUE;
+				visible_set(named(description, "skill_level_label", 0), TRUE);
+			}
 		}
 	}
 	profile_name_show(description);
@@ -3443,6 +4038,7 @@ static boolean profile_choose(struct widget_instance *widget, short controller)
 		{
 			/* Customise Emblem */
 			firefight_stats_get_emblem(profile_list.indices[profile_list.chosen], &profile_list.emblem);
+			profile_list.emblem_saved = profile_list.emblem;
 			profile_list.step = PROFILE_STEP_EMBLEM;
 			profile_list.emblem_row = 0;
 			profile_list.prev_left = TRUE;
@@ -3464,19 +4060,72 @@ static boolean profile_choose(struct widget_instance *widget, short controller)
 			ui_play_audio_feedback_sound(SOUND_FORWARD);
 			return TRUE;
 		}
+		if (row == 3)
+		{
+			/* Armor Hall */
+			long pid = (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
+				? profile_list.indices[profile_list.chosen] : NONE;
+			faber_armor_get_loadout(pid, &profile_list.armor);
+			profile_list.armor_saved = profile_list.armor;
+			profile_list.armor_cursor = 0;
+			profile_list.armor_scroll = 0;
+			profile_list.prev_left = TRUE;
+			profile_list.prev_right = TRUE;
+			profile_list.np_prev_up = TRUE;
+			profile_list.np_prev_down = TRUE;
+			profile_list.np_prev_q = TRUE;
+			profile_list.np_prev_e = TRUE;
+			faber_armor_ensure_xbox_elites_extracted(FALSE);
+			profile_list.step = PROFILE_STEP_ARMOR;
+			if (list)
+				focus_row(list, 0);
+			ui_play_audio_feedback_sound(SOUND_FORWARD);
+			return TRUE;
+		}
 		return TRUE;
 	}
 
 	if (profile_list.step == PROFILE_STEP_EMBLEM)
 	{
 		short row = list ? focused_row(list) : NONE;
-		if (row != NONE && row >= 0 && row <= 6)
+		if (row == 6)
+		{
+			short ids[FIREFIGHT_NAMEPLATE_COUNT];
+			short cnt, i;
+
+			profile_list.np_tab = 0;
+			profile_list.np_cursor = 0;
+			profile_list.np_scroll = 0;
+			cnt = np_grid_collect(0, ids);
+			for (i = 0; i < cnt; i++)
+			{
+				if (ids[i] == profile_list.emblem.nameplate)
+				{
+					profile_list.np_cursor = i;
+					break;
+				}
+			}
+			np_grid_ensure_scroll(cnt);
+			profile_list.prev_left = TRUE;
+			profile_list.prev_right = TRUE;
+			profile_list.np_prev_up = TRUE;
+			profile_list.np_prev_down = TRUE;
+			profile_list.np_prev_q = TRUE;
+			profile_list.np_prev_e = TRUE;
+			profile_list.step = PROFILE_STEP_NAMEPLATE;
+			if (list)
+				focus_row(list, 0);
+			ui_play_audio_feedback_sound(SOUND_FORWARD);
+			return TRUE;
+		}
+		if (row != NONE && row >= 0 && row <= 8)
 		{
 			profile_emblem_cycle(row, 1);
 			return TRUE;
 		}
-		/* Row 7 ('Save & Return') or bottom OK button */
-		firefight_stats_set_emblem(profile_list.indices[profile_list.chosen], &profile_list.emblem);
+		/* Row 9 ('Save & Return') or bottom OK button: never persist locked previews */
+		profile_list.emblem = profile_list.emblem_saved;
+		firefight_stats_set_emblem(profile_list.indices[profile_list.chosen], &profile_list.emblem_saved);
 		profile_list.step = PROFILE_STEP_EDIT_MENU;
 		profile_list.edit_row = 1;
 		if (list)
@@ -3485,16 +4134,59 @@ static boolean profile_choose(struct widget_instance *widget, short controller)
 		return TRUE;
 	}
 
+	if (profile_list.step == PROFILE_STEP_NAMEPLATE)
+	{
+		short ids[FIREFIGHT_NAMEPLATE_COUNT];
+		short cnt = np_grid_collect(profile_list.np_tab, ids);
+		long pid = (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
+			? profile_list.indices[profile_list.chosen] : NONE;
+
+		if (cnt > 0)
+		{
+			short np_id = ids[PIN(profile_list.np_cursor, 0, cnt - 1)];
+			boolean unlocked = (pid == NONE) ||
+				firefight_stats_nameplate_unlocked(pid, np_id, NULL, 0, NULL, NULL);
+
+			if (!unlocked)
+			{
+				ui_play_audio_feedback_sound(SOUND_ERROR);
+				return TRUE;
+			}
+			profile_list.emblem.nameplate = np_id;
+			profile_list.emblem_saved.nameplate = np_id;
+			if (pid != NONE)
+				firefight_stats_set_emblem(pid, &profile_list.emblem_saved);
+		}
+		profile_list.step = PROFILE_STEP_EMBLEM;
+		profile_list.emblem_row = 6;
+		if (list)
+			focus_row(list, 6);
+		ui_play_audio_feedback_sound(SOUND_FORWARD);
+		return TRUE;
+	}
+
+	if (profile_list.step == PROFILE_STEP_ARMOR)
+	{
+		armor_hall_commit_and_exit(list);
+		return TRUE;
+	}
+
 	if (profile_list.step == PROFILE_STEP_COLOR)
 	{
 		if (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
 		{
+			long pid = profile_list.indices[profile_list.chosen];
 			struct player_profile *chosen = &profile_list.profiles[profile_list.chosen];
+			struct faber_armor_loadout ar;
+
 			chosen->primary_color_index = (short)PIN(color_list.color, 0, COLOR_COUNT - 1);
-			player_profile_save(profile_list.indices[profile_list.chosen], chosen);
-			player_ui_set_active_player_profile(0, profile_list.indices[profile_list.chosen], chosen);
+			player_profile_save(pid, chosen);
+			player_ui_set_active_player_profile(0, pid, chosen);
 			player_ui_remember_player1_profile(TRUE);
-			firefight_stats_set_emblem(profile_list.indices[profile_list.chosen], &profile_list.emblem);
+			firefight_stats_set_emblem(pid, &profile_list.emblem);
+			faber_armor_get_loadout(pid, &ar);
+			ar.primary_color = (byte)PIN(color_list.color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+			faber_armor_set_loadout(pid, &ar);
 		}
 		profile_list.step = PROFILE_STEP_EDIT_MENU;
 		profile_list.edit_row = 2;
@@ -7409,13 +8101,32 @@ unsigned char menu_port_back(void *screen)
 			ui_play_audio_feedback_sound(SOUND_BACK);
 			return 1;
 		}
+		if (profile_list.step == PROFILE_STEP_NAMEPLATE)
+		{
+			profile_list.emblem.nameplate = profile_list.emblem_saved.nameplate;
+			profile_list.step = PROFILE_STEP_EMBLEM;
+			profile_list.emblem_row = 6;
+			focus_row(prof_list, 6);
+			ui_play_audio_feedback_sound(SOUND_BACK);
+			return 1;
+		}
 		if (profile_list.step == PROFILE_STEP_EMBLEM)
 		{
+			profile_list.emblem = profile_list.emblem_saved;
 			if (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
-				firefight_stats_set_emblem(profile_list.indices[profile_list.chosen], &profile_list.emblem);
+				firefight_stats_set_emblem(profile_list.indices[profile_list.chosen], &profile_list.emblem_saved);
 			profile_list.step = PROFILE_STEP_EDIT_MENU;
 			profile_list.edit_row = 1;
 			focus_row(prof_list, 1);
+			ui_play_audio_feedback_sound(SOUND_BACK);
+			return 1;
+		}
+		if (profile_list.step == PROFILE_STEP_ARMOR)
+		{
+			profile_list.armor = profile_list.armor_saved;
+			profile_list.step = PROFILE_STEP_EDIT_MENU;
+			profile_list.edit_row = 3;
+			focus_row(prof_list, 3);
 			ui_play_audio_feedback_sound(SOUND_BACK);
 			return 1;
 		}
@@ -7453,6 +8164,15 @@ static struct skull_set skulls_menu_set;
 static long skulls_menu_back_tag = NONE;
 static struct
 {
+	short tab;       /* 0=ALL (40), 1=LEGENDARY (10), 2=ELITE (9), 3=FIREFIGHT (10), 4=MILESTONES (11) */
+	short cursor;    /* index in filtered array */
+	short scroll;    /* top visible row (4 columns x 4 rows) */
+	short focus_bar; /* -1=grid, 0=TOGGLE ALL, 1=CLEAR ALL, 2=OK, 3=BACK */
+	boolean prev_q;
+	boolean prev_e;
+} skulls_ui;
+static struct
+{
 	boolean asked;
 	boolean open;
 } skulls_setup;
@@ -7483,12 +8203,60 @@ static boolean randomizer_spinner_is(struct widget_instance *list, char const *s
 	return setting && index >= 0 && index < setting->value_count && !strcmp(setting->values[index], value);
 }
 
+static short skulls_ui_collect(short tab, short out_skulls[NUMBER_OF_SKULLS])
+{
+	short n = 0;
+	int skull;
+
+	for (skull = 0; skull < NUMBER_OF_SKULLS; skull++)
+	{
+		struct skull_unlock_info info;
+
+		if (tab == 0)
+		{
+			out_skulls[n++] = (short)skull;
+			continue;
+		}
+		skulls_get_unlock_info(skull, &info);
+		if ((tab == 1 && info.category == _skull_cat_legendary_map) ||
+			(tab == 2 && info.category == _skull_cat_super_elite) ||
+			(tab == 3 && info.category == _skull_cat_firefight_set) ||
+			(tab == 4 && (info.category == _skull_cat_starter || info.category == _skull_cat_milestone)))
+		{
+			out_skulls[n++] = (short)skull;
+		}
+	}
+	return n;
+}
+
+static void skulls_ui_ensure_scroll(short count)
+{
+	short total_rows = (short)((count + 3) / 4);
+	short max_scroll = (short)MAX(0, total_rows - 4);
+	short cur_row;
+
+	skulls_ui.cursor = (short)PIN(skulls_ui.cursor, 0, MAX(0, count - 1));
+	cur_row = (short)(skulls_ui.cursor / 4);
+	if (cur_row < skulls_ui.scroll)
+		skulls_ui.scroll = cur_row;
+	else if (cur_row >= skulls_ui.scroll + 4)
+		skulls_ui.scroll = (short)(cur_row - 3);
+	skulls_ui.scroll = (short)PIN(skulls_ui.scroll, 0, max_scroll);
+}
+
 static boolean skulls_open_over(long back_tag, boolean *widget_deleted)
 {
 	char const *screen = "pc\\main_menu\\difficulty_select\\skulls\\skulls_screen";
 
+	skulls_evaluate_deterministic_unlocks(FALSE);
 	skulls_menu_back_tag = back_tag;
 	skulls_setup.open = FALSE;
+	skulls_ui.tab = 0;
+	skulls_ui.cursor = 0;
+	skulls_ui.scroll = 0;
+	skulls_ui.focus_bar = -1;
+	skulls_ui.prev_q = TRUE;
+	skulls_ui.prev_e = TRUE;
 	skulls_menu_set = skull_set_intersection(skulls_set_from_text(config_string("game.skulls_active")),
 		skulls_unlocked_set());
 	if (!ui_widget_load_by_name_or_tag(screen, NONE, NULL, NONE, back_tag, NONE, NONE))
@@ -7545,32 +8313,47 @@ static boolean skulls_question_open(char const *screen, boolean forward, boolean
 	return skulls_open_over(skulls_menu_back_tag, widget_deleted);
 }
 
-static int skull_of(struct widget_instance *widget)
-{
-	int skull;
-
-	if (!widget || strncmp(widget->name, "skull_", 6))
-		return NONE;
-	for (skull = 0; skull < NUMBER_OF_SKULLS; skull++)
-	{
-		if (!strcmp(widget->name + 6, skull_descriptions[skull].key))
-			return skull;
-	}
-	return NONE;
-}
-
 static boolean skull_disables_achievements(int skull)
 {
 	return skull == _skull_bandanna || skull == _skull_scarab || skull == _skull_envy;
 }
 
-static boolean skull_toggle(struct widget_instance *widget)
+static boolean skulls_start(struct widget_instance *widget, boolean *widget_deleted);
+
+static boolean skull_toggle(struct widget_instance *widget, boolean *widget_deleted)
 {
-	int skull = skull_of(widget);
+	short list_skulls[NUMBER_OF_SKULLS];
+	short cnt;
+	int skull;
 	struct skull_set unlocked = skulls_unlocked_set();
 
-	if (skull == NONE)
+	if (skulls_ui.focus_bar == 0)
+	{
+		struct skull_set on = skull_set_intersection(skulls_menu_set, unlocked);
+		skulls_menu_set = skull_set_is_empty(&on) ? unlocked : skull_set_none();
+		ui_play_audio_feedback_sound(skull_set_is_empty(&on) ? SOUND_FORWARD : SOUND_BACK);
+		return TRUE;
+	}
+	if (skulls_ui.focus_bar == 1)
+	{
+		skulls_menu_set = skull_set_none();
+		ui_play_audio_feedback_sound(SOUND_BACK);
+		return TRUE;
+	}
+	if (skulls_ui.focus_bar == 2)
+		return skulls_start(widget, widget_deleted);
+	if (skulls_ui.focus_bar == 3)
+	{
+		ui_widget_port_go_back(widget);
+		*widget_deleted = TRUE;
+		ui_play_audio_feedback_sound(SOUND_BACK);
+		return TRUE;
+	}
+
+	cnt = skulls_ui_collect(skulls_ui.tab, list_skulls);
+	if (cnt <= 0)
 		return FALSE;
+	skull = list_skulls[PIN(skulls_ui.cursor, 0, cnt - 1)];
 	if (!skull_set_has(&unlocked, skull))
 	{
 		ui_play_audio_feedback_sound(SOUND_ERROR);
@@ -7599,48 +8382,56 @@ void ui_widget_port_give_focus(struct widget_instance *widget);
 
 static boolean skulls_move(struct widget_instance *widget, short across, short down)
 {
-	struct widget_instance *list = widget ? widget->parent : NULL;
-	struct widget_instance *child;
-	short rows = (NUMBER_OF_SKULLS + SKULL_COLUMNS - 1) / SKULL_COLUMNS;
-	short index = 0;
-	short row, column, target;
+	short list_skulls[NUMBER_OF_SKULLS];
+	short cnt = skulls_ui_collect(skulls_ui.tab, list_skulls);
 
-	if (!list)
-		return FALSE;
-	for (child = list->child; child && child != widget; child = child->next)
-		index++;
-	if (!child)
-		return FALSE;
-	if (index < NUMBER_OF_SKULLS)
-		row = index / SKULL_COLUMNS, column = index % SKULL_COLUMNS;
-	else
-		row = rows, column = index - NUMBER_OF_SKULLS;
-	if (across)
-	{
-		column += across;
-		if (column < 0 || column >= (row == rows ? SKULL_BUTTONS : SKULL_COLUMNS))
-			return TRUE;
-	}
-	else
-	{
-		boolean buttons_row = row == rows;
+	(void)widget;
+	if (cnt <= 0)
+		return TRUE;
 
-		row = (short)((row + down + rows + 1) % (rows + 1));
-		if (buttons_row != (row == rows))
-			column = (short)MIN(column, (row == rows ? SKULL_BUTTONS : SKULL_COLUMNS) - 1);
-	}
-	if (row == rows)
-		target = (short)(NUMBER_OF_SKULLS + column);
-	else
+	if (skulls_ui.focus_bar >= 0)
 	{
-		target = (short)(row * SKULL_COLUMNS + column);
-		if (target >= NUMBER_OF_SKULLS)
-			target = (short)(row * SKULL_COLUMNS);
+		if (across != 0)
+			skulls_ui.focus_bar = (short)PIN(skulls_ui.focus_bar + across, 0, 3);
+		else if (down < 0)
+		{
+			short last_row = (short)((cnt - 1) / 4);
+			skulls_ui.cursor = (short)MIN(cnt - 1, last_row * 4 + MIN(skulls_ui.focus_bar, 3));
+			skulls_ui.focus_bar = -1;
+			skulls_ui_ensure_scroll(cnt);
+		}
+		else if (down > 0)
+		{
+			skulls_ui.cursor = (short)MIN(cnt - 1, MIN(skulls_ui.focus_bar, 3));
+			skulls_ui.focus_bar = -1;
+			skulls_ui_ensure_scroll(cnt);
+		}
+		ui_play_audio_feedback_sound(SOUND_CURSOR);
+		return TRUE;
 	}
-	for (child = list->child; child && target > 0; child = child->next)
-		target--;
-	if (child && child != widget)
-		ui_widget_port_give_focus(child);
+
+	if (across < 0 && skulls_ui.cursor > 0)
+		skulls_ui.cursor--;
+	else if (across > 0 && skulls_ui.cursor + 1 < cnt)
+		skulls_ui.cursor++;
+	else if (down < 0)
+	{
+		if (skulls_ui.cursor >= 4)
+			skulls_ui.cursor -= 4;
+		else
+			skulls_ui.focus_bar = (short)(skulls_ui.cursor % 4);
+	}
+	else if (down > 0)
+	{
+		if (skulls_ui.cursor + 4 < cnt)
+			skulls_ui.cursor += 4;
+		else
+			skulls_ui.focus_bar = (short)PIN(skulls_ui.cursor % 4, 0, 3);
+	}
+
+	if (skulls_ui.focus_bar < 0)
+		skulls_ui_ensure_scroll(cnt);
+	ui_play_audio_feedback_sound(SOUND_CURSOR);
 	return TRUE;
 }
 
@@ -7678,45 +8469,72 @@ static void text_widen(wchar_t *text, unsigned int length, char const *ascii)
 
 static void skulls_screen_update(struct widget_instance *list)
 {
-	struct widget_instance *focused = list->focused_child;
-	int focused_skull = skull_of(focused);
+	struct widget_instance *screen = screen_of(list);
 	struct widget_instance *help = list->parameters.list.extended_description;
-	struct skull_set unlocked = skulls_unlocked_set();
-	char line[256];
-	wchar_t text[ROW_TEXT_LENGTH];
+	struct widget_instance *anchor = NULL;
+	boolean q_down = input_key_is_down(_key_q) || input_key_is_down(_key_page_up);
+	boolean e_down = input_key_is_down(_key_e) || input_key_is_down(_key_page_down);
+	char line[96];
 	int skull;
+
+	if (input_has_gamepad(0))
+	{
+		struct gamepad_state const *gp = input_get_gamepad_state(0);
+		if (gp)
+		{
+			q_down = q_down || gp->analog_buttons[_gamepad_analog_button_white] > 64 || gp->analog_buttons[_gamepad_analog_button_left_trigger] > 64;
+			e_down = e_down || gp->analog_buttons[_gamepad_analog_button_black] > 64 || gp->analog_buttons[_gamepad_analog_button_right_trigger] > 64;
+		}
+	}
+
+	if (q_down && !skulls_ui.prev_q)
+	{
+		skulls_ui.tab = (short)((skulls_ui.tab + 4) % 5);
+		skulls_ui.cursor = 0;
+		skulls_ui.scroll = 0;
+		skulls_ui.focus_bar = -1;
+		ui_play_audio_feedback_sound(SOUND_CURSOR);
+	}
+	else if (e_down && !skulls_ui.prev_e)
+	{
+		skulls_ui.tab = (short)((skulls_ui.tab + 1) % 5);
+		skulls_ui.cursor = 0;
+		skulls_ui.scroll = 0;
+		skulls_ui.focus_bar = -1;
+		ui_play_audio_feedback_sound(SOUND_CURSOR);
+	}
+	skulls_ui.prev_q = q_down;
+	skulls_ui.prev_e = e_down;
+
+	/* Keep a single invisible focus anchor so directional/A/B events route through skull_anger */
+	visible_set(named(screen, "header_skulls", 0), FALSE);
+	visible_set(help, FALSE);
+	visible_set(named(list, "button_toggle_all", 0), FALSE);
+	visible_set(named(list, "button_ok", 0), FALSE);
+	visible_set(named(list, "button_cancel", 0), FALSE);
 
 	for (skull = 0; skull < NUMBER_OF_SKULLS; skull++)
 	{
 		struct widget_instance *item;
-		boolean locked = !skull_set_has(&unlocked, skull);
 
 		snprintf(line, sizeof(line), "skull_%s", skull_descriptions[skull].key);
 		item = named(list, line, 0);
 		if (!item)
 			continue;
-		snprintf(line, sizeof(line), "%s %s", locked ? "[-]" : skull_set_has(&skulls_menu_set, skull) ? "[X]" : "[ ]",
-			skull_descriptions[skull].label);
-		text_widen(text, NUMBEROF(text), line);
-		text_set(item, text);
-		item->alpha_modifier = locked ? 0.4f : 1.0f;
+		if (skull == _skull_armistice)
+		{
+			anchor = item;
+			item->visible = TRUE;
+			item->alpha_modifier = 0.0f;
+			text_set(item, L"");
+		}
+		else
+		{
+			item->visible = FALSE;
+		}
 	}
-	if (!help)
-		return;
-	if (focused_skull != NONE && !skull_set_has(&unlocked, focused_skull))
-		snprintf(line, sizeof(line), "Locked. Complete Campaign missions, finish Firefight sets,\nor kill enemies to unlock skulls.");
-	else if (focused_skull != NONE && skull_disables_achievements(focused_skull))
-		snprintf(line, sizeof(line), "%s Activating this skull will disable achievements.",
-			skull_descriptions[focused_skull].description);
-	else if (focused_skull != NONE)
-		snprintf(line, sizeof(line), "%s", skull_descriptions[focused_skull].description);
-	else
-		line[0] = 0;
-	{
-		wchar_t wide_help[256];
-		text_widen(wide_help, NUMBEROF(wide_help), line);
-		text_set_length(help, wide_help, NUMBEROF(wide_help));
-	}
+	if (anchor && list->focused_child != anchor)
+		ui_widget_port_give_focus(anchor);
 }
 
 static enum
@@ -11880,13 +12698,15 @@ static struct bitmap_data *steam_picture_texture(void)
 static void steam_picture_draw(rectangle2d const *bounds)
 {
 	struct bitmap_data *picture = steam_picture_texture();
+	rectangle2d dst;
 	rectangle2d source;
 
-	if (!picture)
+	if (!picture || !bounds)
 		return;
+	dst = *bounds;
 	source.x0 = source.y0 = 0;
 	source.x1 = source.y1 = STEAM_TEXTURE;
-	draw_bitmap_in_rect(picture, bounds, &source, NULL, 0xFFFFFFFFUL, NULL, TRUE);
+	draw_bitmap_in_rect(picture, &dst, &source, NULL, 0xFFFFFFFFUL, NULL, TRUE);
 }
 
 /* ui_widget.c's: a text box drawn, at the bounds its text was drawn in
@@ -13118,23 +13938,23 @@ static struct gametype_option const gametype_options[] =
 		  _firefight_next_wave_timer_90s, _firefight_next_wave_timer_120s, _firefight_next_wave_clear_all } },
 	{ "ff_bonus_round_spinner", _option_variant_u8, VARIANT_FIELD(game_engine_variant.firefight.bonus_round_enabled), 0, 2,
 		{ 1, 0 } },
-	{ "ff_bonus_dur_spinner", _option_option_byte, OPTIONS_FIELD(firefight_round_3_skull), 0, 5,
+	{ "ff_bonus_dur_spinner", _option_option_byte, OPTIONS_FIELD(firefight_bonus_duration_sec), 0, 5,
 		{ 30, 45, 60, 90, 120 } },
 	/* firefight options: Page 1 (Factions & AI) */
-	{ "ff_faction_spinner", _option_variant_u8, VARIANT_FIELD(game_engine_variant.firefight.wave_faction), 0, 8,
+	{ "ff_faction_spinner", _option_variant_u8, VARIANT_FIELD(game_engine_variant.firefight.wave_faction), 0, 10,
 		{ _firefight_faction_covenant, _firefight_faction_mixed, _firefight_faction_flood,
 		  _firefight_faction_sentinels, _firefight_faction_covenant_flood,
 		  _firefight_faction_covenant_sentinels, _firefight_faction_flood_sentinels,
-		  _firefight_faction_unsc_humans } },
+		  _firefight_faction_unsc_humans, _firefight_faction_grunts, _firefight_faction_elites_heavies } },
 	{ "ff_allegiance_spinner", _option_option_byte, OPTIONS_FIELD(firefight_faction_diplomacy), 0, 2,
 		{ _firefight_diplomacy_allied_against_players, _firefight_diplomacy_classic_infighting } },
 	{ "ff_difficulty_spinner", _option_variant_u8, VARIANT_FIELD(game_engine_variant.firefight.difficulty), 0, 4,
 		{ 0, 1, 2, 3 } },
 	{ "ff_escalation_spinner", _option_option_byte, OPTIONS_FIELD(firefight_set_escalation), 0, 5,
 		{ 0, 1, 2, 3, 4 } },
-	{ "ff_enemy_hp_spinner", _option_option_byte, OPTIONS_FIELD(firefight_round_1_skull), 0, 5,
+	{ "ff_enemy_hp_spinner", _option_option_byte, OPTIONS_FIELD(firefight_enemy_hp_mult), 0, 5,
 		{ 0, 1, 2, 3, 4 } },
-	{ "ff_enemy_shd_spinner", _option_option_byte, OPTIONS_FIELD(firefight_round_2_skull), 0, 5,
+	{ "ff_enemy_shd_spinner", _option_option_byte, OPTIONS_FIELD(firefight_enemy_shield_mult), 0, 5,
 		{ 0, 1, 2, 3, 4 } },
 	{ "ff_wave_size_spinner", _option_option_byte, OPTIONS_FIELD(firefight_wave_size_scale), 0, 4,
 		{ 0, 1, 2, 3 } },
@@ -13162,14 +13982,14 @@ static struct gametype_option const gametype_options[] =
 		{ 1, 0, 2, 3, 4 } },
 	{ "ff_ordnance_spinner", _option_variant_u8, VARIANT_FIELD(game_engine_variant.firefight.ordnance_drops), 0, 4,
 		{ 0, 1, 2, 3 } },
-	{ "ff_r1_veh_spinner", _option_option_byte, OPTIONS_FIELD(firefight_early_vehicle), 0, 7,
-		{ 0, 1, 2, 3, 1, 2, 3 } },
-	{ "ff_r2_veh_spinner", _option_option_byte, OPTIONS_FIELD(firefight_early_vehicle), 0, 7,
-		{ 0, 1, 2, 3, 1, 2, 3 } },
+	{ "ff_r1_veh_spinner", _option_option_byte, OPTIONS_FIELD(firefight_round_1_vehicle), 0, 7,
+		{ 0, 1, 2, 3, 4, 5, 6 } },
+	{ "ff_r2_veh_spinner", _option_option_byte, OPTIONS_FIELD(firefight_round_2_vehicle), 0, 7,
+		{ 0, 1, 2, 3, 4, 5, 6 } },
 	{ "ff_r3_veh_spinner", _option_option_byte, OPTIONS_FIELD(firefight_late_vehicle), 0, 7,
-		{ 0, 4, 2, 1, 1, 3, 2 } },
+		{ 0, 1, 2, 3, 4, 5, 6 } },
 	{ "ff_allies_spinner", _option_option_byte, OPTIONS_FIELD(firefight_friendly_ai), 0, 5,
-		{ 0, 1, 1, 2, 2 } },
+		{ 0, 1, 2, 3, 4 } },
 	{ "ff_generators_spinner", _option_variant_short, VARIANT_FIELD(game_engine_variant.firefight.generator_count), 0, 4,
 		{ 0, 1, 2, 3 } },
 	{ "ff_gen_fail_spinner", _option_variant_u8, VARIANT_FIELD(game_engine_variant.firefight.generator_fail_mode), 0, 2,
@@ -13184,7 +14004,8 @@ static struct gametype_option const gametype_options[] =
 		  (1L << _firefight_skull_famine_bit) | (1L << _firefight_skull_black_eye_bit),
 		  0x1FFFL } },
 	{ "ff_shields_spinner", _option_option_byte, OPTIONS_FIELD(firefight_player_shields), 0, 6,
-		{ 0, 1, 0, 2, 2, 3 } },
+		{ _firefight_shields_normal, _firefight_shields_none, _firefight_shields_half,
+		  _firefight_shields_150, _firefight_shields_overshield, _firefight_shields_super } },
 	{ "ff_speed_spinner", _option_option_byte, OPTIONS_FIELD(firefight_player_speed), 0, 4,
 		{ 0, 1, 2, 3 } },
 	{ "ff_gravity_spinner", _option_option_byte, OPTIONS_FIELD(firefight_player_gravity), 0, 4,
@@ -13192,7 +14013,7 @@ static struct gametype_option const gametype_options[] =
 	{ "ff_ammo_spinner", _option_option_byte, OPTIONS_FIELD(firefight_infinite_ammo), 0, 3,
 		{ 0, 1, 2 } },
 	{ "ff_gen_hp_spinner", _option_short, OPTIONS_FIELD(firefight_generator_health), 0, 4,
-		{ 2000, 1000, 4000, 8000 } },
+		{ 2500, 1250, 5000, 10000 } },
 	{ "ff_custom_skulls_spinner", _option_option_ulong, OPTIONS_FIELD(firefight_starting_skulls[0]), 0, 5,
 		{ 0,
 		  (1L << _skull_bandanna) | (1L << _skull_boom),
@@ -13200,6 +14021,42 @@ static struct gametype_option const gametype_options[] =
 		  (1L << _skull_outbreak) | (1L << 9), /* Outbreak + Swarm */
 		  (1L << _skull_bandanna) | (1L << _skull_boom) | (1L << 2) | (1L << _skull_pinata) |
 		  (1L << _skull_grunt_funeral) | (1L << _skull_recession) | (1L << _skull_malfunction) | (1L << 8) } },
+	/* firefight options: Page 5 (Modes & Events) */
+	{ "ff_submode_spinner", _option_option_byte, OPTIONS_FIELD(firefight_submode), 0, 6,
+		{ 0, 1, 2, 3, 4, 5 } },
+	{ "ff_twists_spinner", _option_option_byte, OPTIONS_FIELD(firefight_wave_twists), 0, 4,
+		{ 0, 1, 2, 3 } },
+	{ "ff_bonus_style_spinner", _option_option_byte, OPTIONS_FIELD(firefight_bonus_round_style), 0, 7,
+		{ 0, 1, 2, 3, 4, 5, 6 } },
+	{ "ff_hvt_spinner", _option_option_byte, OPTIONS_FIELD(firefight_hvt_bosses), 0, 3,
+		{ 0, 1, 2 } },
+	{ "ff_combo_spinner", _option_option_byte, OPTIONS_FIELD(firefight_combo_scoring), 0, 2,
+		{ 0, 1 } },
+	{ "ff_koth_time_spinner", _option_option_byte, OPTIONS_FIELD(firefight_koth_hill_time), 0, 3,
+		{ 0, 1, 2 } },
+	{ "ff_veh_salvage_spinner", _option_option_byte, OPTIONS_FIELD(firefight_enemy_vehicle_salvage), 0, 2,
+		{ 0, 1 } },
+	{ "ff_custom_tags_spinner", _option_option_byte, OPTIONS_FIELD(firefight_custom_tags_pool), 0, 2,
+		{ 0, 1 } },
+	{ "ff_audio_cues_spinner", _option_option_byte, OPTIONS_FIELD(firefight_audio_cues), 0, 2,
+		{ 0, 1 } },
+	/* firefight options: Page 6 (Sub-Modes & Map) */
+	{ "ff_req_start_spinner", _option_option_byte, OPTIONS_FIELD(firefight_req_start_credits), 0, 4,
+		{ 0, 1, 2, 3 } },
+	{ "ff_req_rate_spinner", _option_option_byte, OPTIONS_FIELD(firefight_req_earn_rate), 0, 4,
+		{ 0, 1, 2, 3 } },
+	{ "ff_esc_kills_spinner", _option_option_byte, OPTIONS_FIELD(firefight_escalation_kills), 0, 4,
+		{ 0, 1, 2, 3 } },
+	{ "ff_esc_ladder_spinner", _option_option_byte, OPTIONS_FIELD(firefight_escalation_ladder), 0, 4,
+		{ 0, 1, 2, 3 } },
+	{ "ff_vs_lives_spinner", _option_option_byte, OPTIONS_FIELD(firefight_versus_raider_lives), 0, 4,
+		{ 0, 1, 2, 3 } },
+	{ "ff_dir_rate_spinner", _option_option_byte, OPTIONS_FIELD(firefight_director_budget_rate), 0, 4,
+		{ 0, 1, 2, 3 } },
+	{ "ff_straggler_spinner", _option_option_byte, OPTIONS_FIELD(firefight_straggler_rescue), 0, 2,
+		{ 0, 1 } },
+	{ "ff_map_ovr_spinner", _option_option_byte, OPTIONS_FIELD(firefight_map_overrides_mode), 0, 2,
+		{ 0, 1 } },
 };
 
 /* an option of the host's own setting: the value shown for it (the one
@@ -13796,13 +14653,17 @@ static void gametype_edit_name(struct widget_instance *text_box)
 	}
 }
 
-#define FF_SETTINGS_PAGE_COUNT 5
-#define FF_UNIT_GUARD_HELP_STRING_INDEX 191
+#define FF_SETTINGS_PAGE_COUNT 7
+#define FF_UNIT_GUARD_HELP_STRING_INDEX 254
 static unsigned long ff_unit_guard_warning_time = 0;
 static unsigned long ff_stats_sync_time = 0;
 static wchar_t ff_stats_sync_status[64] = L"";
 static short sr_selected_tab = 0;
 static short sr_medal_page = 0;
+static short sr_dossier_tab = 0;
+static short sr_dossier_scroll = 0;
+static boolean sr_mp_medals = FALSE;
+static short sr_selected_ach = 0;
 
 /* ---- Gamemode Select Screen ("Standard", "Ranked", "Firefight", "Forge") */
 
@@ -13975,10 +14836,16 @@ static void gamemode_menu_update(struct widget_instance *list)
 						L"SAVED FORGE MAPS\r\nBROWSE & LOAD SAVED\r\nFORGE & CUSTOM MAPS" :
 					!strcmp(fc, "forge_item_tag_options") ?
 						L"TAG OPTIONS\r\nADD TAGS FROM MAPS,\r\nMANAGE & RESET\r\nTAG CACHES" :
+					!strcmp(fc, "forge_item_settings") ?
+						L"FORGE SETTINGS\r\nCONFIGURE FORGE UI\r\nCORNER PLACEMENT &\r\nRADIAL WHEEL" :
 					!strcmp(fc, "forge_item_add_tags") ?
 						L"ADD TAGS\r\nBROWSE CUSTOM MAPS\r\nWITH 3D PREVIEW &\r\nEXTRACT TAGS" :
 					!strcmp(fc, "forge_item_installed_tags") ?
 						L"INSTALLED TAGS\r\nVIEW 3D PREVIEWS &\r\nMANAGE INSTALLED\r\nCACHE TAGS" :
+					!strcmp(fc, "forge_item_sync_loose_tags") ?
+						L"SYNC LOOSE TAGS\r\nIMPORT LOOSE BLAM &\r\n.OCETAGS FROM\r\nFABER_DATA" :
+					!strcmp(fc, "forge_item_reset_loose_tags") ?
+						L"RESET LOOSE TAGS\r\nCLEAR SYNCED LOOSE &\r\nSHARED [C] CACHE\r\nKEEP STOCK" :
 					!strcmp(fc, "forge_item_reset_stock_tags") ?
 						L"RESET STOCK TAGS\r\nCLEAR STOCK TAG CACHE\r\nWHILE KEEPING\r\nCUSTOM TAGS" :
 					!strcmp(fc, "forge_item_reset_custom_tags") ?
@@ -14130,6 +14997,10 @@ static boolean service_record_init(struct widget_instance *list)
 {
 	sr_selected_tab = 0;
 	sr_medal_page = 0;
+	sr_dossier_tab = 0;
+	sr_dossier_scroll = 0;
+	sr_mp_medals = FALSE;
+	sr_selected_ach = 0;
 	ff_stats_sync_time = 0;
 	ff_stats_sync_status[0] = 0;
 	if (list && named(list, "sr_tab_0", 0))
@@ -14856,7 +15727,7 @@ static void gametype_option_help(struct widget_instance *list)
 
 		for (row = list->child; row; row = row->next)
 		{
-			if (!strncmp(row->name, "op_ff", 5) && row->name[5] >= '0' && row->name[5] <= '4')
+			if (!strncmp(row->name, "op_ff", 5) && row->name[5] >= '0' && row->name[5] <= ('0' + FF_SETTINGS_PAGE_COUNT - 1))
 			{
 				boolean show = (row->name[5] - '0') == page;
 				visible_set(row, show);
@@ -15214,6 +16085,60 @@ __attribute__((weak)) char const *d3d8_renderer_description(void)
 	return NULL;
 }
 
+extern const int halo_build_number;
+extern char const *forge_version_string(void);
+
+unsigned short const *pc_menu_build_number_replace(void)
+{
+	static wchar_t build_text[160];
+	char ascii[160];
+	char rend_line[64];
+	char const *flavor;
+	char const *faber_ver;
+	char const *renderer;
+	char *cr;
+
+#ifdef HALO_RELEASE
+	flavor = "release";
+#else
+	flavor = "debug";
+#endif
+	faber_ver = forge_version_string();
+	renderer = d3d8_renderer_description();
+	if (!renderer || !renderer[0])
+		renderer = "Unknown";
+	snprintf(rend_line, sizeof(rend_line), "%s", renderer);
+	cr = strpbrk(rend_line, "\r\n");
+	if (cr)
+		*cr = 0;
+
+	if (faber_ver && faber_ver[0])
+	{
+		if (halo_build_number > 0)
+			snprintf(ascii, sizeof(ascii),
+				"OpenCE : Faber v%s\rBuild %d (%s)\rRenderer: %s",
+				faber_ver, halo_build_number, flavor, rend_line);
+		else
+			snprintf(ascii, sizeof(ascii),
+				"OpenCE : Faber v%s\r01.01.14.2342 (%s)\rRenderer: %s",
+				faber_ver, flavor, rend_line);
+	}
+	else
+	{
+		if (halo_build_number > 0)
+			snprintf(ascii, sizeof(ascii),
+				"OpenCE\rBuild %d (%s)\rRenderer: %s",
+				halo_build_number, flavor, rend_line);
+		else
+			snprintf(ascii, sizeof(ascii),
+				"OpenCE\r01.01.14.2342 (%s)\rRenderer: %s",
+				flavor, rend_line);
+	}
+	ascii[sizeof(ascii) - 1] = 0;
+	ascii_to_wide(ascii, build_text, sizeof(build_text));
+	return build_text;
+}
+
 static void renderer_text_update(struct widget_instance *text_box)
 {
 	char const *description = d3d8_renderer_description();
@@ -15519,8 +16444,27 @@ boolean pc_menu_event_function_invoke(
 		}
 		else if (!strcmp(name, "port settings save"))
 		{
-			settings_each(screen_of(widget), setting_changed_save);
+			char prev_ui_map[128];
+			char cur_ui_map[128];
+			char prev_ui_style[32];
+			char cur_ui_style[32];
+			struct widget_instance *screen = screen_of(widget);
+			boolean is_ui_screen = (named(screen, "ui_map_spinner", 0) != NULL);
+
+			ui_maps_normalize_id(config_string("display.ui_map"), prev_ui_map, (long)sizeof(prev_ui_map));
+			snprintf(prev_ui_style, sizeof(prev_ui_style), "%s",
+				config_string("display.ui_style") ? config_string("display.ui_style") : "");
+			settings_each(screen, setting_changed_save);
 			platform_display_apply();
+			ui_maps_normalize_id(config_string("display.ui_map"), cur_ui_map, (long)sizeof(cur_ui_map));
+			snprintf(cur_ui_style, sizeof(cur_ui_style), "%s",
+				config_string("display.ui_style") ? config_string("display.ui_style") : "");
+			if (_stricmp(prev_ui_map, cur_ui_map) ||
+				_stricmp(prev_ui_style, cur_ui_style) ||
+				(is_ui_screen && cur_ui_map[0] && !ui_maps_active_is_custom()))
+			{
+				ui_maps_request_reload();
+			}
 		}
 		else if (!strcmp(name, "port settings defaults"))
 		{
@@ -15749,7 +16693,7 @@ boolean pc_menu_event_function_invoke(
 		}
 		else if (!strcmp(name, "skull toggle"))
 		{
-			return skull_toggle(widget);
+			return skull_toggle(widget, widget_deleted);
 		}
 		else if (!strcmp(name, "skulls toggle all"))
 		{
@@ -16197,6 +17141,115 @@ static void menu_draw_unicode_text_scaled_vcentered(
 	rasterizer_text_set_scale(1.0f, 0.0f, 0.0f);
 }
 
+static short menu_draw_wrapped_text(
+	short x0,
+	short y0,
+	short x1,
+	short max_lines,
+	short line_h,
+	long font_tag,
+	real scale,
+	real_argb_color const *color,
+	char const *ascii_text)
+{
+	char copy[512];
+	char *p;
+	short lines = 0;
+	real max_w = (real)(x1 - x0);
+	rectangle2d measure_bounds, text_bounds, cursor_bounds;
+
+	if (font_tag == NONE || !ascii_text || !ascii_text[0] || x1 <= x0 || max_lines <= 0)
+		return 0;
+
+	snprintf(copy, sizeof(copy), "%s", ascii_text);
+	measure_bounds.x0 = 0;
+	measure_bounds.y0 = 0;
+	measure_bounds.x1 = 2000;
+	measure_bounds.y1 = 200;
+	p = copy;
+
+	while (*p && lines < max_lines)
+	{
+		char line_buf[160];
+		wchar_t line_w[160];
+		rectangle2d draw_bounds;
+		short draw_y;
+		size_t cur_len = 0;
+
+		while (*p == ' ')
+			p++;
+		if (!*p)
+			break;
+
+		line_buf[0] = '\0';
+		while (*p && *p != '\n')
+		{
+			char word[96];
+			char test_buf[160];
+			wchar_t test_w[160];
+			size_t wi = 0;
+			size_t ti;
+			real w_px;
+
+			while (*p == ' ')
+				p++;
+			if (!*p || *p == '\n')
+				break;
+			while (p[wi] && p[wi] != ' ' && p[wi] != '\n' && wi + 1 < sizeof(word))
+			{
+				word[wi] = p[wi];
+				wi++;
+			}
+			word[wi] = '\0';
+
+			if (cur_len == 0)
+				snprintf(test_buf, sizeof(test_buf), "%s", word);
+			else
+				snprintf(test_buf, sizeof(test_buf), "%s %s", line_buf, word);
+
+			for (ti = 0; test_buf[ti] && ti + 1 < NUMBEROF(test_w); ti++)
+				test_w[ti] = (wchar_t)(unsigned char)test_buf[ti];
+			test_w[ti] = 0;
+
+			draw_string_set_draw_mode(font_tag, NONE, 0, 0, color);
+			draw_unicode_string_compute_bounds(&measure_bounds, test_w, &text_bounds, &cursor_bounds);
+			w_px = (real)(text_bounds.x1 - text_bounds.x0) * scale;
+			if (cur_len > 0 && w_px > max_w)
+				break;
+
+			snprintf(line_buf, sizeof(line_buf), "%s", test_buf);
+			cur_len = strlen(line_buf);
+			p += wi;
+			if (*p == '\n')
+			{
+				p++;
+				break;
+			}
+		}
+		if (cur_len == 0 && *p == '\n')
+			p++;
+
+		{
+			size_t li;
+			for (li = 0; line_buf[li] && li + 1 < NUMBEROF(line_w); li++)
+				line_w[li] = (wchar_t)(unsigned char)line_buf[li];
+			line_w[li] = 0;
+		}
+		draw_y = (short)(y0 + lines * line_h);
+		draw_bounds.x0 = x0;
+		draw_bounds.y0 = draw_y;
+		draw_bounds.x1 = (short)(x0 + (short)(max_w / MAX(scale, 0.2f)) + 32);
+		draw_bounds.y1 = (short)(draw_y + 64);
+
+		rasterizer_text_set_scale(scale, (real)x0, (real)draw_y);
+		draw_string_set_draw_mode(font_tag, NONE, 0, 0, color);
+		rasterizer_draw_unicode_string(&draw_bounds, &draw_bounds, NULL, 0, line_w);
+		rasterizer_text_set_scale(1.0f, 0.0f, 0.0f);
+		lines++;
+	}
+	return lines;
+}
+
 void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 {
 	struct widget_instance *screen = (struct widget_instance *)active_widget;
@@ -16226,6 +17279,9 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 	if (small_font == NONE)
 		small_font = large_font;
 
+	faber_events_update();
+	faber_social_update();
+
 	/* Resolve Player 1's active or last-used profile */
 	active_index = player_ui_get_active_player_profile_index(0);
 	if (active_index != NONE)
@@ -16248,77 +17304,253 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 		}
 	}
 
-	/* 1. Top-Right Menu UI Player Card (Rank Icon + Custom Emblem + Player Name) */
-	if (at_main_menu && cached_valid)
+	/* 1. Configurable Corner Menu UI Player Card + Auto-Snapping Top-Right FABER Logo */
 	{
-		struct firefight_mcc_rank_info rank_info;
-		struct firefight_emblem_info emblem;
-		real_rgb_color armor_rgb = player_profile_get_rgb_color(
-			PIN(cached_profile.primary_color_index, 0, COLOR_COUNT - 1));
-		pixel32 accent_col = (0xFFU << 24) |
-			((unsigned long)(PIN((long)(armor_rgb.red * 255.0f + 0.5f), 0L, 255L)) << 16) |
-			((unsigned long)(PIN((long)(armor_rgb.green * 255.0f + 0.5f), 0L, 255L)) << 8) |
-			(unsigned long)(PIN((long)(armor_rgb.blue * 255.0f + 0.5f), 0L, 255L));
-		real_argb_color name_col = { 1.0f, 0.95f, 0.98f, 1.0f };
+		struct faber_remote_profile const *rp_hdr = faber_social_get_cached_profile();
+		boolean fullscreen_glass =
+			named(screen, "header_skulls", 0) || named(screen, "skull_anger", 0) ||
+			named(screen, "header_service_record", 0) || named(screen, "sr_tab_0", 0) ||
+			(named(screen, "profile_manager_select_list_2", 0) &&
+			 (profile_list.step == PROFILE_STEP_NAMEPLATE || profile_list.step == PROFILE_STEP_ARMOR)) ||
+			(rp_hdr && (rp_hdr->loaded || rp_hdr->loading));
+		if (at_main_menu && !fullscreen_glass)
+	{
+		short screen_left = (short)(-(halo_screen_width() - 640) / 2);
 		short screen_right = (short)(640 + (halo_screen_width() - 640) / 2);
+		boolean np_enabled = (config_boolean("display.nameplate_enabled") != 0);
+		short np_corner = menu_nameplate_corner_get();
+		short card_w = 236;
+		short card_h = 34;
+		short card_x0 = (short)(screen_right - 6 - card_w);
 		short card_x1 = (short)(screen_right - 6);
-		short card_x0 = (short)(card_x1 - 236);
 		short card_y0 = 6, card_y1 = 40;
+		long faber_tag;
+		struct bitmap_data *faber_bmp;
 
-		if (cached_stats_index != cached_index || now_ms - cached_stats_time > 1500)
+		if (np_corner == _np_corner_top_left)
 		{
-			memset(&cached_rank_info, 0, sizeof(cached_rank_info));
-			memset(&cached_h3_ranked, 0, sizeof(cached_h3_ranked));
-			firefight_stats_get_mcc_rank(cached_index, &cached_rank_info);
-			firefight_stats_get_h3_ranked(cached_index, &cached_h3_ranked);
-			firefight_stats_get_emblem(cached_index, &cached_emblem);
-			cached_stats_index = cached_index;
-			cached_stats_time = now_ms;
+			card_x0 = (short)(screen_left + 6);
+			card_x1 = (short)(card_x0 + card_w);
+			card_y0 = 6;
+			card_y1 = (short)(card_y0 + card_h);
 		}
-		rank_info = cached_rank_info;
-		emblem = cached_emblem;
-		if (profile_list.step == PROFILE_STEP_EMBLEM &&
-			profile_list.chosen >= 0 && profile_list.chosen < profile_list.count &&
-			profile_list.indices[profile_list.chosen] == cached_index)
+		else if (np_corner == _np_corner_bottom_left)
 		{
-			emblem = profile_list.emblem;
-			cached_emblem = profile_list.emblem;
+			card_x0 = (short)(screen_left + 6);
+			card_x1 = (short)(card_x0 + card_w);
+			card_y0 = (short)(474 - card_h);
+			card_y1 = 474;
+		}
+		else if (np_corner == _np_corner_bottom_right)
+		{
+			card_x1 = (short)(screen_right - 6);
+			card_x0 = (short)(card_x1 - card_w);
+			card_y0 = (short)(474 - card_h);
+			card_y1 = 474;
 		}
 
+		if (np_enabled && cached_valid)
 		{
-			short text_x0 = (short)(card_x0 + 100);
-			short text_x1 = (short)(card_x1 - 8);
-			real card_mid_y = 0.5f * (real)(card_y0 + card_y1);
+			struct firefight_mcc_rank_info rank_info;
+			struct firefight_emblem_info emblem;
+			real_rgb_color armor_rgb = player_profile_get_rgb_color(
+				PIN(cached_profile.primary_color_index, 0, COLOR_COUNT - 1));
+			pixel32 accent_col = (0xFFU << 24) |
+				((unsigned long)(PIN((long)(armor_rgb.red * 255.0f + 0.5f), 0L, 255L)) << 16) |
+				((unsigned long)(PIN((long)(armor_rgb.green * 255.0f + 0.5f), 0L, 255L)) << 8) |
+				(unsigned long)(PIN((long)(armor_rgb.blue * 255.0f + 0.5f), 0L, 255L));
+			real_argb_color name_col = { 1.0f, 0.95f, 0.98f, 1.0f };
 
-			/* MCC Nameplate Card frame & armor color stripe */
-			firefight_draw_mcc_nameplate(card_x0, card_y0, card_x1, card_y1, emblem.nameplate, accent_col, 1.0f);
+			if (cached_stats_index != cached_index || now_ms - cached_stats_time > 1500)
+			{
+				memset(&cached_rank_info, 0, sizeof(cached_rank_info));
+				memset(&cached_h3_ranked, 0, sizeof(cached_h3_ranked));
+				firefight_stats_get_mcc_rank(cached_index, &cached_rank_info);
+				firefight_stats_get_h3_ranked(cached_index, &cached_h3_ranked);
+				firefight_stats_get_emblem(cached_index, &cached_emblem);
+				cached_stats_index = cached_index;
+				cached_stats_time = now_ms;
+			}
+			rank_info = cached_rank_info;
+			if ((profile_list.step == PROFILE_STEP_EMBLEM || profile_list.step == PROFILE_STEP_NAMEPLATE) &&
+				profile_list.chosen >= 0 && profile_list.chosen < profile_list.count &&
+				profile_list.indices[profile_list.chosen] == cached_index)
+			{
+				emblem = profile_list.emblem;
+			}
+			else
+			{
+				firefight_stats_get_emblem(cached_index, &emblem);
+				cached_emblem = emblem;
+			}
 
-			/* Custom Emblem (left) + MCC Shield & Level Icon (middle) + Halo 3 Ranked Emblem (right of shield) */
-			firefight_draw_player_emblem((short)(card_x0 + 8), (short)(card_y0 + 4), 26, &emblem, 1.0f);
-			firefight_draw_mcc_rank_icon((short)(card_x0 + 38), (short)(card_y0 + 4), 26,
-				rank_info.tour_number, rank_info.rank_in_tour, 1.0f);
-			firefight_draw_h3_ranked_icon((short)(card_x0 + 68), (short)(card_y0 + 4), 26,
-				cached_h3_ranked.rank_index, 1.0f);
+			{
+				short text_x0 = (short)(card_x0 + 100);
+				short text_x1 = (short)(card_x1 - 8);
+				real card_mid_y = 0.5f * (real)(card_y0 + card_y1);
 
-			/* Player Name slightly smaller (0.80x) and vertically centered on the nameplate backdrop */
-			menu_draw_unicode_text_scaled_vcentered(
-				text_x0,
-				text_x1,
-				card_mid_y,
-				large_font,
-				0.80f,
-				&name_col,
-				cached_profile.player_name);
+				/* MCC Nameplate Card frame & armor color stripe */
+				firefight_draw_mcc_nameplate(card_x0, card_y0, card_x1, card_y1, emblem.nameplate, accent_col, 1.0f);
+
+				/* Custom Emblem (left) + MCC Shield & Level Icon (middle) + Halo 3 Ranked Emblem (right of shield) */
+				firefight_draw_player_emblem((short)(card_x0 + 8), (short)(card_y0 + 4), 26, &emblem, 1.0f);
+				firefight_draw_mcc_rank_icon((short)(card_x0 + 38), (short)(card_y0 + 4), 26,
+					rank_info.tour_number, rank_info.rank_in_tour, 1.0f);
+				firefight_draw_h3_ranked_icon((short)(card_x0 + 68), (short)(card_y0 + 4), 26,
+					cached_h3_ranked.rank_index, 1.0f);
+
+				/* Player Name slightly smaller (0.80x) and vertically centered on the nameplate backdrop */
+				menu_draw_unicode_text_scaled_vcentered(
+					text_x0,
+					text_x1,
+					card_mid_y,
+					large_font,
+					0.80f,
+					&name_col,
+					cached_profile.player_name);
+			}
+		}
+
+		/* Top-Right FABER logo: right under nameplate in top-right, else snaps right up to top-right corner */
+		faber_tag = tag_loaded(BITMAP_GROUP_TAG, "pc\\main_menu\\faber_logo");
+		faber_bmp = (faber_tag != NONE) ? bitmap_group_try_and_get_bitmap(faber_tag, 0) : NULL;
+		if (faber_bmp)
+		{
+			short logo_w = 104;
+			short logo_h = 18;
+			rectangle2d logo_rect;
+			rectangle2d shadow_rect;
+
+			logo_rect.x1 = (short)(screen_right - 8);
+			logo_rect.x0 = (short)(logo_rect.x1 - logo_w);
+			logo_rect.y0 = (np_enabled && cached_valid && np_corner == _np_corner_top_right)
+				? (short)(card_y1 + 4)
+				: (short)8;
+			logo_rect.y1 = (short)(logo_rect.y0 + logo_h);
+
+			shadow_rect.x0 = (short)(logo_rect.x0 + 1);
+			shadow_rect.y0 = (short)(logo_rect.y0 + 1);
+			shadow_rect.x1 = (short)(logo_rect.x1 + 1);
+			shadow_rect.y1 = (short)(logo_rect.y1 + 1);
+			draw_bitmap_in_rect(faber_bmp, &shadow_rect, NULL, NULL, 0x80000000UL, NULL, TRUE);
+			draw_bitmap_in_rect(faber_bmp, &logo_rect, NULL, NULL, 0xEBFFFFFFUL, NULL, TRUE);
+		}
 		}
 	}
 
-	/* 2. Profiles -> EDIT PROFILE / CUSTOMISE EMBLEM / CHANGE COLOUR overlays */
+	/* 2. Profiles -> SELECT PROFILE nameplate rows & EDIT PROFILE / CUSTOMISE EMBLEM / CHANGE COLOUR overlays */
 	if (named(screen, "profile_manager_select_list_2", 0))
 	{
+		if (profile_list.step == PROFILE_STEP_SELECT)
+		{
+			static struct
+			{
+				long profile_index;
+				struct firefight_emblem_info emblem;
+				struct firefight_mcc_rank_info rank;
+				struct firefight_h3_ranked_info h3_rank;
+				boolean valid;
+			} s_row_stats[MAXIMUM_PROFILES];
+			static unsigned long s_row_stats_time = 0;
+			boolean refresh_rows = (now_ms - s_row_stats_time > 1500);
+			short r;
+
+			if (!refresh_rows)
+			{
+				for (r = 0; r < PROFILE_ROWS; r++)
+				{
+					short row_item = (short)(profile_list.first + r);
+					if (row_item >= 0 && row_item < profile_list.count)
+					{
+						if (!s_row_stats[row_item].valid ||
+							s_row_stats[row_item].profile_index != profile_list.indices[row_item])
+						{
+							refresh_rows = TRUE;
+							break;
+						}
+					}
+				}
+			}
+			if (refresh_rows)
+			{
+				short i;
+				for (i = 0; i < profile_list.count && i < MAXIMUM_PROFILES; i++)
+				{
+					s_row_stats[i].profile_index = profile_list.indices[i];
+					memset(&s_row_stats[i].rank, 0, sizeof(s_row_stats[i].rank));
+					memset(&s_row_stats[i].h3_rank, 0, sizeof(s_row_stats[i].h3_rank));
+					firefight_stats_get_emblem(profile_list.indices[i], &s_row_stats[i].emblem);
+					firefight_stats_get_mcc_rank(profile_list.indices[i], &s_row_stats[i].rank);
+					firefight_stats_get_h3_ranked(profile_list.indices[i], &s_row_stats[i].h3_rank);
+					s_row_stats[i].valid = TRUE;
+				}
+				s_row_stats_time = now_ms;
+			}
+
+			for (r = 0; r < PROFILE_ROWS; r++)
+			{
+				short row_item = (short)(profile_list.first + r);
+				short x0, y0, x1, y1;
+				boolean is_foc;
+				real row_alpha;
+				real_rgb_color r_rgb;
+				pixel32 r_accent;
+				real_argb_color r_name_col;
+				short st_num, sr_in_tour;
+
+				if (row_item < 0 || row_item >= profile_list.count || !s_row_stats[row_item].valid)
+					continue;
+				x0 = 42;
+				y0 = (short)(74 + r * 30);
+				x1 = 376;
+				y1 = (short)(y0 + 26);
+				is_foc = (row_item == profile_list.chosen);
+				row_alpha = is_foc ? 1.0f : 0.78f;
+
+				r_rgb = player_profile_get_rgb_color(
+					PIN(profile_list.profiles[row_item].primary_color_index, 0, COLOR_COUNT - 1));
+				r_accent = (0xFFU << 24) |
+					((unsigned long)(PIN((long)(r_rgb.red * 255.0f + 0.5f), 0L, 255L)) << 16) |
+					((unsigned long)(PIN((long)(r_rgb.green * 255.0f + 0.5f), 0L, 255L)) << 8) |
+					(unsigned long)(PIN((long)(r_rgb.blue * 255.0f + 0.5f), 0L, 255L));
+
+				firefight_draw_mcc_nameplate(x0, y0, x1, y1,
+					s_row_stats[row_item].emblem.nameplate, r_accent, row_alpha);
+				menu_draw_quad_rect((short)(x0 + 4), (short)(y0 + 1), (short)(x0 + 196), (short)(y1 - 1),
+					is_foc ? 0x62050D1AUL : 0x7A050D1AUL);
+
+				if (is_foc)
+				{
+					menu_draw_quad_rect(x0, y0, x1, (short)(y0 + 1), 0xFF72E2FFUL);
+					menu_draw_quad_rect(x0, (short)(y1 - 1), x1, y1, 0xFF72E2FFUL);
+					menu_draw_quad_rect((short)(x1 - 1), y0, x1, y1, 0xFF72E2FFUL);
+				}
+
+				st_num = s_row_stats[row_item].rank.tour_number > 0 ? s_row_stats[row_item].rank.tour_number : 1;
+				sr_in_tour = s_row_stats[row_item].rank.rank_in_tour > 0 ? s_row_stats[row_item].rank.rank_in_tour : 1;
+				firefight_draw_player_emblem((short)(x0 + 7), (short)(y0 + 3), 20,
+					&s_row_stats[row_item].emblem, row_alpha);
+				firefight_draw_mcc_rank_icon((short)(x0 + 31), (short)(y0 + 3), 20,
+					st_num, sr_in_tour, row_alpha);
+				firefight_draw_h3_ranked_icon((short)(x0 + 55), (short)(y0 + 3), 20,
+					s_row_stats[row_item].h3_rank.rank_index, row_alpha);
+
+				r_name_col.alpha = row_alpha;
+				r_name_col.red = is_foc ? 1.0f : 0.88f;
+				r_name_col.green = is_foc ? 1.0f : 0.94f;
+				r_name_col.blue = 1.0f;
+				menu_draw_unicode_text_scaled_vcentered((short)(x0 + 81), (short)(x1 - 8),
+					(real)y0 + 13.0f, large_font, 0.76f, &r_name_col,
+					profile_list.profiles[row_item].player_name);
+			}
+		}
+
 		if (profile_list.step != PROFILE_STEP_SELECT)
 		{
 			real_argb_color hdr_col = { 1.0f, 0.16f, 0.59f, 1.0f };
 			wchar_t const *hdr_text =
+				(profile_list.step == PROFILE_STEP_NAMEPLATE) ? L"SELECT NAMEPLATE" :
+				(profile_list.step == PROFILE_STEP_ARMOR) ? L"ARMOR HALL" :
 				(profile_list.step == PROFILE_STEP_EMBLEM) ? L"CUSTOMISE EMBLEM" :
 				(profile_list.step == PROFILE_STEP_COLOR) ? L"CHANGE COLOUR" :
 				L"EDIT PROFILE";
@@ -16349,14 +17581,14 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				}
 			}
 			sel_rank = sel_cached_rank;
-			if (profile_list.step == PROFILE_STEP_EMBLEM)
+			if (profile_list.step == PROFILE_STEP_EMBLEM || profile_list.step == PROFILE_STEP_NAMEPLATE)
 			{
 				sel_emblem = profile_list.emblem;
-				sel_cached_emblem = profile_list.emblem;
 			}
 			else
 			{
-				sel_emblem = sel_cached_emblem;
+				firefight_stats_get_emblem(sel_index, &sel_emblem);
+				sel_cached_emblem = sel_emblem;
 			}
 			t_num = sel_rank.tour_number > 0 ? sel_rank.tour_number : 1;
 			r_in_tour = sel_rank.rank_in_tour > 0 ? sel_rank.rank_in_tour : 1;
@@ -16365,8 +17597,16 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			{
 				real_argb_color lbl_col = { 1.0f, 0.16f, 0.59f, 1.0f };
 				real_argb_color white_col = { 1.0f, 0.95f, 0.98f, 1.0f };
+				real_argb_color lock_col = { 1.0f, 1.0f, 0.42f, 0.25f };
+				real_argb_color unlock_col = { 1.0f, 0.35f, 0.92f, 0.55f };
 				wchar_t r_wide[32];
 				wchar_t t_wide[48];
+				char req_buf[128] = "";
+				long cur_val = 0, target_val = 0;
+				boolean is_unlocked = TRUE;
+				short erow = profile_list.emblem_row;
+				long pid = (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
+					? profile_list.indices[profile_list.chosen] : NONE;
 
 				/* Large Live Emblem Preview Box */
 				menu_draw_quad_rect(456, 114, 562, 220, 0xCC050E1A);
@@ -16374,28 +17614,510 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				menu_draw_quad_rect(456, 218, 562, 220, 0xFF2896FF);
 				menu_draw_quad_rect(456, 114, 458, 220, 0xFF2896FF);
 				menu_draw_quad_rect(560, 114, 562, 220, 0xFF2896FF);
-				firefight_draw_player_emblem(463, 121, 92, &sel_emblem, 1.0f);
+				firefight_draw_player_emblem(463, 121, 92, &profile_list.emblem, 1.0f);
 
-				menu_draw_unicode_text(432, 228, 586, 248, small_font, 2, &lbl_col, L"LIVE EMBLEM PREVIEW");
+				menu_draw_unicode_text(414, 226, 604, 246, small_font, 2, &lbl_col, L"LIVE EMBLEM PREVIEW");
 
-				/* MCC Nameplate + Rank & Tour Card below preview */
-				firefight_draw_mcc_nameplate(438, 256, 580, 314, sel_emblem.nameplate, 0, 1.0f);
-				firefight_draw_mcc_rank_icon(444, 265, 36, t_num, r_in_tour, 1.0f);
+				/* MCC Nameplate + Rank & Tour Card below preview (432..586 x 252..294 = 154x42, 3.67:1) */
+				firefight_draw_mcc_nameplate(432, 252, 586, 294, profile_list.emblem.nameplate, 0, 1.0f);
+				firefight_draw_mcc_rank_icon(438, 260, 26, t_num, r_in_tour, 1.0f);
 				text_widen(r_wide, NUMBEROF(r_wide), sel_rank.rank_name ? sel_rank.rank_name : "Recruit");
 				text_widen(t_wide, NUMBEROF(t_wide), sel_rank.tour_name ? sel_rank.tour_name : "Tour 1 (Bronze)");
-				menu_draw_unicode_text(486, 266, 576, 286, large_font, 0, &white_col, r_wide);
-				menu_draw_unicode_text(486, 286, 576, 306, small_font, 0, &lbl_col, t_wide);
+				menu_draw_unicode_text_scaled_vcentered(470, 582, 266.0f, large_font, 0.78f, &white_col, r_wide);
+				menu_draw_unicode_text_scaled_vcentered(470, 582, 283.0f, small_font, 0.75f, &lbl_col, t_wide);
 
-				menu_draw_unicode_text(432, 332, 586, 370, small_font, 2, &lbl_col,
-					L"LEFT/RIGHT OR CLICK\r\nTO CUSTOMISE");
+				/* Unlock requirement & live progress readout */
+				if (pid != NONE)
+				{
+					if (erow == 0)
+						is_unlocked = firefight_stats_emblem_fg_unlocked(pid, profile_list.emblem.foreground, req_buf, sizeof(req_buf), &cur_val, &target_val);
+					else if (erow == 2)
+						is_unlocked = firefight_stats_emblem_bg_unlocked(pid, profile_list.emblem.background, req_buf, sizeof(req_buf), &cur_val, &target_val);
+					else if (erow == 6)
+						is_unlocked = firefight_stats_nameplate_unlocked(pid, profile_list.emblem.nameplate, req_buf, sizeof(req_buf), &cur_val, &target_val);
+				}
+
+				menu_draw_quad_rect(432, 302, 586, 360, 0xC006101E);
+				menu_draw_quad_rect(432, 302, 586, 304, is_unlocked ? 0xFF2896FF : 0xFFFF6838);
+				if (!is_unlocked && req_buf[0])
+				{
+					wchar_t req_wide[96];
+					wchar_t prog_wide[48];
+					text_widen(req_wide, NUMBEROF(req_wide), req_buf);
+					menu_draw_unicode_text(438, 306, 580, 322, small_font, 0, &lock_col, L"LOCKED");
+					menu_draw_unicode_text_scaled_vcentered(438, 580, 332.0f, small_font, 0.85f, &white_col, req_wide);
+					if (target_val > 0)
+					{
+						long pct_w = (142 * PIN(cur_val, 0, target_val)) / target_val;
+						usnprintf(prog_wide, NUMBEROF(prog_wide) - 1, L"%ld / %ld", cur_val, target_val);
+						menu_draw_quad_rect(438, 346, 580, 352, 0xFF162436);
+						if (pct_w > 0)
+							menu_draw_quad_rect(438, 346, (short)(438 + pct_w), 352, 0xFF3CB4FF);
+						menu_draw_unicode_text(504, 306, 580, 322, small_font, 1, &lbl_col, prog_wide);
+					}
+				}
+				else
+				{
+					char next_lbl[64] = "";
+					long next_cur = 0, next_target = 0;
+					boolean anim = (erow == 6) && firefight_stats_nameplate_is_animated(profile_list.emblem.nameplate);
+					menu_draw_unicode_text_scaled_vcentered(438, 580, 314.0f, small_font, 0.80f, &unlock_col,
+						anim ? L"UNLOCKED [ANIMATED 60FPS]" : L"UNLOCKED & EQUIPPED");
+					if (erow == 7)
+					{
+						menu_draw_unicode_text_scaled_vcentered(438, 580, 336.0f, small_font, 0.80f, &lbl_col,
+							L"SHOW OR HIDE MAIN MENU NAMEPLATE");
+					}
+					else if (erow == 8)
+					{
+						menu_draw_unicode_text_scaled_vcentered(438, 580, 336.0f, small_font, 0.80f, &lbl_col,
+							L"CORNER; FABER SNAPS TOP-RIGHT");
+					}
+					else if (pid != NONE && firefight_stats_get_next_weapon_mastery(pid, next_lbl, sizeof(next_lbl), &next_cur, &next_target) && next_target > 0)
+					{
+						wchar_t nw[64];
+						long pct_w = (142 * PIN(next_cur, 0, next_target)) / next_target;
+						text_widen(nw, NUMBEROF(nw), next_lbl);
+						menu_draw_unicode_text_scaled_vcentered(438, 580, 332.0f, small_font, 0.85f, &white_col, nw);
+						menu_draw_quad_rect(438, 346, 580, 352, 0xFF162436);
+						if (pct_w > 0)
+							menu_draw_quad_rect(438, 346, (short)(438 + pct_w), 352, 0xFFFFB830);
+					}
+					else
+					{
+						menu_draw_unicode_text_scaled_vcentered(438, 580, 336.0f, small_font, 0.85f, &lbl_col,
+							L"LEFT/RIGHT OR CLICK TO CUSTOMISE");
+					}
+				}
+			}
+			else if (profile_list.step == PROFILE_STEP_NAMEPLATE)
+			{
+				static wchar_t const *const s_np_tabs[6] =
+				{
+					L"ALL (72)", L"CORE (10)", L"PRESTIGE (6)", L"EVENTS (4)", L"FLAGS (12)", L"WEAPONS (40)"
+				};
+				static short const s_tab_x0[6] = { 36, 102, 176, 268, 352, 432 };
+				static short const s_tab_x1[6] = { 98, 172, 264, 348, 428, 516 };
+				static short const s_col_x[2] = { 44, 200 };
+				short ids[FIREFIGHT_NAMEPLATE_COUNT];
+				short cnt = np_grid_collect(profile_list.np_tab, ids);
+				short total_rows = (short)((cnt + 1) / 2);
+				short unlocked_total = 0;
+				short sel_np = (cnt > 0) ? ids[PIN(profile_list.np_cursor, 0, cnt - 1)] : 0;
+				real_rgb_color sp_rgb = player_profile_get_rgb_color(
+					PIN(profile_list.profiles[profile_list.chosen].primary_color_index, 0, COLOR_COUNT - 1));
+				pixel32 sp_accent = (0xFFU << 24) |
+					((unsigned long)(PIN((long)(sp_rgb.red * 255.0f + 0.5f), 0L, 255L)) << 16) |
+					((unsigned long)(PIN((long)(sp_rgb.green * 255.0f + 0.5f), 0L, 255L)) << 8) |
+					(unsigned long)(PIN((long)(sp_rgb.blue * 255.0f + 0.5f), 0L, 255L));
+				real_argb_color lbl_col = { 1.0f, 0.45f, 0.78f, 1.0f };
+				real_argb_color white_col = { 1.0f, 0.96f, 0.98f, 1.0f };
+				real_argb_color gold_col = { 1.0f, 1.0f, 0.80f, 0.28f };
+				real_argb_color green_col = { 1.0f, 0.35f, 0.92f, 0.55f };
+				real_argb_color lock_col = { 1.0f, 1.0f, 0.44f, 0.28f };
+				real_argb_color muted_col = { 1.0f, 0.68f, 0.78f, 0.90f };
+				short i, r, c;
+				char req_buf[96] = "";
+				char cat_buf[32] = "";
+				char desc_buf[224] = "";
+				long cur_val = 0, tgt_val = 1;
+				boolean sel_unlocked;
+				boolean sel_equipped;
+				boolean sel_anim;
+				wchar_t cnt_w[40];
+				struct firefight_h3_ranked_info sel_h3;
+
+				for (i = 0; i < FIREFIGHT_NAMEPLATE_COUNT; i++)
+				{
+					if (firefight_stats_nameplate_unlocked(sel_index, i, NULL, 0, NULL, NULL))
+						unlocked_total++;
+				}
+
+				/* Full clean panel backdrop */
+				menu_draw_quad_rect(32, 50, 608, 412, 0xEB050C18UL);
+				menu_draw_quad_rect(32, 50, 608, 51, 0xCC2896FFUL);
+				menu_draw_quad_rect(32, 411, 608, 412, 0xCC2896FFUL);
+				menu_draw_quad_rect(32, 50, 33, 412, 0xCC2896FFUL);
+				menu_draw_quad_rect(607, 50, 608, 412, 0xCC2896FFUL);
+
+				/* 6 Category Filter Pills */
+				for (i = 0; i < 6; i++)
+				{
+					boolean active = (profile_list.np_tab == i);
+					menu_draw_quad_rect(s_tab_x0[i], 56, s_tab_x1[i], 76, active ? 0xD814426EUL : 0xB0091828UL);
+					menu_draw_quad_rect(s_tab_x0[i], 56, s_tab_x1[i], 57, active ? 0xFF56D4FFUL : 0x882896FFUL);
+					menu_draw_quad_rect(s_tab_x0[i], 75, s_tab_x1[i], 76, active ? 0xFF56D4FFUL : 0x882896FFUL);
+					menu_draw_unicode_text_scaled_vcentered((short)(s_tab_x0[i] + 3), (short)(s_tab_x1[i] - 3),
+						66.0f, small_font, 0.66f, active ? &white_col : &lbl_col, s_np_tabs[i]);
+				}
+				usnprintf(cnt_w, NUMBEROF(cnt_w) - 1, L"%d / %d", (int)unlocked_total, (int)FIREFIGHT_NAMEPLATE_COUNT);
+				menu_draw_unicode_text(520, 58, 602, 76, small_font, 1, &gold_col, cnt_w);
+
+				/* Left Scrollable 2x5 Nameplate Grid */
+				menu_draw_quad_rect(38, 84, 366, 400, 0xAA040A14UL);
+				for (r = 0; r < 5; r++)
+				{
+					for (c = 0; c < 2; c++)
+					{
+						short idx = (short)((profile_list.np_scroll + r) * 2 + c);
+						short tx0, ty0, tx1, ty1;
+						short np_id;
+						boolean unlocked, equipped, focused, anim;
+						struct faber_live_event ev;
+						boolean is_event_live = FALSE;
+
+						if (idx >= cnt)
+							continue;
+						np_id = ids[idx];
+						tx0 = s_col_x[c];
+						tx1 = (short)(tx0 + 150);
+						ty0 = (short)(90 + r * 60);
+						ty1 = (short)(ty0 + 42);
+						unlocked = firefight_stats_nameplate_unlocked(sel_index, np_id, NULL, 0, NULL, NULL);
+						equipped = (np_id == profile_list.emblem_saved.nameplate);
+						focused = (idx == profile_list.np_cursor);
+						anim = firefight_stats_nameplate_is_animated(np_id);
+						if (np_id >= FIREFIGHT_NAMEPLATE_EVENT_START &&
+							np_id < FIREFIGHT_NAMEPLATE_FLAG_START &&
+							faber_events_find_by_nameplate(np_id, &ev) &&
+							ev.currently_active)
+						{
+							is_event_live = TRUE;
+						}
+
+						firefight_draw_mcc_nameplate(tx0, ty0, tx1, ty1, np_id, sp_accent, unlocked ? 1.0f : 0.42f);
+						if (!unlocked)
+						{
+							menu_draw_quad_rect(tx0, ty0, tx1, ty1, 0x70040812UL);
+							menu_draw_quad_rect((short)(tx1 - 44), (short)(ty0 + 2), (short)(tx1 - 2), (short)(ty0 + 13), 0xCC280E08UL);
+							menu_draw_unicode_text_scaled_vcentered((short)(tx1 - 42), (short)(tx1 - 4),
+								(real)ty0 + 7.5f, small_font, 0.56f, &lock_col, L"LOCKED");
+						}
+						if (equipped)
+						{
+							menu_draw_quad_rect((short)(tx0 + 2), (short)(ty0 + 2), (short)(tx0 + 52), (short)(ty0 + 13), 0xD80A3018UL);
+							menu_draw_unicode_text_scaled_vcentered((short)(tx0 + 4), (short)(tx0 + 50),
+								(real)ty0 + 7.5f, small_font, 0.56f, &green_col, L"EQUIPPED");
+						}
+						if (is_event_live)
+						{
+							menu_draw_quad_rect((short)(tx0 + 2), (short)(ty1 - 12), (short)(tx0 + 34), (short)(ty1 - 2), 0xDD0E3A20UL);
+							menu_draw_unicode_text_scaled_vcentered((short)(tx0 + 4), (short)(tx0 + 32),
+								(real)ty1 - 7.0f, small_font, 0.54f, &green_col, L"LIVE");
+						}
+						else if (np_id >= FIREFIGHT_NAMEPLATE_FLAG_START)
+						{
+							menu_draw_quad_rect((short)(tx0 + 2), (short)(ty1 - 12), (short)(tx0 + 34), (short)(ty1 - 2), 0xCC0D2B48UL);
+							menu_draw_unicode_text_scaled_vcentered((short)(tx0 + 4), (short)(tx0 + 32),
+								(real)ty1 - 7.0f, small_font, 0.54f, &lbl_col, L"FREE");
+						}
+						if (anim)
+						{
+							menu_draw_quad_rect((short)(tx1 - 32), (short)(ty1 - 12), (short)(tx1 - 2), (short)(ty1 - 2), 0xCC302006UL);
+							menu_draw_unicode_text_scaled_vcentered((short)(tx1 - 30), (short)(tx1 - 4),
+								(real)ty1 - 7.0f, small_font, 0.54f, &gold_col, L"ANIM");
+						}
+						if (focused)
+						{
+							menu_draw_quad_rect((short)(tx0 - 2), (short)(ty0 - 2), (short)(tx1 + 2), ty0, 0xFF72E2FFUL);
+							menu_draw_quad_rect((short)(tx0 - 2), ty1, (short)(tx1 + 2), (short)(ty1 + 2), 0xFF72E2FFUL);
+							menu_draw_quad_rect((short)(tx0 - 2), ty0, tx0, ty1, 0xFF72E2FFUL);
+							menu_draw_quad_rect(tx1, ty0, (short)(tx1 + 2), ty1, 0xFF72E2FFUL);
+						}
+						menu_draw_unicode_text_scaled_vcentered(tx0, tx1, (real)ty1 + 7.0f,
+							small_font, 0.62f, focused ? &white_col : &muted_col, g_mcc_nameplate_names[np_id]);
+					}
+				}
+				if (total_rows > 5)
+				{
+					short max_scroll = (short)(total_rows - 5);
+					short trk_h = 286;
+					short th_h = (short)MAX(24, (trk_h * 5) / total_rows);
+					short th_y = (short)(90 + ((trk_h - th_h) * profile_list.np_scroll) / MAX(1, max_scroll));
+					menu_draw_quad_rect(358, 90, 363, 376, 0x88102030UL);
+					menu_draw_quad_rect(358, th_y, 363, (short)(th_y + th_h), 0xFF38A8FFUL);
+				}
+
+				/* Right Spacious Live Preview & Requirement Card */
+				menu_draw_quad_rect(374, 84, 600, 400, 0xD8071324UL);
+				menu_draw_quad_rect(374, 84, 600, 85, 0xCC2896FFUL);
+				menu_draw_quad_rect(374, 399, 600, 400, 0xCC2896FFUL);
+				menu_draw_quad_rect(374, 84, 375, 400, 0xCC2896FFUL);
+				menu_draw_quad_rect(599, 84, 600, 400, 0xCC2896FFUL);
+
+				menu_draw_unicode_text_scaled_vcentered(384, 590, 97.0f, small_font, 0.72f, &lbl_col, L"LIVE NAMEPLATE PREVIEW");
+				sel_unlocked = firefight_stats_nameplate_unlocked(sel_index, sel_np, req_buf, sizeof(req_buf), &cur_val, &tgt_val);
+				sel_equipped = (sel_np == profile_list.emblem_saved.nameplate);
+				sel_anim = firefight_stats_nameplate_is_animated(sel_np);
+				firefight_stats_nameplate_unlock_details(sel_np, cat_buf, sizeof(cat_buf), desc_buf, sizeof(desc_buf));
+				memset(&sel_h3, 0, sizeof(sel_h3));
+				firefight_stats_get_h3_ranked(sel_index, &sel_h3);
+
+				/* Wide live nameplate preview card (206x52) */
+				firefight_draw_mcc_nameplate(384, 108, 590, 160, sel_np, sp_accent, 1.0f);
+				menu_draw_quad_rect(386, 110, 520, 158, 0x58050D1AUL);
+				firefight_draw_player_emblem(390, 118, 28, &profile_list.emblem, 1.0f);
+				firefight_draw_mcc_rank_icon(422, 118, 28, t_num, r_in_tour, 1.0f);
+				firefight_draw_h3_ranked_icon(454, 118, 28, sel_h3.rank_index, 1.0f);
+				menu_draw_unicode_text_scaled_vcentered(486, 584, 134.0f, large_font, 0.76f, &white_col,
+					profile_list.profiles[profile_list.chosen].player_name);
+
+				/* Category + Animated Badges */
+				{
+					wchar_t cat_w[32];
+					text_widen(cat_w, NUMBEROF(cat_w), cat_buf);
+					menu_draw_quad_rect(384, 168, 456, 184, 0xCC12304C);
+					menu_draw_unicode_text_scaled_vcentered(388, 452, 176.0f, small_font, 0.66f, &lbl_col, cat_w);
+					if (sel_anim)
+					{
+						menu_draw_quad_rect(462, 168, 558, 184, 0xCC332208);
+						menu_draw_unicode_text_scaled_vcentered(466, 554, 176.0f, small_font, 0.66f, &gold_col, L"ANIMATED 60FPS");
+					}
+				}
+
+				/* Title & Status */
+				menu_draw_unicode_text_scaled_vcentered(384, 590, 198.0f, large_font, 0.80f, &white_col,
+					g_mcc_nameplate_names[sel_np]);
+				menu_draw_unicode_text_scaled_vcentered(384, 590, 217.0f, small_font, 0.74f,
+					sel_equipped ? &green_col : (sel_unlocked ? &lbl_col : &lock_col),
+					sel_equipped ? L"UNLOCKED & EQUIPPED" :
+					sel_unlocked ? L"UNLOCKED - CLICK TO EQUIP" : L"LOCKED");
+
+				/* Progress Bar (cur / target + %) */
+				{
+					long safe_tgt = MAX(1L, tgt_val);
+					long clamped_cur = PIN(cur_val, 0L, safe_tgt);
+					long pct = (100L * clamped_cur) / safe_tgt;
+					long fill_w = (204L * clamped_cur) / safe_tgt;
+					wchar_t prog_w[48];
+
+					menu_draw_unicode_text_scaled_vcentered(384, 468, 236.0f, small_font, 0.70f, &muted_col, L"PROGRESS");
+					usnprintf(prog_w, NUMBEROF(prog_w) - 1, L"%ld / %ld (%ld%%)", cur_val, safe_tgt, pct);
+					menu_draw_unicode_text(470, 229, 590, 244, small_font, 1, &white_col, prog_w);
+					menu_draw_quad_rect(384, 247, 590, 256, 0xFF142436UL);
+					if (fill_w > 0)
+						menu_draw_quad_rect(384, 247, (short)(384 + fill_w), 256, sel_unlocked ? 0xFF3CE07AUL : 0xFF3CB4FFUL);
+				}
+
+				/* Spacious HOW TO UNLOCK card */
+				menu_draw_quad_rect(384, 266, 590, 356, 0xB8040B16UL);
+				menu_draw_quad_rect(384, 266, 590, 268, sel_unlocked ? 0xFF2896FFUL : 0xFFFF6838UL);
+				menu_draw_unicode_text_scaled_vcentered(392, 582, 278.0f, small_font, 0.72f, &lbl_col, L"HOW TO UNLOCK");
+				menu_draw_wrapped_text(392, 289, 584, 4, 15, small_font, 0.76f, &white_col, desc_buf);
+
+				/* Bottom EQUIP & BACK buttons */
+				menu_draw_quad_rect(384, 364, 482, 390, sel_unlocked ? 0xD8144674UL : 0x88141E28UL);
+				menu_draw_quad_rect(384, 364, 482, 365, sel_unlocked ? 0xFF56D4FFUL : 0x66405060UL);
+				menu_draw_quad_rect(384, 389, 482, 390, sel_unlocked ? 0xFF56D4FFUL : 0x66405060UL);
+				menu_draw_unicode_text_scaled_vcentered(388, 478, 377.0f, small_font, 0.78f,
+					sel_unlocked ? &white_col : &muted_col, L"EQUIP");
+
+				menu_draw_quad_rect(492, 364, 590, 390, 0xC00B1C30UL);
+				menu_draw_quad_rect(492, 364, 590, 365, 0xAA2896FFUL);
+				menu_draw_quad_rect(492, 389, 590, 390, 0xAA2896FFUL);
+				menu_draw_unicode_text_scaled_vcentered(496, 586, 377.0f, small_font, 0.78f, &white_col, L"BACK");
+			}
+			else if (profile_list.step == PROFILE_STEP_ARMOR)
+			{
+				static char const *const s_sp_presets[FABER_SPARTAN_PRESET_COUNT] =
+				{
+					"Mk V Standard", "ODST Drop", "CQB Breacher", "Recon Stealth", "Legendary Cmdr"
+				};
+				short species = (short)PIN(profile_list.armor.species, 0, FABER_SPECIES_COUNT - 1);
+				short r;
+				real_argb_color lbl_col = { 1.0f, 0.45f, 0.78f, 1.0f };
+				real_argb_color white_col = { 1.0f, 0.96f, 0.98f, 1.0f };
+				real_argb_color gold_col = { 1.0f, 1.0f, 0.80f, 0.28f };
+				real_argb_color green_col = { 1.0f, 0.35f, 0.92f, 0.55f };
+				real_argb_color lock_col = { 1.0f, 1.0f, 0.44f, 0.28f };
+				real_argb_color muted_col = { 1.0f, 0.68f, 0.78f, 0.90f };
+				char req_buf[128] = "";
+				boolean loadout_ok = armor_hall_loadout_unlocked(sel_index, &profile_list.armor, req_buf, sizeof(req_buf));
+
+				/* Outer Glass Panel */
+				menu_draw_quad_rect(32, 50, 608, 412, 0xEE050C18UL);
+				menu_draw_quad_rect(32, 50, 608, 51, 0xCC2896FFUL);
+				menu_draw_quad_rect(32, 411, 608, 412, 0xCC2896FFUL);
+				menu_draw_quad_rect(32, 50, 33, 412, 0xCC2896FFUL);
+				menu_draw_quad_rect(607, 50, 608, 412, 0xCC2896FFUL);
+
+				/* Left Customization Panel */
+				menu_draw_quad_rect(38, 54, 368, 404, 0xAA040A14UL);
+
+				/* Species Toggle Pills (SPARTAN-II vs SANGHEILI ELITE) */
+				for (r = 0; r < 2; r++)
+				{
+					short bx0 = (r == 0) ? 42 : 204;
+					short bx1 = (r == 0) ? 198 : 364;
+					boolean act = (species == r);
+					menu_draw_quad_rect(bx0, 56, bx1, 74, act ? 0xD8144674UL : 0xB0091828UL);
+					menu_draw_quad_rect(bx0, 56, bx1, 57, act ? 0xFF56D4FFUL : 0x882896FFUL);
+					menu_draw_unicode_text_scaled_vcentered((short)(bx0 + 4), (short)(bx1 - 4), 65.0f,
+						small_font, 0.68f, act ? &white_col : &lbl_col,
+						(r == 0) ? L"SPARTAN-II [Q/E]" : L"SANGHEILI ELITE");
+				}
+
+				/* OpenCE Compatibility Badge */
+				menu_draw_quad_rect(42, 76, 364, 90, 0xCC0A281EUL);
+				menu_draw_unicode_text_scaled_vcentered(46, 360, 83.0f, small_font, 0.60f, &green_col,
+					L"100% OPENCE CROSS-PLAY COMPATIBLE (CLIENT RENDER)");
+
+				/* 14 Interactive Rows */
+				for (r = 0; r < 14; r++)
+				{
+					short ry0 = (short)(94 + r * 19);
+					short ry1 = (short)(ry0 + 18);
+					boolean foc = (profile_list.armor_cursor == r);
+					wchar_t left_w[32];
+					wchar_t right_w[48];
+					short swatch_color_idx = -1;
+
+					menu_draw_quad_rect(42, ry0, 364, ry1, foc ? 0xD8143F68UL : ((r & 1) ? 0x90071222UL : 0x70050E1CUL));
+					if (foc)
+					{
+						menu_draw_quad_rect(42, ry0, 364, (short)(ry0 + 1), 0xFF72E2FFUL);
+						menu_draw_quad_rect(42, (short)(ry1 - 1), 364, ry1, 0xFF72E2FFUL);
+					}
+
+					left_w[0] = 0;
+					right_w[0] = 0;
+					if (r == 0)
+					{
+						ustrncpy(left_w, L"SPECIES", NUMBEROF(left_w) - 1);
+						ustrncpy(right_w, (species == _faber_species_elite) ? L"< SANGHEILI ELITE >" : L"< SPARTAN-II >", NUMBEROF(right_w) - 1);
+					}
+					else if (r == 1)
+					{
+						char const *pname = (species == _faber_species_elite)
+							? faber_armor_elite_preset_name(profile_list.armor.elite_preset)
+							: s_sp_presets[PIN(profile_list.armor.spartan_preset, 0, FABER_SPARTAN_PRESET_COUNT - 1)];
+						char tmp[48];
+						ustrncpy(left_w, L"PRESET", NUMBEROF(left_w) - 1);
+						snprintf(tmp, sizeof(tmp), "< %s >", pname ? pname : "Standard");
+						text_widen(right_w, NUMBEROF(right_w), tmp);
+					}
+					else if (r >= 2 && r <= 9)
+					{
+						short slot = (short)(r - 2);
+						char const *sname = faber_armor_slot_name(species, slot);
+						char const *pname = faber_armor_perm_name(species, slot, profile_list.armor.region_perms[slot]);
+						char tmp[48];
+						text_widen(left_w, NUMBEROF(left_w), sname ? sname : "SLOT");
+						snprintf(tmp, sizeof(tmp), "< %s >", pname ? pname : "Standard");
+						text_widen(right_w, NUMBEROF(right_w), tmp);
+					}
+					else if (r == 10)
+					{
+						swatch_color_idx = (short)PIN(profile_list.armor.primary_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+						ustrncpy(left_w, L"PRIMARY COLOR", NUMBEROF(left_w) - 1);
+						usnprintf(right_w, NUMBEROF(right_w) - 1, L"< %s >", g_halo_color_names[swatch_color_idx]);
+					}
+					else if (r == 11)
+					{
+						swatch_color_idx = (short)PIN(profile_list.armor.secondary_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+						ustrncpy(left_w, L"SECONDARY COLOR", NUMBEROF(left_w) - 1);
+						usnprintf(right_w, NUMBEROF(right_w) - 1, L"< %s >", g_halo_color_names[swatch_color_idx]);
+					}
+					else if (r == 12)
+					{
+						swatch_color_idx = (short)PIN(profile_list.armor.visor_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+						ustrncpy(left_w, (species == _faber_species_elite) ? L"PLASMA GLOW" : L"VISOR TINT", NUMBEROF(left_w) - 1);
+						usnprintf(right_w, NUMBEROF(right_w) - 1, L"< %s >", g_halo_color_names[swatch_color_idx]);
+					}
+					else
+					{
+						short c_idx = firefight_stats_get_country_code_idx(sel_index);
+						char tmp[48];
+						ustrncpy(left_w, L"NATIONALITY", NUMBEROF(left_w) - 1);
+						snprintf(tmp, sizeof(tmp), "< %s [%s] >",
+							firefight_stats_country_name_str(c_idx), firefight_stats_country_code_str(c_idx));
+						text_widen(right_w, NUMBEROF(right_w), tmp);
+					}
+
+					menu_draw_unicode_text_scaled_vcentered(48, 178, (real)ry0 + 9.0f, small_font, 0.68f,
+						foc ? &white_col : &lbl_col, left_w);
+					if (swatch_color_idx >= 0)
+					{
+						real_rgb_color sw_rgb = player_profile_get_rgb_color(PIN(swatch_color_idx, 0, COLOR_COUNT - 1));
+						pixel32 sw_argb = (0xFFU << 24) |
+							((unsigned long)(PIN((long)(sw_rgb.red * 255.0f + 0.5f), 0L, 255L)) << 16) |
+							((unsigned long)(PIN((long)(sw_rgb.green * 255.0f + 0.5f), 0L, 255L)) << 8) |
+							(unsigned long)(PIN((long)(sw_rgb.blue * 255.0f + 0.5f), 0L, 255L));
+						menu_draw_quad_rect(180, (short)(ry0 + 3), 194, (short)(ry1 - 3), sw_argb);
+					}
+					menu_draw_unicode_text_scaled_vcentered(198, 360, (real)ry0 + 9.0f, small_font, 0.68f,
+						foc ? &white_col : &muted_col, right_w);
+				}
+
+				/* Xbox Elite Auto-Extraction Bar + Re-scan Button */
+				{
+					char const *xstat = faber_armor_xbox_status_text();
+					wchar_t xw[64];
+					text_widen(xw, NUMBEROF(xw), xstat ? xstat : "Xbox Elite donor ready");
+					menu_draw_quad_rect(42, 372, 158, 398, 0xC80F2D4AUL);
+					menu_draw_quad_rect(42, 372, 158, 373, 0xFF3CB4FFUL);
+					menu_draw_unicode_text_scaled_vcentered(46, 154, 385.0f, small_font, 0.66f, &white_col, L"RE-SCAN XBOX");
+					menu_draw_unicode_text_scaled_vcentered(164, 364, 385.0f, small_font, 0.62f,
+						faber_armor_xbox_elites_ready() ? &green_col : &gold_col, xw);
+				}
+
+				/* Right Armor Showcase Preview */
+				menu_draw_quad_rect(376, 54, 602, 404, 0xD8071324UL);
+				menu_draw_quad_rect(376, 54, 602, 55, 0xCC2896FFUL);
+				firefight_draw_hd_spartan_colored(398, 66, 580, 300,
+					profile_list.armor.primary_color,
+					profile_list.armor.secondary_color,
+					species, 1.0f);
+				firefight_draw_player_emblem(384, 64, 28, &sel_emblem, 1.0f);
+				firefight_draw_mcc_rank_icon(566, 64, 28, t_num, r_in_tour, 1.0f);
+
+				/* Unlock & Status Card */
+				menu_draw_quad_rect(384, 306, 594, 364, 0xB8040B16UL);
+				menu_draw_quad_rect(384, 306, 594, 308, loadout_ok ? 0xFF3CE07AUL : 0xFFFF6838UL);
+				if (loadout_ok)
+				{
+					menu_draw_unicode_text_scaled_vcentered(392, 586, 320.0f, small_font, 0.74f, &green_col, L"UNLOCKED & READY TO EQUIP");
+					menu_draw_unicode_text_scaled_vcentered(392, 586, 342.0f, small_font, 0.66f, &muted_col,
+						(species == _faber_species_elite)
+							? L"Uses Xbox Sangheili tags when loaded"
+							: L"All 8 armor permutation slots active");
+				}
+				else
+				{
+					menu_draw_unicode_text_scaled_vcentered(392, 586, 318.0f, small_font, 0.72f, &lock_col, L"LOCKED LOADOUT");
+					menu_draw_wrapped_text(392, 330, 586, 2, 14, small_font, 0.68f, &white_col, req_buf);
+				}
+
+				/* SAVE & EQUIP / BACK buttons */
+				menu_draw_quad_rect(384, 372, 486, 398, loadout_ok ? 0xD8144674UL : 0x88141E28UL);
+				menu_draw_quad_rect(384, 372, 486, 373, loadout_ok ? 0xFF56D4FFUL : 0x66405060UL);
+				menu_draw_unicode_text_scaled_vcentered(388, 482, 385.0f, small_font, 0.72f,
+					loadout_ok ? &white_col : &muted_col, L"SAVE & EQUIP");
+
+				menu_draw_quad_rect(494, 372, 594, 398, 0xC00B1C30UL);
+				menu_draw_quad_rect(494, 372, 594, 373, 0xAA2896FFUL);
+				menu_draw_unicode_text_scaled_vcentered(498, 590, 385.0f, small_font, 0.72f, &white_col, L"BACK");
 			}
 			else
 			{
+				struct faber_armor_loadout sel_ar;
+				short sp_color = (profile_list.step == PROFILE_STEP_COLOR) ?
+					color_list.color : profile_list.profiles[profile_list.chosen].primary_color_index;
+				sp_color = (short)PIN(sp_color, 0, COLOR_COUNT - 1);
+				faber_armor_get_loadout(sel_index, &sel_ar);
+				if (profile_list.step == PROFILE_STEP_SELECT)
+					firefight_draw_hd_spartan_colored(454, 108, 566, 240, sp_color, sel_ar.secondary_color, sel_ar.species, 1.0f);
+				else
+					firefight_draw_hd_spartan_colored(436, 108, 586, 396, sp_color, sel_ar.secondary_color, sel_ar.species, 1.0f);
 				/* Draw Custom Emblem & MCC Rank Icon in the top corners of the Spartan preview box */
 				firefight_draw_player_emblem(435, 108, 28, &sel_emblem, 1.0f);
 				firefight_draw_mcc_rank_icon(553, 108, 28, t_num, r_in_tour, 1.0f);
 			}
 		}
+	}
+	else if (named(screen, "color_select_list_2", 0) || named(screen, "color_select_list", 0))
+	{
+		firefight_draw_hd_spartan(436, 108, 586, 396, (short)PIN(color_list.color, 0, COLOR_COUNT - 1), 1.0f);
 	}
 
 	/* 3. Bot & Scoring Options Screen: Live Campaign / Firefight Score Multiplier Display */
@@ -16467,6 +18189,780 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			}
 		}
 	}
+
+	/* 4. Redesigned Scrollable SKULLS Menu (4x4 Skull Icon Grid + Showcase Pedestal & How to Unlock) */
+	if (named(screen, "header_skulls", 0) || named(screen, "skull_anger", 0))
+	{
+		static wchar_t const *const s_sk_tabs[5] =
+		{
+			L"ALL (40)", L"LEGENDARY (10)", L"ELITE (9)", L"FIREFIGHT (10)", L"MILESTONES (11)"
+		};
+		static short const s_sk_tab_x0[5] = { 32, 106, 224, 310, 420 };
+		static short const s_sk_tab_x1[5] = { 100, 218, 304, 414, 540 };
+		static short const s_sk_col_x[4] = { 36, 114, 192, 270 };
+		static wchar_t const *const s_sk_btns[4] =
+		{
+			L"TOGGLE ALL", L"CLEAR ALL", L"OK / CONTINUE", L"BACK"
+		};
+		static short const s_sk_btn_x0[4] = { 36, 176, 326, 488 };
+		static short const s_sk_btn_x1[4] = { 166, 306, 478, 604 };
+		short filtered[NUMBER_OF_SKULLS];
+		short cnt = skulls_ui_collect(skulls_ui.tab, filtered);
+		short total_rows = (short)((cnt + 3) / 4);
+		struct skull_set unlocked = skulls_unlocked_set();
+		long skulls_bmp_tag = tag_loaded(BITMAP_GROUP_TAG, "pc\\skulls\\icons");
+		short unlocked_cnt = 0;
+		short active_cnt = 0;
+		int s_i;
+		short r, c, i;
+		short sel_skull;
+		struct skull_unlock_info sel_info;
+		boolean sel_unlocked, sel_active;
+		real mult_val = campaign_score_skulls_multiplier_for_set(&skulls_menu_set);
+		real_argb_color hdr_col = { 1.0f, 0.18f, 0.62f, 1.0f };
+		real_argb_color lbl_col = { 1.0f, 0.45f, 0.78f, 1.0f };
+		real_argb_color white_col = { 1.0f, 0.96f, 0.98f, 1.0f };
+		real_argb_color gold_col = { 1.0f, 1.0f, 0.80f, 0.28f };
+		real_argb_color green_col = { 1.0f, 0.35f, 0.92f, 0.55f };
+		real_argb_color lock_col = { 1.0f, 1.0f, 0.44f, 0.28f };
+		real_argb_color muted_col = { 1.0f, 0.68f, 0.78f, 0.90f };
+
+		for (s_i = 0; s_i < NUMBER_OF_SKULLS; s_i++)
+		{
+			if (skull_set_has(&unlocked, s_i))
+				unlocked_cnt++;
+			if (skull_set_has(&skulls_menu_set, s_i))
+				active_cnt++;
+		}
+
+		/* Full dark glass panel */
+		menu_draw_quad_rect(24, 16, 616, 464, 0xEE050C18UL);
+		menu_draw_quad_rect(24, 16, 616, 17, 0xCC2896FFUL);
+		menu_draw_quad_rect(24, 463, 616, 464, 0xCC2896FFUL);
+		menu_draw_quad_rect(24, 16, 25, 464, 0xCC2896FFUL);
+		menu_draw_quad_rect(615, 16, 616, 464, 0xCC2896FFUL);
+
+		/* Header + Status Chips */
+		menu_draw_unicode_text(34, 19, 260, 47, large_font, 0, &hdr_col, L"SKULLS");
+		menu_draw_quad_rect(34, 45, 220, 47, 0xAA2896FFUL);
+
+		{
+			char chip_a[32], chip_b[32], chip_c[32];
+			wchar_t wchip[40];
+
+			snprintf(chip_a, sizeof(chip_a), "ACTIVE: %d", (int)active_cnt);
+			text_widen(wchip, NUMBEROF(wchip), chip_a);
+			menu_draw_quad_rect(268, 23, 358, 43, 0xC80D2B48UL);
+			menu_draw_quad_rect(268, 23, 358, 24, 0xFF3CB4FFUL);
+			menu_draw_unicode_text_scaled_vcentered(272, 354, 33.0f, small_font, 0.72f, &lbl_col, wchip);
+
+			snprintf(chip_b, sizeof(chip_b), "UNLOCKED: %d / 40", (int)unlocked_cnt);
+			text_widen(wchip, NUMBEROF(wchip), chip_b);
+			menu_draw_quad_rect(366, 23, 496, 43, 0xC80A261AUL);
+			menu_draw_quad_rect(366, 23, 496, 24, 0xFF3CE07AUL);
+			menu_draw_unicode_text_scaled_vcentered(370, 492, 33.0f, small_font, 0.72f, &green_col, wchip);
+
+			snprintf(chip_c, sizeof(chip_c), "SCORE: %.2fX", mult_val);
+			text_widen(wchip, NUMBEROF(wchip), chip_c);
+			menu_draw_quad_rect(504, 23, 604, 43, 0xC82A2008UL);
+			menu_draw_quad_rect(504, 23, 604, 24, 0xFFFFCA48UL);
+			menu_draw_unicode_text_scaled_vcentered(508, 600, 33.0f, small_font, 0.72f, &gold_col, wchip);
+		}
+
+		/* 5 Category Filter Pills */
+		for (i = 0; i < 5; i++)
+		{
+			boolean active = (skulls_ui.tab == i);
+			menu_draw_quad_rect(s_sk_tab_x0[i], 52, s_sk_tab_x1[i], 72, active ? 0xD814426EUL : 0xB0091828UL);
+			menu_draw_quad_rect(s_sk_tab_x0[i], 52, s_sk_tab_x1[i], 53, active ? 0xFF56D4FFUL : 0x882896FFUL);
+			menu_draw_quad_rect(s_sk_tab_x0[i], 71, s_sk_tab_x1[i], 72, active ? 0xFF56D4FFUL : 0x882896FFUL);
+			menu_draw_unicode_text_scaled_vcentered((short)(s_sk_tab_x0[i] + 4), (short)(s_sk_tab_x1[i] - 4),
+				62.0f, small_font, 0.68f, active ? &white_col : &lbl_col, s_sk_tabs[i]);
+		}
+		menu_draw_unicode_text(544, 54, 608, 72, small_font, 1, &muted_col, L"Q / E");
+
+		/* Left 4x4 Scrollable Skull Icon Grid */
+		menu_draw_quad_rect(32, 80, 360, 402, 0xAA040A14UL);
+		for (r = 0; r < 4; r++)
+		{
+			for (c = 0; c < 4; c++)
+			{
+				short idx = (short)((skulls_ui.scroll + r) * 4 + c);
+				short tx0, ty0, tx1, ty1;
+				short sk_id;
+				boolean sk_unl, sk_act, sk_foc;
+				wchar_t sk_name[36];
+
+				if (idx >= cnt)
+					continue;
+				sk_id = filtered[idx];
+				tx0 = s_sk_col_x[c];
+				tx1 = (short)(tx0 + 72);
+				ty0 = (short)(86 + r * 78);
+				ty1 = (short)(ty0 + 72);
+				sk_unl = skull_set_has(&unlocked, sk_id);
+				sk_act = skull_set_has(&skulls_menu_set, sk_id);
+				sk_foc = (skulls_ui.focus_bar < 0 && idx == skulls_ui.cursor);
+
+				menu_draw_quad_rect(tx0, ty0, tx1, ty1,
+					sk_act ? 0xDD0E2B48UL : (sk_unl ? 0xCC0A1828UL : 0xAA060C14UL));
+				{
+					pixel32 brd = sk_foc ? 0xFF72E2FFUL :
+						(sk_act ? 0xFF3CB4FFUL : (sk_unl ? 0x882868A8UL : 0x553A4A5AUL));
+					short bw = sk_foc ? 2 : 1;
+					menu_draw_quad_rect(tx0, ty0, tx1, (short)(ty0 + bw), brd);
+					menu_draw_quad_rect(tx0, (short)(ty1 - bw), tx1, ty1, brd);
+					menu_draw_quad_rect(tx0, ty0, (short)(tx0 + bw), ty1, brd);
+					menu_draw_quad_rect((short)(tx1 - bw), ty0, tx1, ty1, brd);
+				}
+
+				if (skulls_bmp_tag != NONE)
+				{
+					struct bitmap_data *sk_bmp = bitmap_group_try_and_get_bitmap(skulls_bmp_tag, sk_id);
+					if (sk_bmp)
+					{
+						rectangle2d ir;
+						ir.x0 = (short)(tx0 + 16);
+						ir.y0 = (short)(ty0 + 8);
+						ir.x1 = (short)(tx0 + 56);
+						ir.y1 = (short)(ty0 + 48);
+						draw_bitmap_in_rect(sk_bmp, &ir, NULL, NULL,
+							sk_unl ? 0xFFFFFFFFUL : 0x58708090UL, NULL, TRUE);
+					}
+				}
+
+				if (!sk_unl)
+				{
+					menu_draw_quad_rect((short)(tx1 - 30), (short)(ty0 + 3), (short)(tx1 - 3), (short)(ty0 + 13), 0xCC280E08UL);
+					menu_draw_unicode_text_scaled_vcentered((short)(tx1 - 29), (short)(tx1 - 4),
+						(real)ty0 + 8.0f, small_font, 0.50f, &lock_col, L"LOCK");
+				}
+				else if (sk_act)
+				{
+					menu_draw_quad_rect((short)(tx1 - 24), (short)(ty0 + 3), (short)(tx1 - 3), (short)(ty0 + 13), 0xD80A3018UL);
+					menu_draw_unicode_text_scaled_vcentered((short)(tx1 - 23), (short)(tx1 - 4),
+						(real)ty0 + 8.0f, small_font, 0.52f, &green_col, L"ON");
+				}
+
+				text_widen(sk_name, NUMBEROF(sk_name), skull_descriptions[sk_id].label);
+				menu_draw_unicode_text_scaled_vcentered((short)(tx0 + 3), (short)(tx1 - 3),
+					(real)ty1 - 11.0f, small_font, 0.58f,
+					sk_unl ? (sk_foc ? &white_col : &lbl_col) : &muted_col, sk_name);
+			}
+		}
+		if (total_rows > 4)
+		{
+			short max_scroll = (short)(total_rows - 4);
+			short trk_h = 306;
+			short th_h = (short)MAX(28, (trk_h * 4) / total_rows);
+			short th_y = (short)(86 + ((trk_h - th_h) * skulls_ui.scroll) / MAX(1, max_scroll));
+			menu_draw_quad_rect(352, 86, 357, 392, 0x88102030UL);
+			menu_draw_quad_rect(352, th_y, 357, (short)(th_y + th_h), 0xFF38A8FFUL);
+		}
+
+		/* Right Showcase Pedestal & Unlock Card */
+		sel_skull = (cnt > 0) ? filtered[PIN(skulls_ui.cursor, 0, cnt - 1)] : 0;
+		skulls_get_unlock_info(sel_skull, &sel_info);
+		sel_unlocked = skull_set_has(&unlocked, sel_skull);
+		sel_active = skull_set_has(&skulls_menu_set, sel_skull);
+
+		menu_draw_quad_rect(368, 80, 606, 402, 0xD8071324UL);
+		menu_draw_quad_rect(368, 80, 606, 81, 0xCC2896FFUL);
+		menu_draw_quad_rect(368, 401, 606, 402, 0xCC2896FFUL);
+		menu_draw_quad_rect(368, 80, 369, 402, 0xCC2896FFUL);
+		menu_draw_quad_rect(605, 80, 606, 402, 0xCC2896FFUL);
+
+		/* Pedestal Box */
+		menu_draw_quad_rect(374, 86, 600, 178, 0xC8091B30UL);
+		menu_draw_quad_rect(448, 90, 526, 158, sel_active ? 0x662896FFUL : (sel_unlocked ? 0x442868A8UL : 0x33303844UL));
+		if (skulls_bmp_tag != NONE)
+		{
+			struct bitmap_data *hero_bmp = bitmap_group_try_and_get_bitmap(skulls_bmp_tag, sel_skull);
+			if (hero_bmp)
+			{
+				rectangle2d hr;
+				hr.x0 = 456; hr.y0 = 94; hr.x1 = 518; hr.y1 = 156;
+				draw_bitmap_in_rect(hero_bmp, &hr, NULL, NULL,
+					sel_unlocked ? 0xFFFFFFFFUL : 0x788090A0UL, NULL, TRUE);
+			}
+		}
+		{
+			wchar_t hero_name[48];
+			text_widen(hero_name, NUMBEROF(hero_name), skull_descriptions[sel_skull].label);
+			menu_draw_unicode_text(378, 158, 596, 178, large_font, 2, &white_col, hero_name);
+		}
+		menu_draw_quad_rect(536, 90, 596, 104,
+			sel_active ? 0xD80A3018UL : (sel_unlocked ? 0xD8102840UL : 0xD8301008UL));
+		menu_draw_unicode_text_scaled_vcentered(538, 594, 97.0f, small_font, 0.56f,
+			sel_active ? &green_col : (sel_unlocked ? &lbl_col : &lock_col),
+			sel_active ? L"ACTIVE" : (sel_unlocked ? L"UNLOCKED" : L"LOCKED"));
+
+		/* Badges Row */
+		{
+			wchar_t cat_w[32];
+			text_widen(cat_w, NUMBEROF(cat_w), sel_info.category_label ? sel_info.category_label : "SKULL");
+			menu_draw_quad_rect(374, 182, 466, 198, 0xCC12304CUL);
+			menu_draw_unicode_text_scaled_vcentered(378, 462, 190.0f, small_font, 0.62f, &lbl_col, cat_w);
+			if (sel_info.has_achievement)
+			{
+				menu_draw_quad_rect(472, 182, 540, 198, 0xCC332208UL);
+				menu_draw_unicode_text_scaled_vcentered(475, 537, 190.0f, small_font, 0.60f, &gold_col, L"+ACHIEVEMENT");
+			}
+			if (sel_info.disables_achievements)
+			{
+				menu_draw_quad_rect(544, 182, 600, 198, 0xCC3A1010UL);
+				menu_draw_unicode_text_scaled_vcentered(546, 598, 190.0f, small_font, 0.58f, &lock_col, L"NO ACHS");
+			}
+		}
+
+		/* Effect Box */
+		menu_draw_quad_rect(374, 204, 600, 268, 0xB8040B16UL);
+		menu_draw_quad_rect(374, 204, 600, 206, 0xFF2896FFUL);
+		menu_draw_unicode_text_scaled_vcentered(382, 592, 216.0f, small_font, 0.68f, &lbl_col, L"EFFECT");
+		menu_draw_wrapped_text(382, 226, 592, 3, 13, small_font, 0.72f, &white_col,
+			skull_descriptions[sel_skull].description);
+
+		/* HOW TO UNLOCK Card + Progress Bar */
+		menu_draw_quad_rect(374, 274, 600, 396, 0xB8040B16UL);
+		menu_draw_quad_rect(374, 274, 600, 276, sel_unlocked ? 0xFF3CE07AUL : 0xFFFF6838UL);
+		menu_draw_unicode_text_scaled_vcentered(382, 496, 286.0f, small_font, 0.68f, &lbl_col, L"HOW TO UNLOCK");
+		{
+			long safe_tgt = MAX(1L, sel_info.progress_target);
+			long cl_cur = PIN(sel_info.progress_cur, 0L, safe_tgt);
+			long bar_w = (210L * cl_cur) / safe_tgt;
+			wchar_t prog_w[40];
+
+			usnprintf(prog_w, NUMBEROF(prog_w) - 1, L"%ld / %ld", cl_cur, safe_tgt);
+			menu_draw_unicode_text(500, 279, 592, 294, small_font, 1,
+				sel_unlocked ? &green_col : &white_col, prog_w);
+			menu_draw_wrapped_text(382, 297, 592, 5, 14, small_font, 0.72f, &white_col,
+				sel_info.how_to_unlock ? sel_info.how_to_unlock : "");
+			menu_draw_quad_rect(382, 378, 592, 388, 0xFF142436UL);
+			if (bar_w > 0)
+				menu_draw_quad_rect(382, 378, (short)(382 + bar_w), 388, sel_unlocked ? 0xFF3CE07AUL : 0xFF3CB4FFUL);
+		}
+
+		/* Bottom Action Bar */
+		for (i = 0; i < 4; i++)
+		{
+			boolean bfoc = (skulls_ui.focus_bar == i);
+			boolean is_ok = (i == 2);
+			pixel32 bg = bfoc ? 0xEE185084UL : (is_ok ? 0xD8123C66UL : 0xC00B1C30UL);
+			pixel32 brd = bfoc ? 0xFF72E2FFUL : (is_ok ? 0xFF56D4FFUL : 0xAA2896FFUL);
+			menu_draw_quad_rect(s_sk_btn_x0[i], 414, s_sk_btn_x1[i], 446, bg);
+			menu_draw_quad_rect(s_sk_btn_x0[i], 414, s_sk_btn_x1[i], 416, brd);
+			menu_draw_quad_rect(s_sk_btn_x0[i], 444, s_sk_btn_x1[i], 446, brd);
+			menu_draw_unicode_text_scaled_vcentered((short)(s_sk_btn_x0[i] + 4), (short)(s_sk_btn_x1[i] - 4),
+				430.0f, small_font, 0.78f, &white_col, s_sk_btns[i]);
+		}
+	}
+
+	/* 5. Upgraded 6-Tab Service Record Glass Dossier */
+	if (named(screen, "header_service_record", 0) || named(screen, "sr_tab_0", 0))
+	{
+		static wchar_t const *const s_sr_tabs[6] =
+		{
+			L"OVERVIEW", L"WEAPONS", L"MEDALS", L"CAMPAIGN & FF", L"ACHIEVEMENTS", L"MATCHES"
+		};
+		static short const s_sr_x0[6] = { 26, 118, 212, 302, 414, 530 };
+		static short const s_sr_x1[6] = { 114, 208, 298, 410, 526, 614 };
+		static char const *const s_weap_names[FIREFIGHT_MASTERY_WEAPON_COUNT] =
+		{
+			"M6D Magnum", "MA5B Assault Rifle", "M90 Shotgun", "S2 AM Sniper", "M19 Rocket",
+			"Plasma Pistol", "Plasma Rifle", "Needler", "Flamethrower", "Fuel Rod Gun"
+		};
+		static char const *const s_camp_names[10] =
+		{
+			"01 Pillar of Autumn", "02 Halo", "03 Truth & Reconcil.", "04 Silent Cartographer",
+			"05 Assault on C.R.", "06 343 Guilty Spark", "07 The Library",
+			"08 Two Betrayals", "09 Keyes", "10 The Maw"
+		};
+		static char const *const s_medal_labels[38] =
+		{
+			"Double Kill", "Triple Kill", "Overkill", "Killtacular", "Killtrocity",
+			"Killimanjaro", "Killtastrophe", "Killpocalypse", "Killionaire",
+			"Killing Spree", "Killing Frenzy", "Running Riot", "Rampage", "Untouchable",
+			"Invincible", "Inconceivable", "Unfrigginbelievable",
+			"Shotgun Spree", "Open Season", "Sniper Spree", "Sharpshooter",
+			"Splatter Spree", "Vehicular Manslaughter", "Sword Spree", "Slice N Dice",
+			"Stick", "Beat Down", "Assassin", "Headcase", "Wheelman",
+			"Killjoy", "Avenger", "Extermination", "Bulltrue", "Hail Mary",
+			"From The Grave", "Showstopper", "Revenge"
+		};
+		struct firefight_career_stats career;
+		struct firefight_mcc_rank_info rk;
+		struct firefight_h3_ranked_info h3;
+		struct firefight_emblem_info emb;
+		struct faber_armor_loadout ar;
+		short c_idx = firefight_stats_get_country_code_idx(NONE);
+		char fcode[16] = "";
+		char pid_str[24] = "";
+		short unlocked_ach = 0, total_ach = HALO_ACHIEVEMENT_COUNT, ach_score = 0, ach_max = 1000;
+		long total_medals = 0;
+		real_argb_color lbl_col = { 1.0f, 0.45f, 0.78f, 1.0f };
+		real_argb_color white_col = { 1.0f, 0.96f, 0.98f, 1.0f };
+		real_argb_color gold_col = { 1.0f, 1.0f, 0.80f, 0.28f };
+		real_argb_color green_col = { 1.0f, 0.35f, 0.92f, 0.55f };
+		real_argb_color muted_col = { 1.0f, 0.68f, 0.78f, 0.90f };
+		real_argb_color warn_col = { 1.0f, 1.0f, 0.50f, 0.25f };
+		short i;
+
+		firefight_stats_get_career(NONE, &career);
+		firefight_stats_get_mcc_rank(NONE, &rk);
+		firefight_stats_get_h3_ranked(NONE, &h3);
+		firefight_stats_get_emblem(NONE, &emb);
+		faber_armor_get_loadout(NONE, &ar);
+		firefight_stats_get_friend_code(NONE, fcode, sizeof(fcode));
+		firefight_stats_get_player_id(NONE, pid_str, sizeof(pid_str));
+		firefight_stats_get_achievement_count(NONE, &unlocked_ach, &total_ach);
+		firefight_stats_get_achievement_score(NONE, &ach_score, &ach_max);
+		for (i = 0; i < 38; i++)
+			total_medals += career.medal_counts[i] + career.mp_medal_counts[i];
+
+		/* Full Dossier Backdrop */
+		menu_draw_quad_rect(18, 12, 622, 468, 0xF2050C18UL);
+		menu_draw_quad_rect(18, 12, 622, 13, 0xFF38A8FFUL);
+		menu_draw_quad_rect(18, 467, 622, 468, 0xFF38A8FFUL);
+		menu_draw_quad_rect(18, 12, 19, 468, 0xFF38A8FFUL);
+		menu_draw_quad_rect(621, 12, 622, 468, 0xFF38A8FFUL);
+
+		/* Top Identity Header (y=16..48) */
+		firefight_draw_mcc_nameplate(26, 16, 356, 48, emb.nameplate, 0xFF2896FFUL, 1.0f);
+		menu_draw_quad_rect(28, 18, 280, 46, 0x70050D1AUL);
+		firefight_draw_player_emblem(30, 19, 26, &emb, 1.0f);
+		firefight_draw_mcc_rank_icon(60, 19, 26, rk.tour_number > 0 ? rk.tour_number : 1, rk.rank_in_tour > 0 ? rk.rank_in_tour : 1, 1.0f);
+		firefight_draw_h3_ranked_icon(90, 19, 26, h3.rank_index, 1.0f);
+		if (cached_valid)
+			menu_draw_unicode_text_scaled_vcentered(122, 348, 32.0f, large_font, 0.78f, &white_col, cached_profile.player_name);
+
+		{
+			char idbuf[64];
+			wchar_t idw[64];
+			snprintf(idbuf, sizeof(idbuf), "[%s] CODE: %s", firefight_stats_country_code_str(c_idx), fcode);
+			text_widen(idw, NUMBEROF(idw), idbuf);
+			menu_draw_quad_rect(364, 18, 504, 46, 0xC809192CUL);
+			menu_draw_unicode_text_scaled_vcentered(368, 500, 32.0f, small_font, 0.66f, &lbl_col, idw);
+
+			usnprintf(idw, NUMBEROF(idw) - 1, L"%d/%dG (%d/%d)", (int)ach_score, (int)ach_max, (int)unlocked_ach, (int)total_ach);
+			menu_draw_quad_rect(510, 18, 614, 46, 0xC8142A1CUL);
+			menu_draw_unicode_text_scaled_vcentered(514, 610, 32.0f, small_font, 0.68f, &gold_col, idw);
+		}
+
+		/* 6 Tabs (y=52..72) */
+		for (i = 0; i < 6; i++)
+		{
+			boolean act = (sr_dossier_tab == i);
+			menu_draw_quad_rect(s_sr_x0[i], 52, s_sr_x1[i], 72, act ? 0xE0144674UL : 0xB0091828UL);
+			menu_draw_quad_rect(s_sr_x0[i], 52, s_sr_x1[i], 53, act ? 0xFF72E2FFUL : 0x882896FFUL);
+			menu_draw_unicode_text_scaled_vcentered((short)(s_sr_x0[i] + 3), (short)(s_sr_x1[i] - 3), 62.0f,
+				small_font, 0.66f, act ? &white_col : &lbl_col, s_sr_tabs[i]);
+		}
+
+		/* Content Frame (y=76..428) */
+		menu_draw_quad_rect(26, 76, 614, 428, 0xB0040B16UL);
+
+		if (sr_dossier_tab == 0)
+		{
+			/* TAB 0: OVERVIEW */
+			long kd_w = career.total_deaths > 0 ? (career.total_kills / career.total_deaths) : career.total_kills;
+			long kd_f = career.total_deaths > 0 ? (((career.total_kills % career.total_deaths) * 100) / career.total_deaths) : 0;
+			long hrs = career.total_seconds / 3600L;
+			long mins = (career.total_seconds % 3600L) / 60L;
+			short pinned[4];
+			char line[96];
+			wchar_t wline[96];
+
+			/* Top Left: Character & Armor Summary */
+			menu_draw_quad_rect(34, 84, 210, 304, 0xAA071324UL);
+			firefight_draw_hd_spartan_colored(48, 92, 196, 258, ar.primary_color, ar.secondary_color, ar.species, 1.0f);
+			snprintf(line, sizeof(line), "%s (%s)",
+				(ar.species == _faber_species_elite) ? "SANGHEILI ELITE" : "SPARTAN-II",
+				(ar.species == _faber_species_elite) ? faber_armor_elite_preset_name(ar.elite_preset) : "Custom Armor");
+			text_widen(wline, NUMBEROF(wline), line);
+			menu_draw_unicode_text_scaled_vcentered(38, 206, 272.0f, small_font, 0.64f, &lbl_col, wline);
+			snprintf(line, sizeof(line), "ID: %s", pid_str);
+			text_widen(wline, NUMBEROF(wline), line);
+			menu_draw_unicode_text_scaled_vcentered(38, 206, 290.0f, small_font, 0.60f, &muted_col, wline);
+
+			/* Middle: Career Metrics & Ranks */
+			menu_draw_quad_rect(218, 84, 606, 174, 0xAA071324UL);
+			snprintf(line, sizeof(line), "MCC RANK: %s  (%s)  |  XP: %ld  |  H3 RANKED: %s (%ld PTS, %ldW-%ldL)",
+				rk.rank_name ? rk.rank_name : "Recruit",
+				rk.tour_name ? rk.tour_name : "Tour 1",
+				rk.total_xp,
+				h3.rank_name ? h3.rank_name : "Recruit",
+				h3.points, h3.wins, h3.losses);
+			text_widen(wline, NUMBEROF(wline), line);
+			menu_draw_unicode_text_scaled_vcentered(226, 598, 100.0f, small_font, 0.66f, &gold_col, wline);
+
+			snprintf(line, sizeof(line), "KILLS: %ld   DEATHS: %ld   K/D: %ld.%02ld   HEADSHOTS: %ld   ASSISTS: %ld",
+				career.total_kills, career.total_deaths, kd_w, kd_f, career.total_headshots, career.total_assists);
+			text_widen(wline, NUMBEROF(wline), line);
+			menu_draw_unicode_text_scaled_vcentered(226, 598, 124.0f, small_font, 0.70f, &white_col, wline);
+
+			snprintf(line, sizeof(line), "MATCHES: %ld   FIREFIGHT SETS: %ld   TOTAL MEDALS: %ld   BEST SPREE: %ld   TIME: %ldh %ldm",
+				career.total_matches + career.mp_matches, career.total_sets_completed, total_medals, career.best_kill_spree, hrs, mins);
+			text_widen(wline, NUMBEROF(wline), line);
+			menu_draw_unicode_text_scaled_vcentered(226, 598, 148.0f, small_font, 0.66f, &muted_col, wline);
+
+			/* Bottom Right: Pinned Achievements Showcase */
+			menu_draw_quad_rect(218, 182, 606, 304, 0xAA071324UL);
+			menu_draw_unicode_text_scaled_vcentered(226, 598, 196.0f, small_font, 0.70f, &lbl_col,
+				L"PINNED ACHIEVEMENTS SHOWCASE (PIN ANY IN ACHIEVEMENTS TAB)");
+			firefight_stats_get_pinned_achievements(NONE, pinned);
+			for (i = 0; i < 4; i++)
+			{
+				short py0 = (short)(210 + i * 22);
+				short aid = pinned[i];
+				wchar_t const *atitle = L"Unset";
+				boolean aun = FALSE;
+				if (aid >= 0 && aid < HALO_ACHIEVEMENT_COUNT)
+				{
+					firefight_stats_get_achievement_info(aid, NULL, &atitle, NULL);
+					aun = firefight_stats_is_achievement_unlocked(NONE, aid);
+				}
+				menu_draw_quad_rect(226, py0, 598, (short)(py0 + 19), 0x88040A14UL);
+				usnprintf(wline, NUMBEROF(wline) - 1, L"%s  [%dG]", atitle ? atitle : L"Achievement",
+					(int)((aid >= 0 && aid < HALO_ACHIEVEMENT_COUNT) ? firefight_stats_get_achievement_points(aid) : 0));
+				menu_draw_unicode_text_scaled_vcentered(232, 520, (real)py0 + 9.5f, small_font, 0.66f,
+					aun ? &white_col : &muted_col, wline);
+				menu_draw_unicode_text_scaled_vcentered(524, 594, (real)py0 + 9.5f, small_font, 0.62f,
+					aun ? &green_col : &warn_col, aun ? L"UNLOCKED" : L"LOCKED");
+			}
+
+			/* Bottom Full-Width Strip: Live Seasonal Event Summary */
+			menu_draw_quad_rect(34, 312, 606, 420, 0xAA071324UL);
+			menu_draw_unicode_text_scaled_vcentered(42, 600, 326.0f, small_font, 0.70f, &lbl_col,
+				L"LIMITED-TIME EVENTS & HALOSTATS.CC LIVE SYNC");
+			{
+				short ev_cnt = faber_events_count();
+				for (i = 0; i < ev_cnt && i < 4; i++)
+				{
+					struct faber_live_event ev;
+					short ey0 = (short)(338 + i * 19);
+					if (!faber_events_get(i, &ev))
+						continue;
+					menu_draw_quad_rect(42, ey0, 598, (short)(ey0 + 17), 0x77050E1CUL);
+					snprintf(line, sizeof(line), "%s  (%s -> %s UTC)", ev.title, ev.start_utc, ev.end_utc);
+					text_widen(wline, NUMBEROF(wline), line);
+					menu_draw_unicode_text_scaled_vcentered(48, 390, (real)ey0 + 8.5f, small_font, 0.62f,
+						ev.currently_active ? &white_col : &muted_col, wline);
+					snprintf(line, sizeof(line), "%ld/%ld  [%s]", ev.player_progress, ev.challenge_target,
+						ev.unlocked_by_player ? "CLAIMED" : (ev.currently_active ? "LIVE" : "INACTIVE"));
+					text_widen(wline, NUMBEROF(wline), line);
+					menu_draw_unicode_text_scaled_vcentered(396, 592, (real)ey0 + 8.5f, small_font, 0.62f,
+						ev.unlocked_by_player ? &gold_col : (ev.currently_active ? &green_col : &muted_col), wline);
+				}
+			}
+		}
+		else if (sr_dossier_tab == 1)
+		{
+			/* TAB 1: WEAPON MASTERY (2x5 grid: 50/100/200/500 Bronze/Silver/Gold/Platinum) */
+			for (i = 0; i < FIREFIGHT_MASTERY_WEAPON_COUNT; i++)
+			{
+				short col = (short)(i % 2);
+				short row = (short)(i / 2);
+				short x0 = (short)(36 + col * 290);
+				short x1 = (short)(x0 + 278);
+				short y0 = (short)(84 + row * 68);
+				short y1 = (short)(y0 + 60);
+				long k = career.weapon_kills[i];
+				char const *tier = (k >= 500) ? "PLATINUM" : (k >= 200) ? "GOLD" : (k >= 100) ? "SILVER" : (k >= 50) ? "BRONZE" : "UNRANKED";
+				long next_t = (k < 50) ? 50 : (k < 100) ? 100 : (k < 200) ? 200 : 500;
+				long bar_w = (262L * PIN(k, 0L, next_t)) / MAX(1L, next_t);
+				char buf[64];
+				wchar_t wbuf[64];
+
+				menu_draw_quad_rect(x0, y0, x1, y1, 0xAA071324UL);
+				menu_draw_quad_rect(x0, y0, x1, (short)(y0 + 2),
+					(k >= 500) ? 0xFF72E2FFUL : (k >= 200) ? 0xFFFFCC44UL : (k >= 100) ? 0xFFC8D4E2UL : (k >= 50) ? 0xFFCD7F32UL : 0xFF2896FFUL);
+				text_widen(wbuf, NUMBEROF(wbuf), s_weap_names[i]);
+				menu_draw_unicode_text_scaled_vcentered((short)(x0 + 8), (short)(x1 - 92), (real)y0 + 14.0f, small_font, 0.72f, &white_col, wbuf);
+				text_widen(wbuf, NUMBEROF(wbuf), tier);
+				menu_draw_unicode_text((short)(x1 - 90), (short)(y0 + 6), (short)(x1 - 8), (short)(y0 + 22), small_font, 1,
+					(k >= 500) ? &lbl_col : (k >= 200) ? &gold_col : &muted_col, wbuf);
+
+				snprintf(buf, sizeof(buf), "%ld / %ld KILLS", k, next_t);
+				text_widen(wbuf, NUMBEROF(wbuf), buf);
+				menu_draw_unicode_text_scaled_vcentered((short)(x0 + 8), (short)(x1 - 8), (real)y0 + 32.0f, small_font, 0.64f, &muted_col, wbuf);
+
+				menu_draw_quad_rect((short)(x0 + 8), (short)(y0 + 44), (short)(x1 - 8), (short)(y0 + 52), 0xFF142436UL);
+				if (bar_w > 0)
+					menu_draw_quad_rect((short)(x0 + 8), (short)(y0 + 44), (short)(x0 + 8 + bar_w), (short)(y0 + 52), 0xFF3CB4FFUL);
+			}
+		}
+		else if (sr_dossier_tab == 2)
+		{
+			/* TAB 2: MEDALS (Toggle CAMP/FF vs MP + scrollable 2x10 grid of all 38) */
+			short max_sc = 9;
+			sr_dossier_scroll = (short)PIN(sr_dossier_scroll, 0, max_sc);
+			menu_draw_quad_rect(36, 82, 224, 102, !sr_mp_medals ? 0xD8144674UL : 0xAA091828UL);
+			menu_draw_unicode_text_scaled_vcentered(40, 220, 92.0f, small_font, 0.68f, !sr_mp_medals ? &white_col : &lbl_col, L"CAMP / FIREFIGHT MEDALS");
+			menu_draw_quad_rect(232, 82, 412, 102, sr_mp_medals ? 0xD8144674UL : 0xAA091828UL);
+			menu_draw_unicode_text_scaled_vcentered(236, 408, 92.0f, small_font, 0.68f, sr_mp_medals ? &white_col : &lbl_col, L"MULTIPLAYER MEDALS");
+
+			for (i = 0; i < 20; i++)
+			{
+				short idx = (short)(sr_dossier_scroll * 2 + i);
+				short col = (short)(i % 2);
+				short row = (short)(i / 2);
+				short x0 = (short)(36 + col * 290);
+				short x1 = (short)(x0 + 278);
+				short y0 = (short)(108 + row * 31);
+				wchar_t ml[40], mv[24];
+				long cnt;
+				if (idx >= 38)
+					break;
+				cnt = sr_mp_medals ? career.mp_medal_counts[idx] : career.medal_counts[idx];
+				menu_draw_quad_rect(x0, y0, x1, (short)(y0 + 27), (cnt > 0) ? 0xAA08182EUL : 0x66050D18UL);
+				text_widen(ml, NUMBEROF(ml), s_medal_labels[idx]);
+				usnprintf(mv, NUMBEROF(mv) - 1, L"%ld", cnt);
+				menu_draw_unicode_text_scaled_vcentered((short)(x0 + 8), (short)(x1 - 56), (real)y0 + 13.5f, small_font, 0.68f,
+					(cnt > 0) ? &white_col : &muted_col, ml);
+				menu_draw_unicode_text((short)(x1 - 54), (short)(y0 + 5), (short)(x1 - 8), (short)(y0 + 23), small_font, 1,
+					(cnt > 0) ? &gold_col : &muted_col, mv);
+			}
+		}
+		else if (sr_dossier_tab == 3)
+		{
+			/* TAB 3: CAMPAIGN & FF MATRIX (Left 10 Missions, Right Top FF Maps) */
+			static char const *const s_diff_txt[4] = { "EASY", "NORM", "HERO", "LEG" };
+			menu_draw_unicode_text_scaled_vcentered(36, 396, 88.0f, small_font, 0.68f, &lbl_col,
+				L"CAMPAIGN MISSION COMPLETION MATRIX (SCORE / DIFF / TIME / SKULLS)");
+			for (i = 0; i < FIREFIGHT_CAMPAIGN_MISSION_COUNT; i++)
+			{
+				struct firefight_campaign_mission_rec cm;
+				short y0 = (short)(100 + i * 32);
+				char rbuf[80];
+				wchar_t wname[40], rwide[80];
+				boolean cleared;
+
+				memset(&cm, 0, sizeof(cm));
+				cm.best_difficulty = -1;
+				firefight_stats_get_campaign_mission(NONE, i, &cm);
+				cleared = (cm.best_difficulty >= 0 && cm.best_difficulty <= 3);
+				menu_draw_quad_rect(36, y0, 412, (short)(y0 + 28), cleared ? 0xAA091B2EUL : 0x77050D1AUL);
+				text_widen(wname, NUMBEROF(wname), s_camp_names[i]);
+				menu_draw_unicode_text_scaled_vcentered(42, 200, (real)y0 + 14.0f, small_font, 0.64f,
+					cleared ? &white_col : &muted_col, wname);
+				if (cleared)
+				{
+					snprintf(rbuf, sizeof(rbuf), "%s  %ldpts  %ld:%02ld  Sk:%d%s%s",
+						s_diff_txt[cm.best_difficulty], cm.best_score,
+						cm.best_seconds / 60L, cm.best_seconds % 60L,
+						(int)cm.skulls_found, cm.laso_cleared ? " LASO" : "", cm.coop_cleared ? " COOP" : "");
+				}
+				else
+				{
+					snprintf(rbuf, sizeof(rbuf), "UNPLAYED");
+				}
+				text_widen(rwide, NUMBEROF(rwide), rbuf);
+				menu_draw_unicode_text_scaled_vcentered(204, 406, (real)y0 + 14.0f, small_font, 0.60f,
+					cleared ? &gold_col : &muted_col, rwide);
+			}
+
+			menu_draw_unicode_text_scaled_vcentered(422, 606, 88.0f, small_font, 0.68f, &lbl_col, L"TOP FIREFIGHT RECORDS");
+			{
+				short shown = 0, r;
+				for (r = 0; r < 32 && shown < 9; r++)
+				{
+					char mkey[32];
+					struct firefight_map_record frec;
+					char mbuf[64];
+					wchar_t mw[64];
+					short y0;
+					if (!firefight_stats_get_indexed_map_record(r, NONE, mkey, sizeof(mkey), &frec))
+						break;
+					if (frec.best_set <= 0)
+						continue;
+					y0 = (short)(100 + shown * 34);
+					menu_draw_quad_rect(422, y0, 606, (short)(y0 + 30), 0xAA071324UL);
+					snprintf(mbuf, sizeof(mbuf), "%s: %ld (S%d R%d W%d)", mkey, frec.best_score,
+						(int)frec.best_set, (int)frec.best_round, (int)frec.best_wave);
+					text_widen(mw, NUMBEROF(mw), mbuf);
+					menu_draw_unicode_text_scaled_vcentered(428, 600, (real)y0 + 15.0f, small_font, 0.60f, &white_col, mw);
+					shown++;
+				}
+			}
+		}
+		else if (sr_dossier_tab == 4)
+		{
+			/* TAB 4: ACHIEVEMENTS (Scrollable list with click-to-PIN) */
+			short max_sc = (short)MAX(0, (int)HALO_ACHIEVEMENT_COUNT - 9);
+			short pinned[4];
+			sr_dossier_scroll = (short)PIN(sr_dossier_scroll, 0, max_sc);
+			firefight_stats_get_pinned_achievements(NONE, pinned);
+			for (i = 0; i < 9; i++)
+			{
+				short aid = (short)(sr_dossier_scroll + i);
+				wchar_t const *atitle = NULL;
+				wchar_t const *adesc = NULL;
+				boolean aun, is_pin = FALSE;
+				short pts, k;
+				short y0 = (short)(84 + i * 37);
+				wchar_t hdr_w[80];
+				if (aid >= HALO_ACHIEVEMENT_COUNT)
+					break;
+				firefight_stats_get_achievement_info(aid, NULL, &atitle, &adesc);
+				aun = firefight_stats_is_achievement_unlocked(NONE, aid);
+				pts = firefight_stats_get_achievement_points(aid);
+				for (k = 0; k < 4; k++)
+				{
+					if (pinned[k] == aid)
+						is_pin = TRUE;
+				}
+				menu_draw_quad_rect(36, y0, 536, (short)(y0 + 33), aun ? 0xAA091B2EUL : 0x77050D1AUL);
+				usnprintf(hdr_w, NUMBEROF(hdr_w) - 1, L"%s  (%dG)  -  %s",
+					atitle ? atitle : L"Achievement", (int)pts, aun ? L"UNLOCKED" : L"LOCKED");
+				menu_draw_unicode_text_scaled_vcentered(42, 530, (real)y0 + 10.0f, small_font, 0.66f,
+					aun ? &gold_col : &muted_col, hdr_w);
+				if (adesc)
+					menu_draw_unicode_text_scaled_vcentered(42, 530, (real)y0 + 24.0f, small_font, 0.58f, &white_col, adesc);
+
+				menu_draw_quad_rect(542, y0, 606, (short)(y0 + 33), is_pin ? 0xD8144674UL : 0xB0091828UL);
+				menu_draw_unicode_text_scaled_vcentered(544, 604, (real)y0 + 16.5f, small_font, 0.64f,
+					is_pin ? &green_col : &lbl_col, is_pin ? L"PINNED" : L"PIN");
+			}
+		}
+		else
+		{
+			/* TAB 5: RECENT MATCHES & CHALLENGES SUMMARY */
+			struct firefight_recent_match rms[FIREFIGHT_RECENT_MATCH_MAX];
+			short m_cnt = firefight_stats_get_recent_matches(NONE, rms, FIREFIGHT_RECENT_MATCH_MAX);
+			menu_draw_unicode_text_scaled_vcentered(36, 606, 88.0f, small_font, 0.68f, &lbl_col,
+				L"RECENT MATCH HISTORY (LATEST 10 GAMES)");
+			if (m_cnt <= 0)
+			{
+				menu_draw_unicode_text_scaled_vcentered(36, 606, 150.0f, small_font, 0.76f, &muted_col,
+					L"NO RECENT MATCHES RECORDED YET");
+			}
+			for (i = 0; i < m_cnt && i < 10; i++)
+			{
+				short y0 = (short)(100 + i * 32);
+				char rbuf[96];
+				wchar_t rw[96];
+				menu_draw_quad_rect(36, y0, 606, (short)(y0 + 28), 0xAA071324UL);
+				snprintf(rbuf, sizeof(rbuf), "%s  |  %s  |  %s  |  K:%d  D:%d  A:%d  |  SCORE: %ld",
+					rms[i].mode_name, rms[i].map_name,
+					rms[i].won ? "VICTORY" : "COMPLETED",
+					(int)rms[i].kills, (int)rms[i].deaths, (int)rms[i].assists, rms[i].score);
+				text_widen(rw, NUMBEROF(rw), rbuf);
+				menu_draw_unicode_text_scaled_vcentered(44, 598, (real)y0 + 14.0f, small_font, 0.64f,
+					rms[i].won ? &green_col : &white_col, rw);
+			}
+		}
+
+		/* Bottom Action Bar (y=434..458) */
+		{
+			static wchar_t const *const s_act_lbl[5] =
+			{
+				L"OPEN HALOSTATS.CC", L"EXPORT JSON", L"LINK ACCOUNT", L"COPY ID", L"BACK"
+			};
+			static short const s_act_x0[5] = { 26, 166, 282, 404, 526 };
+			static short const s_act_x1[5] = { 160, 276, 398, 520, 614 };
+			for (i = 0; i < 5; i++)
+			{
+				menu_draw_quad_rect(s_act_x0[i], 434, s_act_x1[i], 458, (i == 0) ? 0xD8144674UL : 0xC00B1C30UL);
+				menu_draw_quad_rect(s_act_x0[i], 434, s_act_x1[i], 435, 0xAA2896FFUL);
+				menu_draw_unicode_text_scaled_vcentered((short)(s_act_x0[i] + 4), (short)(s_act_x1[i] - 4), 446.0f,
+					small_font, 0.66f, &white_col, s_act_lbl[i]);
+			}
+			if (ff_stats_sync_time != 0 && now_ms - ff_stats_sync_time < 4000 && ff_stats_sync_status[0])
+			{
+				menu_draw_quad_rect(26, 406, 614, 426, 0xDD0B2438UL);
+				menu_draw_unicode_text_scaled_vcentered(34, 606, 416.0f, small_font, 0.66f, &green_col, ff_stats_sync_status);
+			}
+		}
+	}
+
+	/* 6. Remote Player Inspection Modal (from [F10] Social Drawer) */
+	{
+		struct faber_remote_profile const *rp = faber_social_get_cached_profile();
+		if (rp && (rp->loaded || rp->loading))
+		{
+			real_argb_color lbl_col = { 1.0f, 0.45f, 0.78f, 1.0f };
+			real_argb_color white_col = { 1.0f, 0.96f, 0.98f, 1.0f };
+			real_argb_color gold_col = { 1.0f, 1.0f, 0.80f, 0.28f };
+			real_argb_color green_col = { 1.0f, 0.35f, 0.92f, 0.55f };
+			real_argb_color muted_col = { 1.0f, 0.68f, 0.78f, 0.90f };
+
+			menu_draw_quad_rect(58, 42, 582, 438, 0xF4060E1CUL);
+			menu_draw_quad_rect(58, 42, 582, 44, 0xFF56D4FFUL);
+			menu_draw_quad_rect(58, 436, 582, 438, 0xFF56D4FFUL);
+			menu_draw_quad_rect(58, 42, 60, 438, 0xFF56D4FFUL);
+			menu_draw_quad_rect(580, 42, 582, 438, 0xFF56D4FFUL);
+
+			if (!rp->loaded)
+			{
+				menu_draw_unicode_text_scaled_vcentered(70, 570, 220.0f, large_font, 0.85f, &lbl_col, L"LOADING REMOTE SPARTAN PROFILE...");
+			}
+			else
+			{
+				char buf[96];
+				wchar_t wb[96];
+				long kd_w = rp->total_deaths > 0 ? (rp->total_kills / rp->total_deaths) : rp->total_kills;
+				long kd_f = rp->total_deaths > 0 ? (((rp->total_kills % rp->total_deaths) * 100) / rp->total_deaths) : 0;
+
+				firefight_draw_mcc_nameplate(70, 52, 430, 88, rp->emblem.nameplate, 0xFF2896FFUL, 1.0f);
+				firefight_draw_player_emblem(76, 57, 26, &rp->emblem, 1.0f);
+				firefight_draw_mcc_rank_icon(106, 57, 26, rp->mcc_rank.tour_number > 0 ? rp->mcc_rank.tour_number : 1,
+					rp->mcc_rank.rank_in_tour > 0 ? rp->mcc_rank.rank_in_tour : 1, 1.0f);
+				firefight_draw_h3_ranked_icon(136, 57, 26, rp->h3_ranked.rank_index, 1.0f);
+				snprintf(buf, sizeof(buf), "%s  [%s]", rp->gamertag, firefight_stats_country_code_str(rp->country_idx));
+				text_widen(wb, NUMBEROF(wb), buf);
+				menu_draw_unicode_text_scaled_vcentered(168, 424, 70.0f, large_font, 0.78f, &white_col, wb);
+
+				text_widen(wb, NUMBEROF(wb), rp->activity[0] ? rp->activity : (rp->online ? "Online" : "Offline"));
+				menu_draw_unicode_text_scaled_vcentered(436, 572, 62.0f, small_font, 0.66f,
+					rp->online ? &green_col : &muted_col, wb);
+				snprintf(buf, sizeof(buf), "CODE: %s", rp->friend_code);
+				text_widen(wb, NUMBEROF(wb), buf);
+				menu_draw_unicode_text_scaled_vcentered(436, 572, 78.0f, small_font, 0.62f, &lbl_col, wb);
+
+				/* Armor showcase */
+				menu_draw_quad_rect(70, 96, 214, 344, 0xAA081424UL);
+				firefight_draw_hd_spartan_colored(82, 106, 202, 296, rp->armor.primary_color, rp->armor.secondary_color, rp->armor.species, 1.0f);
+				snprintf(buf, sizeof(buf), "%s", (rp->armor.species == _faber_species_elite) ? "SANGHEILI ELITE" : "SPARTAN-II");
+				text_widen(wb, NUMBEROF(wb), buf);
+				menu_draw_unicode_text_scaled_vcentered(74, 210, 320.0f, small_font, 0.64f, &lbl_col, wb);
+
+				/* Remote Career Metrics */
+				menu_draw_quad_rect(222, 96, 570, 344, 0xAA081424UL);
+				snprintf(buf, sizeof(buf), "CAREER XP: %ld   |   ACHIEVEMENTS: %dG (%d UNLOCKED)",
+					rp->mcc_rank.total_xp, (int)rp->achievement_score, (int)rp->achievements_unlocked);
+				text_widen(wb, NUMBEROF(wb), buf);
+				menu_draw_unicode_text_scaled_vcentered(232, 562, 118.0f, small_font, 0.68f, &gold_col, wb);
+
+				snprintf(buf, sizeof(buf), "MATCHES: %ld   KILLS: %ld   DEATHS: %ld   K/D: %ld.%02ld",
+					rp->total_matches, rp->total_kills, rp->total_deaths, kd_w, kd_f);
+				text_widen(wb, NUMBEROF(wb), buf);
+				menu_draw_unicode_text_scaled_vcentered(232, 562, 146.0f, small_font, 0.70f, &white_col, wb);
+
+				snprintf(buf, sizeof(buf), "HEADSHOTS: %ld   BEST SPREE: %ld   MEDALS: %ld   RANKED: %ldW-%ldL",
+					rp->total_headshots, rp->best_spree, rp->total_medals, rp->ranked_wins, rp->ranked_losses);
+				text_widen(wb, NUMBEROF(wb), buf);
+				menu_draw_unicode_text_scaled_vcentered(232, 562, 174.0f, small_font, 0.66f, &muted_col, wb);
+
+				menu_draw_unicode_text_scaled_vcentered(232, 562, 206.0f, small_font, 0.66f, &lbl_col,
+					L"TOP WEAPON KILLS (MAGNUM / AR / SHOTGUN / SNIPER / ROCKET)");
+				snprintf(buf, sizeof(buf), "M6D:%ld  MA5B:%ld  M90:%ld  S2:%ld  SPNKr:%ld",
+					rp->weapon_kills[0], rp->weapon_kills[1], rp->weapon_kills[2], rp->weapon_kills[3], rp->weapon_kills[4]);
+				text_widen(wb, NUMBEROF(wb), buf);
+				menu_draw_unicode_text_scaled_vcentered(232, 562, 232.0f, small_font, 0.68f, &white_col, wb);
+			}
+
+			/* Modal Action Buttons (y=396..424) */
+			menu_draw_quad_rect(100, 396, 236, 424, 0xD8144674UL);
+			menu_draw_unicode_text_scaled_vcentered(104, 232, 410.0f, small_font, 0.72f, &white_col, L"SEND DM");
+			menu_draw_quad_rect(252, 396, 388, 424, 0xD8104028UL);
+			menu_draw_unicode_text_scaled_vcentered(256, 384, 410.0f, small_font, 0.72f, &green_col, L"SEND INVITE");
+			menu_draw_quad_rect(404, 396, 540, 424, 0xC0201418UL);
+			menu_draw_unicode_text_scaled_vcentered(408, 536, 410.0f, small_font, 0.72f, &white_col, L"CLOSE");
+		}
+	}
+
+	/* 7. Always-on MCC Social Drawer [F10], Global/Party/DM Chat [T] & Invite Toast [F9]/[F8] */
+	faber_social_draw(at_main_menu);
 }
 /* port: a Custom Edition map's own New Game screen names Halo PC's functions
 26 (the list's start) and 46 or 52 (its update): the menus' map list runs for it */
@@ -16601,6 +19097,544 @@ boolean pc_menu_team_choose(struct widget_instance *widget, struct event_record 
 	if (!strcmp(widget->name, "red_team_button"))
 		return pc_menu_team_set(widget, event, 0);
 	return campaign_fail();
+}
+
+boolean menu_functions_handle_pointer(struct halo_ui_pointer const *pointer)
+{
+	struct widget_instance *screen;
+
+	if (!pointer)
+		return FALSE;
+
+	screen = ui_widget_port_active_screen();
+	if (!screen)
+		return FALSE;
+
+	{
+		struct faber_remote_profile const *rp_ptr = faber_social_get_cached_profile();
+		if (rp_ptr && (rp_ptr->loaded || rp_ptr->loading))
+		{
+			if (pointer->right_clicks > 0)
+			{
+				faber_social_close_remote_profile();
+				ui_play_audio_feedback_sound(SOUND_BACK);
+				return TRUE;
+			}
+			if (pointer->left_clicks > 0)
+			{
+				short cx = pointer->click_x;
+				short cy = pointer->click_y;
+				if (cy >= 396 && cy <= 424)
+				{
+					if (cx >= 100 && cx <= 236 && rp_ptr->loaded)
+					{
+						faber_social_open_dm(rp_ptr->player_id, rp_ptr->gamertag);
+						faber_social_close_remote_profile();
+						ui_play_audio_feedback_sound(SOUND_FORWARD);
+					}
+					else if (cx >= 252 && cx <= 388 && rp_ptr->loaded)
+					{
+						faber_social_send_invite(rp_ptr->player_id);
+						ui_play_audio_feedback_sound(SOUND_FORWARD);
+					}
+					else if (cx >= 404 && cx <= 540)
+					{
+						faber_social_close_remote_profile();
+						ui_play_audio_feedback_sound(SOUND_BACK);
+					}
+				}
+			}
+			return TRUE;
+		}
+	}
+
+	if (faber_social_handle_pointer(pointer))
+		return TRUE;
+
+	if (named(screen, "header_service_record", 0) || named(screen, "sr_tab_0", 0))
+	{
+		static short const s_sr_x0[6] = { 26, 118, 212, 302, 414, 530 };
+		static short const s_sr_x1[6] = { 114, 208, 298, 410, 526, 614 };
+		static short const s_act_x0[5] = { 26, 166, 282, 404, 526 };
+		static short const s_act_x1[5] = { 160, 276, 398, 520, 614 };
+		short i;
+
+		if (pointer->wheel_steps != 0)
+		{
+			short max_sc = (sr_dossier_tab == 2) ? 9 : (sr_dossier_tab == 4) ? (short)MAX(0, (int)HALO_ACHIEVEMENT_COUNT - 9) : 0;
+			sr_dossier_scroll = (short)PIN(sr_dossier_scroll - pointer->wheel_steps, 0, max_sc);
+			ui_play_audio_feedback_sound(SOUND_CURSOR);
+			return TRUE;
+		}
+		if (pointer->right_clicks > 0)
+		{
+			ui_widget_port_go_back(screen);
+			ui_play_audio_feedback_sound(SOUND_BACK);
+			return TRUE;
+		}
+		if (pointer->left_clicks > 0)
+		{
+			short cx = pointer->click_x;
+			short cy = pointer->click_y;
+			if (cy >= 52 && cy <= 72)
+			{
+				for (i = 0; i < 6; i++)
+				{
+					if (cx >= s_sr_x0[i] && cx <= s_sr_x1[i])
+					{
+						sr_dossier_tab = i;
+						sr_dossier_scroll = 0;
+						ui_play_audio_feedback_sound(SOUND_CURSOR);
+						return TRUE;
+					}
+				}
+			}
+			if (sr_dossier_tab == 2 && cy >= 82 && cy <= 102)
+			{
+				if (cx >= 36 && cx <= 224)
+					sr_mp_medals = FALSE;
+				else if (cx >= 232 && cx <= 412)
+					sr_mp_medals = TRUE;
+				ui_play_audio_feedback_sound(SOUND_CURSOR);
+				return TRUE;
+			}
+			if (sr_dossier_tab == 4 && cx >= 542 && cx <= 606)
+			{
+				for (i = 0; i < 9; i++)
+				{
+					short y0 = (short)(84 + i * 37);
+					if (cy >= y0 && cy <= y0 + 33)
+					{
+						short aid = (short)(sr_dossier_scroll + i);
+						if (aid < HALO_ACHIEVEMENT_COUNT)
+						{
+							firefight_stats_toggle_pinned_achievement(NONE, aid);
+							ui_play_audio_feedback_sound(SOUND_FORWARD);
+						}
+						return TRUE;
+					}
+				}
+			}
+			if (cy >= 434 && cy <= 458)
+			{
+				for (i = 0; i < 5; i++)
+				{
+					if (cx >= s_act_x0[i] && cx <= s_act_x1[i])
+					{
+						if (i == 0) service_record_check_leaderboards(NULL);
+						else if (i == 1) service_record_export_json(NULL);
+						else if (i == 2) service_record_link_account(NULL);
+						else if (i == 3) service_record_copy_id(NULL);
+						else { ui_widget_port_go_back(screen); ui_play_audio_feedback_sound(SOUND_BACK); }
+						return TRUE;
+					}
+				}
+			}
+		}
+		return TRUE;
+	}
+
+	if (named(screen, "profile_manager_select_list_2", 0) &&
+		profile_list.step == PROFILE_STEP_ARMOR)
+	{
+		struct widget_instance *prof_list = named(screen, "profile_manager_select_list_2", 0);
+		long pid = (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
+			? profile_list.indices[profile_list.chosen] : NONE;
+
+		if (pointer->wheel_steps != 0)
+		{
+			armor_hall_adjust(pid, profile_list.armor_cursor, (pointer->wheel_steps > 0) ? 1 : -1);
+			return TRUE;
+		}
+		if (pointer->right_clicks > 0)
+		{
+			profile_list.armor = profile_list.armor_saved;
+			profile_list.step = PROFILE_STEP_EDIT_MENU;
+			profile_list.edit_row = 3;
+			if (prof_list)
+				focus_row(prof_list, 3);
+			ui_play_audio_feedback_sound(SOUND_BACK);
+			return TRUE;
+		}
+		if (pointer->moved && pointer->x >= 42 && pointer->x <= 364)
+		{
+			short r;
+			for (r = 0; r < 14; r++)
+			{
+				short ry0 = (short)(94 + r * 19);
+				if (pointer->y >= ry0 && pointer->y < ry0 + 18)
+				{
+					profile_list.armor_cursor = r;
+					break;
+				}
+			}
+		}
+		if (pointer->left_clicks > 0)
+		{
+			short cx = pointer->click_x;
+			short cy = pointer->click_y;
+			short r;
+			if (cy >= 56 && cy <= 74)
+			{
+				if (cx >= 42 && cx <= 198 && profile_list.armor.species != _faber_species_spartan)
+					armor_hall_adjust(pid, 0, -1);
+				else if (cx >= 204 && cx <= 364 && profile_list.armor.species != _faber_species_elite)
+					armor_hall_adjust(pid, 0, 1);
+				return TRUE;
+			}
+			for (r = 0; r < 14; r++)
+			{
+				short ry0 = (short)(94 + r * 19);
+				if (cx >= 42 && cx <= 364 && cy >= ry0 && cy < ry0 + 18)
+				{
+					profile_list.armor_cursor = r;
+					armor_hall_adjust(pid, r, (cx < 200) ? -1 : 1);
+					return TRUE;
+				}
+			}
+			if (cy >= 372 && cy <= 398)
+			{
+				if (cx >= 42 && cx <= 158)
+				{
+					faber_armor_ensure_xbox_elites_extracted(TRUE);
+					ui_play_audio_feedback_sound(SOUND_FORWARD);
+					return TRUE;
+				}
+				if (cx >= 384 && cx <= 486)
+				{
+					armor_hall_commit_and_exit(prof_list);
+					return TRUE;
+				}
+				if (cx >= 494 && cx <= 594)
+				{
+					profile_list.armor = profile_list.armor_saved;
+					profile_list.step = PROFILE_STEP_EDIT_MENU;
+					profile_list.edit_row = 3;
+					if (prof_list)
+						focus_row(prof_list, 3);
+					ui_play_audio_feedback_sound(SOUND_BACK);
+					return TRUE;
+				}
+			}
+		}
+		return TRUE;
+	}
+
+	if (named(screen, "profile_manager_select_list_2", 0) &&
+		profile_list.step == PROFILE_STEP_NAMEPLATE)
+	{
+		static short const s_tab_x0[6] = { 36, 102, 176, 268, 352, 432 };
+		static short const s_tab_x1[6] = { 98, 172, 264, 348, 428, 516 };
+		static short const s_col_x[2] = { 44, 200 };
+		short ids[FIREFIGHT_NAMEPLATE_COUNT];
+		short cnt = np_grid_collect(profile_list.np_tab, ids);
+		short total_rows = (short)((cnt + 1) / 2);
+		short max_scroll = (short)MAX(0, total_rows - 5);
+		struct widget_instance *prof_list = named(screen, "profile_manager_select_list_2", 0);
+		long pid = (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
+			? profile_list.indices[profile_list.chosen] : NONE;
+
+		if (pointer->wheel_steps != 0)
+		{
+			profile_list.np_scroll = (short)PIN(profile_list.np_scroll - pointer->wheel_steps, 0, max_scroll);
+			ui_play_audio_feedback_sound(SOUND_CURSOR);
+		}
+
+		if (pointer->right_clicks > 0)
+		{
+			profile_list.emblem.nameplate = profile_list.emblem_saved.nameplate;
+			profile_list.step = PROFILE_STEP_EMBLEM;
+			profile_list.emblem_row = 6;
+			if (prof_list)
+				focus_row(prof_list, 6);
+			ui_play_audio_feedback_sound(SOUND_BACK);
+			return TRUE;
+		}
+
+		if (pointer->moved && cnt > 0)
+		{
+			short r, c;
+			for (r = 0; r < 5; r++)
+			{
+				short ty0 = (short)(90 + r * 60);
+				short ty1 = (short)(ty0 + 48);
+				if (pointer->y < ty0 || pointer->y > ty1)
+					continue;
+				for (c = 0; c < 2; c++)
+				{
+					short tx0 = s_col_x[c];
+					short tx1 = (short)(tx0 + 150);
+					short idx = (short)((profile_list.np_scroll + r) * 2 + c);
+					if (idx < cnt && pointer->x >= tx0 && pointer->x <= tx1)
+					{
+						if (profile_list.np_cursor != idx)
+						{
+							profile_list.np_cursor = idx;
+							profile_list.emblem.nameplate = ids[idx];
+						}
+						break;
+					}
+				}
+			}
+		}
+
+		if (pointer->left_clicks > 0)
+		{
+			short cx = pointer->click_x;
+			short cy = pointer->click_y;
+			short i, r, c;
+
+			if (cy >= 54 && cy <= 78)
+			{
+				for (i = 0; i < 6; i++)
+				{
+					if (cx >= s_tab_x0[i] && cx <= s_tab_x1[i])
+					{
+						profile_list.np_tab = i;
+						cnt = np_grid_collect(profile_list.np_tab, ids);
+						profile_list.np_cursor = 0;
+						profile_list.np_scroll = 0;
+						if (cnt > 0)
+							profile_list.emblem.nameplate = ids[0];
+						ui_play_audio_feedback_sound(SOUND_CURSOR);
+						return TRUE;
+					}
+				}
+			}
+
+			for (r = 0; r < 5; r++)
+			{
+				short ty0 = (short)(90 + r * 60);
+				short ty1 = (short)(ty0 + 50);
+				if (cy < ty0 || cy > ty1)
+					continue;
+				for (c = 0; c < 2; c++)
+				{
+					short tx0 = s_col_x[c];
+					short tx1 = (short)(tx0 + 150);
+					short idx = (short)((profile_list.np_scroll + r) * 2 + c);
+					if (idx < cnt && cx >= tx0 && cx <= tx1)
+					{
+						short np_id = ids[idx];
+						boolean unlocked = (pid == NONE) ||
+							firefight_stats_nameplate_unlocked(pid, np_id, NULL, 0, NULL, NULL);
+						profile_list.np_cursor = idx;
+						profile_list.emblem.nameplate = np_id;
+						if (!unlocked)
+						{
+							ui_play_audio_feedback_sound(SOUND_ERROR);
+						}
+						else if (profile_list.emblem_saved.nameplate == np_id)
+						{
+							profile_list.step = PROFILE_STEP_EMBLEM;
+							profile_list.emblem_row = 6;
+							if (prof_list)
+								focus_row(prof_list, 6);
+							ui_play_audio_feedback_sound(SOUND_FORWARD);
+						}
+						else
+						{
+							profile_list.emblem_saved.nameplate = np_id;
+							if (pid != NONE)
+								firefight_stats_set_emblem(pid, &profile_list.emblem_saved);
+							ui_play_audio_feedback_sound(SOUND_FORWARD);
+						}
+						return TRUE;
+					}
+				}
+			}
+
+			if ((cx >= 384 && cx <= 482 && cy >= 364 && cy <= 390) ||
+				(cx >= 370 && cx <= 480 && cy >= 412 && cy <= 448))
+			{
+				if (cnt > 0)
+				{
+					short np_id = ids[PIN(profile_list.np_cursor, 0, cnt - 1)];
+					boolean unlocked = (pid == NONE) ||
+						firefight_stats_nameplate_unlocked(pid, np_id, NULL, 0, NULL, NULL);
+					if (!unlocked)
+					{
+						ui_play_audio_feedback_sound(SOUND_ERROR);
+						return TRUE;
+					}
+					profile_list.emblem.nameplate = np_id;
+					profile_list.emblem_saved.nameplate = np_id;
+					if (pid != NONE)
+						firefight_stats_set_emblem(pid, &profile_list.emblem_saved);
+				}
+				profile_list.step = PROFILE_STEP_EMBLEM;
+				profile_list.emblem_row = 6;
+				if (prof_list)
+					focus_row(prof_list, 6);
+				ui_play_audio_feedback_sound(SOUND_FORWARD);
+				return TRUE;
+			}
+
+			if ((cx >= 492 && cx <= 590 && cy >= 364 && cy <= 390) ||
+				(cx >= 490 && cx <= 605 && cy >= 412 && cy <= 448))
+			{
+				profile_list.emblem.nameplate = profile_list.emblem_saved.nameplate;
+				profile_list.step = PROFILE_STEP_EMBLEM;
+				profile_list.emblem_row = 6;
+				if (prof_list)
+					focus_row(prof_list, 6);
+				ui_play_audio_feedback_sound(SOUND_BACK);
+				return TRUE;
+			}
+		}
+
+		return TRUE;
+	}
+
+	if (named(screen, "header_skulls", 0) || named(screen, "skull_anger", 0))
+	{
+		static short const s_sk_tab_x0[5] = { 32, 106, 224, 310, 420 };
+		static short const s_sk_tab_x1[5] = { 100, 218, 304, 414, 540 };
+		static short const s_sk_col_x[4] = { 36, 114, 192, 270 };
+		static short const s_sk_btn_x0[4] = { 36, 176, 326, 488 };
+		static short const s_sk_btn_x1[4] = { 166, 306, 478, 604 };
+		short filtered[NUMBER_OF_SKULLS];
+		short cnt = skulls_ui_collect(skulls_ui.tab, filtered);
+		short total_rows = (short)((cnt + 3) / 4);
+		short max_scroll = (short)MAX(0, total_rows - 4);
+		struct skull_set unlocked = skulls_unlocked_set();
+
+		if (pointer->wheel_steps != 0)
+		{
+			skulls_ui.scroll = (short)PIN(skulls_ui.scroll - pointer->wheel_steps, 0, max_scroll);
+			ui_play_audio_feedback_sound(SOUND_CURSOR);
+		}
+
+		if (pointer->right_clicks > 0)
+		{
+			ui_widget_port_go_back(screen);
+			ui_play_audio_feedback_sound(SOUND_BACK);
+			return TRUE;
+		}
+
+		if (pointer->moved && cnt > 0)
+		{
+			short r, c;
+			for (r = 0; r < 4; r++)
+			{
+				short ty0 = (short)(86 + r * 78);
+				short ty1 = (short)(ty0 + 72);
+				if (pointer->y < ty0 || pointer->y > ty1)
+					continue;
+				for (c = 0; c < 4; c++)
+				{
+					short tx0 = s_sk_col_x[c];
+					short tx1 = (short)(tx0 + 72);
+					short idx = (short)((skulls_ui.scroll + r) * 4 + c);
+					if (idx < cnt && pointer->x >= tx0 && pointer->x <= tx1)
+					{
+						skulls_ui.cursor = idx;
+						skulls_ui.focus_bar = -1;
+						break;
+					}
+				}
+			}
+		}
+
+		if (pointer->left_clicks > 0)
+		{
+			short cx = pointer->click_x;
+			short cy = pointer->click_y;
+			short i, r, c;
+
+			if (cy >= 50 && cy <= 74)
+			{
+				for (i = 0; i < 5; i++)
+				{
+					if (cx >= s_sk_tab_x0[i] && cx <= s_sk_tab_x1[i])
+					{
+						skulls_ui.tab = i;
+						skulls_ui.cursor = 0;
+						skulls_ui.scroll = 0;
+						skulls_ui.focus_bar = -1;
+						ui_play_audio_feedback_sound(SOUND_CURSOR);
+						return TRUE;
+					}
+				}
+			}
+
+			for (r = 0; r < 4; r++)
+			{
+				short ty0 = (short)(86 + r * 78);
+				short ty1 = (short)(ty0 + 72);
+				if (cy < ty0 || cy > ty1)
+					continue;
+				for (c = 0; c < 4; c++)
+				{
+					short tx0 = s_sk_col_x[c];
+					short tx1 = (short)(tx0 + 72);
+					short idx = (short)((skulls_ui.scroll + r) * 4 + c);
+					if (idx < cnt && cx >= tx0 && cx <= tx1)
+					{
+						int sk_id = filtered[idx];
+						skulls_ui.cursor = idx;
+						skulls_ui.focus_bar = -1;
+						if (!skull_set_has(&unlocked, sk_id))
+						{
+							ui_play_audio_feedback_sound(SOUND_ERROR);
+						}
+						else if (skull_set_has(&skulls_menu_set, sk_id))
+						{
+							skulls_menu_set = skull_set_difference(skulls_menu_set, skull_set_of(sk_id));
+							ui_play_audio_feedback_sound(SOUND_BACK);
+						}
+						else
+						{
+							skull_set_add(&skulls_menu_set, sk_id);
+							if (skull_disables_achievements(sk_id))
+							{
+								display_error_text_deferred(
+									L"\rActivating this skull will\rdisable achievements.", 0);
+							}
+							ui_play_audio_feedback_sound(SOUND_FORWARD);
+						}
+						return TRUE;
+					}
+				}
+			}
+
+			if (cy >= 412 && cy <= 448)
+			{
+				for (i = 0; i < 4; i++)
+				{
+					if (cx >= s_sk_btn_x0[i] && cx <= s_sk_btn_x1[i])
+					{
+						if (i == 0)
+						{
+							struct skull_set on = skull_set_intersection(skulls_menu_set, unlocked);
+							skulls_menu_set = skull_set_is_empty(&on) ? unlocked : skull_set_none();
+							ui_play_audio_feedback_sound(skull_set_is_empty(&on) ? SOUND_FORWARD : SOUND_BACK);
+						}
+						else if (i == 1)
+						{
+							skulls_menu_set = skull_set_none();
+							ui_play_audio_feedback_sound(SOUND_BACK);
+						}
+						else if (i == 2)
+						{
+							boolean dummy = FALSE;
+							skulls_start(screen, &dummy);
+						}
+						else
+						{
+							ui_widget_port_go_back(screen);
+							ui_play_audio_feedback_sound(SOUND_BACK);
+						}
+						return TRUE;
+					}
+				}
+			}
+		}
+
+		return TRUE;
+	}
+
+	return FALSE;
 }
 
 #include "custom_edition_menu_events.inl"

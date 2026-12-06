@@ -102,6 +102,7 @@ symbols in this file:
 #include "objects/widgets/widgets.h"
 #include "units/units.h"
 #include "models/models.h"
+#include "models/model_definitions.h"
 #include "shaders/shader_definitions.h"
 #include "shaders/shaders.h"
 #include "game/players.h"
@@ -167,6 +168,15 @@ of 30) */
 
 /* (the port's, port/linux/src/port_config.c) */
 long config_integer(const char *name);
+extern void faber_armor_render_override(
+	long object_index,
+	long *in_out_model_index,
+	byte const **in_out_region_perms,
+	real_rgb_color const **in_out_colors,
+	void const **in_out_node_matrices,
+	byte *out_region_scratch,
+	real_rgb_color *out_color_scratch,
+	void *out_node_scratch);
 
 static struct
 {
@@ -663,6 +673,28 @@ static void render_object_list(
 					415,
 					data->lighting);
 
+				{
+					long draw_model = definition->object.model.index;
+					byte const *draw_regions = object->object.region_permutations;
+					real_rgb_color const *draw_colors = object->object.outgoing_change_colors;
+					void const *draw_nodes = node_matrices;
+					byte armor_regions[MAXIMUM_REGIONS_PER_OBJECT];
+					real_rgb_color armor_colors[4];
+					real_matrix4x3 armor_nodes[MAXIMUM_NODES_PER_MODEL];
+
+					if (!legs && object->object.type == _object_type_biped && draw_model != NONE)
+					{
+						faber_armor_render_override(
+							object_index,
+							&draw_model,
+							&draw_regions,
+							&draw_colors,
+							&draw_nodes,
+							armor_regions,
+							armor_colors,
+							armor_nodes);
+					}
+
 				if (!data->shadow)
 				{
 					/* port: the tick's functions, moved into this frame, so a
@@ -771,11 +803,11 @@ static void render_object_list(
 					}
 
 					render_model(
-						definition->object.model.index,
+						draw_model,
 						level_of_detail_pixels,
-						node_matrices,
-						object->object.region_permutations,
-						object->object.outgoing_change_colors,
+						(struct real_matrix4x3 const *)draw_nodes,
+						(char const *)draw_regions,
+						draw_colors,
 						shown_functions,
 						data->lighting,
 						&object->object.bounding_sphere_center,
@@ -793,11 +825,11 @@ static void render_object_list(
 				else
 				{
 					render_model(
-						definition->object.model.index,
+						draw_model,
 						level_of_detail_pixels * 0.3f,
-						node_matrices,
-						object->object.region_permutations,
-						object->object.outgoing_change_colors,
+						(struct real_matrix4x3 const *)draw_nodes,
+						(char const *)draw_regions,
+						draw_colors,
 						object->object.outgoing_function_values,
 						data->lighting,
 						&object->object.bounding_sphere_center,
@@ -806,6 +838,7 @@ static void render_object_list(
 						object_index,
 						object->object.forced_shader_permutation_index,
 						FLAG(_render_model_shadow_bit));
+				}
 				}
 			}
 

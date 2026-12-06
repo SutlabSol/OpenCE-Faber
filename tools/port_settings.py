@@ -51,7 +51,7 @@ PROFILE_ROWS = [("name_profile_item", 78), ("controller_setup_profile_item", 111
                 ("gamepads_profile_item", 144), ("mouse_settings_profile_item", 177),
                 ("audio_settings_profile_item", 210), ("video_settings_profile_item", 243),
                 ("network_settings_profile_item", 277), ("color_profile_item", 277),
-                ("gameplay_profile_item", None), ("about_item", 310)]
+                ("gameplay_profile_item", None), ("ui_profile_item", None), ("about_item", 310)]
 PROFILE_ROWS_TOP = 78
 PROFILE_ROWS_LAST_TOP = 342
 
@@ -228,6 +228,42 @@ SCREENS = {
              "With HDR Display, how bright white is, in nits.\nAuto: Windows' SDR content brightness.", "desktop"),
             ("PEAK BRIGHTNESS:", "display.hdr_peak_brightness", PEAK_BRIGHTNESSES,
              "With HDR Display, your display's brightest, in\nnits. Auto: Windows' HDR calibration.", "desktop"),
+        ],
+    },
+    "ui": {
+        "screen": "ui_settings_screen",
+        "header": ("header_ui", f"{PE}/ui/header_ui"),
+        "spacing": 30,
+        "dynamic_help": True,
+        "help_font": "ui\\small_ui",
+        "help_top": 334,
+        "help_height": 76,
+        "rows": [
+            ("UI MAP:", "display.ui_map", [("DEFAULT (XBOX)", "")],
+             "Choose the main menu map from maps/ (Xbox v5)\nor custom_maps/ (Custom Edition v609).", None),
+            ("UI STYLE:", "display.ui_style",
+             [("AUTO", "auto"), ("MAP STYLE", "map"), ("OPENCE STYLE", "opence")],
+             "AUTO: OpenCE redraws on stock ui.map, Map Style\non custom maps. MAP STYLE uses the map's 2D art.", None),
+        ],
+    },
+    "forge_settings": {
+        "screen": "forge_settings_screen",
+        "header": ("header_forge_settings", f"{PE}/forge_settings/header_forge_settings"),
+        "spacing": 30,
+        "rows": [
+            ("FORGE UI POSITION:", "forge.ui_position",
+             [("LEFT UPPER", "upper_left"), ("LEFT LOWER", "lower_left"),
+              ("RIGHT UPPER", "upper_right"), ("RIGHT LOWER", "lower_right")],
+             "Corner anchor for in-game Forge panels (Palette,\nObject Properties, and Radial Wheel).", None),
+            ("SELECTION MENU:", "forge.selection_mode",
+             [("TRADITIONAL", "traditional"), ("RADIAL WHEEL", "radial")],
+             "TRADITIONAL: tabbed list. RADIAL WHEEL: hold bind\nfor Halo CE category wheel, then pick from list.", None),
+            ("RADIAL VISIBILITY:", "forge.radial_visibility",
+             [("ALWAYS IN CORNER", "corner"), ("ONLY WHILE HELD", "hold_only")],
+             "When SELECTION MENU is RADIAL WHEEL: show compact\nwheel in corner, or appear only while hold bind is held.", None),
+            ("RADIAL HOLD BIND:", "forge.radial_bind",
+             [("B / LEFT TRIGGER", "b_lt"), ("F2 / X BUTTON", "f2_x"), ("USE CONTROLS BIND", "custom")],
+             "Hold bind activating the radial wheel (locks look).\nUSE CONTROLS BIND uses Settings > Controls > FORGE.", None),
         ],
     },
     "mouse_settings": {
@@ -754,10 +790,12 @@ SCREENS["network_setup/in_game"] = {
 # Controls Setup: the keyboard and mouse's actions, in groups (the order of
 # port/linux/game/menu_functions.c's table of them)
 CONTROL_GROUPS = ["MOVEMENT", "WEAPONS", "ACTIONS", "COMMUNICATION", "FORGE", "FORGE PAD"]
-CONTROL_ROWS = 10
+CONTROL_ROWS = 12
 
 # the settings whose rows have the wider spinner (a device's name)
-WIDE_SETTINGS = {"audio.output_device", "audio.input_device", "streamer.slurs", "streamer.swearing",
+WIDE_SETTINGS = {"audio.output_device", "audio.input_device", "display.ui_map", "display.ui_style",
+                 "forge.ui_position", "forge.selection_mode", "forge.radial_visibility", "forge.radial_bind",
+                 "streamer.slurs", "streamer.swearing",
                  "streamer.insults", "network.listings", "network.browser_maps", "network.browser_sort",
                  "profile.button_preset"}
 
@@ -823,7 +861,8 @@ STRING_OVERRIDES = {
         "Internet play, updates and the\\nmultiplayer HUD.\\n\\nProfile:",
         "Change the current profile's\\nfree-for-all multiplayer color.\\n\\nProfile:",
         "How players and the AI fall:\\nthe animation, or a ragdoll.\\n\\nProfile:",
-        "Halo: Combat Evolved, the Xbox\\ngame, on this computer.\\n\\nProfile:",
+        "Choose a custom Xbox or CE\\nmain menu map and UI style.\\n\\nProfile:",
+        "__BUILD__\\nProfile:",
     ],
 }
 
@@ -1016,9 +1055,10 @@ def _setting_screen(folder: str, spec: dict) -> list:
     if spec.get("words"):
         extra += _strings(f"{base}/words", spec["words"])
     # (the help of the row whose label is string n is n + 1: the buttons' is 0)
-    extra += _strings(f"{base}/help_strings",
-                      [""] + [help_text.replace("\n", "\\n") for _, _, _, help_text, *_ in spec["rows"]] +
-                      [help_text.replace("\n", "\\n") for _, _, help_text, *_ in spec.get("categories", ())])
+    if not spec.get("dynamic_help"):
+        extra += _strings(f"{base}/help_strings",
+                          [""] + [help_text.replace("\n", "\\n") for _, _, _, help_text, *_ in spec["rows"]] +
+                          [help_text.replace("\n", "\\n") for _, _, help_text, *_ in spec.get("categories", ())])
     # (a note's place None: the one after its platform's last row)
     if spec.get("notes"):
         spec = dict(spec, notes=[(text, platform, places[platform] + 1 if place is None else place)
@@ -1089,6 +1129,17 @@ def _gameplay_profile_item() -> list:
                           ("color", "#FF2896FF"), ("text_x", 13), ("text_y", 5)],
                    [f'<on event="a" open="{PE}/gameplay/gameplay_settings_screen"/>',
                     f'<on event="start" open="{PE}/gameplay/gameplay_settings_screen"/>',
+                    '<on event="left_mouse" run="mouse emit accept event"/>'])
+
+
+def _ui_profile_item() -> list:
+    """Settings' UI row, before About: chooses custom ui.map and 2D style"""
+    name = f"{PE}/ui_profile_item"
+    return _widget(name, [("type", "text"), ("left", 51), ("top", profile_row_top("ui_profile_item")), ("width", 232), ("height", 32),
+                          ("bitmap", "bitmaps/list_item_bkd"), ("text", "UI"), ("font", "ui\\large_ui"),
+                          ("color", "#FF2896FF"), ("text_x", 13), ("text_y", 5)],
+                   [f'<on event="a" open="{PE}/ui/ui_settings_screen"/>',
+                    f'<on event="start" open="{PE}/ui/ui_settings_screen"/>',
                     '<on event="left_mouse" run="mouse emit accept event"/>'])
 
 
@@ -1285,6 +1336,8 @@ def settings_files() -> dict:
             lines = _setting_screen(folder, spec)
             if folder == "gameplay":
                 lines += _gameplay_profile_item()
+            if folder == "ui":
+                lines += _ui_profile_item()
             if folder == "gamepad_setup/layout":
                 lines += _layout_overlays()
         files[f"{PE}/{folder}".replace("/", ".") + ".xml"] = lines
@@ -1499,7 +1552,7 @@ STRING_OVERRIDES.update({
 # menu_tags.c's map_strings); the inserted strings (STRING_INSERTS) are the
 # port's own, the rest of their lists the PC version's
 OVERRIDE_ORIGINALS = {
-    f"{PE}/profile_edit_descriptions": [0, None, None, None, None, None, None, 7, None],
+    f"{PE}/profile_edit_descriptions": [0, None, None, None, None, None, None, 7, None, None, None],
     f"{MT}/multiplayer_options": [0, 1, 2, 3, None, 5, None, None, None],
     f"{MT}/multiplayer_option_descriptions": [0, 1, None, None, 4, None, None, None, 5],
     "main_menu/gametype_select/var_gametype_banks": [0, None, 2],
@@ -1583,7 +1636,8 @@ WIDGET_PATCHES = {
     f"{VEHICLE_EDIT}/vehicle_options_menu": {"insert_before": {
         f"{VEHICLE_EDIT}/op_team": [
             f'<child widget="{VEHICLE_EDIT}/op_vehicle_riding" x="54" y="100"/>']}},
-    # (the main menu's MODS, before Quit: _mods)
+    # (the main menu's MODS, before Quit: _mods; remove orange build number from main menu)
+    "main_menu/main_menu": {"remove": ["main_menu/build_number"]},
     "main_menu/main_menu_select_list": {"insert_before": {"main_menu/main_menu_item_quit_game": [
         f'<child widget="main_menu/main_menu_item_mods" x="{MODS_ITEM_PLACE[0]}" y="{MODS_ITEM_PLACE[1]}"/>']}},
     f"{PLAYER_EDIT}/player_options_menu": {"insert_before": {
@@ -1607,7 +1661,10 @@ WIDGET_PATCHES = {
     # (Gameplay, before About: its screen is the gameplay file's; the rows'
     # places, PROFILE_ROWS)
     f"{PE}/profile_edit_select_list": {"insert_before": {
-        f"{PE}/about_item": [f'<child widget="{PE}/gameplay_profile_item"/>'],
+        f"{PE}/about_item": [
+            f'<child widget="{PE}/gameplay_profile_item"/>',
+            f'<child widget="{PE}/ui_profile_item"/>',
+        ],
     }},
     # (straight to their screens: no "checking for updates" dialog, which
     # asked the PC version's servers)
@@ -1837,6 +1894,8 @@ TITLES = {
     f"{MT}/coop/header_player_2": "PLAYER 2 PROFILE",
     f"{MT}/lobby/header_add_player": "ADD PLAYER",
     f"{PE}/gameplay/header_gameplay": "GAMEPLAY",
+    f"{PE}/ui/header_ui": "UI",
+    f"{PE}/forge_settings/header_forge_settings": "FORGE SETTINGS",
 }
 
 
@@ -2545,8 +2604,7 @@ def _lobby() -> list:
                           '<child widget="main_menu/new_select/list_item_text" x="25"/>',
                           '<child widget="main_menu/new_select/list_item_arrows"/>'])
     lines += _widget(f"{base}/lobby_desc", [("width", 640), ("height", 480)],
-                     ['<child widget="main_menu/current_profile_name"/>',
-                      f'<child widget="{base}/lobby_right_item" x="22" y="2"/>'])
+                     [f'<child widget="{base}/lobby_right_item" x="22" y="2"/>'])
     lines += _widget(f"{base}/lobby_right_item", [("controller", 1), ("left", 406), ("top", 75), ("width", 162),
                                                   ("height", 326)],
                      # (a campaign level's picture and name in place of the
@@ -2621,8 +2679,7 @@ def _lobby() -> list:
                           '<child widget="main_menu/new_select/list_item_text" x="25"/>',
                           '<child widget="main_menu/new_select/list_item_arrows"/>'])
     lines += _widget(f"{vote}/map_vote_desc", [("width", 640), ("height", 480)],
-                     ['<child widget="main_menu/current_profile_name"/>',
-                      f'<child widget="{base}/lobby_right_item" x="22" y="2"/>'])
+                     [f'<child widget="{base}/lobby_right_item" x="22" y="2"/>'])
     lines += _widget(f"{vote}/map_vote_button_bar", [("type", "column_list"), ("width", 640), ("height", 28),
                                                      ("flags", "pass_unhandled_to_focused_child left_right_tabs_items")],
                      [f'<child widget="{vote}/map_vote_button_lobby" x="510" y="1"/>'])
@@ -3358,8 +3415,7 @@ def _gamemode_screen() -> list:
                      [("controller", 1), ("left", 275), ("top", 78), ("width", 320), ("height", 322),
                       ("bitmap", "bitmaps/list_field"), ("color", "#FF0080FF")],
                      [f'<child widget="{base}/gamemode_options_pic"/>',
-                      f'<child widget="{base}/gamemode_options_txt"/>',
-                      '<child widget="main_menu/current_profile_name"/>'])
+                      f'<child widget="{base}/gamemode_options_txt"/>'])
     lines += _widget(f"{base}/gm_standard_item",
                      [("type", "text"), ("left", 51), ("width", 232), ("height", 32),
                       ("bitmap", "bitmaps/list_item_bkd_top"), ("text", "STANDARD"), ("font", "ui\\large_ui"),
@@ -3721,6 +3777,11 @@ def _forge_screens() -> list:
             f'<on event="start" open="{fbase}/forge_tag_options_menu"/>',
             '<on event="left_mouse" run="mouse emit accept event"/>',
         ]),
+        ("forge_item_settings", "SETTINGS", "bitmaps/list_item_bkd", [
+            f'<on event="a" open="{PE}/forge_settings/forge_settings_screen"/>',
+            f'<on event="start" open="{PE}/forge_settings/forge_settings_screen"/>',
+            '<on event="left_mouse" run="mouse emit accept event"/>',
+        ]),
     ]
     for item_name, label, bkd, handlers in hub_items:
         lines += _widget(f"{fbase}/{item_name}",
@@ -3757,6 +3818,16 @@ def _forge_screens() -> list:
         ("forge_item_installed_tags", "INSTALLED TAGS", "bitmaps/list_item_bkd", [
             f'<on event="a" open="{fbase}/forge_installed_tags_screen"/>',
             f'<on event="start" open="{fbase}/forge_installed_tags_screen"/>',
+            '<on event="left_mouse" run="mouse emit accept event"/>',
+        ]),
+        ("forge_item_sync_loose_tags", "SYNC LOOSE TAGS", "bitmaps/list_item_bkd", [
+            '<on event="a" run="port mods accept"/>',
+            '<on event="start" run="port mods accept"/>',
+            '<on event="left_mouse" run="mouse emit accept event"/>',
+        ]),
+        ("forge_item_reset_loose_tags", "RESET LOOSE TAGS", "bitmaps/list_item_bkd", [
+            f'<on event="a" open="{fbase}/forge_confirm_reset_loose_screen"/>',
+            f'<on event="start" open="{fbase}/forge_confirm_reset_loose_screen"/>',
             '<on event="left_mouse" run="mouse emit accept event"/>',
         ]),
         ("forge_item_reset_stock_tags", "RESET STOCK TAGS", "bitmaps/list_item_bkd", [
@@ -4066,6 +4137,35 @@ def _forge_screens() -> list:
                       f'<child widget="{fbase}/forge_reset_custom_backdrop"/>',
                       f'<child widget="{fbase}/forge_reset_custom_button_bar" x="194" y="309"/>'])
 
+    # 1h-b. Option 4b: RESET LOOSE TAGS (forge_confirm_reset_loose_screen)
+    lines += _widget(f"{fbase}/forge_reset_loose_text_box",
+                     [("type", "text"), ("controller", 1), ("width", 280), ("height", 159),
+                      ("bitmap", "bitmaps/alert_bkd"), ("font", "ui\\small_ui"),
+                      ("color", "#FF2896FF"), ("text_x", 9), ("text_y", 36),
+                      ("text", "Reset synced loose Blam\r\nand shared [C] asset\r\ncache? Stock Xbox tags\r\nwill be preserved.")], [])
+    lines += _widget(f"{fbase}/forge_reset_loose_backdrop",
+                     [("width", 640), ("height", 480), ("bitmap", "bitmaps/semi_transparent_grey")],
+                     [f'<child widget="{fbase}/forge_reset_loose_text_box" x="192" y="176"/>',
+                      '<child widget="error/header_are_you_sure" x="201" y="180"/>'])
+    lines += _widget(f"{fbase}/forge_reset_loose_btn_confirm",
+                     [("type", "text"), ("width", 128), ("height", 24),
+                      ("bitmap", "bitmaps/text_button_background"), ("text", "CONFIRM"),
+                      ("font", "ui\\small_ui"), ("color", "#FFFFFFFF"), ("align", "center"), ("text_y", 2)],
+                     ['<on event="a" run="port mods close" close="current"/>',
+                      '<on event="start" run="port mods close" close="current"/>',
+                      '<on event="left_mouse" run="mouse emit accept event"/>'])
+    lines += _widget(f"{fbase}/forge_reset_loose_button_bar",
+                     [("type", "column_list"), ("width", 256), ("height", 20),
+                      ("flags", "pass_unhandled_to_focused_child up_down_tabs_items left_right_tabs_items")],
+                     [f'<child widget="{fbase}/forge_reset_loose_btn_confirm"/>',
+                      f'<child widget="{fbase}/forge_name_tag_btn_back" x="128"/>'])
+    lines += _widget(f"{fbase}/forge_confirm_reset_loose_screen",
+                     [("width", 640), ("height", 480), ("flags", "pass_unhandled_to_focused_child")],
+                     ['<on event="b" close="current"/>',
+                      '<on event="back" close="current"/>',
+                      f'<child widget="{fbase}/forge_reset_loose_backdrop"/>',
+                      f'<child widget="{fbase}/forge_reset_loose_button_bar" x="194" y="309"/>'])
+
     # 1i. Option 5: SNAP POINTS (forge_snap_points_screen)
     lines += _widget(f"{fbase}/forge_snap_cat_spinner",
                      [("type", "spinner"), ("width", 238), ("height", 22), ("flags", "left_right_tabs_items"),
@@ -4265,7 +4365,6 @@ def _service_record_screen() -> list:
     desc_children.append(f'<child widget="{base}/sr_arrow_left"/>')
     desc_children.append(f'<child widget="{base}/sr_box_footer"/>')
     desc_children.append(f'<child widget="{base}/sr_arrow_right"/>')
-    desc_children.append('<child widget="main_menu/current_profile_name"/>')
     lines += _widget(f"{base}/service_record_ext_desc",
                      [("controller", 1), ("left", 275), ("top", 78), ("width", 320), ("height", 322),
                       ("bitmap", "bitmaps/list_field"), ("color", "#FF0080FF")],

@@ -82,5 +82,23 @@ struct game_variant *build_game_variant_floodfight(
 	struct game_variant *variant);
 struct game_variant *build_game_variant_mythic_firefight(
 	struct game_variant *variant);
+struct game_variant *build_game_variant_sniperfight(
+	struct game_variant *variant);
+struct game_variant *build_game_variant_fiesta_fight(
+	struct game_variant *variant);
+struct game_variant *build_game_variant_boss_rush(
+	struct game_variant *variant);
+struct game_variant *build_game_variant_low_g_chaos(
+	struct game_variant *variant);
+struct game_variant *build_game_variant_ff_koth(
+	struct game_variant *variant);
+struct game_variant *build_game_variant_ff_requisition(
+	struct game_variant *variant);
+struct game_variant *build_game_variant_ff_escalation(
+	struct game_variant *variant);
+struct game_variant *build_game_variant_ff_versus(
+	struct game_variant *variant);
+struct game_variant *build_game_variant_ff_director(
+	struct game_variant *variant);
 
 #endif // __GAME_ENGINE_PLAYLIST_H

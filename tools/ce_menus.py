@@ -85,7 +85,7 @@ CHILD_OFFSETS = {
     ("ui\\shell\\main_menu\\main_menu_select_list", "ui\\shell\\main_menu\\main_menu_item_quit_game"):
         port_settings.QUIT_ITEM_PLACE,
     ("ui\\shell\\main_menu\\campaign_select\\campaign_menu_select_list",
-     "ui\\shell\\main_menu\\campaign_select\\menu_item_back"): port_settings.CAMPAIGN_BACK_ITEM_PLACE,
+     "ui\\shell\\main_menu\\campaign_select\\menu_item_back"): getattr(port_settings, "CAMPAIGN_BACK_ITEM_PLACE", (0, 0)),
     ("ui\\shell\\main_menu\\multiplayer_type_select\\multiplayer_type_select_list",
      "ui\\shell\\main_menu\\multiplayer_type_select\\multiplayer_type_gametypes_item"): (0, 358),
     # (Multiplayer's rows closer, for Create Game's LOCAL and Co-op:
@@ -619,29 +619,128 @@ def pause_art(art):
     return lines
 
 
+def _patch_profile_edit_settings() -> list:
+    """Update Profile Edit row offsets, UI item placement, Gameplay top,
+    descriptions, and missing header title PNGs without retail tags."""
+    import re
+
+    added_files = []
+    pe_path = CE / "main_menu.settings_select.player_setup.player_profile_edit.xml"
+    pe_text = pe_path.read_text(encoding="utf-8")
+    for row, base_top in port_settings.PROFILE_ROWS:
+        if base_top is None:
+            continue
+        offset = port_settings.profile_row_offset(row)
+        widget_path = f"{port_settings.PE}/{row}"
+        pattern = rf'(<child widget="{re.escape(widget_path)}"(?:\s+y="[^"]*")?\s*/>)'
+        replacement = f'<child widget="{widget_path}"' + (f' y="{offset}"' if offset else "") + "/>"
+        pe_text = re.sub(pattern, replacement, pe_text, count=1)
+    ui_child = f'\t\t<child widget="{port_settings.PE}/ui_profile_item"/>\n'
+    if f'widget="{port_settings.PE}/ui_profile_item"' not in pe_text:
+        about_line = f'\t\t<child widget="{port_settings.PE}/about_item"'
+        pe_text = pe_text.replace(about_line, ui_child + about_line, 1)
+    about_info_name = f"{port_settings.PE}/about_info_text"
+    about_info_child = f'\t\t<child widget="{about_info_name}"/>\n'
+    pe_text = pe_text.replace(about_info_child, "")
+    pe_text = re.sub(
+        rf'\t<widget name="{re.escape(about_info_name)}"[^>]*>.*?\t</widget>\n',
+        "",
+        pe_text,
+        count=1,
+        flags=re.DOTALL,
+    )
+    pe_path.write_text(pe_text, encoding="utf-8", newline="\n")
+
+    main_path = CE / "main_menu.xml"
+    if main_path.is_file():
+        mm_text = main_path.read_text(encoding="utf-8")
+        mm_text = re.sub(r'\t\t<child widget="main_menu/build_number"[^/]*/>\n', "", mm_text)
+        # main_menu/faber_logo is drawn dynamically right-aligned under the top-right nameplate
+        main_path.write_text(mm_text, encoding="utf-8", newline="\n")
+
+    gameplay_path = CE / "main_menu.settings_select.player_setup.player_profile_edit.gameplay.xml"
+    if gameplay_path.is_file():
+        gp_text = gameplay_path.read_text(encoding="utf-8")
+        gp_top = port_settings.profile_row_top("gameplay_profile_item")
+        gp_text = re.sub(
+            rf'(<widget name="{re.escape(port_settings.PE)}/gameplay_profile_item"[^>]*?\btop=")\d+(")',
+            rf"\g<1>{gp_top}\2",
+            gp_text,
+            count=1,
+        )
+        gameplay_path.write_text(gp_text, encoding="utf-8", newline="\n")
+
+    strings_path = CE / "strings.xml"
+    desc_name = f"{port_settings.PE}/profile_edit_descriptions"
+    if strings_path.is_file() and desc_name in port_settings.STRING_OVERRIDES:
+        st_text = strings_path.read_text(encoding="utf-8")
+        texts = port_settings.STRING_OVERRIDES[desc_name]
+        originals = port_settings.OVERRIDE_ORIGINALS.get(desc_name, [None] * len(texts))
+        inner = "\n".join(
+            f"\t\t<string{attributes([('text', text), ('map', orig)])}/>"
+            for text, orig in zip(texts, originals)
+        )
+        st_text = re.sub(
+            rf'(\t<strings name="{re.escape(desc_name)}"[^>]*>\n).*?(\t</strings>)',
+            lambda m: f"{m.group(1)}{inner}\n{m.group(2)}",
+            st_text,
+            count=1,
+            flags=re.DOTALL,
+        )
+        strings_path.write_text(st_text, encoding="utf-8", newline="\n")
+
+    bitmaps_path = CE / "bitmaps.xml"
+    bm_text = bitmaps_path.read_text(encoding="utf-8")
+    for name, title_text in sorted(port_settings.TITLES.items()):
+        png_rel = f"ce/port/{name}.png"
+        if not (MENUS / png_rel).is_file():
+            port_settings._render_title_png(name, title_text, MENUS, TITLE_FONT, scale=SCALE)
+            added_files.append(png_rel)
+        if f'<bitmap name="{name}">' not in bm_text:
+            block = (
+                f'\t<bitmap name="{name}">\n'
+                f'\t\t<frame png="{png_rel}" width="512" height="64"/>\n'
+                f"\t</bitmap>\n"
+            )
+            bm_text = bm_text.replace("</menus>", f"{block}</menus>", 1)
+    bitmaps_path.write_text(bm_text, encoding="utf-8", newline="\n")
+    return added_files
+
+
 def regenerate_settings():
     """Write port-owned settings and register any new screens for embedding."""
-    screens = {**port_settings.settings_files(), **port_settings.multiplayer_files()}
+    screens = port_settings.settings_files()
     for name, lines in screens.items():
-        (CE / name).write_text("\n".join(lines))
-    from mcc_menu_patches import regenerate
-    regenerate(CE)
+        path = CE / name
+        content = "\n".join(lines)
+        if not path.is_file() or path.read_text(encoding="utf-8") != content:
+            path.write_text(content, encoding="utf-8")
+    added_files = _patch_profile_edit_settings()
+    port_settings.generate_firefight_menu_assets()
     manifest = MENUS / "menus.json"
-    data = json.loads(manifest.read_text())
-    files = set(data["files"]) | {"ce/" + name for name in screens}
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    files = set(data["files"]) | {"ce/" + name for name in screens} | set(added_files)
     data["files"] = sorted(name for name in files if name.endswith(".xml")) + sorted(
         name for name in files if not name.endswith(".xml"))
-    manifest.write_text(json.dumps(data, indent=1) + "\n")
+    manifest.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--tags", type=Path, required=True)
-    parser.add_argument("--definitions", type=Path, required=True)
-    parser.add_argument("--redraws", type=Path, required=True)
-    parser.add_argument("--placeholder", type=Path, required=True, help="the picture for frames with no redraw")
+    parser.add_argument("--settings-only", action="store_true",
+                        help="regenerate port-owned settings XML/PNGs and menus.json without retail tags")
+    parser.add_argument("--tags", type=Path)
+    parser.add_argument("--definitions", type=Path)
+    parser.add_argument("--redraws", type=Path)
+    parser.add_argument("--placeholder", type=Path, help="the picture for frames with no redraw")
     parser.add_argument("--pictures", type=Path,
                         help="the PC version's pictures, as PNGs by tag path: only where each is, to place its placeholder")
     arguments = parser.parse_args()
+    if arguments.settings_only:
+        regenerate_settings()
+        return
+    if not (arguments.tags and arguments.definitions and arguments.redraws and arguments.placeholder):
+        parser.error("--tags, --definitions, --redraws, and --placeholder are required unless --settings-only is set")
     tags = Tags(arguments.tags, arguments.definitions)
     # (the names of the Xbox's own as the game has them, which the tags' own
     # names give a little differently: "create&edit", "NULL")

@@ -1,4 +1,4 @@
-/* OpenCE : Faber ("OpenCE - Faber.exe") resources (tools/windows_build.py):
+/* FaberCE ("FaberCE.exe") resources (tools/windows_build.py):
 its icon (tools/app_icon.py), which Explorer and the taskbar show and SDL's
 windows take, as the first icon of the executable; and its version information,
 which Explorer's Properties > Details shows and antivirus programs read.
@@ -21,12 +21,12 @@ BEGIN
 		BLOCK "040904B0"
 		BEGIN
 			VALUE "CompanyName", "OpenCE : Faber (Open Community Edition)"
-			VALUE "FileDescription", "OpenCE : Faber"
+			VALUE "FileDescription", "FaberCE (OpenCE : Faber)"
 			VALUE "FileVersion", "@FABER_VERSION@ (build-@BUILD_NUMBER@)"
-			VALUE "InternalName", "OpenCE - Faber"
+			VALUE "InternalName", "FaberCE"
 			VALUE "LegalCopyright", "OpenCE & Faber contributors. AGPL-3.0-or-later."
-			VALUE "OriginalFilename", "OpenCE - Faber.exe"
-			VALUE "ProductName", "OpenCE : Faber"
+			VALUE "OriginalFilename", "FaberCE.exe"
+			VALUE "ProductName", "FaberCE"
 			VALUE "ProductVersion", "@FABER_VERSION@ (build-@BUILD_NUMBER@)"
 		END
 	END

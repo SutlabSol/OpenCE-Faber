@@ -1,0 +1,1034 @@
+"""M1 regression tests for:
+1. Faber_data/ unification & OpenCE Forge/ legacy migration
+2. Loose Blam & .ocetags 3-layer deduplication (resource_maps.idx, shared_assets.bin + GC)
+3. Option B pending check / sync & Option A selective consume-and-delete
+4. RESET LOOSE TAGS cache clearing
+5. struct game_variant_options v3 (0x78 = 120B), v2->v3 upgrade, and loadout presets 0..5
+"""
+
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+SOURCE_INCLUDE_DIRS = [
+    "source",
+    "source/main",
+    "source/cseries",
+    "source/sound",
+    "source/bink",
+    "source/saved films",
+    "source/saved games",
+    "source/cache",
+    "source/units",
+    "source/text",
+    "source/tag_files",
+    "source/structures",
+    "source/shell",
+    "source/shaders",
+    "source/scenario",
+    "source/render",
+    "source/rasterizer",
+    "source/physics",
+    "source/objects",
+    "source/objects/widgets",
+    "source/networking",
+    "source/models",
+    "source/memory",
+    "source/memory/zlib",
+    "source/math",
+    "source/tool",
+    "source/items",
+    "source/interface",
+    "source/input",
+    "source/hs",
+    "source/game",
+    "source/effects",
+    "source/editor",
+    "source/dialogs",
+    "source/devices",
+    "source/cutscene",
+    "source/camera",
+    "source/bungie_net",
+    "source/bitmaps",
+    "source/ai",
+]
+
+TEST_DRIVER_C = r"""
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stddef.h>
+
+#include "forge_loose_tags.h"
+
+/* ---------- Minimal Halo/Win32 runtime stubs for forge_loose_tags.o ---------- */
+
+void *csmemset(void *dst, long c, unsigned long n) { return memset(dst, (int)c, (size_t)n); }
+void *csmemcpy(void *dst, void const *src, unsigned long n) { return memcpy(dst, src, (size_t)n); }
+int csmemcmp(void const *a, void const *b, unsigned long n) { return memcmp(a, b, (size_t)n); }
+long csstrlen(char const *s) { return s ? (long)strlen(s) : 0; }
+int csstrcmp(char const *a, char const *b) { return strcmp(a, b); }
+int csstrncmp(char const *a, char const *b, unsigned long n) { return strncmp(a, b, (size_t)n); }
+char *csstrcpy(char *dst, char const *src) { return strcpy(dst, src); }
+
+int __stdcall halo_xbox_CreateDirectoryA(LPCSTR lpPathName, LPSECURITY_ATTRIBUTES sa)
+{
+	return CreateDirectoryA(lpPathName, sa) ? 1 : 0;
+}
+
+HANDLE __stdcall halo_xbox_FindFirstFileA(LPCSTR lpFileName, LPWIN32_FIND_DATAA lpFindFileData)
+{
+	return FindFirstFileA(lpFileName, lpFindFileData);
+}
+
+int __stdcall halo_xbox_FindNextFileA(HANDLE hFindFile, LPWIN32_FIND_DATAA lpFindFileData)
+{
+	return FindNextFileA(hFindFile, lpFindFileData) ? 1 : 0;
+}
+
+int __stdcall halo_xbox_CloseHandle(HANDLE hObject)
+{
+	return FindClose(hObject) ? 1 : 0;
+}
+
+int __stdcall halo_xbox_GetFileAttributesExA(LPCSTR lpFileName, int fInfoLevelId, LPVOID lpFileInformation)
+{
+	return GetFileAttributesExA(lpFileName, (GET_FILEEX_INFO_LEVELS)fInfoLevelId, lpFileInformation) ? 1 : 0;
+}
+
+int __stdcall halo_xbox_RemoveDirectoryA(LPCSTR lpPathName)
+{
+	return RemoveDirectoryA(lpPathName) ? 1 : 0;
+}
+
+int halo_windows_rename(char const *old_path, char const *new_path)
+{
+	if (!old_path || !new_path)
+		return -1;
+	DeleteFileA(new_path);
+	return MoveFileA(old_path, new_path) ? 0 : -1;
+}
+
+long tag_loaded(uint32_t group_tag, char const *name)
+{
+	(void)group_tag;
+	(void)name;
+	return -1;
+}
+
+void forge_evict_negative_dynamic_tag_cache(void)
+{
+}
+
+struct test_tag_schema_field
+{
+	short type;
+	short size;
+	short count;
+	short flags;
+	long offset;
+	long maximum;
+	long target_level;
+	long target_offset;
+	void const *definition;
+	void *check;
+	char const *name;
+};
+
+struct test_tag_schema_definition
+{
+	char const *name;
+	long size;
+	struct test_tag_schema_field const *fields;
+};
+
+struct test_tag_schema_group
+{
+	unsigned long group_tag;
+	unsigned long parent_group_tags[2];
+	struct test_tag_schema_definition const *definition;
+};
+
+static unsigned long const k_ref_bitm_groups[2] = { 0x6269746Du /* 'bitm' */, 0 };
+static struct test_tag_schema_field const k_scen_fields[2] = {
+	{ 3 /* _tag_schema_reference */, 16, 1, 1, 40, 0, 0, 0, k_ref_bitm_groups, NULL, "model" },
+	{ 11 /* _tag_schema_terminator */, 0, 0, 0, 0, 0, 0, 0, NULL, NULL, NULL }
+};
+static struct test_tag_schema_field const k_bitm_fields[1] = {
+	{ 11 /* _tag_schema_terminator */, 0, 0, 0, 0, 0, 0, 0, NULL, NULL, NULL }
+};
+static struct test_tag_schema_definition const k_scen_def = { "scenery_definition", 508, k_scen_fields };
+static struct test_tag_schema_definition const k_bitm_def = { "bitmap_group", 108, k_bitm_fields };
+static struct test_tag_schema_group const k_scen_group = { 0x7363656Eu, { 0x6F626A65u, 0 }, &k_scen_def };
+static struct test_tag_schema_group const k_bitm_group = { 0x6269746Du, { 0, 0 }, &k_bitm_def };
+
+void forge_runtime_reload_catalogs(void) {}
+struct tag_schema_group const *forge_runtime_schema_group_get(uint32_t group_tag)
+{
+	if (group_tag == 0x7363656Eu) return (struct tag_schema_group const *)&k_scen_group;
+	if (group_tag == 0x6269746Du) return (struct tag_schema_group const *)&k_bitm_group;
+	return NULL;
+}
+
+void forge_make_safe_ocetags_stem(uint32_t grp, char const *tag_path, char *out_stem, size_t out_sz)
+{
+	size_t i = 0;
+	(void)grp;
+	if (!out_stem || out_sz == 0)
+		return;
+	for (; tag_path && tag_path[i] && i + 1 < out_sz; i++)
+	{
+		char c = tag_path[i];
+		out_stem[i] = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') ? c : '_';
+	}
+	out_stem[i] = '\0';
+}
+
+int forge_compress_ocetags_buffer_to_file(char const *out_path, uint8_t const *raw_buf, size_t raw_len)
+{
+	FILE *fp = fopen(out_path, "wb");
+	size_t w;
+	if (!fp) return 0;
+	w = fwrite(raw_buf, 1, raw_len, fp);
+	fclose(fp);
+	return w == raw_len ? 1 : 0;
+}
+
+uint8_t *forge_read_and_decompress_ocetags_file(char const *path, size_t *out_len, int *out_was_compressed)
+{
+	FILE *fp = fopen(path, "rb");
+	long sz;
+	uint8_t *buf;
+	if (out_was_compressed) *out_was_compressed = 0;
+	if (!fp) return NULL;
+	fseek(fp, 0, SEEK_END);
+	sz = ftell(fp);
+	fseek(fp, 0, SEEK_SET);
+	if (sz <= 0) { fclose(fp); return NULL; }
+	buf = (uint8_t *)malloc((size_t)sz + 1u);
+	if (!buf) { fclose(fp); return NULL; }
+	fread(buf, 1, (size_t)sz, fp);
+	buf[sz] = '\0';
+	fclose(fp);
+	if (out_len) *out_len = (size_t)sz;
+	return buf;
+}
+
+uint32_t forge_ocetags_group_str_to_fourcc(char const *s)
+{
+	if (!s || strlen(s) < 4) return 0;
+	return ((uint32_t)(uint8_t)s[0] << 24) | ((uint32_t)(uint8_t)s[1] << 16) |
+	       ((uint32_t)(uint8_t)s[2] << 8)  | ((uint32_t)(uint8_t)s[3]);
+}
+
+int forge_ocetags_json_find_key_range(char const *json, size_t s, size_t e, char const *key, size_t *out_val_pos)
+{
+	char pat[128];
+	char const *found;
+	size_t idx;
+	snprintf(pat, sizeof(pat), "\"%s\"", key);
+	for (idx = s; idx + strlen(pat) < e; idx++)
+	{
+		if (memcmp(json + idx, pat, strlen(pat)) == 0)
+		{
+			size_t p = idx + strlen(pat);
+			while (p < e && (json[p] == ' ' || json[p] == '\t' || json[p] == '\r' || json[p] == '\n')) p++;
+			if (p < e && json[p] == ':')
+			{
+				p++;
+				while (p < e && (json[p] == ' ' || json[p] == '\t' || json[p] == '\r' || json[p] == '\n')) p++;
+				if (out_val_pos) *out_val_pos = p;
+				return 1;
+			}
+		}
+	}
+	(void)found;
+	return 0;
+}
+
+int forge_ocetags_json_skip_value(char const *json, size_t pos, size_t end, size_t *out_next)
+{
+	size_t p = pos;
+	int depth = 0;
+	int in_str = 0;
+	if (p >= end) return 0;
+	if (json[p] == '"')
+	{
+		p++;
+		while (p < end)
+		{
+			if (json[p] == '\\' && p + 1 < end) { p += 2; continue; }
+			if (json[p] == '"') { *out_next = p + 1; return 1; }
+			p++;
+		}
+		return 0;
+	}
+	if (json[p] == '{' || json[p] == '[')
+	{
+		char open = json[p], close = (open == '{') ? '}' : ']';
+		depth = 1;
+		p++;
+		while (p < end && depth > 0)
+		{
+			if (json[p] == '"' && !in_str) in_str = 1;
+			else if (json[p] == '"' && in_str && json[p - 1] != '\\') in_str = 0;
+			else if (!in_str)
+			{
+				if (json[p] == open) depth++;
+				else if (json[p] == close) depth--;
+			}
+			p++;
+		}
+		*out_next = p;
+		return depth == 0;
+	}
+	while (p < end && json[p] != ',' && json[p] != '}' && json[p] != ']') p++;
+	*out_next = p;
+	return 1;
+}
+
+int forge_ocetags_json_get_str(char const *json, size_t s, size_t e, char const *key, char *out, size_t out_sz)
+{
+	size_t vp = 0, ve = 0, len;
+	if (!forge_ocetags_json_find_key_range(json, s, e, key, &vp)) return 0;
+	if (vp >= e || json[vp] != '"') return 0;
+	if (!forge_ocetags_json_skip_value(json, vp, e, &ve)) return 0;
+	len = (ve - 1) - (vp + 1);
+	if (len >= out_sz) len = out_sz - 1;
+	memcpy(out, json + vp + 1, len);
+	out[len] = '\0';
+	return 1;
+}
+
+int forge_ocetags_json_get_u32(char const *json, size_t s, size_t e, char const *key, uint32_t *out)
+{
+	size_t vp = 0;
+	if (!forge_ocetags_json_find_key_range(json, s, e, key, &vp)) return 0;
+	if (out) *out = (uint32_t)strtoul(json + vp, NULL, 10);
+	return 1;
+}
+
+static int b64_val(char c)
+{
+	if (c >= 'A' && c <= 'Z') return c - 'A';
+	if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+	if (c >= '0' && c <= '9') return c - '0' + 52;
+	if (c == '+') return 62;
+	if (c == '/') return 63;
+	return -1;
+}
+
+uint8_t *forge_ocetags_json_decode_base64_key(char const *json, size_t s, size_t e, char const *key, size_t *out_len)
+{
+	size_t vp = 0, ve = 0, slen;
+	uint8_t *out;
+	size_t o = 0, i;
+	if (!forge_ocetags_json_find_key_range(json, s, e, key, &vp) || json[vp] != '"') return NULL;
+	if (!forge_ocetags_json_skip_value(json, vp, e, &ve)) return NULL;
+	slen = (ve - 1) - (vp + 1);
+	out = (uint8_t *)malloc((slen * 3u) / 4u + 4u);
+	if (!out) return NULL;
+	for (i = vp + 1; i + 3 < ve - 1; i += 4)
+	{
+		int v0 = b64_val(json[i]), v1 = b64_val(json[i + 1]);
+		int v2 = json[i + 2] == '=' ? 0 : b64_val(json[i + 2]);
+		int v3 = json[i + 3] == '=' ? 0 : b64_val(json[i + 3]);
+		uint32_t tri = ((uint32_t)v0 << 18) | ((uint32_t)v1 << 12) | ((uint32_t)v2 << 6) | (uint32_t)v3;
+		out[o++] = (uint8_t)((tri >> 16) & 0xFF);
+		if (json[i + 2] != '=') out[o++] = (uint8_t)((tri >> 8) & 0xFF);
+		if (json[i + 3] != '=') out[o++] = (uint8_t)(tri & 0xFF);
+	}
+	if (out_len) *out_len = o;
+	return out;
+}
+
+/* ---------- Legacy folder migration copy (exact logic from forge_runtime_tags.c) ---------- */
+static void test_migrate_dir_recursive(char const *src_dir, char const *dst_dir)
+{
+	char pat[512];
+	WIN32_FIND_DATAA fd;
+	HANDLE h;
+	CreateDirectoryA(dst_dir, NULL);
+	snprintf(pat, sizeof(pat), "%s\\*", src_dir);
+	h = FindFirstFileA(pat, &fd);
+	if (h != INVALID_HANDLE_VALUE)
+	{
+		do
+		{
+			char s_sub[512], d_sub[512];
+			if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0)
+				continue;
+			snprintf(s_sub, sizeof(s_sub), "%s\\%s", src_dir, fd.cFileName);
+			snprintf(d_sub, sizeof(d_sub), "%s\\%s", dst_dir, fd.cFileName);
+			if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+			{
+				test_migrate_dir_recursive(s_sub, d_sub);
+				RemoveDirectoryA(s_sub);
+			}
+			else
+			{
+				DWORD dst_attr = GetFileAttributesA(d_sub);
+				if (dst_attr == INVALID_FILE_ATTRIBUTES)
+				{
+					if (!MoveFileA(s_sub, d_sub))
+					{
+						if (CopyFileA(s_sub, d_sub, TRUE))
+							DeleteFileA(s_sub);
+					}
+				}
+				else
+				{
+					DeleteFileA(s_sub);
+				}
+			}
+		} while (FindNextFileA(h, &fd));
+		FindClose(h);
+	}
+	RemoveDirectoryA(src_dir);
+}
+
+#define ASSERT_TRUE(cond, msg) do { if (!(cond)) { fprintf(stderr, "FAIL: %s (line %d)\n", (msg), __LINE__); return 1; } } while (0)
+
+int main(void)
+{
+	/* 1. Test legacy OpenCE Forge/ -> Faber_data/ migration */
+	{
+		DWORD a;
+		ASSERT_TRUE(GetFileAttributesA("OpenCE Forge") != INVALID_FILE_ATTRIBUTES, "precondition OpenCE Forge exists");
+		CreateDirectoryA("Faber_data", NULL);
+		test_migrate_dir_recursive("OpenCE Forge", "Faber_data");
+		a = GetFileAttributesA("OpenCE Forge");
+		ASSERT_TRUE(a == INVALID_FILE_ATTRIBUTES, "OpenCE Forge folder removed after migration");
+		ASSERT_TRUE(GetFileAttributesA("Faber_data\\migrated_note.txt") != INVALID_FILE_ATTRIBUTES, "Faber_data/migrated_note.txt exists");
+	}
+
+	/* 2. Test Layer 1 resource_maps.idx against synthetic custom_maps/bitmaps.map & sounds.map */
+	{
+		int mt = 0;
+		uint32_t idx = 0, off = 0, sz = 0;
+		uint8_t *read_back = NULL;
+		size_t read_len = 0;
+		int ok = forge_resource_map_build_index(1);
+		ASSERT_TRUE(ok == 1, "forge_resource_map_build_index succeeded");
+		ASSERT_TRUE(forge_resource_map_lookup('bitm', "weapons\\test\\test_bmp", 1, &mt, &idx, &off, &sz), "resource map bitmaps lookup hit");
+		ASSERT_TRUE(mt == FORGE_RES_MAP_BITMAPS && sz == 16u, "resource map bitmap size match");
+		ASSERT_TRUE(forge_resource_map_read_bytes(mt, off, sz, &read_back, &read_len) && read_len == 16u, "resource map payload readable");
+		free(read_back);
+	}
+
+	/* 3. Test Layer 2 shared_assets.bin deduplication + GC */
+	{
+		uint8_t blob1[64], blob2[64];
+		char sha1[65], sha2[65];
+		uint64_t off1 = 0, off2 = 0;
+		uint32_t sz1 = 0, sz2 = 0;
+		int dedup1 = -1, dedup2 = -1;
+		int i;
+		for (i = 0; i < 64; i++) blob1[i] = (uint8_t)(i * 3 + 7);
+		memcpy(blob2, blob1, 64);
+		ASSERT_TRUE(forge_shared_assets_put(FORGE_ASSET_KIND_BITMAP_PIXELS, blob1, sizeof(blob1), sha1, &off1, &sz1, &dedup1), "put blob1");
+		ASSERT_TRUE(dedup1 == 0, "first put was_dedup == 0");
+		ASSERT_TRUE(forge_shared_assets_put(FORGE_ASSET_KIND_BITMAP_PIXELS, blob2, sizeof(blob2), sha2, &off2, &sz2, &dedup2), "put duplicate blob2");
+		ASSERT_TRUE(dedup2 == 1 && strcmp(sha1, sha2) == 0 && off1 == off2, "second put was_dedup == 1 at identical SHA-256 & offset");
+		ASSERT_TRUE(forge_shared_assets_gc() == 1, "GC ran cleanly");
+	}
+
+	/* 4. Test Option B (pending detection + sync) and Option A (selective consume-and-delete) */
+	{
+		struct forge_loose_sync_summary sum;
+		int synced;
+		FILE *mfp;
+		char line[512];
+		int saw_custom_c = 0;
+		memset(&sum, 0, sizeof(sum));
+		ASSERT_TRUE(forge_loose_tags_has_pending_sources() == 1, "pending sources detected in Faber_data/custom_tags");
+		synced = forge_loose_tags_sync(0, &sum);
+		fprintf(stderr, "SYNC SUMMARY: found=%d ok=%d fail=%d del=%d pres=%d res=%d dedup=%d dirs=%d\n",
+			sum.roots_found, sum.roots_succeeded, sum.roots_failed, sum.files_deleted, sum.files_preserved, sum.res_map_hits, sum.shared_dedup_hits, sum.dirs_pruned);
+		{
+			FILE *rfp = fopen("Faber_data\\cached_tags\\sync_report.log", "r");
+			char rbuf[512];
+			while (rfp && fgets(rbuf, sizeof(rbuf), rfp)) fprintf(stderr, "REPORT: %s", rbuf);
+			if (rfp) fclose(rfp);
+		}
+		ASSERT_TRUE(synced == 1, "forge_loose_tags_sync succeeded");
+		ASSERT_TRUE(sum.roots_succeeded >= 2, "at least 2 roots succeeded (.scenery + .ocetags)");
+		ASSERT_TRUE(sum.roots_failed >= 1, "broken root tag failed cleanly as expected");
+		ASSERT_TRUE(sum.files_deleted >= 2, "succeeded root + dep deleted under Option A");
+		ASSERT_TRUE(sum.files_preserved >= 2, "broken root + README.txt preserved under Option A");
+		ASSERT_TRUE(GetFileAttributesA("Faber_data\\custom_tags\\valid_pack\\crate.scenery") == INVALID_FILE_ATTRIBUTES, "succeeded crate.scenery deleted");
+		ASSERT_TRUE(GetFileAttributesA("Faber_data\\custom_tags\\valid_pack\\crate.bitmap") == INVALID_FILE_ATTRIBUTES, "succeeded crate.bitmap deleted");
+		ASSERT_TRUE(GetFileAttributesA("Faber_data\\custom_tags\\valid_pack") == INVALID_FILE_ATTRIBUTES, "empty valid_pack dir pruned");
+		ASSERT_TRUE(GetFileAttributesA("Faber_data\\custom_tags\\broken_root.scenery") != INVALID_FILE_ATTRIBUTES, "broken_root.scenery preserved");
+		ASSERT_TRUE(GetFileAttributesA("Faber_data\\custom_tags\\README.txt") != INVALID_FILE_ATTRIBUTES, "unreferenced README.txt preserved");
+		ASSERT_TRUE(GetFileAttributesA("Faber_data\\cached_tags\\sync_report.log") != INVALID_FILE_ATTRIBUTES, "sync_report.log generated");
+
+		mfp = fopen("Faber_data\\cached_tags\\loose_manifest.txt", "r");
+		ASSERT_TRUE(mfp != NULL, "loose_manifest.txt created");
+		while (fgets(line, sizeof(line), mfp))
+		{
+			if (strstr(line, "valid_pack") || strstr(line, "test_oce"))
+				saw_custom_c = 1;
+		}
+		fclose(mfp);
+		ASSERT_TRUE(saw_custom_c == 1, "loose_manifest.txt lists synced [C] tags");
+	}
+
+	/* 5. Test RESET LOOSE TAGS */
+	{
+		ASSERT_TRUE(forge_reset_loose_tags_cache() == 1, "forge_reset_loose_tags_cache succeeded");
+		ASSERT_TRUE(GetFileAttributesA("Faber_data\\cached_tags\\loose_manifest.txt") == INVALID_FILE_ATTRIBUTES, "loose_manifest.txt removed");
+		ASSERT_TRUE(GetFileAttributesA("Faber_data\\custom_tags\\README.txt") != INVALID_FILE_ATTRIBUTES, "custom_tags/ untouched by reset");
+		ASSERT_TRUE(GetFileAttributesA("Faber_data\\cached_tags\\installed_tags\\keep_me.txt") != INVALID_FILE_ATTRIBUTES, "installed_tags/ untouched by reset");
+	}
+
+	printf("ALL LOOSE TAGS + MIGRATION CHECKS PASSED\n");
+	return 0;
+}
+"""
+
+
+ABI_DRIVER_C = r"""
+#include <stdio.h>
+#include <stddef.h>
+#include <string.h>
+
+#include "cseries/cseries.h"
+#include "halo_port_limits.h"
+#include "halo_firefight.h"
+#include "game/game_engine.h"
+
+#define ASSERT_EQ(a, b, msg) do { if ((a) != (b)) { fprintf(stderr, "FAIL: %s (got %ld expected %ld)\n", (msg), (long)(a), (long)(b)); return 1; } } while (0)
+
+void *csmemset(void *dst, long c, unsigned long n)
+{
+	unsigned char *p = (unsigned char *)dst;
+	unsigned long i;
+	for (i = 0; i < n; i++) p[i] = (unsigned char)c;
+	return dst;
+}
+
+int main(void)
+{
+	struct game_variant_options opts;
+	ASSERT_EQ(sizeof(struct game_variant_options), 0x78, "sizeof(game_variant_options) == 0x78 (120B)");
+	ASSERT_EQ(GAME_VARIANT_OPTIONS_V2_SIZE, 0x58, "GAME_VARIANT_OPTIONS_V2_SIZE == 0x58");
+	ASSERT_EQ(HALO_PORT_NETWORK_GAME_LOCAL_DATA_OFFSET - HALO_PORT_NETWORK_GAME_PLAYERS_END, 0x82, "network game local data offset +0x82");
+	ASSERT_EQ(NUMBER_OF_BUILT_IN_FIREFIGHT_PROFILES, 15, "15 built-in M1-M4 Firefight profiles");
+
+	memset(&opts, 0, sizeof(opts));
+	opts.firefight_player_faction_mode = _firefight_loadout_fiesta; /* 5 */
+	opts.firefight_round_1_vehicle = _ff_round_veh_rocket_warthog;
+	opts.firefight_bonus_duration_sec = 90;
+	ASSERT_EQ(opts.firefight_player_faction_mode, 5, "preset 5 fits without truncation");
+	ASSERT_EQ(opts.firefight_round_1_vehicle, 2, "round_1_vehicle stored cleanly");
+	ASSERT_EQ(opts.firefight_bonus_duration_sec, 90, "bonus_duration_sec stored cleanly");
+	printf("ABI v3 0x78 CHECKS PASSED\n");
+	return 0;
+}
+"""
+
+
+def _be32(v):
+    return struct.pack(">I", v)
+
+
+def _be16(v):
+    return struct.pack(">H", v)
+
+
+def _le32(v):
+    return struct.pack("<I", v)
+
+
+def write_synthetic_blam_tag(path: Path, group_fourcc: str, body: bytes):
+    """Build valid 64-byte big-endian Halo 1 HEK Blam tag header + body."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    hdr = bytearray(64)
+    hdr[0x24:0x28] = group_fourcc.encode("latin-1")
+    struct.pack_into(">I", hdr, 0x28, 0)         # crc
+    struct.pack_into(">I", hdr, 0x2C, 64)        # header size
+    struct.pack_into(">h", hdr, 0x36, 1)         # version
+    hdr[0x3C:0x40] = b"blam"                     # engine id
+    path.write_bytes(bytes(hdr) + body)
+
+
+def write_synthetic_resource_map(path: Path, map_type: int, entries: list):
+    """entries = [(name, payload_bytes)] -> Halo CE bitmaps.map/sounds.map binary layout."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Minimal resource map header: [u32 type][u32 names_offset][u32 items_offset][u32 count]
+    names_blob = bytearray()
+    payload_blob = bytearray()
+    items = []
+    header_size = 16
+    for name, payload in entries:
+        p_off = header_size + len(payload_blob)
+        payload_blob += payload
+        n_off = len(names_blob)
+        names_blob += name.encode("latin-1") + b"\x00"
+        items.append((n_off, len(payload), p_off))
+    names_offset = header_size + len(payload_blob)
+    items_offset = names_offset + len(names_blob)
+    out = bytearray()
+    out += _le32(map_type) + _le32(names_offset) + _le32(items_offset) + _le32(len(entries))
+    out += payload_blob
+    out += names_blob
+    for n_off, p_sz, p_off in items:
+        out += _le32(n_off) + _le32(p_sz) + _le32(p_off)
+    path.write_bytes(bytes(out))
+
+
+def build_and_run_driver(work_dir: Path, source_files: list, extra_defines: list, exe_name: str):
+    os.environ["PATH"] = r"C:\Program Files\LLVM\bin;" + os.environ.get("PATH", "")
+    halo_cflags = [
+        "clang",
+        "--target=i686-pc-windows-msvc",
+        "-fuse-ld=lld",
+        "-fms-extensions",
+        "-fcommon",
+        "-fwrapv",
+        "-std=gnu89",
+        "-w",
+        "-D_USE_32BIT_TIME_T",
+        "-D_CRT_SECURE_NO_WARNINGS",
+        "-D_CRT_NONSTDC_NO_WARNINGS",
+        "-I", str(ROOT / "port/windows/include/crt"),
+        "-I", str(ROOT / "port/windows/include"),
+        "-iquote", str(ROOT / "port/linux/include"),
+        "-iquote", str(ROOT / "port/linux/game"),
+        "-I", str(ROOT / "port/include/xdk"),
+        "-I", str(ROOT / "port/forge/include"),
+        "-I", str(ROOT / "port/third_party/zlib"),
+        *[f"-I{ROOT / d}" for d in SOURCE_INCLUDE_DIRS],
+        "-idirafter", str(ROOT / "port/windows/include/posix"),
+        "-DDEBUG",
+        "-Dxbox",
+        *extra_defines,
+    ]
+    plain_win32_cflags = [
+        "clang",
+        "--target=i686-pc-windows-msvc",
+        "-fuse-ld=lld",
+        "-std=gnu89",
+        "-w",
+        "-D_CRT_SECURE_NO_WARNINGS",
+        "-I", str(ROOT / "port/forge/include"),
+        *extra_defines,
+    ]
+    objs = []
+    for idx, (src, use_prefix) in enumerate(source_files):
+        obj = work_dir / f"obj_{idx}_{src.stem}.o"
+        if use_prefix:
+            cmd = [
+                *halo_cflags,
+                "-include", str(ROOT / "port/windows/include/halo_windows_prefix.h"),
+                "-include", str(ROOT / "build/windows/halo_msvc_tags.h"),
+                "-c", str(src), "-o", str(obj),
+            ]
+        else:
+            cmd = [*plain_win32_cflags, "-c", str(src), "-o", str(obj)]
+        res = subprocess.run(cmd, text=True, capture_output=True)
+        assert res.returncode == 0, f"compile failed for {src}:\n{res.stderr}\n{res.stdout}"
+        objs.append(str(obj))
+
+    exe = work_dir / exe_name
+    link_cmd = ["clang", "--target=i686-pc-windows-msvc", "-fuse-ld=lld", *objs, "-o", str(exe)]
+    res = subprocess.run(link_cmd, text=True, capture_output=True)
+    assert res.returncode == 0, f"link failed:\n{res.stderr}\n{res.stdout}"
+    run_res = subprocess.run([str(exe)], cwd=str(work_dir), text=True, capture_output=True)
+    assert run_res.returncode == 0, f"test binary failed ({run_res.returncode}):\n{run_res.stdout}\n{run_res.stderr}"
+    return run_res.stdout
+
+
+def test_loose_tags_migration_and_dedup():
+    with tempfile.TemporaryDirectory() as tmp:
+        w = Path(tmp)
+        # Setup legacy OpenCE Forge/
+        (w / "OpenCE Forge").mkdir()
+        (w / "OpenCE Forge/migrated_note.txt").write_text("legacy", encoding="utf-8")
+
+        # Setup Faber_data/installed_tags/keep_me.txt (must survive reset)
+        (w / "Faber_data/cached_tags/installed_tags").mkdir(parents=True)
+        (w / "Faber_data/cached_tags/installed_tags/keep_me.txt").write_text("keep", encoding="utf-8")
+
+        # Setup synthetic custom_maps/bitmaps.map
+        write_synthetic_resource_map(
+            w / "custom_maps/bitmaps.map",
+            1,
+            [("weapons\\test\\test_bmp__pixels", b"PIXEL_16_BYTES!!")],
+        )
+        write_synthetic_resource_map(w / "custom_maps/sounds.map", 2, [])
+        write_synthetic_resource_map(w / "custom_maps/loc.map", 3, [])
+
+        # Setup Faber_data/custom_tags/: valid_pack/{crate.scenery, crate.bitmap}, broken_root.scenery, README.txt, test_oce.ocetags
+        vp = w / "Faber_data/custom_tags/valid_pack"
+        vp.mkdir(parents=True)
+
+        # crate.bitmap: minimal bitmap_group (0x6C bytes) with 0 sequences, 0 bitmaps -> valid minimal tag
+        write_synthetic_blam_tag(vp / "crate.bitmap", "bitm", b"\x00" * 108)
+
+        # crate.scenery: 508-byte object_definition referencing valid_pack\crate.bitmap at offset 40
+        scen_body = bytearray(508)
+        dep_str = b"valid_pack\\crate"
+        scen_body[40:44] = b"bitm"
+        struct.pack_into(">I", scen_body, 48, len(dep_str))
+        write_synthetic_blam_tag(vp / "crate.scenery", "scen", bytes(scen_body) + dep_str + b"\x00")
+        # Also write crate.bitmap reference in a broken root with truncated body (< 64 bytes -> fails parser -> Option A preserves it!)
+        (w / "Faber_data/custom_tags/broken_root.scenery").write_bytes(b"SHORT_CORRUPT")
+        (w / "Faber_data/custom_tags/README.txt").write_text("Keep unreferenced docs", encoding="utf-8")
+
+        # Minimal valid .ocetags JSON
+        (w / "Faber_data/custom_tags/test_oce.ocetags").write_text(
+            '{\n  "formatVersion": 5,\n  "itemName": "Test OCE Scenery",\n  "tags": [\n'
+            '    { "group": "scen", "path": "custom\\\\test_oce", "originalIndex": 0, "data": "AAAA" }\n'
+            "  ]\n}\n",
+            encoding="utf-8",
+        )
+
+        driver = w / "driver_loose.c"
+        driver.write_text(TEST_DRIVER_C, encoding="utf-8")
+        out = build_and_run_driver(
+            w,
+            [
+                (ROOT / "port/forge/src/forge_loose_tags.c", True),
+                (driver, False),
+            ],
+            [],
+            "test_loose.exe",
+        )
+        assert "ALL LOOSE TAGS + MIGRATION CHECKS PASSED" in out
+
+
+def test_variant_options_v3_abi():
+    with tempfile.TemporaryDirectory() as tmp:
+        w = Path(tmp)
+        driver = w / "driver_abi.c"
+        driver.write_text(ABI_DRIVER_C, encoding="utf-8")
+        out = build_and_run_driver(
+            w,
+            [(driver, True)],
+            [],
+            "test_abi.exe",
+        )
+        assert "ABI v3 0x78 CHECKS PASSED" in out
+
+
+def test_firefight_7page_menu_and_profiles():
+    import re
+    import xml.etree.ElementTree as ET
+
+    strings_path = ROOT / "port/assets/menus/ce/strings.xml"
+    xml_path = ROOT / "port/assets/menus/ce/main_menu.settings_select.multiplayer_setup.playlist_edit.game_type_select.xml"
+    menu_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
+    playlist_c = (ROOT / "source/saved games/playlist_profile.c").read_text(encoding="utf-8")
+
+    m_pages = re.search(r"#define FF_SETTINGS_PAGE_COUNT\s+(\d+)", menu_c)
+    m_guard = re.search(r"#define FF_UNIT_GUARD_HELP_STRING_INDEX\s+(\d+)", menu_c)
+    assert m_pages and int(m_pages.group(1)) == 7
+    assert m_guard and int(m_guard.group(1)) == 254
+
+    tree_s = ET.parse(strings_path)
+    strings_map = {
+        s.attrib["name"]: [el.attrib["text"] for el in s.findall("string")]
+        for s in tree_s.findall(".//strings")
+    }
+    prefix = "main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit"
+    assert len(strings_map[f"{prefix}/var_ff_page"]) == 7
+    assert len(strings_map[f"{prefix}/firefight_labels"]) == 66
+    assert len(strings_map[f"{prefix}/cap_firefight"]) == 255
+    assert "CANNOT DISABLE ALL ENEMY TYPES" in strings_map[f"{prefix}/cap_firefight"][254]
+
+    tree_w = ET.parse(xml_path)
+    widgets = {w.attrib["name"]: w for w in tree_w.findall(".//widget")}
+    ff_menu = widgets[f"{prefix}/firefight_options_menu"]
+    spinner_total = 0
+    for ch in ff_menu.findall("child"):
+        rname = ch.attrib["widget"]
+        base = rname.split("/")[-1]
+        assert len(base) <= 31, f"widget name too long (>31): {base}"
+        rw = widgets.get(rname)
+        assert rw is not None
+        if not base.startswith("op_ff"):
+            continue
+        if base.startswith("op_ff5_") or base.startswith("op_ff6_"):
+            assert rw.attrib.get("color") == "#FF2896FF"
+            assert rw.attrib.get("bitmap") == "bitmaps/option_bkds"
+        for rch in rw.findall("child"):
+            cw = widgets.get(rch.attrib["widget"])
+            assert cw is not None
+            cbase = cw.attrib["name"].split("/")[-1]
+            assert len(cbase) <= 31, f"child widget name too long (>31): {cbase}"
+            if cw.attrib.get("type") == "spinner":
+                spinner_total += len(strings_map[cw.attrib["string_list"]])
+    assert spinner_total == 254
+
+    expected_builders = [
+        "build_game_variant_firefight",
+        "build_game_variant_generator_defense",
+        "build_game_variant_gruntpocalypse",
+        "build_game_variant_rocketfight",
+        "build_game_variant_floodfight",
+        "build_game_variant_mythic_firefight",
+        "build_game_variant_sniperfight",
+        "build_game_variant_fiesta_fight",
+        "build_game_variant_boss_rush",
+        "build_game_variant_low_g_chaos",
+        "build_game_variant_ff_koth",
+        "build_game_variant_ff_requisition",
+        "build_game_variant_ff_escalation",
+        "build_game_variant_ff_versus",
+        "build_game_variant_ff_director",
+    ]
+    for sym in expected_builders:
+        assert sym in playlist_c, f"Missing built-in Firefight profile builder: {sym}"
+
+
+def test_windows_release_packaging_and_legacy_cleanup():
+    pkg_dir = ROOT / "build/windows"
+    assert (pkg_dir / "FaberCE.exe").is_file()
+    assert (pkg_dir / "SDL3.dll").is_file()
+    assert (pkg_dir / "Faber_data").is_dir()
+    assert not (pkg_dir / "OpenCE Forge").exists()
+    for rel in [
+        "Faber_data/ui/radial/radial_ring_9.png",
+        "Faber_data/ui/radial/radial_ring_11.png",
+        "Faber_data/ui/radial/icon_firefight.png",
+        "brokers.txt",
+        "masters.txt",
+        "README.md",
+        "LICENSE.txt",
+    ]:
+        assert (pkg_dir / rel).exists(), f"Missing release file: {rel}"
+
+
+def test_v2131_bug_sweep_guards():
+    eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
+    assert '#define FORGE_VERSION_STRING "2.18.1"' in eng_h
+
+    hud_c = (ROOT / "port/linux/game/firefight_hud.c").read_text(encoding="utf-8")
+    for tok in ("console_is_active()", "network_chat_typing()", "ui_widgets_active()", "scroll_top"):
+        assert tok in hud_c, f"Missing HUD guard/polish token: {tok}"
+    assert "0x602896FF" not in hud_c
+
+    net_c = (ROOT / "port/linux/game/firefight_network.c").read_text(encoding="utf-8")
+    dir_section = net_c[net_c.index('"!FFDIR:"'):]
+    assert "distributed_machine_has_player" in dir_section
+
+    gen_c = (ROOT / "port/linux/game/firefight_generators.c").read_text(encoding="utf-8")
+    assert "_ff_trig_cond_generator_lost" in gen_c
+
+
+def test_v2140_cosmetics_and_fixes_guards():
+    lights_c = (ROOT / "source/objects/object_lights.c").read_text(encoding="utf-8")
+    assert "datum_try_and_get(light_data, light_index)" in lights_c
+    assert "_object_has_attached_lights_bit" in lights_c
+    assert "scene_point_light_count" in lights_c
+
+    objects_c = (ROOT / "source/objects/objects.c").read_text(encoding="utf-8")
+    assert "_object_attachment_type_light" in objects_c
+
+    main_c = (ROOT / "source/main/main.c").read_text(encoding="utf-8")
+    assert "HALO_EDITOR_BRIDGE_PORT" in main_c
+    assert "HALO_BOTS" in main_c
+
+    ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
+    assert "#define FIREFIGHT_EMBLEM_FOREGROUND_COUNT 32" in ff_h
+    assert "#define FIREFIGHT_EMBLEM_BACKGROUND_COUNT 16" in ff_h
+    assert "#define FIREFIGHT_NAMEPLATE_COUNT 72" in ff_h
+    assert "#define FIREFIGHT_MASTERY_WEAPON_COUNT 10" in ff_h
+
+    stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
+    assert "WEAPON_KILLS:" in stats_c
+    assert r'\"weapon_kills\"' in stats_c
+
+    menu_tags_c = (ROOT / "port/linux/game/menu_tags.c").read_text(encoding="utf-8")
+    assert "always_hidden_profile_items" in menu_tags_c
+    assert "name_profile_item" in menu_tags_c
+    assert "color_profile_item" in menu_tags_c
+    assert "top_row_bg" in menu_tags_c
+
+    prof_xml = (ROOT / "port/assets/menus/ce/main_menu.player_profiles_select.xml").read_text(encoding="utf-8")
+    assert "color_edit/color_right_pic" in prof_xml
+
+    main_xml = (ROOT / "port/assets/menus/ce/main_menu.xml").read_text(encoding="utf-8")
+    assert "main_menu/faber_logo" not in main_xml
+
+    menu_fn_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
+    assert "faber_logo" in menu_fn_c
+    assert "emblem_saved" in menu_fn_c
+
+
+def test_v2150_hd_ui_map_and_credits_guards():
+    cache_win_c = (ROOT / "source/cache/cache_files_windows.c").read_text(encoding="utf-8")
+    assert "MAIN_MENU_CACHE_FILE_MAXIMUM_SIZE = 0x08000000" in cache_win_c
+    assert "memset(&blank_header, 0, sizeof(blank_header))" in cache_win_c
+
+    ui_maps_c = (ROOT / "port/linux/game/ui_maps.c").read_text(encoding="utf-8")
+    assert "#define XBOX_MAIN_MENU_CACHE_MAX_BYTES 0x08000000UL" in ui_maps_c
+    assert "128 MB" in ui_maps_c
+    assert "35 MB" not in ui_maps_c
+
+    ui_widget_c = (ROOT / "source/interface/ui_widget.c").read_text(encoding="utf-8")
+    assert "ui_widget_bitmap_use_hd_scaling" in ui_widget_c
+    assert "_bitmap_group_ui_fit_bounds_bit" in ui_widget_c
+
+    menu_files_c = (ROOT / "port/linux/src/menu_files.c").read_text(encoding="utf-8")
+    assert "halo_menus_art_is_disk_override" in menu_files_c
+    menu_tags_c = (ROOT / "port/linux/game/menu_tags.c").read_text(encoding="utf-8")
+    assert "halo_menus_art_is_disk_override" in menu_tags_c
+    assert '!strncmp(name, "main_menu/", 10)' in menu_tags_c
+
+    hud_hires_c = (ROOT / "port/linux/src/hud_hires.c").read_text(encoding="utf-8")
+    assert "hud_hires_asset_is_title" in hud_hires_c
+    hud_hires_tags_c = (ROOT / "port/linux/game/hud_hires_tags.c").read_text(encoding="utf-8")
+    assert "hud_hires_asset_is_title" in hud_hires_tags_c
+    assert "ui_maps_use_map_style()" in hud_hires_tags_c
+
+    assert (ROOT / "CREDITS.MD").is_file()
+    win_build_py = (ROOT / "tools/windows_build.py").read_text(encoding="utf-8")
+    assert '("CREDITS.MD", "CREDITS.MD")' in win_build_py
+
+
+def test_v2160_profile_nameplate_skulls_and_spartan_guards():
+    assert (ROOT / "port/linux/game/hd_spartan_data.h").is_file()
+    ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
+    assert "void firefight_draw_hd_spartan(" in ff_h
+    assert "_ach_skull_collector," in ff_h
+    assert "firefight_stats_nameplate_unlock_details(" in ff_h
+
+    ff_hud_c = (ROOT / "port/linux/game/firefight_hud.c").read_text(encoding="utf-8")
+    assert "void firefight_draw_hd_spartan(" in ff_hud_c
+
+    cfg_c = (ROOT / "port/linux/src/port_config.c").read_text(encoding="utf-8")
+    assert '"display.nameplate_enabled"' in cfg_c
+    assert '"display.nameplate_corner"' in cfg_c
+
+    ce_dir = ROOT / "port/assets/menus/ce"
+    for xml_p in ce_dir.glob("*.xml"):
+        txt = xml_p.read_text(encoding="utf-8")
+        assert '<child widget="main_menu/current_profile_name"' not in txt, f"Stray current_profile_name in {xml_p.name}"
+
+    ui_widget_c = (ROOT / "source/interface/ui_widget.c").read_text(encoding="utf-8")
+    assert "menu_functions_handle_pointer(&pointer)" in ui_widget_c
+
+    menu_fn_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
+    for tok in ("PROFILE_STEP_NAMEPLATE", "firefight_draw_hd_spartan", "menu_functions_handle_pointer", "skulls_get_unlock_info"):
+        assert tok in menu_fn_c, f"Missing token {tok} in menu_functions.c"
+
+    stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
+    assert '"skull_collector"' in stats_c
+    assert 'L"HEADHUNTER"' in stats_c
+
+    skulls_c = (ROOT / "port/linux/game/skulls.c").read_text(encoding="utf-8")
+    assert "finding_random(0x5050UL)" in skulls_c
+    assert "skulls_evaluate_deterministic_unlocks" in skulls_c
+    assert "s_skull_unlock_rules[NUMBER_OF_SKULLS]" in skulls_c
+    for cat, expected in [
+        ("_skull_cat_starter", 1),
+        ("_skull_cat_legendary_map", 10),
+        ("_skull_cat_super_elite", 9),
+        ("_skull_cat_firefight_set", 10),
+        ("_skull_cat_milestone", 10),
+    ]:
+        # Count rule entries specifically inside s_skull_unlock_rules[]
+        tbl_start = skulls_c.index("s_skull_unlock_rules[NUMBER_OF_SKULLS] =")
+        tbl_end = skulls_c.index("};", tbl_start)
+        tbl = skulls_c[tbl_start:tbl_end]
+        assert tbl.count("{ " + cat + ",") == expected, f"Category {cat} count mismatch"
+
+    cs_c = (ROOT / "port/linux/game/campaign_score.c").read_text(encoding="utf-8")
+    assert "campaign_score_skulls_multiplier_for_set(" in cs_c
+
+
+def test_v2170_social_events_armor_and_halostats_guards():
+    forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
+    assert '#define FORGE_VERSION_STRING "2.18.1"' in forge_h
+
+    ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
+    assert "#define FIREFIGHT_NAMEPLATE_COUNT 72" in ff_h
+    assert "#define FIREFIGHT_NAMEPLATE_EVENT_START 56" in ff_h
+    assert "#define FIREFIGHT_NAMEPLATE_FLAG_START 60" in ff_h
+
+    for mod in ("faber_events.c", "faber_armor.c", "faber_social.c"):
+        assert (ROOT / "port/linux/game" / mod).is_file(), f"Missing {mod}"
+
+    menu_fn_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
+    for tok in ("PROFILE_STEP_ARMOR", "faber_events_update", "faber_social_draw", "firefight_draw_hd_spartan_colored"):
+        assert tok in menu_fn_c, f"Missing token {tok} in menu_functions.c"
+
+    ro_c = (ROOT / "source/render/render_objects.c").read_text(encoding="utf-8")
+    assert "faber_armor_render_override" in ro_c
+
+    np_dir = ROOT / "Faber_data/cosmetics/nameplates"
+    for np_id in list(range(0, 16)) + list(range(56, 72)):
+        assert (np_dir / f"np_{np_id:02d}.fnp").is_file(), f"Missing np_{np_id:02d}.fnp"
+    assert (ROOT / "Faber_data/cosmetics/armor_packs/README.txt").is_file()
+
+    win_build_py = (ROOT / "tools/windows_build.py").read_text(encoding="utf-8")
+    assert "Faber_data/cosmetics" in win_build_py
+
+
+def test_v2180_security_gametypes_and_challenges_guards():
+    forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
+    assert '#define FORGE_VERSION_STRING "2.18.1"' in forge_h
+
+    ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
+    for tok in ("FIREFIGHT_MP_GAMETYPE_COUNT", "firefight_gametype_stats", "firefight_stats_build_signed_headers"):
+        assert tok in ff_h, f"Missing {tok} in halo_firefight.h"
+
+    ff_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
+    for tok in (
+        "faber_hmac_sha256_hex",
+        "session_is_tainted_for_competitive",
+        "select_active_challenge_indices",
+        "classify_mp_gametype_and_mods",
+        "build_ranked_match_id",
+        "firefight_stats_build_signed_headers",
+    ):
+        assert tok in ff_c, f"Missing {tok} in firefight_stats.c"
+
+    soc_c = (ROOT / "port/linux/game/faber_social.c").read_text(encoding="utf-8")
+    assert "firefight_stats_build_signed_headers" in soc_c
+
+    web_root = ROOT.parent / "halostats-web"
+    if web_root.is_dir():
+        assert (web_root / "functions" / "_lib" / "security.js").is_file()
+        sec_js = (web_root / "functions" / "_lib" / "security.js").read_text(encoding="utf-8")
+        for tok in ("verifyGameClientRequest", "hashPasswordPBKDF2", "recomputeAchievements"):
+            assert tok in sec_js, f"Missing {tok} in security.js"
+
+        app_js = (web_root / "app.js").read_text(encoding="utf-8")
+        assert "Math.min(9," not in app_js
+        assert "login_with_code" in app_js
+        assert "CHALLENGE_POOL" in app_js
+
+
+def test_v2181_bug_sweep_and_upstream_sync_guards():
+    menu_tags_c = (ROOT / "port/linux/game/menu_tags.c").read_text(encoding="utf-8")
+    assert "is_opence_accent_rgb" in menu_tags_c
+    assert "is_opence_accent_color(&build.map_accent_color)" not in menu_tags_c
+
+    cs_h = (ROOT / "port/linux/game/campaign_score.h").read_text(encoding="utf-8")
+    assert "real campaign_score_difficulty_multiplier_for(short difficulty);" in cs_h
+
+    ev_c = (ROOT / "port/linux/game/faber_events.c").read_text(encoding="utf-8")
+    assert 'strstr(s_answer, "\\"events\\"") != NULL' in ev_c
+    assert "32768" in ev_c
+
+    ff_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
+    assert "void platform_log(const char *format, ...);" in ff_c
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-v"]))

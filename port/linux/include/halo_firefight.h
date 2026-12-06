@@ -146,25 +146,37 @@ enum
 	NUMBER_OF_FIREFIGHT_LOADOUT_PRESETS
 };
 
-/* Feature 7: Early Set Vehicle (Spawns Round 2) */
+/* Unified Round Vehicle Selector (0..6 across R1, R2, R3/5) */
+enum
+{
+	_ff_round_veh_none = 0,
+	_ff_round_veh_warthog,
+	_ff_round_veh_rocket_warthog,
+	_ff_round_veh_ghost,
+	_ff_round_veh_scorpion,
+	_ff_round_veh_banshee,
+	_ff_round_veh_wraith,
+	NUMBER_OF_FIREFIGHT_ROUND_VEHICLES
+};
+
+/* Legacy Feature 7 enums (kept for compile compatibility) */
 enum
 {
 	_firefight_early_vehicle_none = 0,
-	_firefight_early_vehicle_warthog,
-	_firefight_early_vehicle_ghost,
-	_firefight_early_vehicle_rocket_warthog,
-	NUMBER_OF_FIREFIGHT_EARLY_VEHICLES
+	_firefight_early_vehicle_warthog = 1,
+	_firefight_early_vehicle_ghost = 3,
+	_firefight_early_vehicle_rocket_warthog = 2,
+	NUMBER_OF_FIREFIGHT_EARLY_VEHICLES = NUMBER_OF_FIREFIGHT_ROUND_VEHICLES
 };
 
-/* Feature 7: Late Set Heavy Vehicle (Spawns Round 3 or Pre-Boss) */
 enum
 {
 	_firefight_late_vehicle_none = 0,
-	_firefight_late_vehicle_scorpion,
-	_firefight_late_vehicle_wraith,
-	_firefight_late_vehicle_banshee,
-	_firefight_late_vehicle_warthog,
-	NUMBER_OF_FIREFIGHT_LATE_VEHICLES
+	_firefight_late_vehicle_scorpion = 4,
+	_firefight_late_vehicle_wraith = 6,
+	_firefight_late_vehicle_banshee = 5,
+	_firefight_late_vehicle_warthog = 1,
+	NUMBER_OF_FIREFIGHT_LATE_VEHICLES = NUMBER_OF_FIREFIGHT_ROUND_VEHICLES
 };
 
 /* Feature 7: Pre-Round Preparation Countdown */
@@ -195,7 +207,122 @@ enum
 	_firefight_shields_none,           /* 0x */
 	_firefight_shields_overshield,     /* 2x */
 	_firefight_shields_super,          /* 4x */
+	_firefight_shields_half,           /* 0.5x */
+	_firefight_shields_150,            /* 1.5x */
 	NUMBER_OF_FIREFIGHT_SHIELD_MODES
+};
+
+enum
+{
+	_firefight_vitality_100 = 0,
+	_firefight_vitality_50,
+	_firefight_vitality_150,
+	_firefight_vitality_200,
+	_firefight_vitality_300,
+	NUMBER_OF_FIREFIGHT_VITALITY_MODES
+};
+
+enum
+{
+	_firefight_submode_classic = 0,
+	_ff_submode_classic = 0,
+	_ff_submode_koth,
+	_ff_submode_requisition,
+	_ff_submode_escalation,
+	_ff_submode_versus,
+	_ff_submode_director,
+	NUMBER_OF_FIREFIGHT_SUBMODES
+};
+
+enum
+{
+	_ff_twists_off = 0,
+	_ff_twists_standard,
+	_ff_twists_frequent,
+	_ff_twists_every_wave,
+	NUMBER_OF_FIREFIGHT_WAVE_TWIST_MODES
+};
+
+enum
+{
+	_ff_bonus_style_rotating = 0,
+	_ff_bonus_style_gruntpocalypse,
+	_ff_bonus_style_sniper_pinata,
+	_ff_bonus_style_flood_frenzy,
+	_ff_bonus_style_banshee_swarm,
+	_ff_bonus_style_zealot_duel,
+	_ff_bonus_style_vehicle_stampede,
+	NUMBER_OF_FIREFIGHT_BONUS_STYLES
+};
+
+enum
+{
+	_ff_hvt_off = 0,
+	_ff_hvt_on,
+	_ff_hvt_every_wave,
+	NUMBER_OF_FIREFIGHT_HVT_MODES
+};
+
+enum
+{
+	_ff_koth_60s = 0,
+	_ff_koth_90s,
+	_ff_koth_120s,
+	NUMBER_OF_FIREFIGHT_KOTH_TIMES
+};
+
+enum
+{
+	_ff_req_start_0 = 0,
+	_ff_req_start_500,
+	_ff_req_start_1000,
+	_ff_req_start_2000,
+	NUMBER_OF_FIREFIGHT_REQ_STARTS
+};
+
+enum
+{
+	_ff_req_rate_100 = 0,
+	_ff_req_rate_50,
+	_ff_req_rate_150,
+	_ff_req_rate_200,
+	NUMBER_OF_FIREFIGHT_REQ_RATES
+};
+
+enum
+{
+	_ff_esc_kills_5 = 0,
+	_ff_esc_kills_8,
+	_ff_esc_kills_10,
+	_ff_esc_kills_15,
+	NUMBER_OF_FIREFIGHT_ESC_KILLS
+};
+
+enum
+{
+	_ff_esc_ladder_classic = 0,
+	_ff_esc_ladder_reverse,
+	_ff_esc_ladder_random,
+	_ff_esc_ladder_custom_c,
+	NUMBER_OF_FIREFIGHT_ESC_LADDERS
+};
+
+enum
+{
+	_ff_vs_lives_unlimited = 0,
+	_ff_vs_lives_3,
+	_ff_vs_lives_5,
+	_ff_vs_lives_10,
+	NUMBER_OF_FIREFIGHT_VS_LIVES
+};
+
+enum
+{
+	_ff_dir_rate_100 = 0,
+	_ff_dir_rate_75,
+	_ff_dir_rate_150,
+	_ff_dir_rate_200,
+	NUMBER_OF_FIREFIGHT_DIR_RATES
 };
 
 enum
@@ -252,8 +379,10 @@ enum
 enum
 {
 	_firefight_friendly_ai_off = 0,    /* Off */
-	_firefight_friendly_ai_round_duo,  /* 2 Allied Units per Round */
+	_firefight_friendly_ai_round_duo,  /* 2 Allied Units per Set */
 	_firefight_friendly_ai_set_squad,  /* 4 Allied Squad per Set */
+	_firefight_friendly_ai_odst_specops, /* ODST / SpecOps Heavies */
+	_firefight_friendly_ai_per_round,  /* Per Round Duo */
 	NUMBER_OF_FIREFIGHT_FRIENDLY_AI_MODES
 };
 
@@ -292,7 +421,7 @@ enum
 	FIREFIGHT_STRAGGLER_THRESHOLD = 3,
 	FIREFIGHT_REINFORCEMENT_THRESHOLD = 2,
 	FIREFIGHT_DEFAULT_SCORE_LIFE_BONUS = 10000,
-	NUMBER_OF_BUILT_IN_FIREFIGHT_PROFILES = 6
+	NUMBER_OF_BUILT_IN_FIREFIGHT_PROFILES = 15
 };
 
 enum firefight_phase_state
@@ -331,7 +460,86 @@ enum firefight_banner_type
 	_ff_banner_bonus_life,
 	_ff_banner_victory,
 	_ff_banner_defeat,
+	_ff_banner_hvt_incoming,
+	_ff_banner_hvt_slain,
+	_ff_banner_wave_twist,
+	_ff_banner_koth_moved,
+	_ff_banner_koth_captured,
+	_ff_banner_trigger_event,
+	_ff_banner_req_purchased,
+	_ff_banner_escalation_tier,
+	_ff_banner_director_drop,
 	NUMBER_OF_FIREFIGHT_BANNERS
+};
+
+enum firefight_wave_twist_id
+{
+	_ff_twist_none = 0,
+	_ff_twist_low_grav = 1,
+	_ff_twist_blackout = 2,
+	_ff_twist_heavy_armor = 3,
+	_ff_twist_speed_frenzy = 4,
+	_ff_twist_explosive_barrage = 5,
+	_ff_twist_ordnance_rain = 6,
+	_ff_twist_champion_squad = 7,
+	_ff_twist_double_score = 8,
+	NUMBER_OF_FF_WAVE_TWISTS = 9
+};
+
+enum firefight_hvt_title_id
+{
+	_ff_hvt_title_warlord = 0,
+	_ff_hvt_title_alpha_hunter,
+	_ff_hvt_title_carrier_prime,
+	_ff_hvt_title_monitor,
+	_ff_hvt_title_commander_keyes,
+	_ff_hvt_title_zealot_master,
+	_ff_hvt_title_specops_cmd,
+	_ff_hvt_title_juggernaut,
+	_ff_hvt_title_enforcer,
+	_ff_hvt_title_heretic,
+	NUMBER_OF_FF_HVT_TITLES
+};
+
+enum firefight_trigger_event_type
+{
+	_ff_trig_cond_none = 0,
+	_ff_trig_cond_wave_start = 1,
+	_ff_trig_cond_round_start = 2,
+	_ff_trig_cond_boss_wave = 3,
+	_ff_trig_cond_hvt_slain = 4,
+	_ff_trig_cond_hill_captured = 5,
+	_ff_trig_cond_player_enter_zone = 6,
+	_ff_trig_cond_generator_lost = 7,
+	NUMBER_OF_FF_TRIGGER_CONDS
+};
+
+enum firefight_trigger_action_type
+{
+	_ff_trig_act_none = 0,
+	_ff_trig_act_spawn_ordnance = 1,
+	_ff_trig_act_spawn_squad = 2,
+	_ff_trig_act_spawn_boss = 3,
+	_ff_trig_act_activate_twist = 4,
+	_ff_trig_act_bonus_life = 5,
+	_ff_trig_act_grant_req = 6,
+	_ff_trig_act_banner_alert = 7,
+	NUMBER_OF_FF_TRIGGER_ACTS
+};
+
+enum firefight_audio_cue_id
+{
+	_ff_cue_wave_start = 0,
+	_ff_cue_boss_incoming,
+	_ff_cue_hvt_slain,
+	_ff_cue_bonus_round,
+	_ff_cue_last_man,
+	_ff_cue_koth_captured,
+	_ff_cue_generator_alert,
+	_ff_cue_victory,
+	_ff_cue_defeat,
+	_ff_cue_req_buy,
+	_ff_cue_tier_up
 };
 
 enum firefight_enemy_tier
@@ -493,6 +701,59 @@ struct firefight_globals
 	short banner_timer_ticks;
 	short banner_total_ticks;
 
+	/* Phase 2: KOTH, HVT Bosses, Twists, Rotating Bonus, Combo, Straggler Rescue */
+	boolean koth_active;
+	short koth_hill_index;
+	short koth_hill_count;
+	real_point3d koth_hill_pos;
+	real koth_hill_radius;
+	short koth_progress_ticks;
+	short koth_target_ticks;
+	boolean koth_contested;
+	short koth_captures;
+
+	boolean hvt_active;
+	long hvt_unit_index;
+	short hvt_title_id;
+	real hvt_hp_frac;
+	real hvt_shd_frac;
+	short hvt_total_slain;
+
+	byte active_wave_twist;
+	byte active_bonus_style;
+	byte bonus_style_rotation_idx;
+	real baseline_gravity;
+
+	short combo_tier;
+	short combo_timer_ticks;
+	short combo_kill_count;
+	real combo_multiplier;
+
+	short straggler_stall_ticks;
+	real_point3d straggler_last_pos[FIREFIGHT_MAX_TRACKED_ENEMIES];
+	unsigned short map_triggers_fired_mask;
+
+	/* M3 Requisition & Escalation state */
+	long req_credits[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
+	boolean req_menu_open;
+	short req_menu_tab;
+	short req_menu_cursor;
+	short esc_tier[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
+	short esc_tier_kills[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
+	long esc_ladder_weap_tags[14];
+
+	/* M4 Versus & AI Director state */
+	short versus_raider_lives_remaining;
+	short director_budget;
+	short director_max_budget;
+	short director_cursor;
+	short director_skull_trap_id;
+	short director_skull_trap_ticks;
+	real_point3d director_cam_pos;
+	real director_cam_yaw;
+	real director_cam_pitch;
+	boolean director_cam_active;
+
 	/* Per-player statistics */
 	struct firefight_player_stats player_stats[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 };
@@ -557,6 +818,7 @@ enum halo_achievement_id
 	_ach_skull_recession,
 	_ach_skull_malfunction,
 	_ach_skull_elite_hunter,
+	_ach_skull_collector,
 	HALO_ACHIEVEMENT_COUNT
 };
 
@@ -591,6 +853,9 @@ struct firefight_career_stats
 	unsigned long achievements_lo;
 	unsigned long achievements_hi;
 	long career_xp;
+	long weapon_kills[10];
+	long total_headshots;
+	long campaign_kills;
 };
 
 enum firefight_challenge_category
@@ -640,10 +905,67 @@ struct firefight_h3_ranked_info
 	long draws;
 };
 
-#define FIREFIGHT_EMBLEM_FOREGROUND_COUNT 16
-#define FIREFIGHT_EMBLEM_BACKGROUND_COUNT 12
+#define FIREFIGHT_EMBLEM_FOREGROUND_COUNT 32
+#define FIREFIGHT_EMBLEM_BACKGROUND_COUNT 16
 #define FIREFIGHT_EMBLEM_COLOR_COUNT 18
-#define FIREFIGHT_NAMEPLATE_COUNT 10
+#define FIREFIGHT_NAMEPLATE_COUNT 72
+#define FIREFIGHT_NAMEPLATE_EVENT_START 56
+#define FIREFIGHT_NAMEPLATE_EVENT_COUNT 4
+#define FIREFIGHT_NAMEPLATE_FLAG_START 60
+#define FIREFIGHT_NAMEPLATE_FLAG_COUNT 12
+#define FIREFIGHT_MASTERY_WEAPON_COUNT 10
+#define FIREFIGHT_RECENT_MATCH_MAX 12
+#define FIREFIGHT_CAMPAIGN_MISSION_COUNT 10
+
+struct firefight_campaign_mission_rec
+{
+	short best_difficulty; /* -1 = unplayed, 0..3 = Easy..Legendary */
+	long best_score;
+	long best_seconds;
+	short skulls_found;    /* 0..4 */
+	boolean laso_cleared;
+	boolean coop_cleared;
+};
+
+enum
+{
+	_ff_mp_gt_slayer = 0,
+	_ff_mp_gt_ctf,
+	_ff_mp_gt_oddball,
+	_ff_mp_gt_koth,
+	_ff_mp_gt_race,
+	_ff_mp_gt_swat,
+	_ff_mp_gt_infection,
+	_ff_mp_gt_gun_game,
+	FIREFIGHT_MP_GAMETYPE_COUNT
+};
+
+struct firefight_gametype_stats
+{
+	long matches;
+	long wins;
+	long kills;
+	long deaths;
+	long assists;
+	long score;
+	long modified_matches;
+};
+
+struct firefight_recent_match
+{
+	char map_name[32];
+	char mode_name[32];
+	boolean won;
+	short kills;
+	short deaths;
+	short assists;
+	long score;
+	long timestamp_utc;
+	char gametype_key[16];
+	char variant_name[32];
+	boolean modified;
+	char mod_tags[96];
+};
 
 struct firefight_emblem_info
 {
@@ -686,8 +1008,18 @@ struct game_variant *build_game_variant_gruntpocalypse(struct game_variant *vari
 struct game_variant *build_game_variant_rocketfight(struct game_variant *variant);
 struct game_variant *build_game_variant_floodfight(struct game_variant *variant);
 struct game_variant *build_game_variant_mythic_firefight(struct game_variant *variant);
+struct game_variant *build_game_variant_sniperfight(struct game_variant *variant);
+struct game_variant *build_game_variant_fiesta_fight(struct game_variant *variant);
+struct game_variant *build_game_variant_boss_rush(struct game_variant *variant);
+struct game_variant *build_game_variant_low_g_chaos(struct game_variant *variant);
+struct game_variant *build_game_variant_ff_koth(struct game_variant *variant);
+struct game_variant *build_game_variant_ff_requisition(struct game_variant *variant);
+struct game_variant *build_game_variant_ff_escalation(struct game_variant *variant);
+struct game_variant *build_game_variant_ff_versus(struct game_variant *variant);
+struct game_variant *build_game_variant_ff_director(struct game_variant *variant);
 void firefight_variant_cleanup(struct game_variant *variant);
 void firefight_variant_options_default(struct game_variant_options *options);
+void firefight_apply_builtin_options_by_name(wchar_t const *display_name, struct game_variant_options *options);
 struct firefight_globals const *firefight_globals_get(void);
 struct firefight_globals *firefight_globals_mutable(void);
 unsigned long firefight_active_skulls_get(void);
@@ -729,6 +1061,19 @@ void firefight_announce_banner(
 int firefight_map_reach_skull_to_40_skull(enum firefight_skull_bit bit);
 short firefight_server_player_scale_percent_get(void);
 void firefight_server_player_scale_percent_set(short percent);
+void firefight_play_audio_cue(short cue_id);
+void firefight_trigger_wave_twist_restore(void);
+void firefight_evaluate_map_triggers(short event_type, short event_param);
+char const *firefight_wave_twist_name(byte twist_id);
+char const *firefight_hvt_title_name(short title_id);
+char const *firefight_bonus_style_name(byte style_id);
+boolean firefight_handle_req_purchase(long player_index, short tab, short item_idx);
+boolean firefight_handle_director_command(short action_idx, real x, real y, real z);
+short firefight_req_tab_item_count(short tab);
+boolean firefight_req_get_item_info(short tab, short item_idx, char *out_name, size_t name_sz, long *out_cost);
+short firefight_escalation_required_kills(void);
+void firefight_escalation_get_weapon_name(short tier_idx, char *out_name, size_t name_sz);
+boolean firefight_spawner_deliver_req_item(long player_index, short tab, short item_idx, long custom_weap_tag);
 
 /* ---------- Public API: firefight_spawner.c */
 
@@ -762,6 +1107,16 @@ void firefight_prune_dead_tracked_enemies(void);
 void firefight_track_enemy_unit(long unit_index, byte tier);
 void firefight_cleanup_natural_multiplayer_sandbox(boolean clear_weapons_and_equipment);
 short firefight_queued_enemies_count(void);
+boolean firefight_spawner_spawn_hvt_boss(short set_num, short round_num, short wave_num);
+short firefight_spawner_collect_markers_by_type(byte ff_type, real_point3d *out_pts, real *out_radii, short max_count);
+void firefight_spawner_rescue_stuck_stragglers(void);
+void firefight_spawner_drop_hvt_loot(real_point3d const *pos);
+void firefight_spawner_spawn_custom_trigger_squad(real_point3d const *pos, short count, boolean boss);
+long firefight_spawner_get_custom_weapon_tag(short slot_idx, char *out_name, size_t name_sz);
+boolean firefight_spawner_launch_pelican_odst_drop(real_point3d const *drop_pos);
+boolean firefight_spawner_trigger_orbital_strike(real_point3d const *hint_pos);
+boolean firefight_spawner_spawn_director_unit_or_vehicle(short action_idx, real_point3d const *pos);
+long firefight_spawner_find_esc_weapon_tag(short tier_idx, byte ladder_mode, unsigned long seed);
 
 /* ---------- Public API: firefight_generators.c */
 
@@ -791,6 +1146,8 @@ void firefight_draw_mcc_rank_icon(short x0, short y0, short size, short tour_num
 void firefight_draw_h3_ranked_icon(short x0, short y0, short size, short ranked_index, real alpha);
 void firefight_draw_player_emblem(short x0, short y0, short size, struct firefight_emblem_info const *emblem, real alpha);
 void firefight_draw_mcc_nameplate(short x0, short y0, short x1, short y1, short nameplate_id, pixel32 armor_accent, real alpha);
+void firefight_draw_hd_spartan(short x0, short y0, short x1, short y1, short color_index, real alpha);
+void firefight_draw_hd_spartan_colored(short x0, short y0, short x1, short y1, short primary_color, short secondary_color, short species, real alpha);
 void firefight_hud_draw_pgcr_extras(long mvp_player_index, short mvp_row);
 void firefight_draw_ce_rounded_box(
 	short px0,
@@ -885,6 +1242,17 @@ void firefight_stats_get_mcc_rank(long profile_index, struct firefight_mcc_rank_
 void firefight_stats_get_h3_ranked(long profile_index, struct firefight_h3_ranked_info *out_ranked);
 void firefight_stats_get_emblem(long profile_index, struct firefight_emblem_info *out_emblem);
 void firefight_stats_set_emblem(long profile_index, struct firefight_emblem_info const *emblem);
+void firefight_stats_record_weapon_kill(long killing_player_index, long killer_object_index, long damage_definition_index);
+short firefight_stats_classify_mastery_weapon(char const *tag_name);
+long firefight_stats_get_career_level(long profile_index);
+boolean firefight_stats_emblem_fg_unlocked(long profile_index, short fg_id, char *out_req, size_t req_sz, long *out_cur, long *out_target);
+boolean firefight_stats_emblem_bg_unlocked(long profile_index, short bg_id, char *out_req, size_t req_sz, long *out_cur, long *out_target);
+boolean firefight_stats_nameplate_unlocked(long profile_index, short np_id, char *out_req, size_t req_sz, long *out_cur, long *out_target);
+boolean firefight_stats_nameplate_is_animated(short np_id);
+void firefight_stats_nameplate_unlock_details(short np_id, char *out_cat, size_t cat_sz, char *out_desc, size_t desc_sz);
+boolean firefight_stats_get_next_weapon_mastery(long profile_index, char *out_label, size_t lbl_sz, long *out_cur, long *out_target);
+void firefight_stats_notify_campaign_kill(boolean headshot);
+void firefight_stats_get_skull_milestone_progress(long profile_index, long *out_campaign_kills, long *out_total_headshots, long *out_legendary_missions, long *out_ff_sets);
 long firefight_stats_get_session_medals(long player_index);
 short firefight_stats_get_player_top_medals(
 	long player_index,
@@ -913,6 +1281,24 @@ void firefight_stats_get_challenge_summary(
 	short *out_weekly_done,
 	short *out_weekly_total);
 
+/* Campaign Matrix, Recent Matches, Pinned Achievements & Country Flag helpers */
+boolean firefight_stats_get_campaign_mission(long profile_index, short mission_index, struct firefight_campaign_mission_rec *out_rec);
+short firefight_stats_get_recent_matches(long profile_index, struct firefight_recent_match *out_list, short max_count);
+void firefight_stats_get_pinned_achievements(long profile_index, short out_ids[4]);
+void firefight_stats_toggle_pinned_achievement(long profile_index, short ach_id);
+short firefight_stats_get_country_code_idx(long profile_index);
+void firefight_stats_set_country_code_idx(long profile_index, short country_idx);
+char const *firefight_stats_country_code_str(short country_idx);
+char const *firefight_stats_country_name_str(short country_idx);
+void firefight_stats_force_save(long profile_index);
+void firefight_stats_get_friend_code(long profile_index, char *out_code, size_t code_sz);
+void firefight_stats_get_api_base_url(char *out_base, size_t base_sz);
+boolean firefight_stats_build_signed_headers(
+	char const *api_path,
+	char const *body,
+	char *out_headers,
+	size_t out_size);
+
 /* ---------- Public API: firefight_network.c */
 
 long firefight_write_network_state(byte *buffer, long size);
@@ -925,5 +1311,7 @@ boolean game_engine_firefight_read_network_state(
 	byte const *buffer,
 	long size,
 	boolean first);
+int firefight_network_intercept_chat_packet(long machine_index, char const *text, int is_from_client_to_host);
+void firefight_network_send_client_command(char const *text);
 
 #endif /* __HALO_FIREFIGHT_H */

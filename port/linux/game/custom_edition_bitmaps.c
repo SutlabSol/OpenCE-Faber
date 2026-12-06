@@ -43,6 +43,8 @@ in the loaded map's tags, once the mods' bitmaps are in them.
 #include "cache/cache_files.h"
 #include "cache_file_formats.h"
 #include "custom_edition_cache.h"
+
+extern long bitmap_format_to_d3d_format(short format, word flags);
 #include "mcc_cache.h"
 
 #include <stdlib.h>
@@ -939,6 +941,31 @@ void custom_edition_bitmap_pixels_arrived(
 			/* on failure it logs, and the texture shows the pixels as read */
 			if (custom_edition_bitmap_drawable(bitmap))
 				rasterizer_xbox_bitmap_rebuild_hardware_format(bitmap);
+			return;
+		}
+	}
+
+	/* Menu-copied bitmap_data instances (menu_tags.c) keep pixels_offset & tag_index
+	 * while storing the cache pointer on the copy instead of the map's tag cache entry. */
+	for (bitmap_index = 0; bitmap_index < group->bitmaps.count; bitmap_index++)
+	{
+		struct bitmap_data const *bitmap = TAG_BLOCK_GET_ELEMENT(&group->bitmaps, bitmap_index, struct bitmap_data);
+
+		if (bitmap->pixels_offset == offset)
+		{
+			struct bitmap_data temp = *bitmap;
+			long reordered_index = reordered_bitmap_index(tag_index, bitmap_index);
+
+			temp.base_address = pixels;
+			temp.hardware_format = NULL;
+			halo_custom_edition_texels_register(
+				pixels,
+				reordered_index != NONE ?
+					custom_edition_bitmaps_globals.reordered_bitmaps[reordered_index].channel_order :
+					_custom_edition_channels_xbox,
+				TEST_FLAG(temp.flags, _bitmap_linear_bit));
+			if (custom_edition_bitmap_drawable(&temp))
+				rasterizer_xbox_bitmap_rebuild_hardware_format(&temp);
 			return;
 		}
 	}

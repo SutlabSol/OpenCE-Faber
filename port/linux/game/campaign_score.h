@@ -110,7 +110,10 @@ real campaign_score_par_fraction(void);
 and the difficulty's, the skulls' and the time's together; a multiplier as
 the HUD has it (x3, x0.5, x1.32) */
 real campaign_score_difficulty_multiplier(void);
+real campaign_score_difficulty_multiplier_for(short difficulty);
 real campaign_score_skulls_multiplier(void);
+struct skull_set;
+real campaign_score_skulls_multiplier_for_set(struct skull_set const *set);
 real campaign_score_combat_multiplier(void);
 real campaign_score_total_multiplier(void);
 void campaign_score_multiplier_text(real multiplier, wchar_t *text, long count);

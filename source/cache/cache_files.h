@@ -66,6 +66,9 @@ boolean cache_files_give_time_to_precache(
 /* port: the name the map loaded was loaded by (cache_files.c) */
 char const *cache_file_loaded_map_name(
 	void);
+/* port: the loaded cache header's scenario_type, or NONE when no map is loaded (cache_files.c) */
+short cache_files_loaded_scenario_type(
+	void);
 char const *cache_files_build_region(
 	char const *build);
 char const *cache_files_multiplayer_region(
@@ -191,6 +194,10 @@ unsigned long tag_get_group_tag(long tag_index);
 /* port: whether size bytes at address lie in the tag cache the loaded map's
 tags are in: this build's, or a Custom Edition map's own */
 boolean cache_file_tag_cache_contains(void const *address, long size);
+/* port: return active map tag window (base pointer, used bytes, max bytes) */
+boolean cache_file_tag_window(byte **base_out, long *used_out, long *max_out);
+/* port: resolve absolute tag table index into group tag and datum index */
+boolean cache_file_resolve_absolute_tag(long absolute_index, unsigned long *group_tag_out, long *tag_index_out);
 
 /* ---------- prototypes/XBOX_TEXTURE_CACHE.C */
 

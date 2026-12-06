@@ -346,13 +346,38 @@ struct game_variant_options
 	byte firefight_ai_weapon_sandbox;
 	byte firefight_friendly_ai;
 	byte firefight_ragdolls;
+	/* port: v3 Firefight & Arcade options (+32 bytes -> 0x78 total) */
+	byte firefight_submode;               /* 0=Classic, 1=KOTH, 2=Requisition, 3=Escalation, 4=Versus, 5=Director */
+	byte firefight_bonus_duration_sec;    /* 30, 45, 60, 90, 120 (default 60) */
+	byte firefight_enemy_hp_mult;         /* 0=100%, 1=50%, 2=150%, 3=200%, 4=300% */
+	byte firefight_enemy_shield_mult;     /* 0=100%, 1=50%, 2=150%, 3=200%, 4=300% */
+	byte firefight_round_1_vehicle;       /* 0..6 unified round vehicle enum */
+	byte firefight_round_2_vehicle;       /* 0..6 unified round vehicle enum */
+	byte firefight_wave_twists;           /* 0=Off, 1=Standard, 2=Frequent, 3=Every Wave */
+	byte firefight_bonus_round_style;     /* 0=Rotating, 1..6 fixed styles */
+	byte firefight_hvt_bosses;            /* 0=Off, 1=On (Default), 2=Every Wave */
+	byte firefight_combo_scoring;         /* 0=Off, 1=On (Default) */
+	byte firefight_koth_hill_time;        /* 0=60s, 1=90s, 2=120s */
+	byte firefight_req_start_credits;     /* 0=0, 1=500, 2=1000, 3=2000 */
+	byte firefight_req_earn_rate;         /* 0=1.0x, 1=0.5x, 2=1.5x, 3=2.0x */
+	byte firefight_escalation_kills;      /* 0=5, 1=8, 2=10, 3=15 */
+	byte firefight_escalation_ladder;     /* 0=Classic, 1=Reverse, 2=Random/Fiesta, 3=Custom [C] Mix */
+	byte firefight_versus_raider_lives;   /* 0=Unlimited, 1=3, 2=5, 3=10 */
+	byte firefight_director_budget_rate;  /* 0=1.0x, 1=0.75x, 2=1.5x, 3=2.0x */
+	byte firefight_enemy_vehicle_salvage; /* 0=Despawn Immediate, 1=45s Salvage (Default) */
+	byte firefight_custom_tags_pool;      /* 0=Stock Only, 1=Auto-Include [C] (Default) */
+	byte firefight_audio_cues;            /* 0=Off, 1=On (Default) */
+	byte firefight_straggler_rescue;      /* 0=Off, 1=On 20s Rescue (Default) */
+	byte firefight_map_overrides_mode;    /* 0=Allow Map Config (Default), 1=Gametype Overrides Map */
+	byte firefight_v3_reserved[10];
 };
 
-typedef char verify_game_variant_options_size[sizeof(struct game_variant_options) == 0x58 ? 1 : -1];
+typedef char verify_game_variant_options_size[sizeof(struct game_variant_options) == 0x78 ? 1 : -1];
 /* (builds before OpenCE's gametypes saved and sent only the first 0x1C bytes;
-stock OpenCE saves and sends 0x2C bytes) */
+stock OpenCE saves and sends 0x2C bytes; v2 FaberCE saved 0x58 bytes) */
 #define GAME_VARIANT_OPTIONS_V1_SIZE 0x1C
 #define GAME_VARIANT_OPTIONS_OPENCE_SIZE 0x2C
+#define GAME_VARIANT_OPTIONS_V2_SIZE 0x58
 
 struct game_engine
 {

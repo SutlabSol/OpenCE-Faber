@@ -95,6 +95,7 @@ to no one, and the host's notices say what came of it.
 #include "network_chat.h"
 #include "text_filter.h"
 #include "halo_keyboard.h"
+#include "halo_firefight.h"
 #include "server_director.h"
 #include "network_replay.h"
 #include "server_team_switch.h"
@@ -1678,6 +1679,11 @@ void network_chat_handle_up(
 	}
 	/* (a muted player's line goes no further: they are told for how long) */
 	chat_player_name_ascii(sender, name);
+	if (text[0] == '!' && text[1] == 'F' && text[2] == 'F' &&
+		firefight_network_intercept_chat_packet(machine_index, text, 1))
+	{
+		return;
+	}
 	/* (a dedicated server's player's "!switch" or "!team", the whole line,
 	muted or not: said to no one, they are moved to the other team and
 	everyone told, or told why not: server_team_switch.c) */

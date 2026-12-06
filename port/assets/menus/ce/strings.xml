@@ -817,6 +817,23 @@
 		<string text="STATS CATEGORY:"/>
 		<string text="WEB &amp; JSON SYNC:"/>
 		<string text="SERVICE RECORD"/>
+		<string text="FIREFIGHT SUB-MODE:"/>
+		<string text="DYNAMIC WAVE TWISTS:"/>
+		<string text="BONUS ROUND STYLE:"/>
+		<string text="NAMED HVT BOSSES:"/>
+		<string text="KILL-STREAK COMBO:"/>
+		<string text="KOTH HILL TIMER:"/>
+		<string text="ENEMY VEH SALVAGE:"/>
+		<string text="CUSTOM [C] POOL:"/>
+		<string text="ANNOUNCER CUES:"/>
+		<string text="REQ START CREDITS:"/>
+		<string text="REQ EARN RATE:"/>
+		<string text="ESCALATION KILLS:"/>
+		<string text="ESCALATION LADDER:"/>
+		<string text="VERSUS RAIDER LIVES:"/>
+		<string text="DIRECTOR BUDGET:"/>
+		<string text="STRAGGLER RESCUE:"/>
+		<string text="MAP CONFIG OVERRIDE:"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_page">
 		<string text="1. WAVE &amp; LIVES"/>
@@ -824,6 +841,8 @@
 		<string text="3. ENEMY UNITS"/>
 		<string text="4. VEHICLES/DROPS"/>
 		<string text="5. SKULLS/TRAITS"/>
+		<string text="6. MODES &amp; EVENTS"/>
+		<string text="7. SUB-MODES/MAP"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_set_limit">
 		<string text="UNLIMITED"/>
@@ -900,6 +919,8 @@
 		<string text="COV + SENTINELS"/>
 		<string text="FLOOD + SENTINELS"/>
 		<string text="HUMANS (UNSC)"/>
+		<string text="GRUNTS ONLY"/>
+		<string text="ELITES &amp; HEAVIES"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_allegiance">
 		<string text="ALLIED VS TEAM"/>
@@ -1046,6 +1067,95 @@
 		<string text="OUTBREAK PACK"/>
 		<string text="CHAOS PACK (8)"/>
 	</strings>
+	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_submode">
+		<string text="CLASSIC"/>
+		<string text="KING OF THE HILL"/>
+		<string text="REQUISITION"/>
+		<string text="ESCALATION"/>
+		<string text="VERSUS"/>
+		<string text="AI DIRECTOR"/>
+	</strings>
+	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_twists">
+		<string text="OFF"/>
+		<string text="STANDARD"/>
+		<string text="FREQUENT"/>
+		<string text="EVERY WAVE"/>
+	</strings>
+	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_bonus_style">
+		<string text="ROTATING"/>
+		<string text="GRUNT BLITZ"/>
+		<string text="SNIPER PINATA"/>
+		<string text="FLOOD FRENZY"/>
+		<string text="BANSHEE SWARM"/>
+		<string text="ZEALOT DUEL"/>
+		<string text="VEHICLE DERBY"/>
+	</strings>
+	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_hvt">
+		<string text="OFF"/>
+		<string text="ON (DEFAULT)"/>
+		<string text="EVERY WAVE"/>
+	</strings>
+	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_off_on">
+		<string text="OFF"/>
+		<string text="ON (DEFAULT)"/>
+	</strings>
+	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_koth_time">
+		<string text="60 SECONDS"/>
+		<string text="90 SECONDS"/>
+		<string text="120 SECONDS"/>
+	</strings>
+	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_veh_salvage">
+		<string text="DESPAWN FAST"/>
+		<string text="45S SALVAGE"/>
+	</strings>
+	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_custom_tags">
+		<string text="STOCK ONLY"/>
+		<string text="AUTO-INCLUDE [C]"/>
+	</strings>
+	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_req_start">
+		<string text="0 CREDITS"/>
+		<string text="500 CREDITS"/>
+		<string text="1000 CREDITS"/>
+		<string text="2000 CREDITS"/>
+	</strings>
+	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_req_rate">
+		<string text="1.0X NORMAL"/>
+		<string text="0.5X HARDCORE"/>
+		<string text="1.5X FAST"/>
+		<string text="2.0X RICH"/>
+	</strings>
+	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_esc_kills">
+		<string text="5 KILLS"/>
+		<string text="8 KILLS"/>
+		<string text="10 KILLS"/>
+		<string text="15 KILLS"/>
+	</strings>
+	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_esc_ladder">
+		<string text="CLASSIC"/>
+		<string text="REVERSE"/>
+		<string text="RANDOM / FIESTA"/>
+		<string text="CUSTOM [C] MIX"/>
+	</strings>
+	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_vs_lives">
+		<string text="UNLIMITED"/>
+		<string text="3 LIVES"/>
+		<string text="5 LIVES"/>
+		<string text="10 LIVES"/>
+	</strings>
+	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_dir_rate">
+		<string text="1.0X NORMAL"/>
+		<string text="0.75X SLOW"/>
+		<string text="1.5X FAST"/>
+		<string text="2.0X OVERLOAD"/>
+	</strings>
+	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_straggler">
+		<string text="OFF"/>
+		<string text="ON (20S RESCUE)"/>
+	</strings>
+	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_map_ovr">
+		<string text="ALLOW MAP CONFIG"/>
+		<string text="GAMETYPE OVERRIDE"/>
+	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_stats_view">
 		<string text="CAREER OVERVIEW"/>
 		<string text="COMBAT &amp; SPREES"/>
@@ -1062,12 +1172,14 @@
 		<string text="PRESS A: COPY ID"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/cap_firefight">
-		<!-- op_ff_page (5) -->
-		<string text="Page 1/5: Configure Set limits, shared team lives,\nprep countdowns, and Bonus Rounds."/>
-		<string text="Page 2/5: Configure enemy factions, allegiances,\nAI combat difficulty, and per-Set scaling."/>
-		<string text="Page 3/5: Enable or disable individual Covenant,\nFlood, Sentinel, and Human enemy unit types."/>
-		<string text="Page 4/5: Configure Wave Insertion beacons, Boss\nvehicles, Round 1-3 vehicles, and Generators."/>
-		<string text="Page 5/5: Configure Skull rotation, starting skulls,\nSpartan traits, and 40-Skull extras."/>
+		<!-- op_ff_page (7) -->
+		<string text="Page 1/7: Configure Set limits, shared team lives,\nprep countdowns, and Bonus Rounds."/>
+		<string text="Page 2/7: Configure enemy factions, allegiances,\nAI combat difficulty, and per-Set scaling."/>
+		<string text="Page 3/7: Enable or disable individual Covenant,\nFlood, Sentinel, and Human enemy unit types."/>
+		<string text="Page 4/7: Configure Wave Insertion beacons, Boss\nvehicles, Round 1-3 vehicles, and Generators."/>
+		<string text="Page 5/7: Configure Skull rotation, starting skulls,\nSpartan traits, and 40-Skull extras."/>
+		<string text="Page 6/7: Choose Firefight Sub-Mode, Wave Twists,\nHVT Bosses, Combos, and Arcade Sandbox rules."/>
+		<string text="Page 7/7: Tune Requisition, Escalation, Versus,\nAI Director, Straggler Rescue, and Map Overrides."/>
 		<!-- op_ff0_set_limit (6) -->
 		<string text="Play endless sets until all defenders fall."/>
 		<string text="Complete 1 Set (3 Rounds + Bonus Round) to win."/>
@@ -1134,6 +1246,8 @@
 		<string text="Spawn mixed Covenant and Sentinel waves together."/>
 		<string text="Spawn mixed Flood and Sentinel waves together."/>
 		<string text="Fight UNSC Marines, ODSTs, Snipers, and Rocket\nteams."/>
+		<string text="Spawn Grunt-only squads (ideal for Gruntpocalypse)."/>
+		<string text="Spawn Elite Majors, SpecOps, and Zealot Commanders."/>
 		<!-- op_ff1_allegiance (2) -->
 		<string text="Covenant, Flood, and Sentinels ally together\nagainst the players."/>
 		<string text="Enemy factions fight both the players and each\nother (Multi-Team Chaos)."/>
@@ -1298,7 +1412,83 @@
 		<string text="Enable Synthesis and Acrophobia\n(Fly/Jetpack by holding Jump)."/>
 		<string text="Enable Outbreak and Undead\n(fallen bodies reanimate as Flood)."/>
 		<string text="Enable 8-Skull Chaos Pack (Bandana, Boom,\nSputnik, Pinata, Funeral, etc.)."/>
-		<!-- Validation guard warning (index 191) -->
+		<!-- op_ff5_submode (6) -->
+		<string text="Classic Firefight survival waves."/>
+		<string text="Firefight King of the Hill: capture rotating hills."/>
+		<string text="Firefight Requisition: earn CR and call in drops."/>
+		<string text="Firefight Escalation: 14-tier Gun Game PvE."/>
+		<string text="Firefight Versus: Red Raiders ally with enemy AI."/>
+		<string text="Firefight AI Director: live Commander vs Spartans."/>
+		<!-- op_ff5_twists (4) -->
+		<string text="Disable random Dynamic Wave Twists."/>
+		<string text="Occasional Dynamic Wave Twists (35% chance)."/>
+		<string text="Frequent Dynamic Wave Twists (65% chance)."/>
+		<string text="Every Wave activates a Dynamic Wave Twist!"/>
+		<!-- op_ff5_bonus_style (7) -->
+		<string text="Rotate through all 6 themed Bonus Round styles."/>
+		<string text="Bonus Round Style: Grunt Blitz."/>
+		<string text="Bonus Round Style: Sniper Pinata."/>
+		<string text="Bonus Round Style: Flood Frenzy."/>
+		<string text="Bonus Round Style: Banshee Swarm."/>
+		<string text="Bonus Round Style: Zealot Duel."/>
+		<string text="Bonus Round Style: Vehicle Derby."/>
+		<!-- op_ff5_hvt (3) -->
+		<string text="Disable named High-Value Target bosses."/>
+		<string text="Spawn a Named HVT Boss with HUD bar on Boss waves."/>
+		<string text="Spawn a Named HVT Boss on every single Wave!"/>
+		<!-- op_ff5_combo (2) -->
+		<string text="Disable kill-streak score combo multiplier."/>
+		<string text="Build x1.0 to x4.0 score combos on rapid kills."/>
+		<!-- op_ff5_koth_time (3) -->
+		<string text="Hold a KOTH Hill for 60 seconds to capture."/>
+		<string text="Hold a KOTH Hill for 90 seconds to capture."/>
+		<string text="Hold a KOTH Hill for 120 seconds to capture."/>
+		<!-- op_ff5_veh_salvage (2) -->
+		<string text="Despawn round vehicles immediately on Set end."/>
+		<string text="Enemy AI vehicles stay salvageable for 45 seconds."/>
+		<!-- op_ff5_custom_tags (2) -->
+		<string text="Use only stock scenario tags in Firefight drops."/>
+		<string text="Auto-include synced [C] weapons &amp; vehicles."/>
+		<!-- op_ff5_audio_cues (2) -->
+		<string text="Mute Firefight announcer/mode UI audio cues."/>
+		<string text="Play announcer/UI audio cues for waves and buys."/>
+		<!-- op_ff6_req_start (4) -->
+		<string text="Start Requisition with 0 Credits."/>
+		<string text="Start Requisition with 500 Credits."/>
+		<string text="Start Requisition with 1000 Credits."/>
+		<string text="Start Requisition with 2000 Credits."/>
+		<!-- op_ff6_req_rate (4) -->
+		<string text="Earn Requisition Credits at standard 1.0x rate."/>
+		<string text="Earn Requisition Credits at 0.5x hardcore rate."/>
+		<string text="Earn Requisition Credits at 1.5x fast rate."/>
+		<string text="Earn Requisition Credits at 2.0x rich rate."/>
+		<!-- op_ff6_esc_kills (4) -->
+		<string text="Advance Escalation weapon tier every 5 kills."/>
+		<string text="Advance Escalation weapon tier every 8 kills."/>
+		<string text="Advance Escalation weapon tier every 10 kills."/>
+		<string text="Advance Escalation weapon tier every 15 kills."/>
+		<!-- op_ff6_esc_ladder (4) -->
+		<string text="Classic Escalation weapon progression (heavy to pistol)."/>
+		<string text="Reverse Escalation progression (pistol to rockets)."/>
+		<string text="Randomized / Fiesta Escalation weapon ladder."/>
+		<string text="Custom [C] Mix Escalation ladder with custom weapons."/>
+		<!-- op_ff6_vs_lives (4) -->
+		<string text="Red Raiders have unlimited respawns in Versus."/>
+		<string text="Red Raiders share 3 reserve lives in Versus."/>
+		<string text="Red Raiders share 5 reserve lives in Versus."/>
+		<string text="Red Raiders share 10 reserve lives in Versus."/>
+		<!-- op_ff6_dir_rate (4) -->
+		<string text="AI Director gains Threat Budget at 1.0x rate."/>
+		<string text="AI Director gains Threat Budget at 0.75x rate."/>
+		<string text="AI Director gains Threat Budget at 1.5x rate."/>
+		<string text="AI Director gains Threat Budget at 2.0x overload."/>
+		<!-- op_ff6_straggler (2) -->
+		<string text="Disable automatic straggler enemy rescue."/>
+		<string text="Relocate enemies stuck for 20s to active zones."/>
+		<!-- op_ff6_map_ovr (2) -->
+		<string text="Respect Forge [FirefightMapConfig] overrides."/>
+		<string text="Force gametype settings over map config."/>
+		<!-- Validation guard warning (index 254) -->
 		<string text="CANNOT DISABLE ALL ENEMY TYPES -\nAT LEAST 1 MUST REMAIN ON"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/koth_edit/cap_koth" map="ui\shell\main_menu\settings_select\multiplayer_setup\playlist_edit\koth_edit\cap_koth">
@@ -1951,7 +2141,8 @@
 		<string text="Internet play, updates and the\nmultiplayer HUD.\n\nProfile:"/>
 		<string text="Change the current profile's\nfree-for-all multiplayer color.\n\nProfile:" map="7"/>
 		<string text="How players and the AI fall:\nthe animation, or a ragdoll.\n\nProfile:"/>
-		<string text="Halo: Combat Evolved, the Xbox\ngame, on this computer.\n\nProfile:"/>
+		<string text="Choose a custom Xbox or CE\nmain menu map and UI style.\n\nProfile:"/>
+		<string text="__BUILD__\nProfile:"/>
 	</strings>
 	<strings name="main_menu/settings_select/player_setup/player_profile_edit/profile_edit_options" map="ui\shell\main_menu\settings_select\player_setup\player_profile_edit\profile_edit_options">
 		<string text="CHANGE NAME" map="0"/>

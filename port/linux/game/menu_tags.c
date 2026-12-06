@@ -46,6 +46,10 @@ menu gets FRIENDLY FIRE too.
 #include "mcc_cache.h"
 #include "mcc_menu_preview.h"
 #include "custom_edition_cache.h"
+#include "cache/cache_files.h"
+#include "scenario/scenario_definitions.h"
+#include "text/font_group.h"
+#include "ui_maps.h"
 #include "networking/network_game_manager.h"
 #include "game/game_engine.h"
 #include "game_modes.h"
@@ -73,6 +77,14 @@ void cache_files_set_tag_instances(void *instances, long count);
 /* the game's (port) */
 char *tag_get_name(long tag_index);
 char const *ui_widget_event_handler_function_name(long function_index);
+
+static struct
+{
+	boolean has_custom_accent;
+	pixel32 accent;
+	pixel32 panel_fill;
+	pixel32 panel_bottom;
+} s_ui_theme_cache = { FALSE, 0xFF2896FFu, 0xBF0A2649u, 0xBF050D1Cu };
 
 void menu_tags_loaded(char const *map_name);
 void menu_tags_unloaded(void);
@@ -308,7 +320,7 @@ static char const *const widget_type_names[] = { "container", "text", "spinner",
 static char const *const list_flag_names[] = { "items_in_code", "items_from_strings", "one_tooltip", "single_preview" };
 static char const *const text_flag_names[] = { "editable", "password", "flashing", "no_focus_test" };
 static char const *const align_names[] = { "left", "right", "center" };
-/* (build_number and pid are the PC version's, which this engine has not) */
+/* (build_number is OpenCE's build summary; pid is PC's) */
 static char const *const replace_names[] = { "none", "controller", "build_number", "pid" };
 
 /* the game data functions, as the tags name them
@@ -568,6 +580,16 @@ static struct
 	/* the profile settings are the campaign pause menu's SETTINGS
 	(pause_settings_patch), which has fewer items */
 	boolean pause_settings;
+	/* custom Xbox / CE ui.map 2D theming state (MAP STYLE vs OPENCE STYLE) */
+	boolean map_style;
+	boolean map_accent_valid;
+	real_argb_color map_accent_color;
+	long map_logo_bitmap;
+	short map_logo_bounds_w;
+	short map_logo_bounds_h;
+	long map_any_font;
+	long map_large_font;
+	long map_small_font;
 } build;
 
 /* ---------- private code */
@@ -691,8 +713,11 @@ static long map_tag(long group_tag, char const *name, char const *file, long lin
 {
 	long index = tag_loaded(group_tag, name);
 
-	/* (the choose team screen's prompts and button picture are a game map's: ui.map need not have them) */
-	if (index == NONE && !build.game_map && strcmp(name, "ui\\shell\\main_menu\\button_key_sm") &&
+	/* (the choose team screen's prompts and button picture are a game map's: ui.map need not have them;
+	custom Xbox / CE ui.map files may also omit Xbox-only split-screen widgets/bitmaps) */
+	if (index == NONE && !build.game_map &&
+		!ui_maps_active_is_custom() && !custom_edition_cache_tags_loaded() &&
+		strcmp(name, "ui\\shell\\main_menu\\button_key_sm") &&
 		strcmp(name, "ui\\shell\\bitmaps\\menu_bkds"))
 		problem(file, line, "the map has no tag", name);
 	return index;
@@ -886,6 +911,11 @@ static long split(char const *text, char const **pieces)
 	return count;
 }
 
+static char *spinner_alloc_bytes(long size)
+{
+	return (char *)allocate(size);
+}
+
 /* a spinner's strings, or its values, split: its own, but Video Setup's
 sizes are the display's (sdl_platform.c), shown "1920 x 1080" and set
 "1920x1080": its resolutions after Resolution's own (NATIVE), and the
@@ -894,9 +924,14 @@ devices SDL finds, after their SYSTEM DEFAULT, each set by its name and
 shown by it (in capitals, as the menus' words are, and cut short) */
 static long spinner_split(struct halo_menu_widget const *widget, boolean values, char const **pieces)
 {
-	long count = split(values ? widget->values : widget->strings, pieces);
+	long count;
 	long widths[MAXIMUM_STRINGS], heights[MAXIMUM_STRINGS];
 	long added, index;
+
+	if (widget->setting && !strcmp(widget->setting, "display.ui_map"))
+		return ui_maps_spinner_populate(values, pieces, MAXIMUM_STRINGS, spinner_alloc_bytes);
+
+	count = split(values ? widget->values : widget->strings, pieces);
 
 	if (widget->setting && (!strcmp(widget->setting, "audio.output_device") ||
 		!strcmp(widget->setting, "audio.input_device")))
@@ -958,11 +993,130 @@ static long spinner_split(struct halo_menu_widget const *widget, boolean values,
 	return count;
 }
 
+static void bitmap_to_map_path(char const *name, char *out, long out_size)
+{
+	long at = 0;
+
+	if (!out || out_size <= 0)
+		return;
+	snprintf(out, (size_t)out_size, "ui\\shell\\%s", name ? name : "");
+	for (at = 0; out[at]; at++)
+	{
+		if (out[at] == '/')
+			out[at] = '\\';
+	}
+}
+
+static boolean bitmap_prefers_map_style(char const *name)
+{
+	if (!name)
+		return FALSE;
+	return !strncmp(name, "bitmaps/", 8) || !strncmp(name, "main_menu/", 10);
+}
+
+static void register_frame_placement(
+	struct bitmap_data const *bitmap,
+	long x,
+	long y,
+	long width,
+	long height)
+{
+	if (width > 0 && height > 0 && width <= 4096 && height <= 4096)
+	{
+		struct menu_frame_placement *placements = realloc(menu_tags.placements,
+			(menu_tags.placement_count + 1) * sizeof(*menu_tags.placements));
+
+		if (placements)
+		{
+			menu_tags.placements = placements;
+			placements[menu_tags.placement_count].bitmap = bitmap;
+			placements[menu_tags.placement_count].x = (short)PIN(x, -4096, 4096);
+			placements[menu_tags.placement_count].y = (short)PIN(y, -4096, 4096);
+			placements[menu_tags.placement_count].width = (short)width;
+			placements[menu_tags.placement_count].height = (short)height;
+			menu_tags.placement_count++;
+		}
+	}
+}
+
+static long menu_dela_bitmap_tag(char const *widget_path)
+{
+	long wid = widget_path ? tag_loaded(UI_WIDGET_DEFINITION_TAG, widget_path) : NONE;
+	struct ui_widget_definition const *def;
+
+	if (wid == NONE)
+		return NONE;
+	def = (struct ui_widget_definition const *)tag_get(UI_WIDGET_DEFINITION_TAG, wid);
+	if (!def || def->background_bitmap.group_tag != BITMAP_GROUP_TAG || def->background_bitmap.index == NONE)
+		return NONE;
+	return def->background_bitmap.index;
+}
+
+static struct bitmap_group *menu_bitmap_group_usable(long tag_idx, long min_frames)
+{
+	struct bitmap_group *candidate;
+	struct bitmap_data const *bmps;
+	long i;
+
+	if (tag_idx == NONE)
+		return NULL;
+	candidate = bitmap_group_get(tag_idx);
+	if (!candidate || candidate->bitmaps.count < min_frames || candidate->bitmaps.address == NULL)
+		return NULL;
+	bmps = (struct bitmap_data const *)TAG_BLOCK_ADDRESS(candidate->bitmaps);
+	for (i = 0; i < min_frames; i++)
+	{
+		if (bmps[i].width <= 0 || bmps[i].height <= 0)
+			return NULL;
+	}
+	return candidate;
+}
+
+static struct bitmap_group *menu_style_map_group(
+	char const *name,
+	struct halo_menu_bitmap const *source,
+	char const *self_map_path)
+{
+	static struct
+	{
+		char const *menu_name;
+		char const *widget_path;
+	} const dela_overrides[] = {
+		{ "bitmaps/alert_bkd",             "ui\\shell\\main_menu\\quit_select\\quit_screen" },
+		{ "main_menu/menu_quit",           "ui\\shell\\main_menu\\main_menu_item_quit_game" },
+		{ "main_menu/menu_load_campaign",  "ui\\shell\\main_menu\\main_menu_item_campaign" },
+		{ "main_menu/menu_multiplayer",    "ui\\shell\\main_menu\\main_menu_item_multiplayer" },
+		{ "main_menu/menu_settings",       "ui\\shell\\main_menu\\main_menu_item_settings" },
+		{ "main_menu/menu_profile",        "ui\\shell\\main_menu\\main_menu_item_profiles" },
+		{ "bitmaps/text_button_background","ui\\shell\\main_menu\\quit_select\\quit_button_ok" },
+	};
+	long i;
+	struct bitmap_group *found;
+
+	if (name)
+	{
+		for (i = 0; i < (long)NUMBEROF(dela_overrides); i++)
+		{
+			if (!strcmp(name, dela_overrides[i].menu_name))
+			{
+				found = menu_bitmap_group_usable(menu_dela_bitmap_tag(dela_overrides[i].widget_path), 1);
+				if (found)
+					return found;
+			}
+		}
+	}
+	(void)source;
+	return menu_bitmap_group_usable(tag_loaded(BITMAP_GROUP_TAG, self_map_path), 1);
+}
+
 static void *bitmap_build(struct halo_menu_bitmap const *source, long tag_index)
 {
 	struct bitmap_group *group = allocate(sizeof(struct bitmap_group));
 	struct bitmap_group_sequence *sequence = allocate(sizeof(struct bitmap_group_sequence));
 	struct bitmap_data *bitmaps = allocate(source->frame_count * sizeof(struct bitmap_data));
+	struct bitmap_group *style_group = NULL;
+	char self_map_path[256];
+	boolean custom_ui = ui_maps_active_is_custom() || custom_edition_cache_tags_loaded();
 	long frame;
 
 	if (build.failed)
@@ -972,6 +1126,9 @@ static void *bitmap_build(struct halo_menu_bitmap const *source, long tag_index)
 		problem(source->file, source->line, "a bitmap has no frames:", source->name);
 		return group;
 	}
+	bitmap_to_map_path(source->name, self_map_path, sizeof(self_map_path));
+	if (!build.game_map && build.map_style && bitmap_prefers_map_style(source->name))
+		style_group = menu_style_map_group(source->name, source, self_map_path);
 	sequence->first_bitmap_index = 0;
 	sequence->bitmap_count = (short)source->frame_count;
 	group->sequences.count = 1;
@@ -986,9 +1143,9 @@ static void *bitmap_build(struct halo_menu_bitmap const *source, long tag_index)
 		long width = data->width, height = data->height;
 
 		/* (a frame of the map's: a copy of its bitmap, which the texture cache
-		loads from the map as its own; in a game map that has not got it,
-		nothing) */
-		if (data->map && build.game_map && tag_loaded(BITMAP_GROUP_TAG, data->map) == NONE)
+		loads from the map as its own; in a game map or custom UI map that has not
+		got it, nothing) */
+		if (data->map && (build.game_map || custom_ui) && tag_loaded(BITMAP_GROUP_TAG, data->map) == NONE)
 		{
 			png = BLANK_PNG;
 			width = height = PLACEHOLDER_SIZE;
@@ -997,42 +1154,62 @@ static void *bitmap_build(struct halo_menu_bitmap const *source, long tag_index)
 		{
 			long group_index = map_tag(BITMAP_GROUP_TAG, data->map, source->file, source->line);
 			struct bitmap_group *group_source;
+			long src_index = data->index;
 
 			if (group_index == NONE)
 				return group;
 			group_source = bitmap_group_get(group_index);
-			if (data->index < 0 || data->index >= group_source->bitmaps.count)
+			if (custom_edition_cache_tags_loaded() && !strcmp(data->map, self_map_path))
+				src_index = frame;
+			if (src_index < 0 || src_index >= group_source->bitmaps.count)
 			{
-				problem(source->file, source->line, "the map's bitmap has no such frame:", data->map);
-				return group;
-			}
-			memcpy(bitmap, (struct bitmap_data *)TAG_BLOCK_ADDRESS(group_source->bitmaps) + data->index, sizeof(*bitmap));
-			bitmap->cache_block_index = NONE;
-			bitmap->base_address = NULL;
-			/* (scaled to a size of the file's: the texture stays the map's,
-			drawn smaller or larger, ui_widget.c) */
-			if (data->width > 0 && data->height > 0 && data->width <= 2048 && data->height <= 2048)
-			{
-				struct menu_frame_placement *placements = realloc(menu_tags.placements,
-					(menu_tags.placement_count + 1) * sizeof(*menu_tags.placements));
-
-				if (placements)
+				if (build.game_map || custom_ui)
 				{
-					menu_tags.placements = placements;
-					placements[menu_tags.placement_count].bitmap = bitmap;
-					placements[menu_tags.placement_count].x = (short)PIN(data->x, -2048, 2048);
-					placements[menu_tags.placement_count].y = (short)PIN(data->y, -2048, 2048);
-					placements[menu_tags.placement_count].width = (short)data->width;
-					placements[menu_tags.placement_count].height = (short)data->height;
-					menu_tags.placement_count++;
+					png = BLANK_PNG;
+					width = height = PLACEHOLDER_SIZE;
+				}
+				else
+				{
+					problem(source->file, source->line, "the map's bitmap has no such frame:", data->map);
+					return group;
 				}
 			}
-			continue;
+			else
+			{
+				memcpy(bitmap, (struct bitmap_data *)TAG_BLOCK_ADDRESS(group_source->bitmaps) + src_index, sizeof(*bitmap));
+				bitmap->cache_block_index = NONE;
+				bitmap->base_address = NULL;
+				bitmap->hardware_format = NULL;
+				/* (scaled to a size of the file's: the texture stays the map's,
+				drawn smaller or larger, ui_widget.c) */
+				register_frame_placement(bitmap, data->x, data->y, data->width, data->height);
+				continue;
+			}
+		}
+		else if (style_group &&
+			frame < style_group->bitmaps.count &&
+			(!png || (strncmp(png, "ce/port/", 8) != 0 && !halo_menus_art_is_disk_override(png))))
+		{
+			struct bitmap_data const *style_bmp = (struct bitmap_data const *)TAG_BLOCK_ADDRESS(style_group->bitmaps) + frame;
+
+			if (style_bmp->width > 0 && style_bmp->height > 0)
+			{
+				memcpy(bitmap, style_bmp, sizeof(*bitmap));
+				bitmap->cache_block_index = NONE;
+				bitmap->base_address = NULL;
+				bitmap->hardware_format = NULL;
+				if (data->width > 0 && data->height > 0 &&
+					(bitmap->width != data->width || bitmap->height != data->height))
+				{
+					register_frame_placement(bitmap, 0, 0, data->width, data->height);
+				}
+				continue;
+			}
 		}
 
-		if (width <= 0 || height <= 0 || width > 2048 || height > 2048)
+		if (width <= 0 || height <= 0 || width > 4096 || height > 4096)
 		{
-			problem(source->file, source->line, "a frame is 1 to 2048 wide and high:", png);
+			problem(source->file, source->line, "a frame is 1 to 4096 wide and high:", png);
 			return group;
 		}
 		/* (its D3D texture is a small one, which its PNG is drawn for: the
@@ -1081,6 +1258,8 @@ static void conditional_add(struct ui_widget_definition *definition, long tag_in
 	struct ui_widget_conditional_reference *grown;
 	long count = definition->conditional_widgets.count, index;
 
+	if (tag_index == NONE)
+		return;
 	for (index = 0; index < count; index++)
 	{
 		if (conditionals[index].widget_tag.index == tag_index)
@@ -1217,8 +1396,41 @@ static long font_tag(char const *font, char const *file, long line)
 	char const *path = !strcmp(font, "large") ? "ui\\large_ui" :
 		!strcmp(font, "small") ? "ui\\small_ui" :
 		!strcmp(font, "terminal") ? "ui\\interstate" : font;
+	long index;
 
-	return map_tag(FONT_TAG, path, file, line);
+	if (build.map_style)
+	{
+		if ((!strcmp(font, "large") || !strcmp(font, "ui\\large_ui")) && build.map_large_font != NONE)
+			return build.map_large_font;
+		if ((!strcmp(font, "small") || !strcmp(font, "ui\\small_ui")) && build.map_small_font != NONE)
+			return build.map_small_font;
+	}
+	index = map_tag(FONT_TAG, path, file, line);
+	if (index == NONE && (ui_maps_active_is_custom() || custom_edition_cache_tags_loaded()))
+	{
+		index = tag_loaded(FONT_TAG, "ui\\large_ui");
+		if (index == NONE)
+			index = tag_loaded(FONT_TAG, "ui\\small_ui");
+		if (index == NONE)
+			index = build.map_any_font;
+	}
+	return index;
+}
+
+static boolean is_opence_accent_color(char const *color)
+{
+	if (!color)
+		return FALSE;
+	return !csstrcasecmp(color, "#FF2896FF") ||
+		!csstrcasecmp(color, "#2896FF") ||
+		!csstrcasecmp(color, "#FF0080FF") ||
+		!csstrcasecmp(color, "#0080FF") ||
+		!csstrcasecmp(color, "#000080FF");
+}
+
+static boolean is_opence_accent_rgb(unsigned long r, unsigned long g, unsigned long b)
+{
+	return (r <= 64UL && g >= 110UL && g <= 185UL && b >= 220UL);
 }
 
 static void *widget_build(long widget_index)
@@ -1264,8 +1476,12 @@ static void *widget_build(long widget_index)
 	reference_clear(&definition->background_bitmap, BITMAP_GROUP_TAG);
 	if (source->bitmap)
 	{
-		reference_set(&definition->background_bitmap, BITMAP_GROUP_TAG,
-			tag_named(BITMAP_GROUP_TAG, source->bitmap, source->file, source->line));
+		long bmp_tag = (!build.game_map && build.map_logo_bitmap != NONE &&
+			!strcmp(source->bitmap, "ui\\shell\\main_menu\\halo_logo")) ?
+			build.map_logo_bitmap :
+			tag_named(BITMAP_GROUP_TAG, source->bitmap, source->file, source->line);
+
+		reference_set(&definition->background_bitmap, BITMAP_GROUP_TAG, bmp_tag);
 	}
 	/* the game data inputs */
 	for (count = 0, input = source->first_input; input != HALO_MENU_NONE; input = menus->inputs[input].next)
@@ -1301,8 +1517,8 @@ static void *widget_build(long widget_index)
 			if (function == NONE)
 				problem(item->file, item->line, "a replace function is none or controller:", item->function);
 			strncpy(replaces[count].search_string, item->search, sizeof(replaces[count].search_string) - 1);
-			/* (the PC version's own are none here) */
-			replaces[count++].replace_function = (short)(function == 1 ? 1 : 0);
+			/* (the PC version's own: controller = 1, build_number = 2) */
+			replaces[count++].replace_function = (short)(function >= 0 && function <= 2 ? function : 0);
 		}
 	}
 	/* the text */
@@ -1335,6 +1551,13 @@ static void *widget_build(long widget_index)
 	}
 	if (source->color && !parse_color(source->color, &definition->text_color))
 		problem(source->file, source->line, "a color is #RRGGBB or #AARRGGBB:", source->color);
+	if (build.map_style && build.map_accent_valid && source->color &&
+		is_opence_accent_color(source->color))
+	{
+		definition->text_color.red = build.map_accent_color.red;
+		definition->text_color.green = build.map_accent_color.green;
+		definition->text_color.blue = build.map_accent_color.blue;
+	}
 	if (source->font)
 		reference_set(&definition->text_font, FONT_TAG, font_tag(source->font, source->file, source->line));
 	if (source->align)
@@ -1422,6 +1645,8 @@ static void *widget_build(long widget_index)
 			char const *name = entry->nested != HALO_MENU_NONE ? menus->widgets[entry->nested].name : entry->widget;
 			char const *child_leaf = strrchr(name, '/') ? strrchr(name, '/') + 1 : name;
 
+			if (tag_index == NONE)
+				continue;
 			reference_set(&children[count].widget_tag, UI_WIDGET_DEFINITION_TAG, tag_index);
 			strncpy(children[count].name, child_leaf, sizeof(children[count].name) - 1);
 			children[count].horizontal_offset = (short)entry->x;
@@ -1435,6 +1660,7 @@ static void *widget_build(long widget_index)
 			}
 			count++;
 		}
+		definition->child_widgets.count = count;
 	}
 	/* the conditional widgets */
 	for (conditional = source->first_conditional; conditional != HALO_MENU_NONE;
@@ -2540,10 +2766,25 @@ static void pause_campaign_grow_box(struct ui_widget_definition *widget, short s
 		widget->bounds.y1 = (short)(widget->bounds.y1 + shift);
 }
 
+/* Change Name and Change Colour live in Profiles -> Edit Profile, so always
+hide them from Settings (both Main Menu and Pause Menu) */
+static char const *const always_hidden_profile_items[] =
+{
+	"main_menu/settings_select/player_setup/player_profile_edit/name_profile_item",
+	"main_menu/settings_select/player_setup/player_profile_edit/color_profile_item",
+};
+
 static boolean profile_settings_item_hidden(long tag_index)
 {
 	short index;
 
+	for (index = 0; index < (short)NUMBEROF(always_hidden_profile_items); index++)
+	{
+		long widget = widget_named(always_hidden_profile_items[index]);
+
+		if (widget != NONE && build.widget_tags[widget] == tag_index)
+			return TRUE;
+	}
 #if defined(HALO_SWITCH) || defined(HALO_PS5)
 	for (index = 0; index < (short)NUMBEROF(platform_hidden_profile_items); index++)
 	{
@@ -2605,6 +2846,8 @@ static void profile_settings_hide(void)
 	struct ui_widget_child_reference *children;
 	short places[16];
 	long child, place_count = 0, place = 0;
+	struct tag_reference top_row_bg;
+	boolean have_top_row_bg = FALSE;
 
 	if (list_widget == NONE)
 		return;
@@ -2615,7 +2858,14 @@ static void profile_settings_hide(void)
 		struct ui_widget_definition *item = tag_get(UI_WIDGET_DEFINITION_TAG, children[child].widget_tag.index);
 
 		if (item->type == _widget_type_text_box)
+		{
+			if (!have_top_row_bg && item->background_bitmap.index != NONE)
+			{
+				top_row_bg = item->background_bitmap;
+				have_top_row_bg = TRUE;
+			}
 			places[place_count++] = (short)(item->bounds.y0 + children[child].vertical_offset);
+		}
 	}
 	for (child = 0; child < list->child_widgets.count && place < place_count; child++)
 	{
@@ -2634,6 +2884,8 @@ static void profile_settings_hide(void)
 		}
 		else
 		{
+			if (place == 0 && have_top_row_bg)
+				item->background_bitmap = top_row_bg;
 			children[child].vertical_offset = (short)(places[place++] - item->bounds.y0);
 		}
 	}
@@ -2787,6 +3039,361 @@ static boolean menus_language_maps(void)
 	return FALSE;
 }
 
+static long menu_theme_font_height(long font_index)
+{
+	struct font_header const *font;
+
+	if (font_index == NONE)
+		return 0;
+	font = font_definition_get(font_index);
+	if (!font)
+		return 0;
+	return (long)font->ascending_height + (long)font->descending_height;
+}
+
+/* Samples primary accent text color and large/small UI fonts from the loaded
+main-menu ui.map when MAP STYLE is active (plus fallback font discovery). */
+static void menu_theme_sample(
+	struct cache_file_tag_instance const *instances,
+	long existing_count)
+{
+	enum { MAX_COLOR_BUCKETS = 64 };
+	struct
+	{
+		unsigned long key;
+		float r, g, b;
+		long weight;
+	} buckets[MAX_COLOR_BUCKETS];
+	long bucket_count = 0;
+	long stock_large = tag_loaded(FONT_TAG, "ui\\large_ui");
+	long stock_small = tag_loaded(FONT_TAG, "ui\\small_ui");
+	long fonts[16];
+	long font_heights[16];
+	long font_weights[16];
+	long font_count = 0;
+	long index, best_bucket = NONE, best_weight = 0;
+
+	build.map_logo_bitmap = NONE;
+	build.map_logo_bounds_w = 0;
+	build.map_logo_bounds_h = 0;
+	build.map_any_font = NONE;
+	build.map_large_font = NONE;
+	build.map_small_font = NONE;
+	build.map_accent_valid = FALSE;
+
+	if (!build.game_map && (ui_maps_active_is_custom() || custom_edition_cache_tags_loaded()))
+	{
+		long logo_widget = tag_loaded(UI_WIDGET_DEFINITION_TAG, "ui\\shell\\main_menu\\halo_logo");
+
+		if (logo_widget != NONE)
+		{
+			struct ui_widget_definition const *def =
+				(struct ui_widget_definition const *)tag_get(UI_WIDGET_DEFINITION_TAG, logo_widget);
+			if (def && def->background_bitmap.index != NONE)
+			{
+				build.map_logo_bitmap = def->background_bitmap.index;
+				build.map_logo_bounds_w = (short)(def->bounds.x1 - def->bounds.x0);
+				build.map_logo_bounds_h = (short)(def->bounds.y1 - def->bounds.y0);
+			}
+		}
+		if (build.map_logo_bitmap == NONE)
+		{
+			long mm_widget = tag_loaded(UI_WIDGET_DEFINITION_TAG, "ui\\shell\\main_menu\\main_menu");
+			if (mm_widget != NONE)
+			{
+				struct ui_widget_definition const *mm =
+					(struct ui_widget_definition const *)tag_get(UI_WIDGET_DEFINITION_TAG, mm_widget);
+				if (mm && mm->child_widgets.count > 0 && mm->child_widgets.address)
+				{
+					struct ui_widget_child_reference const *children =
+						(struct ui_widget_child_reference const *)TAG_BLOCK_ADDRESS(mm->child_widgets);
+					long c;
+
+					for (c = 0; c < mm->child_widgets.count; c++)
+					{
+						if (children[c].widget_tag.index == NONE)
+							continue;
+						{
+							struct ui_widget_definition const *ch =
+								(struct ui_widget_definition const *)tag_get(UI_WIDGET_DEFINITION_TAG,
+									children[c].widget_tag.index);
+							if (ch && ch->type == _widget_type_container &&
+								children[c].vertical_offset < 160 &&
+								(ch->bounds.x1 - ch->bounds.x0) >= 200 &&
+								ch->background_bitmap.index != NONE)
+							{
+								build.map_logo_bitmap = ch->background_bitmap.index;
+								build.map_logo_bounds_w = (short)(ch->bounds.x1 - ch->bounds.x0);
+								build.map_logo_bounds_h = (short)(ch->bounds.y1 - ch->bounds.y0);
+								break;
+							}
+						}
+					}
+				}
+			}
+		}
+		if (build.map_logo_bitmap == NONE)
+			build.map_logo_bitmap = tag_loaded(BITMAP_GROUP_TAG, "ui\\shell\\main_menu\\halo_logo");
+	}
+
+	for (index = 0; index < existing_count; index++)
+	{
+		if (instances[index].group_tag == BITMAP_GROUP_TAG && !build.game_map &&
+			build.map_logo_bitmap == NONE && instances[index].name &&
+			!strncmp(instances[index].name, "ui\\shell\\main_menu\\", 19) &&
+			strstr(instances[index].name, "logo") != NULL &&
+			strstr(instances[index].name, "gamespy") == NULL)
+		{
+			build.map_logo_bitmap = instances[index].tag_index;
+			continue;
+		}
+		if (instances[index].group_tag == FONT_TAG)
+		{
+			if (build.map_any_font == NONE)
+				build.map_any_font = instances[index].tag_index;
+			continue;
+		}
+		if (!build.map_style || instances[index].group_tag != UI_WIDGET_DEFINITION_TAG ||
+			!instances[index].base_address)
+		{
+			continue;
+		}
+		{
+			struct ui_widget_definition const *def =
+				(struct ui_widget_definition const *)instances[index].base_address;
+			long font_idx = def->text_font.index;
+			long weight = (instances[index].name &&
+				!strncmp(instances[index].name, "ui\\shell\\main_menu\\", 19)) ? 2 : 1;
+
+			if (font_idx != NONE && def->text_font.group_tag == FONT_TAG)
+			{
+				long abs_font = DATUM_INDEX_TO_ABSOLUTE_INDEX(font_idx);
+
+				if (abs_font >= 0 && abs_font < existing_count &&
+					instances[abs_font].tag_index == font_idx &&
+					instances[abs_font].group_tag == FONT_TAG &&
+					instances[abs_font].base_address != NULL)
+				{
+					long f;
+
+					for (f = 0; f < font_count; f++)
+					{
+						if (fonts[f] == font_idx)
+							break;
+					}
+					if (f < font_count)
+					{
+						font_weights[f] += weight;
+					}
+					else if (font_count < (long)NUMBEROF(fonts))
+					{
+						fonts[font_count] = font_idx;
+						font_heights[font_count] = menu_theme_font_height(font_idx);
+						font_weights[font_count] = weight;
+						font_count++;
+					}
+				}
+			}
+
+			if (def->text_font.index != NONE && def->text_color.alpha >= 0.5f)
+			{
+				float r = PIN(def->text_color.red, 0.0f, 1.0f);
+				float g = PIN(def->text_color.green, 0.0f, 1.0f);
+				float b = PIN(def->text_color.blue, 0.0f, 1.0f);
+				boolean near_white = r >= 0.92f && g >= 0.92f && b >= 0.92f;
+				boolean near_black = r <= 0.08f && g <= 0.08f && b <= 0.08f;
+
+				if (!near_white && !near_black)
+				{
+					unsigned long key = ((unsigned long)(r * 31.0f + 0.5f) << 10) |
+						((unsigned long)(g * 31.0f + 0.5f) << 5) |
+						(unsigned long)(b * 31.0f + 0.5f);
+					long b_idx;
+
+					for (b_idx = 0; b_idx < bucket_count; b_idx++)
+					{
+						if (buckets[b_idx].key == key)
+							break;
+					}
+					if (b_idx < bucket_count)
+					{
+						buckets[b_idx].r += r * weight;
+						buckets[b_idx].g += g * weight;
+						buckets[b_idx].b += b * weight;
+						buckets[b_idx].weight += weight;
+					}
+					else if (bucket_count < MAX_COLOR_BUCKETS)
+					{
+						buckets[bucket_count].key = key;
+						buckets[bucket_count].r = r * weight;
+						buckets[bucket_count].g = g * weight;
+						buckets[bucket_count].b = b * weight;
+						buckets[bucket_count].weight = weight;
+						bucket_count++;
+					}
+				}
+			}
+		}
+	}
+
+	if (build.map_logo_bitmap != NONE)
+	{
+		struct bitmap_group *logo_grp = menu_bitmap_group_usable(build.map_logo_bitmap, 1);
+
+		if (logo_grp)
+		{
+			struct bitmap_data const *logo_bmp =
+				(struct bitmap_data const *)TAG_BLOCK_ADDRESS(logo_grp->bitmaps);
+
+			if (logo_bmp->height > 256 || logo_bmp->width < 640)
+			{
+				long target_w = (build.map_logo_bounds_w > 0 && build.map_logo_bounds_w <= 640) ?
+					build.map_logo_bounds_w : logo_bmp->width;
+				long target_h = (build.map_logo_bounds_h > 0 && build.map_logo_bounds_h <= 256) ?
+					build.map_logo_bounds_h : logo_bmp->height;
+				if (target_w > 640 || target_h > 256)
+				{
+					float sx = 640.0f / (float)logo_bmp->width;
+					float sy = 256.0f / (float)logo_bmp->height;
+					float sc = sx < sy ? sx : sy;
+					target_w = (long)((float)logo_bmp->width * sc + 0.5f);
+					target_h = (long)((float)logo_bmp->height * sc + 0.5f);
+				}
+				if (target_w > 0 && target_h > 0)
+					register_frame_placement(logo_bmp, (640 - target_w) / 2, (256 - target_h) / 2, target_w, target_h);
+			}
+		}
+	}
+
+	if (!build.map_style)
+		return;
+
+	{
+		long f, top1 = NONE, top2 = NONE;
+
+		for (f = 0; f < font_count; f++)
+		{
+			if (font_heights[f] <= 0)
+				continue;
+			if (top1 == NONE || font_weights[f] > font_weights[top1])
+			{
+				top2 = top1;
+				top1 = f;
+			}
+			else if (top2 == NONE || font_weights[f] > font_weights[top2])
+			{
+				top2 = f;
+			}
+		}
+		if (top1 != NONE && top2 != NONE)
+		{
+			if (font_heights[top1] >= font_heights[top2])
+			{
+				build.map_large_font = fonts[top1];
+				build.map_small_font = fonts[top2];
+			}
+			else
+			{
+				build.map_large_font = fonts[top2];
+				build.map_small_font = fonts[top1];
+			}
+		}
+		else if (top1 != NONE)
+		{
+			build.map_large_font = fonts[top1];
+			build.map_small_font = stock_small != NONE ? stock_small : fonts[top1];
+		}
+		else if (stock_large != NONE || stock_small != NONE)
+		{
+			build.map_large_font = stock_large != NONE ? stock_large : stock_small;
+			build.map_small_font = stock_small != NONE ? stock_small : stock_large;
+		}
+		else if (build.map_any_font != NONE)
+		{
+			build.map_large_font = build.map_any_font;
+			build.map_small_font = build.map_any_font;
+		}
+	}
+
+	for (index = 0; index < bucket_count; index++)
+	{
+		if (buckets[index].weight > best_weight)
+		{
+			best_weight = buckets[index].weight;
+			best_bucket = index;
+		}
+	}
+	if (best_bucket != NONE && best_weight > 0)
+	{
+		unsigned long r, g, b;
+		build.map_accent_color.alpha = 1.0f;
+		build.map_accent_color.red = buckets[best_bucket].r / (float)best_weight;
+		build.map_accent_color.green = buckets[best_bucket].g / (float)best_weight;
+		build.map_accent_color.blue = buckets[best_bucket].b / (float)best_weight;
+		build.map_accent_valid = TRUE;
+		r = (unsigned long)PIN((long)(build.map_accent_color.red * 255.0f + 0.5f), 0L, 255L);
+		g = (unsigned long)PIN((long)(build.map_accent_color.green * 255.0f + 0.5f), 0L, 255L);
+		b = (unsigned long)PIN((long)(build.map_accent_color.blue * 255.0f + 0.5f), 0L, 255L);
+		if (!is_opence_accent_rgb(r, g, b))
+		{
+			s_ui_theme_cache.accent = (pixel32)(0xFF000000u | (r << 16) | (g << 8) | b);
+			s_ui_theme_cache.panel_fill = (pixel32)(0xBF000000u | ((r * 28u / 100u) << 16) | ((g * 28u / 100u) << 8) | (b * 28u / 100u));
+			s_ui_theme_cache.panel_bottom = (pixel32)(0xBF000000u | ((r * 14u / 100u) << 16) | ((g * 14u / 100u) << 8) | (b * 14u / 100u));
+			s_ui_theme_cache.has_custom_accent = TRUE;
+		}
+		else
+		{
+			s_ui_theme_cache.has_custom_accent = FALSE;
+		}
+	}
+	else
+	{
+		s_ui_theme_cache.has_custom_accent = FALSE;
+	}
+}
+
+pixel32 ui_theme_accent_color(void)
+{
+	if (s_ui_theme_cache.has_custom_accent && ui_maps_use_map_style())
+		return s_ui_theme_cache.accent;
+	return 0xFF2896FFu;
+}
+
+pixel32 ui_theme_panel_fill(void)
+{
+	if (s_ui_theme_cache.has_custom_accent && ui_maps_use_map_style())
+		return s_ui_theme_cache.panel_fill;
+	return 0xBF0A2649u;
+}
+
+pixel32 ui_theme_panel_bottom(void)
+{
+	if (s_ui_theme_cache.has_custom_accent && ui_maps_use_map_style())
+		return s_ui_theme_cache.panel_bottom;
+	return 0xBF050D1Cu;
+}
+
+long ui_theme_font(boolean large)
+{
+	long f = NONE;
+
+	if (menu_tags.loaded && build.map_style &&
+	    cache_files_loaded_scenario_type() == _scenario_type_main_menu)
+	{
+		f = large ? build.map_large_font : build.map_small_font;
+		if (f != NONE && tag_get(FONT_TAG, f) != NULL)
+			return f;
+	}
+	f = tag_loaded(FONT_TAG, large ? "ui\\large_ui" : "ui\\small_ui");
+	if (f != NONE)
+		return f;
+	f = tag_loaded(FONT_TAG, large ? "ui\\small_ui" : "ui\\large_ui");
+	if (f != NONE)
+		return f;
+	return tag_loaded(FONT_TAG, "ui\\gamespy");
+}
+
+void menu_theme_sample_done_unused_guard(void);
 void menu_tags_loaded(
 	char const *map_name)
 {
@@ -2795,7 +3402,7 @@ void menu_tags_loaded(
 	long widget_count, own_lists = 0, total, index;
 	boolean locale;
 
-	boolean game_map = strcmp(map_name, "ui") != 0;
+	boolean game_map = cache_files_loaded_scenario_type() != _scenario_type_main_menu;
 	boolean campaign = game_map && full_screen_campaign_map();
 	boolean coop = game_map && network_coop_campaign_map();
 	/* (a split screen co-op campaign's: its pause menu is its own, left as it
@@ -2830,6 +3437,12 @@ mcc_settings:
 	memset(&build, 0, sizeof(build));
 	build.menus = menus;
 	build.game_map = game_map;
+	build.map_style = !game_map && ui_maps_use_map_style();
+	if (!game_map && !build.map_style)
+		s_ui_theme_cache.has_custom_accent = FALSE;
+	build.map_any_font = NONE;
+	build.map_large_font = NONE;
+	build.map_small_font = NONE;
 	/* Settings must not pause the simulation in a network campaign. */
 	build.campaign = campaign && game_connection() == _game_connection_local &&
 		!network_game_is_active() && !game_is_cooperative();
@@ -2858,6 +3471,7 @@ mcc_settings:
 	instances = build.failed ? NULL : instances_grow(total, &build.first_index, &build.first_salt);
 	if (!instances)
 		goto failed;
+	menu_theme_sample(instances, build.first_index);
 	/* each new tag's index */
 	for (index = 0; index < widget_count; index++)
 	{
@@ -2964,6 +3578,13 @@ mcc_settings:
 	menu_tags.loaded = TRUE;
 	platform_log("menus: %ld widgets, %ld string lists and %ld bitmaps added to the map's %ld tags",
 		widget_count, own_lists + menus->string_list_count, menus->bitmap_count, build.first_index);
+	if (!game_map && build.map_style)
+	{
+		platform_log("menus: map style active (accent=%s, large_font=0x%lX, small_font=0x%lX)",
+			build.map_accent_valid ? "yes" : "none",
+			(unsigned long)build.map_large_font,
+			(unsigned long)build.map_small_font);
+	}
 	goto done;
 
 failed:

@@ -160,6 +160,7 @@ void halo_menus_log(char const *file, long line, char const *message, char const
 /* menu art: the D3D texture (as the game's bitmap holds it) a frame's PNG is
 drawn for, until halo_menus_art_forget */
 void halo_menus_art_register(void const *texture, char const *png);
+int halo_menus_art_is_disk_override(char const *png);
 void halo_menus_art_forget(void);
 
 /* game.campaign_progression "all_unlocked": every campaign level can be

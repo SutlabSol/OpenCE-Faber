@@ -4,7 +4,6 @@
 	<widget name="main_menu/difficulty_select/difficulty_ext_desc" controller="1" left="275" top="78" width="320" height="322" bitmap="bitmaps/list_field" color="#FF0080FF">
 		<child widget="main_menu/difficulty_select/difficulty_options" x="333" y="88"/>
 		<child widget="main_menu/difficulty_select/difficulty_extended_description"/>
-		<child widget="main_menu/current_profile_name"/>
 	</widget>
 	<widget name="main_menu/difficulty_select/difficulty_extended_description" type="text" controller="1" left="275" top="78" width="305" height="322" string_list="main_menu/difficulty_select/difficulty_descriptions" font="ui\large_ui" color="#FF2896FF" text_x="12" text_y="220">
 	</widget>

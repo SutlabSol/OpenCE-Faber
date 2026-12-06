@@ -28,16 +28,19 @@ import os
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from tools.windows_build import stage_windows_companion_files  # noqa: E402
 
 # what each port's build leaves, and what goes into dist/
 OUTPUTS = {
     # (and the SDL3 the portable build brings, tools/linux_build.py, with its
     # zlib license, as the release carries the other libraries')
     "linux": ["build/linux/halo", "build/linux/libSDL3.so.0", "build/linux/SDL3-LICENSE.txt"],
-    "windows": ["build/windows/halo.exe", "build/windows/SDL3.dll"],
+    "windows": ["build/windows/FaberCE.exe", "build/windows/SDL3.dll"],
     "android": [],  # the APK, below
     "web": [],  # the site, below
 }
@@ -52,10 +55,20 @@ def run(command, cwd=ROOT):
     subprocess.run([str(part) for part in command], cwd=cwd, check=True)
 
 
+def _write_zip(source_dir: Path, archive_path: Path) -> None:
+    if archive_path.exists():
+        archive_path.unlink()
+    with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for item in sorted(source_dir.rglob("*")):
+            if item.is_file():
+                zf.write(item, item.relative_to(source_dir).as_posix())
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("platform", choices=sorted(OUTPUTS))
     parser.add_argument("config", choices=["debug", "release", "profile"])
+    parser.add_argument("--zip", action="store_true", help="Also write a release zip archive next to dist/<name>/")
     args = parser.parse_args()
 
     configure = [sys.executable, "configure.py", "--portable"]
@@ -97,7 +110,8 @@ def main() -> int:
         run(["ninja", args.platform])
         outputs = OUTPUTS[args.platform]
 
-    dist = ROOT / "dist" / f"halo-{args.platform}-{args.config}"
+    dist_name = f"FaberCE-windows-{args.config}" if args.platform == "windows" else f"halo-{args.platform}-{args.config}"
+    dist = ROOT / "dist" / dist_name
     if dist.exists():
         shutil.rmtree(dist)
     dist.mkdir(parents=True)
@@ -105,24 +119,23 @@ def main() -> int:
         shutil.copy2(ROOT / output, dist)
         print(f"{output} -> {dist.relative_to(ROOT)}", flush=True)
     if args.platform == "windows":
-        faber_exe = ROOT / "build/windows/OpenCE - Faber.exe"
         faber_data = ROOT / "build/windows/Faber_data"
-        if faber_exe.exists():
-            shutil.copy2(faber_exe, dist / "OpenCE - Faber.exe")
         if faber_data.is_dir():
             shutil.copytree(faber_data, dist / "Faber_data", dirs_exist_ok=True)
-        # the symbols of halo.exe and SDL3.dll, apart (players do not need
-        # them): the workflow uploads them to Sentry, which turns the crash
-        # reports' minidumps into function names and lines
-        # (port/windows/src/win32_crash.c), and tools/symbolize_crash.py
-        # reads debug.txt's crash lines with them
-        symbols = ROOT / "dist" / f"halo-windows-{args.config}-symbols"
+        stage_windows_companion_files(dist, ROOT)
+        symbols = ROOT / "dist" / f"FaberCE-windows-{args.config}-symbols"
         if symbols.exists():
             shutil.rmtree(symbols)
         symbols.mkdir(parents=True)
-        for pdb in [ROOT / "build/windows/halo.pdb", *sorted((ROOT / "build/windows/third_party").glob("SDL3-*/lib/x86/SDL3.pdb"))]:
-            shutil.copy2(pdb, symbols)
-            print(f"{pdb.relative_to(ROOT)} -> {symbols.relative_to(ROOT)}", flush=True)
+        for pdb in [ROOT / "build/windows/FaberCE.pdb", *sorted((ROOT / "build/windows/third_party").glob("SDL3-*/lib/x86/SDL3.pdb"))]:
+            if pdb.is_file():
+                shutil.copy2(pdb, symbols)
+                print(f"{pdb.relative_to(ROOT)} -> {symbols.relative_to(ROOT)}", flush=True)
+        if args.zip:
+            zip_path = ROOT / "dist" / f"{dist_name}.zip"
+            _write_zip(dist, zip_path)
+            print(f"{dist.relative_to(ROOT)} -> {zip_path.relative_to(ROOT)}", flush=True)
+        return 0
     # OpenCE's own licence, the AGPL, which asks each copy to carry its text
     shutil.copy2(ROOT / "LICENSE", dist / "LICENSE.txt")
     if args.platform != "web":
@@ -162,6 +175,10 @@ def main() -> int:
     # Android's APK has its own copy)
     if args.platform != "android":
         shutil.copy2(ROOT / "port/assets/network/brokers.txt", dist / "brokers.txt")
+    if args.zip:
+        zip_path = ROOT / "dist" / f"{dist_name}.zip"
+        _write_zip(dist, zip_path)
+        print(f"{dist.relative_to(ROOT)} -> {zip_path.relative_to(ROOT)}", flush=True)
     return 0
 
 

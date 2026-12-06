@@ -20,7 +20,6 @@
 		<on event="left_mouse" run="mouse emit accept event"/>
 	</widget>
 	<widget name="main_menu/settings_select/player_setup/player_profile_edit/color_edit/color_select_extended_desc" width="640" height="480">
-		<child widget="main_menu/current_profile_name"/>
 		<child widget="main_menu/settings_select/player_setup/player_profile_edit/color_edit/color_right_item" x="22" y="2"/>
 	</widget>
 	<widget name="main_menu/settings_select/player_setup/player_profile_edit/color_edit/color_select_list_2" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_children" description="main_menu/settings_select/player_setup/player_profile_edit/color_edit/color_select_extended_desc">

@@ -177,6 +177,8 @@ static void hud_update_unit_local_player(
 /* ---------- globals */
 
 static struct unit_hud_globals *unit_hud_globals = NULL;
+/* port: hide top-right health/shield vitals while preserving motion sensor in Forge monitor mode */
+static boolean hud_unit_hide_vitals = FALSE;
 
 /* ---------- private code */
 
@@ -193,6 +195,12 @@ static void unit_hud_shield_meter_mapper_tick(
 }
 
 /* ---------- public code */
+
+void hud_unit_set_hide_vitals(
+	boolean hide)
+{
+	hud_unit_hide_vitals = hide;
+}
 
 void unit_hud_shield_meter_mapper_init(
 	void)
@@ -913,7 +921,8 @@ void hud_render_unit_interface(
 				struct unit_hud_interface_definition *hud_definition =
 					unit_hud_interface_definition_get(unit_hud_indices[unit_count]);
 
-				if (hud_definition->background.interface_bitmap.index != NONE)
+				if (!hud_unit_hide_vitals &&
+					hud_definition->background.interface_bitmap.index != NONE)
 				{
 					short draw_flags = 0;
 
@@ -935,7 +944,8 @@ void hud_render_unit_interface(
 
 				/* port: skull: Malfunction, the element this body broke is
 				not drawn (port/linux/game/skulls.c) */
-				if (game_engine_has_shield(player_index) &&
+				if (!hud_unit_hide_vitals &&
+					game_engine_has_shield(player_index) &&
 					!TEST_FLAG(
 						unit_hud_globals->script_flags,
 						_hud_panel_shield_dont_show_bit) &&
@@ -1056,7 +1066,8 @@ void hud_render_unit_interface(
 					}
 				}
 
-				if (!TEST_FLAG(
+				if (!hud_unit_hide_vitals &&
+					!TEST_FLAG(
 					unit_hud_globals->script_flags,
 					_hud_panel_health_dont_show_bit) &&
 					!skulls_hud_broken(local_player_index, player->unit_index, _skull_malfunction_health))

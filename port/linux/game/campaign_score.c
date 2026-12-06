@@ -464,8 +464,8 @@ static long campaign_score_actor_points(
 
 /* the skulls on, their multiplier: each one's, multiplied together (or the
 highest), 1 with none on */
-real campaign_score_skulls_multiplier(
-	void)
+static real campaign_score_skulls_multiplier_internal(
+	struct skull_set const *set)
 {
 	struct campaign_score_values const *values = &campaign_score_values;
 	boolean highest = values->skull_combine == _campaign_score_combine_highest;
@@ -477,8 +477,9 @@ real campaign_score_skulls_multiplier(
 	{
 		real value = values->skull_default;
 		short index;
+		boolean on = set ? (skull_set_has(set, skull) != 0) : (skull_active(skull) != 0);
 
-		if (!skull_active(skull))
+		if (!on)
 			continue;
 		for (index = 0; index < values->skull_count; index++)
 		{
@@ -495,6 +496,18 @@ real campaign_score_skulls_multiplier(
 		any = TRUE;
 	}
 	return multiplier;
+}
+
+real campaign_score_skulls_multiplier_for_set(
+	struct skull_set const *set)
+{
+	return set ? campaign_score_skulls_multiplier_internal(set) : 1.0f;
+}
+
+real campaign_score_skulls_multiplier(
+	void)
+{
+	return campaign_score_skulls_multiplier_internal(NULL);
 }
 
 /* a kill's style's multiplier: those of its styles multiplied together (or
@@ -1171,6 +1184,11 @@ void campaign_score_unit_damaged(
 			campaign_score_combat_multiplier() + 0.5f);
 
 		campaign_score_note(_campaign_score_entry_kill, variant_index, killing_player_index, scored_points, style);
+		if (!TEST_FLAG(style, _campaign_score_style_melee_bit) &&
+			!TEST_FLAG(style, _campaign_score_style_backsmack_bit))
+		{
+			firefight_stats_record_weapon_kill(killing_player_index, killer_object_index, damage_definition_index);
+		}
 		if (!firefight_active())
 		{
 			char const *dmg_name = damage_definition_index != NONE ? tag_get_name(damage_definition_index) : NULL;
@@ -1299,6 +1317,10 @@ void campaign_score_player_killed(
 		boolean is_grenade = (dmg_name && strstr(dmg_name, "grenade") != NULL);
 		campaign_medals_player_killed_player(killing_player_index, killing_object_index, dead_player_index,
 			damage_definition_index, headshot, melee, backsmack);
+		if (!melee && !backsmack)
+		{
+			firefight_stats_record_weapon_kill(killing_player_index, killing_object_index, damage_definition_index);
+		}
 		if (!firefight_active())
 		{
 			firefight_stats_notify_enemy_kill(

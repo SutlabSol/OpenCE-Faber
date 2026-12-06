@@ -211,6 +211,15 @@ static void select_generator_locations(short count, real_point3d *out_points)
 
 	if (scen)
 	{
+		/* Prioritize Forge Firefight GENERATOR PAD ('ffsp' type 11) markers first */
+		for (i = 0; i < scen->netgame_flags.count && found < count; i++)
+		{
+			struct scenario_netgame_flag *flag = TAG_BLOCK_GET_ELEMENT(
+				&scen->netgame_flags, i, struct scenario_netgame_flag);
+			if (flag && flag->type == 15 && (flag->team_index & 0x0F) == 11)
+				out_points[found++] = flag->position;
+		}
+
 		for (i = 0; i < scen->netgame_flags.count && found < count; i++)
 		{
 			struct scenario_netgame_flag *flag = TAG_BLOCK_GET_ELEMENT(
@@ -218,7 +227,7 @@ static void select_generator_locations(short count, real_point3d *out_points)
 			short j;
 			boolean too_close = FALSE;
 
-			if (!flag)
+			if (!flag || flag->type == 15)
 				continue;
 
 			for (j = 0; j < found; j++)
@@ -368,9 +377,15 @@ boolean firefight_apply_generator_damage(
 	if (!firefight_is_generator_object(object_index, &slot))
 		return FALSE;
 
-	/* Players and friendly AI cannot damage friendly generators */
-	if (attacker_player_index != NONE ||
-		attacker_team_index == _game_team_player ||
+	/* Players and friendly AI cannot damage friendly generators (Versus Red Raiders CAN damage them) */
+	if (attacker_player_index != NONE)
+	{
+		struct game_variant_options const *vs_opts = game_variant_options_get();
+		struct player_datum *att_pl = player_try_and_get(attacker_player_index);
+		if (!(vs_opts && vs_opts->firefight_submode == _ff_submode_versus && att_pl && att_pl->team_index == 1))
+			return TRUE;
+	}
+	else if (attacker_team_index == _game_team_player ||
 		(!ff_state.elite_player_mode && attacker_team_index == _game_team_human))
 	{
 		return TRUE;
@@ -413,6 +428,8 @@ boolean firefight_apply_generator_damage(
 		if (ff_state.generators_alive > 0)
 			ff_state.generators_alive--;
 		firefight_announce_banner(_ff_banner_generator_destroyed, slot, 4 * TICKS_PER_SECOND);
+		firefight_evaluate_map_triggers(_ff_trig_cond_generator_lost, (short)(slot + 1));
+		firefight_play_audio_cue(_ff_cue_generator_alert);
 
 		if (ff_state.generators_alive <= 0 ||
 			(fail_mode == _firefight_generator_fail_any && ff_state.generators_alive < ff_state.generator_count))

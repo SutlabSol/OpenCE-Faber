@@ -1,5 +1,136 @@
 # Changelog
 
+## FaberCE v2.18.1
+
+- **Upstream OpenCE Sync (`OpenCommunityEdition/OpenCE` `main` `f31a6545`, PR #833)**:
+  - Synced `testing` cleanly past Build 435 (`c6855d9c`) to latest OpenCE `main` (`f31a6545`, bringing Android `clock_gettime` vDSO syscall routing in `port/android/host/host_syscall.c`).
+- **Bug Sweep & Compiler Warning Cleanup (`firefight_stats.c`, `menu_tags.c`, `menu_functions.c`, `faber_events.c`, `faber_social.c`, `faber_armor.c`, Forge modules)**:
+  - Fixed a critical argument-order swap in `firefight_stats_record_multiplayer_match_end()` calling `record_recent_match_entry_ext()` where `score` (`long`) was passed into a `char const *mod_tags` parameter.
+  - Fixed undefined behavior in `menu_tags.c` where `is_opence_accent_color()` (taking `char const *`) was called with `&build.map_accent_color` (`real_argb_color *`), replacing it with `is_opence_accent_rgb(r, g, b)`.
+  - Added the missing `real campaign_score_difficulty_multiplier_for(short difficulty)` prototype in `campaign_score.h` so callers do not read a float return as `int` (`wasm32` & C ABI safety).
+  - Increased `/api/events` buffer sizing in `faber_events.c` (`16384` -> `32768`) and validated `"events"` JSON presence before overwriting `events_cache.json`.
+  - Fixed remaining missing prototypes, implicit declarations, const-discards, unused global `s_cached_cyborg_model`, and subobject brace warnings across `faber_social.c`, `faber_armor.c`, `firefight_hud.c`, `hud_hires_tags.c`, `tag_injector.c`, `custom_edition_bitmaps.c`, `forge_hooks.c`, `forge_3d_mode.c`, and `forge_runtime_tags.c`.
+
+## FaberCE v2.18.0
+
+- **End-to-End Anti-Spoofing & Competitive Integrity (`port/linux/game/firefight_stats.c`, `port/linux/game/faber_social.c`)**:
+  - Added pure-C89 SHA-256 and HMAC-SHA256 request signing (`X-Faber-Player`, `X-Faber-Ts`, `X-Faber-Enroll`, `X-Faber-Sig`) across all `/api/stats` and `/api/social` game client POSTs (`firefight_stats_build_signed_headers`).
+  - Sealed local `firefight_records.txt` save files with an HMAC-SHA256 `SIG:` line (resetting competitive stats if tampered while preserving cosmetics, and auto-migrating legacy unsigned files).
+  - Enforced `session_is_tainted_for_competitive()` across Campaign, Firefight, and Multiplayer end-of-match and kill hooks when console/HaloScript cheats or Forge editing sessions are active.
+  - Emitted host/client peer `match_attestation` records for ≥2-player Ranked Multiplayer matches.
+- **Per-Gametype MP Tracking & Modified Gametype Telemetry (`port/linux/include/halo_firefight.h`, `port/linux/game/firefight_stats.c`)**:
+  - Tracked per-gametype career stats across `slayer`, `ctf`, `oddball`, `koth`, `race`, `swat`, `infection`, and `gun_game` (`GT_STATS:`) alongside `CUSTOM_STATS:` for modified Social/Custom sessions (`Inf Nades`, `No Shields`, `Custom Loadout`, `Health %`, `Forge Session`, etc.), synced in telemetry `schema_version: 3`.
+- **Expanded 96-Challenge Pool with Non-Repeating 4-Period Rotation (`port/linux/game/firefight_stats.c`)**:
+  - Expanded `s_challenge_pool[]` to 96 unique Daily & Weekly challenges (16 per category bucket) with 128-bit completion bitsets and deterministic 4-period deck rotation (`select_active_challenge_indices`), syncing active challenges and lifetime totals (`g_total_challenges_completed`) to `halostats.cc`.
+- **FaberCE Stats Website Overhaul (`halostats-web/`)**:
+  - Restyled `halostats.cc` in the authentic Halo CE Escape-Menu aesthetic with **FaberCE** branding and `faber_logo.png`, unlocked all **72 nameplates** across Leaderboards, Service Records, Friends, Chat, and Header pills, added Social Gametype filters, Custom/Modded tables, Challenge Pool tracker, Social/Chat roster links, passwordless 6-digit code sign-in, D1 TOFU/HMAC signature verification, PBKDF2 web password hashing, and server-side achievement & Ranked attestation enforcement.
+
+## FaberCE v2.17.1
+
+- **Campaign Trigger Volumes, Scripts & Cinematics Fix (`port/forge/src/forge_hooks.c`)**:
+  - Added `is_forge_session_widget()` so **Settings → Gameplay → Forge Settings** (`forge_settings*`, `forge_controls*`, `forge_ui_*`, `forge_selection_*`, `forge_radial_*`) no longer leaks `g_forge_session_enabled = 1`, which previously suppressed `hs_runtime_update()`, `cinematic_start()`, and `scenario_trigger_volume_test_object()` in Campaign missions such as *The Pillar of Autumn* (`a10`).
+  - Cleared `g_forge_session_enabled` cleanly on `campaign menu continue` and Campaign `load_level_select_list` entry paths.
+- **Dev Commands Modal & Forge HUD Polish (`port/forge/src/forge_3d_mode.c`, `port/forge/src/forge_hooks.c`)**:
+  - Snapshotted keyboard/mouse state on the opening frame of the **Dev Commands (`F7`)** modal (`s_dev_modal_just_opened`) so `Enter` / click cannot misfire Row 0 on frame 1, widened the `[ENTER] RUN/TOGGLE` footer button pill (`148` → `172` px) and click rect to eliminate right-edge overflow, and reset `set_forge_hud_ui_scale(1.0f, 0.0f, 0.0f)` after drawing the Dev Commands modal and Radial Wheel.
+  - Fixed `forge_request_map_preview_capture()` to use the active map name when `has_saved_map_once == 0` instead of defaulting to `forge_custom_arena`.
+  - Enabled `[ / ]` Photo FOV adjustment, live camera FOV override, status toasts, and `hud_unit_set_hide_vitals()` symmetry in non-Forge local sessions, reset transient No-HUD / modal / Photo FOV state on map switch and main menu return, and guarded Forge / Dev hotkeys against `console_is_active()` and `orig_network_chat_typing()`.
+- **Mantle Bridge Safety (`port/linux/game/mantle_bridge_game.c`)**:
+  - Guarded `GET /mantle/capabilities` against a `NULL` `forge_version_string()` return in non-Windows builds.
+
+## FaberCE v2.16.0
+
+- **High-Resolution Mk V Spartan in Profile & Colour Menus**:
+  - Baked the `512×1024` hardware-cached dynamically armor-tinted Mk V Spartan sprite (`port/linux/game/hd_spartan_data.h`, `firefight_draw_hd_spartan`) across **Select Profile**, **Edit Profile**, **Change Colour**, and standalone `color_edit` screens.
+- **Dedicated `SELECT NAMEPLATE` Submenu & Emblem Preview Polish**:
+  - Added the `PROFILE_STEP_NAMEPLATE` grid view with category filter pills (`ALL (56)`, `CORE (10)`, `PRESTIGE (6)`, `WEAPONS (40)`), a scrollable 2×5 nameplate grid, full mouse/keyboard/gamepad navigation (`menu_functions_handle_pointer`), live preview card, progress bar (`cur / target`), and full multi-line unlock instructions (`firefight_stats_nameplate_unlock_details`).
+  - Widened `"LIVE EMBLEM PREVIEW"` in **Customise Emblem** to prevent right-edge `"W"` clipping.
+- **Configurable Main Menu Nameplate Corners & Auto-Snapping `FABER` Logo**:
+  - Added `Nameplate Display` (`display.nameplate_enabled`) and `Nameplate Corner` (`display.nameplate_corner`: `TOP RIGHT`, `TOP LEFT`, `BOTTOM LEFT`, `BOTTOM RIGHT`) in **Customise Emblem**; `FABER` sits neatly beneath the nameplate when Top-Right is active and snaps flush into the top-right corner whenever the nameplate is moved or toggled off.
+- **Overhauled `SELECT PROFILE` & Bottom-Left Name Cleanup**:
+  - Rendered each profile row inline with its Nameplate banner, Custom Emblem, MCC Career Rank, and Halo 3 Ranked icon (`firefight_draw_h3_ranked_icon`).
+  - Removed all `main_menu/current_profile_name` bottom-left labels across menu screens (`port/assets/menus/ce/`).
+- **Redesigned Scrollable `SKULLS` Menu & Deterministic 40-Skull Unlock System**:
+  - Replaced the cramped text list with a scrollable 4×4 forehead-logo icon grid (`pc\skulls\icons`), category pills, top active/unlocked/score multiplier chips, and a right-hand showcase pedestal with full `EFFECT` & `"HOW TO UNLOCK"` progress readout (`campaign_score_skulls_multiplier_for_set`).
+  - Enforced exact 1-to-1 unlock rules across all 40 skulls (`1 Starter + 10 50/50 Legendary Map spawns + 9 Super-Elite Carrier drops + 10 Firefight Sets + 10 Campaign/Combat Milestones`) plus the **HEADHUNTER** achievement (`_ach_skull_collector`, 50G).
+
+## FaberCE v2.15.0
+
+- **Full High-Resolution Custom `ui.map` Support (Xbox v5 & Custom Edition v609)**:
+  - Raised the Xbox v5 main-menu cache size ceiling from 35 MB (`0x02300000`) to **128 MB (`0x08000000`)** in `source/cache/cache_files_windows.c` and `port/linux/game/ui_maps.c` with zero-initialized cache slot setup and actionable fallback logging (`source/main/main.c`) so large modded Xbox UI maps load cleanly without hitting a black screen.
+  - Kept Custom Edition (v609) `ui.map` discovery uncapped (`_ui_map_kind_custom_edition`) with full support for 32-bit `A8R8G8B8` and `DXT5` textures up to `4096×4096`.
+  - Added safe HD auto-scaling in `source/interface/ui_widget.c` (`>= 2×` widget bounds in both dimensions or `_bitmap_group_ui_fit_bounds_bit` opt-in) for both widget backgrounds and list/spinner headers & footers, while preserving 1:1 cropping on stock `<= 1.9×` POT-padded plates and small color swatches.
+  - Preserved custom `ui.map` bitmaps & titles under `MAP STYLE` (`bitmap_prefers_map_style`, `menu_style_map_group`, `hud_hires_tags.c`) while honoring explicit PNG overrides placed in `<config>/menus/` (`halo_menus_art_is_disk_override`).
+- **Source & Third-Party Attribution (`CREDITS.MD`)**:
+  - Added root `CREDITS.MD` documenting 1:1 copied/adapted upstream codebases (including transitive chains through OpenCE and the Halo CE decompilation) and wired it into Windows release packaging (`tools/windows_build.py`).
+
+## FaberCE v2.14.0
+
+- **Attached Light Crash Fix & Tag Test Safeguard**:
+  - Fixed `lights index #... is unused or changed` (`c0000005 @ 00000002`) when units with attached lights are deleted or respawned (`source/objects/object_lights.c`, `source/objects/objects.c`).
+  - Skipped default bot spawning during Mantle CS Tag Test (`HALO_EDITOR_BRIDGE_PORT`) unless `HALO_BOTS` is set (`source/main/main.c`).
+- **Profile, Settings & Main Menu UI Polish**:
+  - Added the high-resolution Spartan character model preview (`color_right_pic`) to **Edit Profile** while keeping profile stats cleanly positioned.
+  - Permanently hid legacy **Change Name** and **Change Colour** rows from **Settings** while preserving top-row rounded corners and description indices.
+  - Moved the `FABER` logo off center and anchored it right-aligned beneath the top-right nameplate card (`menu_functions.c`).
+- **Halo-Themed Emblems, Nameplates, Weapon Mastery & Dead-Center Alignment**:
+  - Expanded Emblem Foregrounds to **32 Halo emblems**, Backgrounds to **16 beveled shapes**, and Nameplates to **56 cards** (10 Core + 6 60 FPS Animated Prestige + 40 Weapon Mastery tiers across Bronze 50 / Silver 100 / Gold 200 / Animated Platinum 500 kills).
+  - Centered all 32 emblem foregrounds and all 30 MCC Career / Service Record rank icons inside their shields, and added unlock gating, live unlock progress, and persistent `WEAPON_KILLS:` telemetry.
+
+## FaberCE v2.13.1
+
+- **Bug Sweep & Polish**:
+  - Excluded Red team players (`team_index == 1`) from Spartan living/total wipe counts in **Versus** and **AI Director** (when at least 1 Blue defender is present), allowed Versus Red Raiders to damage Firefight Generators, and authorized `!FFDIR:` network commands to Commander/host machines.
+  - Enforced `[FirefightMapConfig]` channel filtering across wave, round, boss, generator-lost, and zone-entry triggers, wired `_ff_trig_cond_generator_lost` + alert audio cue on generator destruction, and reset `ff_trigger_count` cleanly before `[ForgeState]` reload.
+  - Upgraded Requisition **Full Ammo & Grenades** to refill exact tag `rounds_total_maximum` / `rounds_loaded_maximum` and reset weapon heat/age, added a sliding 8-row REQ viewport supporting all 10 items (including 4 `[C]` custom weapons), added a live AI Director drop-target clearance/exclusion status bar, and guarded Firefight HUD hotkeys against pause menus, console, and in-game chat.
+  - Replaced remaining hardcoded HUD blue accents with Dual-UI `ui_theme_accent_color()` / `FF_HUD_PANEL_EDGE`, added `[C]` Channel and `[P]` Value hotkeys inside the `[F8]` Firefight Builder Triggers tab, and resolved `-Wmissing-braces` and `-Wcomment` compiler warnings.
+
+## FaberCE v2.13.0
+
+- **Unified `Faber_data/` Storage & Loose Blam / `.ocetags` Importer (`forge_loose_tags.c`)**:
+  - Consolidated runtime assets, caches, and user data under `Faber_data/` with automatic one-time migration and removal of the legacy `OpenCE Forge/` folder.
+  - Added recursive loose Blam tag + `.ocetags` cache injection from `Faber_data/custom_tags/` with 3-layer dependency deduplication (Scenario / Base Cache -> `Faber_data/cached_tags/` -> Batch Dedup), resource `.map` extraction (`bitmaps.map` / `sounds.map` / `loc.map`), verified-only deletion, and 7-row **Tag Options** (**SYNC LOOSE TAGS**, **RESET LOOSE TAGS**, **RESET STOCK TAGS**, **RESET CUSTOM TAGS**).
+- **Firefight Phase 2 + Sub-Modes & Forge Builder (`firefight*.c`, `forge_3d_mode.c`, `forge_cache_builder.c`)**:
+  - Upgraded `game_variant_options` to v3 (`0x78`), expanded Firefight to **15 built-in profiles** (`Firefight` through `FF AI Director`), added Dual-UI HUD theming (`ui_theme_*()`), KOTH hills, Named HVT Bosses + HUD Boss Bar, 8 Dynamic Wave Twists, 6 Rotating Bonus Round styles, Kill-Streak Combo (`x1.0`–`x4.0`), 20s Straggler Rescue, 45s enemy vehicle salvage, auto `[C]` tag discovery, and a **7-Page Firefight Custom Gametype Editor**.
+  - Added **Firefight Requisition** (REQ Credits + non-pausing terminal overlay + ODST Pelican & Orbital Strikes + `!FFREQ:` net sync), **Firefight Escalation** (14-tier Gun Game PvE + `[C]` Mix ladder), **Firefight Versus** (Red Raiders allied with wave AI), and **Firefight AI Director** (Threat Budget, 8-item spawn/20s Skull Trap palette, `12 wu` clearance + Exclusion Zones, `!FFDIR:` net sync).
+  - Added the Forge **FIREFIGHT** radial category (`16` `'ffsp'` marker types, 9/11 sector wheels, `[F8]` 3-tab Firefight Builder Modal, dual FLG1 `[ForgeState]` persistence, and live Event Triggers).
+
+## OpenCE : Faber v2.8.0
+
+- **Forge UI 4-Corner Anchoring, Monitor HUD Polish & Radial Category Wheel**:
+  - Added **Forge > Settings** (`forge.ui_position`, `forge.selection_mode`, `forge.radial_visibility`, `forge.radial_bind`) plus the **RADIAL WHEEL** bind row in **Settings > Controls Setup > FORGE** (`FORGE_BIND_RADIAL_HOLD`).
+  - Hid Top-Right health & shield bars in 3D Monitor mode while keeping Bottom-Left motion tracker radar visible (`hud_unit_set_hide_vitals()`), moved Top-Right `FORGE` budget counter up cleanly (`y0 + 14`), and added zero-overlap 4-corner anchoring (`LEFT UPPER`, `LEFT LOWER`, `RIGHT UPPER`, `RIGHT LOWER`) across the Spawn Palette, Object Properties panel, and Radial Wheel.
+  - Added Halo CE-styled 8-sector (MP) and 10-sector (SP/Firefight) radial category wheel (`tools/gen_forge_radial_assets.py` -> `port/forge/assets/ui/radial/`) with 128×128 icons, upright curved outer-arc labels, exclusive camera look-lock while held (`forge_radial_look_locked()`), and category-locked Spawn Palette opening.
+- **Custom UI Asset & Corruption Fixes**:
+  - Fixed Custom Edition `DeLa` linear/unswizzled copied bitmaps (`alert_bkd` / Escape-to-Quit box, `option_bkds`, `text_button_background`) in `custom_edition_bitmaps.c` and `menu_tags.c`.
+  - Resolved `DeLa`-referenced renamed main menu logos (`build.map_logo_bitmap`) with aspect-fit placement across all `display.ui_style` settings, and ensured custom/map fonts render natively in `rasterizer_text.c`.
+- **Mantle Editor Bridge (Protocol v1)**:
+  - Added opt-in localhost-only (`127.0.0.1`) HTTP/1.1 bridge (`port/linux/src/mantle_bridge.c`, `port/linux/game/mantle_bridge_game.c`), 100% dormant unless `HALO_EDITOR_BRIDGE_PORT` (> 0) and `HALO_EDITOR_BRIDGE_TOKEN` are set, enforcing Bearer auth (`401`), `Origin` rejection (`403`), and online MP client lockout (`403 mp_remote_blocked`).
+  - Implemented `HALO_BOOT_MAP` / `HALO_BOOT_SPAWN`, `GET /mantle/capabilities`, `POST /mantle/console` (up to 4096 bytes + captured output), `POST /mantle/map/reload` (in-process + pose/flycam restore), `GET/POST /mantle/camera`, live RGBA8888 GL texture hot-swap (`POST /mantle/bitmap/update`, `DELETE /mantle/bitmap/overrides` in `d3d8_gl.c`), bounds-checked `POST /mantle/tag/read` & `/tag/write` (`expectedBase64` `409`), `GET /mantle/telemetry`, and `POST /mantle/window`.
+
+## OpenCE : Faber v2.7.1
+
+### Bug Fixes & Polish
+- Guard main-menu UI hot-reloads on `main_loop_iteration()` so changes made from an in-game pause menu stay queued until returning to the main menu, and close active UI widgets before tearing down menu tags.
+- Persist the Xbox cache Slot 2 (`z:\cache002.map`) source level name (`z:\cache002.name`) across restarts so renamed Xbox UI maps never load a stale slot match and always invalidate cleanly.
+- Normalize legacy/backslash/absolute/subfolder `display.ui_map` values (`ui_maps_normalize_id()`) on load and save without clobbering in-place aliasing (`raw == out`), and retry main-menu reload if saving on the UI screen with a custom UI map not yet active.
+- Preserve scripted `debug.test_input` gamepad state in `forge_hooks.c:XInputGetState` when the window is unfocused or hidden.
+- Isolate temporary heap CE bundle validation (`tag_validate_custom_edition_bundle_tags()`) from active global `tag_validate_globals` / `tag_validate_claims` state.
+- Use weighted top-2 font selection in `menu_theme_sample()` when Map Style is active, and remove a redundant `virtual_keyboard_globals.keyboard = NULL;` assignment.
+
+## OpenCE : Faber v2.7.0
+
+- **Custom Xbox (`v5`) & Halo Custom Edition (`v609`) `ui.map` Selection & 2D Theming**:
+  - Added strict-separated UI map discovery (`port/linux/game/ui_maps.h`, `ui_maps.c`) scanning Xbox `v5` main-menu caches from `maps/` (`DEFAULT (XBOX)`, uniquely named files such as `maps/ui_beta.map`) and Halo Custom Edition `v609` main-menu caches from `custom_maps/` (+ 1-level subfolders) and `paths.custom_edition` while rejecting OpenSauce-flag caches, wrong-folder maps, and Retail PC (`v7`) / MCC (`v13`) UI maps.
+  - Registered `display.ui_map` (`""` default, `HALO_UI_MAP`) and `display.ui_style` (`"auto"` default / `"map"` / `"opence"`, `HALO_UI_STYLE`) in `port_config.c`, added **Settings > UI** (`UI MAP:`, `UI STYLE:`, live bottom path/format/missing-resource help text, `header_ui.png`), and added live main-menu hot-reload with safe Xbox Slot 2 cache replacement (`cache_files_windows.c`, `main.c`) and automatic fallback to stock `maps/ui.map` on failure.
+  - Preserved 100% of OpenCE and FaberCE screens across custom Xbox and Custom Edition `ui.map` files with automatic 2D shell bitmap substitution, weighted menu accent color sampling, map font sampling / `rasterizer_text.c` High-Res Text integration, CE multiplayer gate bypass, temporary heap bundle extraction while a CE UI map is loaded (`custom_edition_cache.c`, `tag_validate.c`), and `test_ui_maps.py` regression coverage.
+
+## OpenCE : Faber v2.6.1
+
+- **`FaberCE.exe` Rename, Standalone Packaging & Isolated Auto-Updater**:
+  - Renamed the Windows executable build output, PE `VERSIONINFO` (`port/windows/halo.rc`), and window/app title from `OpenCE - Faber.exe` / `halo.exe` to **`FaberCE.exe`** (`tools/windows_build.py`, `tools/ci_build.py`, `.github/workflows/build.yml`).
+  - Updated `tools/windows_build.py` and `tools/ci_build.py` (with `--zip`) to emit a complete standalone Windows release (`FaberCE-windows-release.zip`) containing every companion OpenCE runtime file (`SDL3.dll`, `brokers.txt`, `masters.txt`, `init.txt.example`, `gametypes/*.toml`, `LICENSE.txt`, all third-party license notices including `jsmn-LICENSE.txt` and `zlib-LICENSE.txt`, `README.md`, `AUTHORS.md`) plus `FaberCE.exe` and `Faber_data/` without `halo.exe`.
+  - Isolated and hardened `port/linux/src/updater.c` (`update.faber_repository` in `port_config.c`, `faber-update.partial/` staging, `faber-update-check.json`, `faber-update-old.txt` `.old` manifest cleanup, `10000`-stepped SemVer parsing in both `updater.c` and `tools/linux_build.py`, strict `FaberCE-windows-release.zip` selection skipping `-symbols`/`-debug`, mandatory `FaberCE.exe` archive gate, and protection for `halo.exe`, `config.toml`, `init.txt`, `maps/`, `custom_maps/`, `mcc_maps/`, `saves/`, `replays/`, and `Faber_data/` user data) with C/Python unit tests in `tools/test_faber_updater.py`.
+
 ## OpenCE : Faber v2.6.0
 
 - **Map Sharing V2 In-Memory Transfer Compression**:

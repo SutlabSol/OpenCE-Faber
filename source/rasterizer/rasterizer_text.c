@@ -77,6 +77,12 @@ symbols in this file:
 #include "text/font_group.h"
 #include "text/unicode.h"
 #include "tag_files/tag_files.h"
+/* port: custom Xbox / CE ui.map font selection check */
+#include "cache/cache_files.h"
+#include "scenario/scenario_definitions.h"
+#include "ui_maps.h"
+extern boolean custom_edition_cache_tags_loaded(void);
+extern boolean custom_edition_cache_stock_tag(long tag_index);
 
 /* port: the high-res text (port/linux/src/text_hires.c): the text drawn with
 fonts at the display's resolution, laid out as before. Characters are drawn
@@ -830,6 +836,25 @@ static long hires_text_font_get(
 	 * never cache NONE merely because high-res text was disabled. */
 	if (font_index == NONE || !text_hires_enabled())
 		return NONE;
+	/* port: draw custom/map-authored UI fonts natively (non-stock paths always;
+	 * stock names when MAP STYLE is active on a custom Xbox or CE ui.map). */
+	if (cache_files_loaded_scenario_type() == _scenario_type_main_menu)
+	{
+		char const *font_name = tag_get_name(font_index);
+		boolean stock_name = font_name && (!strcmp(font_name, "ui\\large_ui") ||
+			!strcmp(font_name, "ui\\small_ui") || !strcmp(font_name, "ui\\gamespy") ||
+			!strcmp(font_name, "ui\\ticker"));
+
+		if (!stock_name)
+			return NONE;
+		if (ui_maps_use_map_style())
+		{
+			if (custom_edition_cache_tags_loaded() && !custom_edition_cache_stock_tag(font_index))
+				return NONE;
+			if (!custom_edition_cache_tags_loaded() && ui_maps_active_is_custom())
+				return NONE;
+		}
+	}
 	font = font_definition_get(font_index);
 	for (font_slot = 0; font_slot < MAXIMUM_HIRES_TEXT_FONTS; font_slot++)
 	{

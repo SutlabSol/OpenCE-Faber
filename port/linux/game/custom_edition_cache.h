@@ -318,6 +318,19 @@ boolean custom_edition_sounds_read(
 void custom_edition_sounds_dispose(
 	void);
 
+/* Swaps active decoded-sound state with `state` so tag bundles can decode
+sounds without disturbing a loaded Custom Edition main-menu map. */
+struct custom_edition_sounds_state
+{
+	void *chunks;
+	long chunk_count;
+	long chunk_capacity;
+	unsigned long decoded_bytes;
+	unsigned long decoded_limit;
+};
+void custom_edition_sounds_swap(
+	struct custom_edition_sounds_state *state);
+
 void custom_edition_bitmaps_dispose(
 	void);
 
@@ -409,6 +422,10 @@ compressed vertices and buffers, or releases them. The load returns FALSE
 after logging why when that fails. */
 boolean custom_edition_structure_bsp_load(
 	struct structure_bsp *structure_bsp);
+boolean custom_edition_cache_tag_window(
+	byte **base_out,
+	unsigned long *used_out,
+	unsigned long *max_out);
 void custom_edition_structure_bsp_unload(
 	void);
 

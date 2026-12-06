@@ -165,6 +165,9 @@ where the camera looks (network_coop.c), the first observer, as its first
 local player's would be */
 boolean director_unattended_scripted_camera(
 	short local_player_index);
+/* port: whether the director is currently using the editor or flying camera */
+boolean director_is_flying_camera(
+	short local_player_index);
 
 /* ---------- globals */
 

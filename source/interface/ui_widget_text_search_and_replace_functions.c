@@ -22,6 +22,7 @@ symbols in this file:
 
 #include "cseries.h"
 #include "ui_widget_text_search_and_replace_functions.h"
+#include "halo_linux_source_fixups.h" /* port: pc_menu_build_number_replace */
 
 /* ---------- constants */
 
@@ -46,13 +47,16 @@ typedef wchar_t *(*ui_widget_text_replacement_function)(void *widget);
 
 static wchar_t *widget_replace_function_null(void *widget);
 static wchar_t *widget_controller(void *widget);
+/* port: __BUILD__ token replacement */
+static wchar_t *widget_build_number(void *widget);
 
 /* ---------- globals */
 
-static ui_widget_text_replacement_function replace_function_list[2] =
+static ui_widget_text_replacement_function replace_function_list[3] =
 {
 	widget_replace_function_null,
-	widget_controller
+	widget_controller,
+	widget_build_number
 };
 
 static wchar_t result[2] = { 0 };
@@ -63,7 +67,7 @@ wchar_t *ui_widget_search_and_replace_invoke(void *widget, unsigned short functi
 {
 	match_assert("c:\\halo\\SOURCE\\interface\\ui_widget_text_search_and_replace_functions.c", 45, widget);
 
-	if ((short)function_index >= 0 && function_index < 2)
+	if ((short)function_index >= 0 && function_index < 3)
 		return replace_function_list[(short)function_index](widget);
 
 	return L"<invalid>";
@@ -75,6 +79,12 @@ static wchar_t *widget_replace_function_null(void *widget)
 {
 	(void)widget;
 	return L"";
+}
+
+static wchar_t *widget_build_number(void *widget)
+{
+	(void)widget;
+	return (wchar_t *)pc_menu_build_number_replace();
 }
 
 static wchar_t *widget_controller(void *widget)

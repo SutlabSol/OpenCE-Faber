@@ -372,6 +372,8 @@ boolean virtual_keyboard_initialize(
 	virtual_keyboard_globals.shift_active = FALSE;
 	virtual_keyboard_globals.caps_active = FALSE;
 	virtual_keyboard_globals.symbols_active = FALSE;
+	/* port: clear stale keyboard pointer when switching to a UI map without ui\english */
+	virtual_keyboard_globals.keyboard = NULL;
 
 	keyboard_index = tag_loaded(VIRTUAL_KEYBOARD_TAG, "ui\\english");
 	if (keyboard_index != NONE)
@@ -417,6 +419,7 @@ void virtual_keyboard_dispose(
 	virtual_keyboard_globals.shift_active = FALSE;
 	virtual_keyboard_globals.caps_active = FALSE;
 	virtual_keyboard_globals.symbols_active = FALSE;
+	/* port: clear stale keyboard pointer when switching to a UI map without ui\english */
 	virtual_keyboard_globals.keyboard = NULL;
 	virtual_keyboard_globals.row = 0;
 	virtual_keyboard_globals.column = 0;

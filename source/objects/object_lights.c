@@ -713,6 +713,13 @@ void lights_initialize(
 	return;
 }
 
+/* port: active dynamic light datum count for telemetry */
+long lights_active_count(
+	void)
+{
+	return (light_data && light_data->valid) ? light_data->actual_count : 0;
+}
+
 void lights_dispose(
 	void)
 {
@@ -983,11 +990,16 @@ void lights_preprocess_scene(
 	lights_port_recover();
 	shield_glow_update(); /* port: port/linux/game/shield_glow.c */
 	for (light_index = data_next_index(light_data, NONE);
-		light_index != NONE;
-		light_index = data_next_index(light_data, light_index))
+		light_index != NONE; )
 	{
-		struct light_datum *light = light_get(light_index);
+		long next_light_index = data_next_index(light_data, light_index);
+		struct light_datum *light = (struct light_datum *)datum_try_and_get(light_data, light_index);
 
+		if (!light)
+		{
+			light_index = next_light_index;
+			continue;
+		}
 		SET_FLAG(
 			light->flags,
 			_point_light_attached_to_first_person_weapon_bit,
@@ -1001,6 +1013,7 @@ void lights_preprocess_scene(
 			if (!obj_header || !obj_header->datum || TEST_FLAG(obj_header->flags, _object_header_being_deleted_bit))
 			{
 				light_delete(light_index);
+				light_index = next_light_index;
 				continue;
 			}
 		}
@@ -1012,11 +1025,9 @@ void lights_preprocess_scene(
 
 			if (elapsed > definition->transition_duration)
 			{
-				cluster_partition_disconnect(
-					&light_cluster_partition,
-					light_index,
-					&light_get(light_index)->cluster_reference);
-				datum_delete(light_data, light_index);
+				light_delete(light_index);
+				light_index = next_light_index;
+				continue;
 			}
 			else if (object_try_and_get(light->object_index))
 			{
@@ -1041,6 +1052,7 @@ void lights_preprocess_scene(
 				light_reconnect_to_map(light_index);
 			}
 		}
+		light_index = next_light_index;
 	}
 
 	light_marker_begin();
@@ -1387,11 +1399,52 @@ void lights_preprocess_scene(
 void light_delete(
 	long light_index)
 {
-	struct light_datum *light = datum_try_and_get(light_data, light_index);
+	struct light_datum *light = (struct light_datum *)datum_try_and_get(light_data, light_index);
+	short scene_i;
 
 	/* port: not one let go of (lights_port_recover) */
 	if (!light)
 		return;
+	/* port: clear owner attachment handle & attached-lights bit before freeing datum */
+	if (light->object_index != NONE)
+	{
+		struct object_datum *owner = object_try_and_get(light->object_index);
+		if (owner)
+		{
+			struct object_definition *owner_def = object_definition_get(owner->definition_index);
+			short att_count = (short)MIN(owner_def->object.attachments.count, MAXIMUM_NUMBER_OF_ATTACHMENTS_PER_OBJECT);
+			short i;
+			boolean any_lights = FALSE;
+
+			for (i = 0; i < att_count; i++)
+			{
+				if (owner->object.attachment_types[i] == _object_attachment_type_light)
+				{
+					if (owner->object.attachment_indices[i] == light_index)
+						owner->object.attachment_indices[i] = NONE;
+					else if (owner->object.attachment_indices[i] != NONE)
+						any_lights = TRUE;
+				}
+			}
+			if (!any_lights)
+				SET_FLAG(owner->object.flags, _object_has_attached_lights_bit, FALSE);
+		}
+	}
+	/* port: scrub stale light handle from scene_point_lights if present */
+	for (scene_i = 0; scene_i < lights_globals.scene_point_light_count; )
+	{
+		if (lights_globals.scene_point_lights[scene_i] == light_index)
+		{
+			short j;
+			for (j = scene_i; j + 1 < lights_globals.scene_point_light_count; j++)
+				lights_globals.scene_point_lights[j] = lights_globals.scene_point_lights[j + 1];
+			lights_globals.scene_point_light_count--;
+		}
+		else
+		{
+			scene_i++;
+		}
+	}
 	cluster_partition_disconnect(
 		&light_cluster_partition,
 		light_index,
@@ -1406,22 +1459,32 @@ void light_delete_all_for_object(
 	long object_index)
 {
 	long light_index;
+	struct object_datum *owner;
 
 	if (object_index == NONE || !light_data || !light_data->valid)
 		return;
 	for (light_index = data_next_index(light_data, NONE);
-		light_index != NONE;
-		light_index = data_next_index(light_data, light_index))
+		light_index != NONE; )
 	{
-		struct light_datum *light = light_get(light_index);
+		long next_light_index = data_next_index(light_data, light_index);
+		struct light_datum *light = (struct light_datum *)datum_try_and_get(light_data, light_index);
 		if (light && light->object_index == object_index)
+			light_delete(light_index);
+		light_index = next_light_index;
+	}
+	owner = object_try_and_get(object_index);
+	if (owner)
+	{
+		struct object_definition *owner_def = object_definition_get(owner->definition_index);
+		short att_count = (short)MIN(owner_def->object.attachments.count, MAXIMUM_NUMBER_OF_ATTACHMENTS_PER_OBJECT);
+		short i;
+
+		for (i = 0; i < att_count; i++)
 		{
-			cluster_partition_disconnect(
-				&light_cluster_partition,
-				light_index,
-				&light->cluster_reference);
-			datum_delete(light_data, light_index);
+			if (owner->object.attachment_types[i] == _object_attachment_type_light)
+				owner->object.attachment_indices[i] = NONE;
 		}
+		SET_FLAG(owner->object.flags, _object_has_attached_lights_bit, FALSE);
 	}
 }
 
@@ -1588,7 +1651,10 @@ void light_particle(
 void light_disconnect_from_map(
 	long light_index)
 {
-	struct light_datum *light = light_get(light_index);
+	struct light_datum *light = (struct light_datum *)datum_try_and_get(light_data, light_index);
+
+	if (!light)
+		return;
 
 	/* port: allow idempotent disconnect so moved lights can safely refresh their cluster links */
 	if (TEST_FLAG(light->flags, _point_light_connects_to_map_bit) &&
@@ -2116,15 +2182,24 @@ void lights_render_specular(
 void light_reconnect_to_map(
 	long light_index)
 {
-	struct light_datum *light = light_get(light_index);
-	struct point_light_definition *definition = light_definition_get(light->definition_index);
+	struct light_datum *light = (struct light_datum *)datum_try_and_get(light_data, light_index);
+	struct point_light_definition *definition;
 	struct object_marker markers[1];
 	struct location location;
 	real_point3d position;
 	real radius;
 
+	if (!light)
+		return;
+	definition = light_definition_get(light->definition_index);
+
 	if (light->parent_light_index == NONE)
 	{
+		struct object_header_datum const *obj_header = (light->object_index != NONE)
+			? object_header_try_and_get(light->object_index)
+			: NULL;
+		if (!obj_header || !obj_header->datum || TEST_FLAG(obj_header->flags, _object_header_being_deleted_bit))
+			return;
 		object_get_marker_by_name(
 			light->object_index,
 			object_get_attachment_marker_name(light->object_index, light->attachment_marker_index),

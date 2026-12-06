@@ -47,6 +47,10 @@ data and which the game takes as models (tag_schema_custom_edition_groups).
 #if defined(HALO_ANDROID) || defined(HALO_MOVABLE_WINDOW)
 #include "halo_port_window.h"
 #endif
+#ifndef PORT_CUSTOM_EDITION_IS_LINKED
+#define PORT_CUSTOM_EDITION_IS_LINKED(address) \
+	(((unsigned long)(address) - 0x40440000UL) < 0x01700000UL)
+#endif
 #include "mcc_tag_validate.h" /* MCC callbacks have an independent context. */
 
 #include <stdarg.h>
@@ -112,11 +116,18 @@ reads it, before checking or following it: the tags are then this process's
 (the game's accessors, TAG_BLOCK_ADDRESS and the rest, leave a moved address
 as it is). A Custom Edition map's addresses lie outside the window, and are
 moved to where its tag cache is where the platform could not put it where
-they were linked (halo_port_window.h's PORT_CUSTOM_EDITION_SHIFT). */
+they were linked (halo_port_window.h's PORT_CUSTOM_EDITION_SHIFT), or a
+heap-allocated Custom Edition bundle buffer. */
 #if defined(HALO_ANDROID) || defined(HALO_MOVABLE_WINDOW)
-#define VALIDATE_MOVE(pointer) ((pointer) = PORT_WINDOW_REBASE(pointer))
+#define VALIDATE_MOVE(pointer) \
+	((pointer) = (tag_validate_globals.custom_edition_rebase && PORT_CUSTOM_EDITION_IS_LINKED(pointer)) ? \
+		(void *)((byte *)tag_validate_globals.header + ((unsigned long)(pointer) - 0x40440000UL)) : \
+		PORT_WINDOW_REBASE(pointer))
 #else
-#define VALIDATE_MOVE(pointer) ((void)0)
+#define VALIDATE_MOVE(pointer) \
+	((pointer) = (tag_validate_globals.custom_edition_rebase && PORT_CUSTOM_EDITION_IS_LINKED(pointer)) ? \
+		(void *)((byte *)tag_validate_globals.header + ((unsigned long)(pointer) - 0x40440000UL)) : \
+		(pointer))
 #endif
 
 /* ---------- structures */
@@ -220,7 +231,7 @@ struct tag_validation
 
 /* ---------- globals */
 
-static struct
+static struct tag_validate_globals_state
 {
 	/* the tags last checked (tag_validate_tags), in a tag cache of
 	tag_cache_size bytes */
@@ -232,6 +243,7 @@ static struct
 	struct tag_validate_file_range file_ranges[MAXIMUM_TAG_VALIDATE_FILE_RANGES];
 	short file_range_count;
 	boolean custom_edition;
+	boolean custom_edition_rebase;
 	char map_name[64];
 	long corrections;
 } tag_validate_globals;
@@ -1562,6 +1574,7 @@ static void validation_begin(
 	tag_validate_globals.tag_data_size = tag_data_size;
 	tag_validate_globals.tag_cache_size = tag_cache_size;
 	tag_validate_globals.custom_edition = custom_edition;
+	tag_validate_globals.custom_edition_rebase = custom_edition && (unsigned long)tag_header != 0x40440000UL;
 	snprintf(tag_validate_globals.map_name, sizeof(tag_validate_globals.map_name), "%s", map_name);
 	memset(tag_validate_claims, 0, sizeof(tag_validate_claims));
 	validation_new(validation, tag_header, (unsigned long)tag_data_size);
@@ -1651,6 +1664,34 @@ boolean tag_validate_custom_edition_tags(
 	validate_buffers(&validation, NULL, 0, NULL, 0);
 
 	return validate_tag_table(&validation, header->instances, header->tag_count);
+}
+
+boolean tag_validate_custom_edition_bundle_tags(
+	void *tag_header,
+	long loaded_size,
+	unsigned long tag_cache_size,
+	struct tag_validate_file_range const *file_ranges,
+	short file_range_count,
+	char const *map_name,
+	long *corrections_out)
+{
+	static unsigned long saved_claims[CLAIM_WORDS];
+	struct tag_validate_globals_state saved_globals = tag_validate_globals;
+	boolean ok;
+
+	memcpy(saved_claims, tag_validate_claims, sizeof(tag_validate_claims));
+	ok = tag_validate_custom_edition_tags(
+		tag_header,
+		loaded_size,
+		tag_cache_size,
+		file_ranges,
+		file_range_count,
+		map_name);
+	if (corrections_out)
+		*corrections_out = tag_validate_globals.corrections;
+	tag_validate_globals = saved_globals;
+	memcpy(tag_validate_claims, saved_claims, sizeof(tag_validate_claims));
+	return ok;
 }
 
 boolean tag_validate_structure_bsp(

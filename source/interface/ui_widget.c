@@ -2517,6 +2517,7 @@ static struct widget_instance *ui_widget_launch_widget(
 
 		if (name &&
 			!csstrncmp(name, multiplayer_menus, sizeof(multiplayer_menus) - 1) &&
+			!custom_edition_cache_tags_loaded() && /* port: CE ui.map plays multiplayer */
 			!cache_files_multiplayer_region(build))
 		{
 			cache_files_show_multiplayer_unavailable(NULL, build);
@@ -5975,6 +5976,30 @@ static void widget_instance_render_text_box(
 	return;
 }
 
+enum
+{
+	_bitmap_group_ui_fit_bounds_bit = 5,
+};
+
+static boolean ui_widget_bitmap_use_hd_scaling(
+	struct bitmap_group const *bitmap_group,
+	struct bitmap_data const *bitmap,
+	short widget_width,
+	short widget_height)
+{
+	if (!bitmap || widget_width <= 0 || widget_height <= 0)
+		return FALSE;
+	if (bitmap_group && TEST_FLAG(bitmap_group->flags, _bitmap_group_ui_fit_bounds_bit))
+		return TRUE;
+	/* Preserve 1:1 crop for tiny swatches (e.g. 4x4 white on 1x1 widget) and all
+	 * legacy <=1.9x POT-padded stock plates (e.g. 190x30 in 256x32). Only switch
+	 * to full-texture HD scaling when BOTH sides are at least 2x widget bounds. */
+	if (bitmap->width <= 16 && bitmap->height <= 16)
+		return FALSE;
+	return ((long)bitmap->width >= (long)widget_width * 2L &&
+		(long)bitmap->height >= (long)widget_height * 2L);
+}
+
 static void widget_instance_render_spinner_list(
 	struct widget_instance *widget,
 	struct ui_widget_definition *definition,
@@ -6039,7 +6064,11 @@ static void widget_instance_render_spinner_list(
 		draw_bitmap_in_rect(
 			bitmap,
 			&bounds,
-			&bounds,
+			ui_widget_bitmap_use_hd_scaling(
+				bitmap_group_get(definition->list_header_bitmap.index),
+				bitmap,
+				(short)(bounds.x1 - bounds.x0),
+				(short)(bounds.y1 - bounds.y0)) ? NULL : &bounds,
 			clip_rect,
 			(alpha << 24) | 0x00FFFFFF,
 			&parameters,
@@ -6065,7 +6094,11 @@ static void widget_instance_render_spinner_list(
 		draw_bitmap_in_rect(
 			bitmap,
 			&bounds,
-			&bounds,
+			ui_widget_bitmap_use_hd_scaling(
+				bitmap_group_get(definition->list_footer_bitmap.index),
+				bitmap,
+				(short)(bounds.x1 - bounds.x0),
+				(short)(bounds.y1 - bounds.y0)) ? NULL : &bounds,
 			clip_rect,
 			(alpha << 24) | 0x00FFFFFF,
 			&parameters,
@@ -7545,6 +7578,12 @@ static void ui_widgets_process_mouse(
 			overlay_menu_pointer(&pointer);
 		pointer_active = FALSE;
 	}
+	else if (pointer_active)
+	{
+		extern boolean menu_functions_handle_pointer(struct halo_ui_pointer const *pointer);
+		if (menu_functions_handle_pointer(&pointer))
+			pointer_active = FALSE;
+	}
 	if (pointer_active)
 		ui_mouse_pointer_is_touch = pointer.touch != 0;
 	if (pointer_active && ui_debug_targets_enabled())
@@ -7961,9 +8000,12 @@ static void widget_instance_render_recursive(
 			that size rather than one to a texel. A Custom Edition map's own
 			picture is stretched over the widget; a stock campaign level's is
 			laid out as the stock pictures are */
+			short widget_width = (short)(bounds.x1 - bounds.x0);
+			short widget_height = (short)(bounds.y1 - bounds.y0);
 			rectangle2d texels = bounds;
 			short frame_x, frame_y, frame_width, frame_height;
 			boolean shown = TRUE;
+			boolean frame_placed = FALSE;
 			boolean stretched = tag_preview_picture_shown || (custom_edition_picture &&
 				custom_edition_maps_campaign_level(widget->animation.current_frame_index) == NONE);
 
@@ -7973,13 +8015,23 @@ static void widget_instance_render_recursive(
 				shown = FALSE;
 			if (shown && pc_menu_frame_placement(bitmap, &frame_x, &frame_y, &frame_width, &frame_height))
 			{
+				long tx1, ty1;
+
+				frame_placed = TRUE;
 				bounds.x0 += frame_x;
 				bounds.y0 += frame_y;
 				texels.x0 = 0;
 				texels.y0 = 0;
-				texels.x1 = (short)((long)(bounds.x1 - bounds.x0) * bitmap->width / frame_width);
-				texels.y1 = (short)((long)(bounds.y1 - bounds.y0) * bitmap->height / frame_height);
+				tx1 = (long)(bounds.x1 - bounds.x0) * (long)bitmap->width / (long)frame_width;
+				ty1 = (long)(bounds.y1 - bounds.y0) * (long)bitmap->height / (long)frame_height;
+				texels.x1 = (short)PIN(tx1, 0L, (long)bitmap->width);
+				texels.y1 = (short)PIN(ty1, 0L, (long)bitmap->height);
 				shown = bounds.x1 > bounds.x0 && bounds.y1 > bounds.y0;
+			}
+			if (shown && !frame_placed && !stretched &&
+				ui_widget_bitmap_use_hd_scaling(bitmap_group, bitmap, widget_width, widget_height))
+			{
+				stretched = TRUE;
 			}
 			/* port: retain native drawing unless a recognized PC-menu legend is replaced. */
 			if (shown && !menu_button_glyph_draw(menu_functions_glyph_button(widget, ui_mouse_key_button(widget)),

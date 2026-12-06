@@ -16,6 +16,7 @@ and web-ready JSON exporter:
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include <time.h>
 
 #include "cseries/cseries.h"
@@ -29,6 +30,8 @@ and web-ready JSON exporter:
 #include "interface/player_ui.h"
 #include "memory/data.h"
 #include "saved games/player_profile.h"
+#include "objects/objects.h"
+#include "units/units.h"
 #include "scenario/scenario.h"
 #include "scenario/scenario_definitions.h"
 #include "tag_files/tag_files.h"
@@ -38,6 +41,8 @@ and web-ready JSON exporter:
 #include "halo_skulls.h"
 #include "campaign_score.h"
 #include "campaign_medals.h"
+#include "faber_events.h"
+#include "faber_armor.h"
 #include "interface/hud_messaging.h"
 
 /* ---------- constants */
@@ -49,7 +54,11 @@ and web-ready JSON exporter:
 
 /* ---------- externs */
 
+struct network_game_server;
 extern struct game_variant global_variant;
+extern int g_forge_session_enabled;
+extern struct network_game_server *global_network_game_server_get(void);
+void platform_log(const char *format, ...);
 boolean multiplayer_gamemode_is_ranked(void);
 boolean player_profile_get_enclosing_directory_path(long profile, char *full_path);
 int config_boolean(const char *name);
@@ -135,7 +144,8 @@ static struct halo_achievement_def const s_achievement_defs[HALO_ACHIEVEMENT_COU
 	{ "skull_eye_patch", L"SKULL: EYE PATCH", L"FOUND ON C40", 25 },
 	{ "skull_recession", L"SKULL: RECESSION", L"FOUND ON D20", 25 },
 	{ "skull_malfunction", L"SKULL: MALFUNC.", L"FOUND ON D40", 25 },
-	{ "skull_elite_hunter", L"SKULL: ELITE DROP", L"SLAIN ELITE CARRIER", 30 }
+	{ "skull_elite_hunter", L"SKULL: ELITE DROP", L"SLAIN ELITE CARRIER", 30 },
+	{ "skull_collector", L"HEADHUNTER", L"UNLOCK ALL 40 SKULLS", 50 }
 };
 
 struct firefight_stored_map_entry
@@ -147,7 +157,7 @@ struct firefight_stored_map_entry
 
 struct firefight_telemetry_session
 {
-	char category[24];          /* "campaign" | "firefight" | "multiplayer" | "ranked" */
+	char category[24];          /* "campaign" | "firefight" | "multiplayer" | "ranked" | "auto_sync" */
 	char player_name[64];
 	char map_name[32];
 	short difficulty;
@@ -160,11 +170,21 @@ struct firefight_telemetry_session
 	long generators_defended;
 	long duration_seconds;
 	long skulls_unlocked_count;
+	/* Ranked peer attestation metadata (only populated on untainted Ranked matches) */
+	boolean has_attestation;
+	char att_match_id[20];
+	short att_player_count;
+	short att_won;
+	long att_kills;
+	long att_deaths;
+	long att_score;
+	boolean att_is_host;
 };
 
 struct firefight_telemetry_post_job
 {
 	char url[512];
+	char headers[512];
 	char *json_payload;
 };
 
@@ -193,6 +213,349 @@ static char g_active_link_code[8] = "";
 static unsigned long g_active_link_expiry_ms = 0;
 static volatile boolean g_pending_link_popup = FALSE;
 static boolean g_loopback_server_started = FALSE;
+
+static struct firefight_campaign_mission_rec g_camp_missions[FIREFIGHT_CAMPAIGN_MISSION_COUNT];
+static struct firefight_recent_match g_recent_matches[FIREFIGHT_RECENT_MATCH_MAX];
+static short g_recent_match_count = 0;
+static struct firefight_gametype_stats g_gametype_stats[FIREFIGHT_MP_GAMETYPE_COUNT];
+static struct firefight_gametype_stats g_custom_social_stats;
+static long g_total_challenges_completed = 0;
+static short g_pinned_achievements[4] =
+{
+	_ach_camp_legendary, _ach_ff_first_set, _ach_skull_elite_hunter, _ach_skull_collector
+};
+static short g_country_code_idx = 0;
+
+static char const *const s_mp_gametype_keys[FIREFIGHT_MP_GAMETYPE_COUNT] =
+{
+	"slayer", "ctf", "oddball", "koth", "race", "swat", "infection", "gun_game"
+};
+
+static char const *const s_country_codes[FIREFIGHT_NAMEPLATE_FLAG_COUNT] =
+{
+	"AU", "NZ", "US", "UK", "CA", "JP", "DE", "FR", "BR", "MX", "SE", "KR"
+};
+
+static char const *const s_country_names[FIREFIGHT_NAMEPLATE_FLAG_COUNT] =
+{
+	"Australia", "New Zealand", "United States", "United Kingdom",
+	"Canada", "Japan", "Germany", "France", "Brazil", "Mexico", "Sweden", "South Korea"
+};
+
+static void reset_extended_profile_state(void)
+{
+	short i;
+	for (i = 0; i < FIREFIGHT_CAMPAIGN_MISSION_COUNT; i++)
+	{
+		csmemset(&g_camp_missions[i], 0, sizeof(g_camp_missions[i]));
+		g_camp_missions[i].best_difficulty = -1;
+	}
+	csmemset(g_recent_matches, 0, sizeof(g_recent_matches));
+	g_recent_match_count = 0;
+	csmemset(g_gametype_stats, 0, sizeof(g_gametype_stats));
+	csmemset(&g_custom_social_stats, 0, sizeof(g_custom_social_stats));
+	g_total_challenges_completed = 0;
+	g_pinned_achievements[0] = _ach_camp_legendary;
+	g_pinned_achievements[1] = _ach_ff_first_set;
+	g_pinned_achievements[2] = _ach_skull_elite_hunter;
+	g_pinned_achievements[3] = _ach_skull_collector;
+	g_country_code_idx = 0;
+	faber_events_reset_profile_state();
+	faber_armor_reset_profile_state();
+}
+
+static void sanitize_colon_field(char const *src, char *dst, size_t cap)
+{
+	size_t i = 0;
+	if (!dst || cap == 0)
+		return;
+	if (!src)
+	{
+		dst[0] = '\0';
+		return;
+	}
+	while (*src && i + 1 < cap)
+	{
+		unsigned char c = (unsigned char)*src++;
+		if (c == ':' || c == '\r' || c == '\n')
+			dst[i++] = '_';
+		else if (c >= 32 && c < 127)
+			dst[i++] = (char)c;
+	}
+	dst[i] = '\0';
+}
+
+static void record_recent_match_entry_ext(
+	char const *map_key,
+	char const *mode_name,
+	char const *gametype_key,
+	char const *variant_name,
+	boolean modified,
+	char const *mod_tags,
+	boolean won,
+	short kills,
+	short deaths,
+	short assists,
+	long score)
+{
+	struct firefight_recent_match m;
+	csmemset(&m, 0, sizeof(m));
+	snprintf(m.map_name, sizeof(m.map_name), "%s", (map_key && map_key[0]) ? map_key : "map");
+	snprintf(m.mode_name, sizeof(m.mode_name), "%s", (mode_name && mode_name[0]) ? mode_name : "Match");
+	if (gametype_key && gametype_key[0])
+		sanitize_colon_field(gametype_key, m.gametype_key, sizeof(m.gametype_key));
+	if (variant_name && variant_name[0])
+		sanitize_colon_field(variant_name, m.variant_name, sizeof(m.variant_name));
+	m.modified = modified ? TRUE : FALSE;
+	if (mod_tags && mod_tags[0])
+		sanitize_colon_field(mod_tags, m.mod_tags, sizeof(m.mod_tags));
+	m.won = won ? TRUE : FALSE;
+	m.kills = kills;
+	m.deaths = deaths;
+	m.assists = assists;
+	m.score = score;
+	m.timestamp_utc = (long)time(NULL);
+
+	if (g_recent_match_count >= FIREFIGHT_RECENT_MATCH_MAX)
+	{
+		memmove(&g_recent_matches[1], &g_recent_matches[0],
+			sizeof(g_recent_matches[0]) * (FIREFIGHT_RECENT_MATCH_MAX - 1));
+	}
+	else
+	{
+		if (g_recent_match_count > 0)
+		{
+			memmove(&g_recent_matches[1], &g_recent_matches[0],
+				sizeof(g_recent_matches[0]) * (size_t)g_recent_match_count);
+		}
+		g_recent_match_count++;
+	}
+	g_recent_matches[0] = m;
+}
+
+static void record_recent_match_entry(
+	char const *map_key,
+	char const *mode_name,
+	boolean won,
+	short kills,
+	short deaths,
+	short assists,
+	long score)
+{
+	record_recent_match_entry_ext(map_key, mode_name, "", "", FALSE, "", won, kills, deaths, assists, score);
+}
+
+/* ---------- Pure-C89 SHA-256 & HMAC-SHA256 Anti-Spoofing Helpers ---------- */
+
+#define FABER_ROTR32(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+
+struct faber_sha256_ctx
+{
+	uint32_t state[8];
+	uint64_t total_len;
+	unsigned char buf[64];
+	size_t buf_len;
+};
+
+static uint32_t const s_sha256_k[64] =
+{
+	0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
+	0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U, 0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
+	0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
+	0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U, 0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
+	0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U, 0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
+	0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
+	0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
+	0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U, 0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U
+};
+
+static void faber_sha256_transform(struct faber_sha256_ctx *ctx, unsigned char const block[64])
+{
+	uint32_t w[64];
+	uint32_t a, b, c, d, e, f, g, h;
+	int i;
+
+	for (i = 0; i < 16; i++)
+	{
+		int o = i * 4;
+		w[i] = ((uint32_t)block[o] << 24) | ((uint32_t)block[o + 1] << 16) |
+			((uint32_t)block[o + 2] << 8) | (uint32_t)block[o + 3];
+	}
+	for (i = 16; i < 64; i++)
+	{
+		uint32_t s0 = FABER_ROTR32(w[i - 15], 7) ^ FABER_ROTR32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+		uint32_t s1 = FABER_ROTR32(w[i - 2], 17) ^ FABER_ROTR32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+		w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+	}
+	a = ctx->state[0]; b = ctx->state[1]; c = ctx->state[2]; d = ctx->state[3];
+	e = ctx->state[4]; f = ctx->state[5]; g = ctx->state[6]; h = ctx->state[7];
+	for (i = 0; i < 64; i++)
+	{
+		uint32_t S1 = FABER_ROTR32(e, 6) ^ FABER_ROTR32(e, 11) ^ FABER_ROTR32(e, 25);
+		uint32_t ch = (e & f) ^ ((~e) & g);
+		uint32_t t1 = h + S1 + ch + s_sha256_k[i] + w[i];
+		uint32_t S0 = FABER_ROTR32(a, 2) ^ FABER_ROTR32(a, 13) ^ FABER_ROTR32(a, 22);
+		uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+		uint32_t t2 = S0 + maj;
+		h = g; g = f; f = e; e = d + t1;
+		d = c; c = b; b = a; a = t1 + t2;
+	}
+	ctx->state[0] += a; ctx->state[1] += b; ctx->state[2] += c; ctx->state[3] += d;
+	ctx->state[4] += e; ctx->state[5] += f; ctx->state[6] += g; ctx->state[7] += h;
+}
+
+static void faber_sha256_init(struct faber_sha256_ctx *ctx)
+{
+	ctx->state[0] = 0x6a09e667U; ctx->state[1] = 0xbb67ae85U;
+	ctx->state[2] = 0x3c6ef372U; ctx->state[3] = 0xa54ff53aU;
+	ctx->state[4] = 0x510e527fU; ctx->state[5] = 0x9b05688cU;
+	ctx->state[6] = 0x1f83d9abU; ctx->state[7] = 0x5be0cd19U;
+	ctx->total_len = 0;
+	ctx->buf_len = 0;
+}
+
+static void faber_sha256_update(struct faber_sha256_ctx *ctx, void const *data, size_t len)
+{
+	unsigned char const *p = (unsigned char const *)data;
+	while (len > 0)
+	{
+		size_t take = 64 - ctx->buf_len;
+		if (take > len) take = len;
+		memcpy(ctx->buf + ctx->buf_len, p, take);
+		ctx->buf_len += take;
+		ctx->total_len += (uint64_t)take;
+		p += take;
+		len -= take;
+		if (ctx->buf_len == 64)
+		{
+			faber_sha256_transform(ctx, ctx->buf);
+			ctx->buf_len = 0;
+		}
+	}
+}
+
+static void faber_sha256_final(struct faber_sha256_ctx *ctx, unsigned char out[32])
+{
+	uint64_t bit_len = ctx->total_len * 8ULL;
+	size_t i;
+	ctx->buf[ctx->buf_len++] = 0x80;
+	if (ctx->buf_len > 56)
+	{
+		while (ctx->buf_len < 64)
+			ctx->buf[ctx->buf_len++] = 0;
+		faber_sha256_transform(ctx, ctx->buf);
+		ctx->buf_len = 0;
+	}
+	while (ctx->buf_len < 56)
+		ctx->buf[ctx->buf_len++] = 0;
+	for (i = 0; i < 8; i++)
+		ctx->buf[56 + i] = (unsigned char)((bit_len >> (56 - i * 8)) & 0xFF);
+	faber_sha256_transform(ctx, ctx->buf);
+	for (i = 0; i < 8; i++)
+	{
+		out[i * 4 + 0] = (unsigned char)((ctx->state[i] >> 24) & 0xFF);
+		out[i * 4 + 1] = (unsigned char)((ctx->state[i] >> 16) & 0xFF);
+		out[i * 4 + 2] = (unsigned char)((ctx->state[i] >> 8) & 0xFF);
+		out[i * 4 + 3] = (unsigned char)(ctx->state[i] & 0xFF);
+	}
+}
+
+static void faber_sha256(void const *data, size_t len, unsigned char out[32])
+{
+	struct faber_sha256_ctx ctx;
+	faber_sha256_init(&ctx);
+	if (data && len > 0)
+		faber_sha256_update(&ctx, data, len);
+	faber_sha256_final(&ctx, out);
+}
+
+static void faber_bytes_to_hex(unsigned char const *bytes, size_t len, char *out_hex)
+{
+	static char const hex_lut[] = "0123456789abcdef";
+	size_t i;
+	for (i = 0; i < len; i++)
+	{
+		out_hex[i * 2] = hex_lut[(bytes[i] >> 4) & 0x0F];
+		out_hex[i * 2 + 1] = hex_lut[bytes[i] & 0x0F];
+	}
+	out_hex[len * 2] = '\0';
+}
+
+static void faber_hmac_sha256(
+	void const *key,
+	size_t key_len,
+	void const *data,
+	size_t data_len,
+	unsigned char out[32])
+{
+	unsigned char k_pad[64];
+	unsigned char i_pad[64];
+	unsigned char o_pad[64];
+	unsigned char inner_hash[32];
+	struct faber_sha256_ctx ctx;
+	size_t i;
+
+	memset(k_pad, 0, sizeof(k_pad));
+	if (key && key_len > 64)
+		faber_sha256(key, key_len, k_pad);
+	else if (key && key_len > 0)
+		memcpy(k_pad, key, key_len);
+
+	for (i = 0; i < 64; i++)
+	{
+		i_pad[i] = (unsigned char)(k_pad[i] ^ 0x36);
+		o_pad[i] = (unsigned char)(k_pad[i] ^ 0x5c);
+	}
+
+	faber_sha256_init(&ctx);
+	faber_sha256_update(&ctx, i_pad, 64);
+	if (data && data_len > 0)
+		faber_sha256_update(&ctx, data, data_len);
+	faber_sha256_final(&ctx, inner_hash);
+
+	faber_sha256_init(&ctx);
+	faber_sha256_update(&ctx, o_pad, 64);
+	faber_sha256_update(&ctx, inner_hash, 32);
+	faber_sha256_final(&ctx, out);
+}
+
+static void faber_hmac_sha256_hex(
+	void const *key,
+	size_t key_len,
+	void const *data,
+	size_t data_len,
+	char out_hex[65])
+{
+	unsigned char dig[32];
+	faber_hmac_sha256(key, key_len, data, data_len, dig);
+	faber_bytes_to_hex(dig, 32, out_hex);
+}
+
+static int faber_consttime_eq_hex(char const *a, char const *b, size_t len)
+{
+	unsigned int diff = 0;
+	size_t i;
+	if (!a || !b)
+		return 0;
+	for (i = 0; i < len; i++)
+	{
+		unsigned char ca = (unsigned char)a[i];
+		unsigned char cb = (unsigned char)b[i];
+		if (ca >= 'A' && ca <= 'F') ca = (unsigned char)(ca - 'A' + 'a');
+		if (cb >= 'A' && cb <= 'F') cb = (unsigned char)(cb - 'A' + 'a');
+		diff |= (unsigned int)(ca ^ cb);
+	}
+	return diff == 0;
+}
+
+static void derive_wire_auth_secret(char const *stats_key, char out_hex[65])
+{
+	char preimage[96];
+	unsigned char dig[32];
+	snprintf(preimage, sizeof(preimage), "faber_auth_v1:%s", (stats_key && stats_key[0]) ? stats_key : "0");
+	faber_sha256(preimage, strlen(preimage), dig);
+	faber_bytes_to_hex(dig, 32, out_hex);
+}
 
 /* ---------- helpers */
 
@@ -450,9 +813,21 @@ static boolean write_xbox_text_file(char const *path, char const *content, size_
 	return ok;
 }
 
-/* ---------- Achievement Disabling (Terminal Commands & Infinite Skulls) ---------- */
+/* ---------- Achievement Disabling & Competitive Integrity Checks ---------- */
 
 static boolean g_terminal_command_used_in_session = FALSE;
+
+static boolean session_is_tainted_for_competitive(void)
+{
+	if (g_terminal_command_used_in_session || g_forge_session_enabled)
+		return TRUE;
+	if (cheat.deathless_player || cheat.infinite_ammo || cheat.bottomless_clip ||
+		cheat.medusa || cheat.omnipotent || cheat.jetpack)
+	{
+		return TRUE;
+	}
+	return FALSE;
+}
 
 static void print_hud_notice_to_all_local_players(char const *text)
 {
@@ -468,6 +843,68 @@ static void print_hud_notice_to_all_local_players(char const *text)
 	{
 		if (local_player_get_player_index(lp) != NONE)
 			hud_print_message(lp, msg);
+	}
+}
+
+static char const *const s_mastery_weapon_names[FIREFIGHT_MASTERY_WEAPON_COUNT] =
+{
+	"Magnum",
+	"Assault Rifle",
+	"Shotgun",
+	"Sniper Rifle",
+	"SPNKr Rocket",
+	"Plasma Pistol",
+	"Plasma Rifle",
+	"Needler",
+	"Flamethrower",
+	"Fuel Rod Gun"
+};
+
+static long const s_mastery_kill_targets[4] = { 50L, 100L, 200L, 500L };
+
+static boolean ff_str_contains_ci(char const *haystack, char const *needle)
+{
+	size_t nlen;
+	size_t i;
+
+	if (!haystack || !needle || !needle[0])
+		return FALSE;
+	nlen = strlen(needle);
+	for (i = 0; haystack[i]; i++)
+	{
+		size_t j = 0;
+		while (j < nlen && haystack[i + j])
+		{
+			char a = haystack[i + j];
+			char b = needle[j];
+			if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+			if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+			if (a != b)
+				break;
+			j++;
+		}
+		if (j == nlen)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static void check_announce_level_cosmetic_unlocks(long before_lvl, long after_lvl)
+{
+	static long const s_unlock_lvls[] = { 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 65, 75, 80, 85, 100, 150, 301 };
+	size_t i;
+
+	if (!game_in_progress() || after_lvl <= before_lvl)
+		return;
+	for (i = 0; i < NUMBEROF(s_unlock_lvls); i++)
+	{
+		if (before_lvl < s_unlock_lvls[i] && after_lvl >= s_unlock_lvls[i])
+		{
+			char msg[96];
+			snprintf(msg, sizeof(msg), "COSMETIC UNLOCKED AT LEVEL %ld! CHECK EDIT PROFILE.", s_unlock_lvls[i]);
+			print_hud_notice_to_all_local_players(msg);
+			break;
+		}
 	}
 }
 
@@ -725,7 +1162,10 @@ enum challenge_metric_type
 	_chal_metric_score,
 	_chal_metric_waves,
 	_chal_metric_medals,
-	_chal_metric_close_combat /* melee + grenades */
+	_chal_metric_close_combat, /* melee + grenades */
+	_chal_metric_mp_wins,
+	_chal_metric_assists,
+	_chal_metric_custom_or_social
 };
 
 struct challenge_template_def
@@ -741,7 +1181,7 @@ struct challenge_template_def
 
 static struct challenge_template_def const s_challenge_pool[] =
 {
-	/* Campaign Daily (0..7) */
+	/* Campaign Daily (16 unique, 0..15) */
 	{ "Pillar to Post", "Kill 50 enemies in Campaign missions", _ff_challenge_cat_campaign, _ff_challenge_period_daily, _chal_metric_kills, 50, 2500 },
 	{ "Precision Instrument", "Kill 20 enemies with headshots in Campaign", _ff_challenge_cat_campaign, _ff_challenge_period_daily, _chal_metric_headshots, 20, 2500 },
 	{ "Up Close & Personal", "Kill 15 enemies with melee attacks in Campaign", _ff_challenge_cat_campaign, _ff_challenge_period_daily, _chal_metric_melee, 15, 2500 },
@@ -750,16 +1190,34 @@ static struct challenge_template_def const s_challenge_pool[] =
 	{ "Heroic Valor", "Complete a Campaign mission on Heroic or higher", _ff_challenge_cat_campaign, _ff_challenge_period_daily, _chal_metric_heroic_clear, 1, 5000 },
 	{ "Combat Scorer", "Earn 15,000 points in Campaign scoring", _ff_challenge_cat_campaign, _ff_challenge_period_daily, _chal_metric_score, 15000, 3500 },
 	{ "Big Game Hunter", "Kill 10 Elites or Hunters in Campaign", _ff_challenge_cat_campaign, _ff_challenge_period_daily, _chal_metric_heavy_kills, 10, 3000 },
+	{ "Silent Sweep", "Get 25 close-quarters melee/grenade kills in Campaign", _ff_challenge_cat_campaign, _ff_challenge_period_daily, _chal_metric_close_combat, 25, 3000 },
+	{ "Ring Recon", "Kill 90 Covenant or Flood foes in Campaign", _ff_challenge_cat_campaign, _ff_challenge_period_daily, _chal_metric_kills, 90, 3500 },
+	{ "Surgical Strike", "Score 35 headshot kills in Campaign", _ff_challenge_cat_campaign, _ff_challenge_period_daily, _chal_metric_headshots, 35, 3500 },
+	{ "Plasma Punch", "Score 25 melee kills in Campaign missions", _ff_challenge_cat_campaign, _ff_challenge_period_daily, _chal_metric_melee, 25, 3000 },
+	{ "Bombardier", "Score 18 grenade kills in Campaign missions", _ff_challenge_cat_campaign, _ff_challenge_period_daily, _chal_metric_grenades, 18, 3000 },
+	{ "Mythic Challenger", "Complete a Campaign mission on Legendary", _ff_challenge_cat_campaign, _ff_challenge_period_daily, _chal_metric_legendary_clear, 1, 6500 },
+	{ "Score Surge", "Earn 30,000 points in Campaign scoring", _ff_challenge_cat_campaign, _ff_challenge_period_daily, _chal_metric_score, 30000, 4500 },
+	{ "Zealot Slayer", "Eliminate 18 Elites, Hunters, or Heavy foes in Campaign", _ff_challenge_cat_campaign, _ff_challenge_period_daily, _chal_metric_heavy_kills, 18, 4000 },
 
-	/* Campaign Weekly (8..13) */
+	/* Campaign Weekly (16 unique, 16..31) */
 	{ "Covenant Bane", "Kill 300 enemies across Campaign missions", _ff_challenge_cat_campaign, _ff_challenge_period_weekly, _chal_metric_kills, 300, 12000 },
 	{ "Campaign Veteran", "Complete 3 Campaign missions", _ff_challenge_cat_campaign, _ff_challenge_period_weekly, _chal_metric_completions, 3, 15000 },
 	{ "Legendary Conqueror", "Complete a Campaign mission on Legendary", _ff_challenge_cat_campaign, _ff_challenge_period_weekly, _chal_metric_legendary_clear, 1, 20000 },
 	{ "Deadeye Sharpshooter", "Score 100 headshot kills in Campaign", _ff_challenge_cat_campaign, _ff_challenge_period_weekly, _chal_metric_headshots, 100, 12500 },
 	{ "High Roller", "Earn 75,000 total Campaign score points", _ff_challenge_cat_campaign, _ff_challenge_period_weekly, _chal_metric_score, 75000, 15000 },
 	{ "Close Quarters Master", "Get 50 melee or grenade kills in Campaign", _ff_challenge_cat_campaign, _ff_challenge_period_weekly, _chal_metric_close_combat, 50, 10000 },
+	{ "Heroic Tour", "Complete 2 Heroic or higher Campaign missions", _ff_challenge_cat_campaign, _ff_challenge_period_weekly, _chal_metric_heroic_clear, 2, 16000 },
+	{ "Demon's Fury", "Eliminate 600 enemies across Campaign missions", _ff_challenge_cat_campaign, _ff_challenge_period_weekly, _chal_metric_kills, 600, 18000 },
+	{ "Skull Cracker", "Land 75 melee kills in Campaign", _ff_challenge_cat_campaign, _ff_challenge_period_weekly, _chal_metric_melee, 75, 13000 },
+	{ "Demolition Expert", "Score 60 grenade kills in Campaign", _ff_challenge_cat_campaign, _ff_challenge_period_weekly, _chal_metric_grenades, 60, 13000 },
+	{ "Titan Toppler", "Defeat 60 Elites or Hunters in Campaign", _ff_challenge_cat_campaign, _ff_challenge_period_weekly, _chal_metric_heavy_kills, 60, 15000 },
+	{ "Cartographer's Run", "Complete 5 Campaign missions this week", _ff_challenge_cat_campaign, _ff_challenge_period_weekly, _chal_metric_completions, 5, 22000 },
+	{ "Ring Score Legend", "Earn 150,000 points in Campaign scoring", _ff_challenge_cat_campaign, _ff_challenge_period_weekly, _chal_metric_score, 150000, 20000 },
+	{ "Eagle Eye", "Score 175 headshot kills in Campaign", _ff_challenge_cat_campaign, _ff_challenge_period_weekly, _chal_metric_headshots, 175, 16500 },
+	{ "Reclaimer Gauntlet", "Complete 2 Legendary Campaign missions", _ff_challenge_cat_campaign, _ff_challenge_period_weekly, _chal_metric_legendary_clear, 2, 25000 },
+	{ "CQB Blitz", "Get 90 melee or grenade kills in Campaign", _ff_challenge_cat_campaign, _ff_challenge_period_weekly, _chal_metric_close_combat, 90, 14500 },
 
-	/* Firefight Daily (14..21) */
+	/* Firefight Daily (16 unique, 32..47) */
 	{ "Hold the Line", "Kill 75 enemies in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_daily, _chal_metric_kills, 75, 3000 },
 	{ "Wave Breaker", "Clear 5 waves in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_daily, _chal_metric_waves, 5, 3500 },
 	{ "Pop Goes the Grunt", "Score 25 headshot kills in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_daily, _chal_metric_headshots, 25, 3000 },
@@ -768,30 +1226,68 @@ static struct challenge_template_def const s_challenge_pool[] =
 	{ "Set Survivor", "Complete 1 full Set in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_daily, _chal_metric_completions, 1, 6000 },
 	{ "Score Attack", "Earn 20,000 points in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_daily, _chal_metric_score, 20000, 3500 },
 	{ "Frag Out", "Kill 15 enemies with grenades in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_daily, _chal_metric_grenades, 15, 3000 },
+	{ "Shock Trooper", "Get 30 melee/grenade kills in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_daily, _chal_metric_close_combat, 30, 3500 },
+	{ "Drop Pod Veteran", "Clear 9 waves in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_daily, _chal_metric_waves, 9, 4500 },
+	{ "HVT Sweeper", "Kill 16 Boss or Heavy enemies in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_daily, _chal_metric_heavy_kills, 16, 4800 },
+	{ "Firefight Surge", "Kill 120 enemies in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_daily, _chal_metric_kills, 120, 4000 },
+	{ "Marksman Rhythm", "Score 45 headshot kills in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_daily, _chal_metric_headshots, 45, 4200 },
+	{ "Points Rain", "Earn 40,000 points in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_daily, _chal_metric_score, 40000, 4800 },
+	{ "Sticky Defense", "Kill 22 enemies with grenades in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_daily, _chal_metric_grenades, 22, 3600 },
+	{ "Iron Knuckles", "Kill 25 enemies with melee in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_daily, _chal_metric_melee, 25, 3600 },
 
-	/* Firefight Weekly (22..27) */
+	/* Firefight Weekly (16 unique, 48..63) */
 	{ "ODST Endurance", "Complete 3 full Sets in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_weekly, _chal_metric_completions, 3, 18000 },
 	{ "Exterminator", "Kill 500 enemies in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_weekly, _chal_metric_kills, 500, 15000 },
 	{ "Wave Crusher", "Clear 30 waves in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_weekly, _chal_metric_waves, 30, 15000 },
 	{ "Boss Slayer", "Kill 50 Boss or Heavy enemies in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_weekly, _chal_metric_heavy_kills, 50, 16000 },
 	{ "Firefight Millionaire", "Score 150,000 points in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_weekly, _chal_metric_score, 150000, 18000 },
 	{ "Skull Collector", "Score 125 headshot kills in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_weekly, _chal_metric_headshots, 125, 12500 },
+	{ "Generator Guardian", "Complete 5 full Firefight Sets", _ff_challenge_cat_firefight, _ff_challenge_period_weekly, _chal_metric_completions, 5, 24000 },
+	{ "Army of One", "Kill 900 enemies in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_weekly, _chal_metric_kills, 900, 21000 },
+	{ "Endurance Runner", "Clear 50 waves in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_weekly, _chal_metric_waves, 50, 20000 },
+	{ "Hand-to-Hand Helljumper", "Get 80 melee kills in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_weekly, _chal_metric_melee, 80, 14000 },
+	{ "Ordnance Barrage", "Get 75 grenade kills in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_weekly, _chal_metric_grenades, 75, 14000 },
+	{ "Warzone Blitz", "Get 120 melee or grenade kills in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_weekly, _chal_metric_close_combat, 120, 15000 },
+	{ "High Command Target", "Kill 85 Boss or Heavy enemies in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_weekly, _chal_metric_heavy_kills, 85, 21000 },
+	{ "Quarter Million", "Score 250,000 points in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_weekly, _chal_metric_score, 250000, 23000 },
+	{ "Laser Focus", "Score 225 headshot kills in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_weekly, _chal_metric_headshots, 225, 17500 },
+	{ "Centurion Defense", "Clear 20 waves in Firefight", _ff_challenge_cat_firefight, _ff_challenge_period_weekly, _chal_metric_waves, 20, 11500 },
 
-	/* Multiplayer Daily (28..33) */
+	/* Multiplayer Daily (16 unique, 64..79) */
 	{ "Spartan Skirmish", "Complete 1 Multiplayer match", _ff_challenge_cat_multiplayer, _ff_challenge_period_daily, _chal_metric_completions, 1, 3000 },
 	{ "Slayer Specialist", "Get 15 kills in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_daily, _chal_metric_kills, 15, 3500 },
 	{ "Headhunter", "Get 5 headshot kills in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_daily, _chal_metric_headshots, 5, 3000 },
 	{ "Beatdown Artist", "Get 5 melee kills in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_daily, _chal_metric_melee, 5, 2500 },
 	{ "Medal Collector", "Earn 10 medals across any mode", _ff_challenge_cat_multiplayer, _ff_challenge_period_daily, _chal_metric_medals, 10, 3000 },
 	{ "Combat Assist", "Earn 1,500 points in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_daily, _chal_metric_score, 1500, 2500 },
+	{ "Arena Victor", "Win 1 Multiplayer match", _ff_challenge_cat_multiplayer, _ff_challenge_period_daily, _chal_metric_mp_wins, 1, 4500 },
+	{ "Team Wingman", "Record 5 assists in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_daily, _chal_metric_assists, 5, 3000 },
+	{ "Blast Radius", "Get 4 grenade kills in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_daily, _chal_metric_grenades, 4, 3000 },
+	{ "Close Range Clash", "Get 8 melee/grenade kills in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_daily, _chal_metric_close_combat, 8, 3500 },
+	{ "Custom Party Night", "Play 1 Custom / Social MP match", _ff_challenge_cat_multiplayer, _ff_challenge_period_daily, _chal_metric_custom_or_social, 1, 3500 },
+	{ "Hot Streak", "Get 30 kills in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_daily, _chal_metric_kills, 30, 5000 },
+	{ "Pistol Whip", "Get 12 headshot kills in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_daily, _chal_metric_headshots, 12, 4500 },
+	{ "Double Shift", "Complete 3 Multiplayer matches", _ff_challenge_cat_multiplayer, _ff_challenge_period_daily, _chal_metric_completions, 3, 5000 },
+	{ "Silver Chest", "Earn 20 medals in Multiplayer/Arena", _ff_challenge_cat_multiplayer, _ff_challenge_period_daily, _chal_metric_medals, 20, 4500 },
+	{ "Victory Lap", "Win 2 Multiplayer matches", _ff_challenge_cat_multiplayer, _ff_challenge_period_daily, _chal_metric_mp_wins, 2, 6000 },
 
-	/* Multiplayer Weekly (34..39) */
+	/* Multiplayer Weekly (16 unique, 80..95) */
 	{ "Arena Gladiator", "Complete 5 Multiplayer matches", _ff_challenge_cat_multiplayer, _ff_challenge_period_weekly, _chal_metric_completions, 5, 14000 },
 	{ "Centurion Slayer", "Get 75 kills in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_weekly, _chal_metric_kills, 75, 16000 },
 	{ "Precision Spartan", "Get 25 headshot kills in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_weekly, _chal_metric_headshots, 25, 12500 },
 	{ "Close Combatant", "Get 20 melee or grenade kills in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_weekly, _chal_metric_close_combat, 20, 12000 },
 	{ "Decorated Veteran", "Earn 50 medals across any mode", _ff_challenge_cat_multiplayer, _ff_challenge_period_weekly, _chal_metric_medals, 50, 15000 },
-	{ "Score Leader", "Earn 7,500 points in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_weekly, _chal_metric_score, 7500, 14000 }
+	{ "Score Leader", "Earn 7,500 points in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_weekly, _chal_metric_score, 7500, 14000 },
+	{ "Championship Run", "Win 5 Multiplayer matches", _ff_challenge_cat_multiplayer, _ff_challenge_period_weekly, _chal_metric_mp_wins, 5, 18000 },
+	{ "Support Specialist", "Record 25 assists in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_weekly, _chal_metric_assists, 25, 13500 },
+	{ "Action Sack Host", "Complete 4 Custom / Social MP matches", _ff_challenge_cat_multiplayer, _ff_challenge_period_weekly, _chal_metric_custom_or_social, 4, 14000 },
+	{ "Marathon Spartan", "Complete 10 Multiplayer matches", _ff_challenge_cat_multiplayer, _ff_challenge_period_weekly, _chal_metric_completions, 10, 20000 },
+	{ "Apex Predator", "Get 150 kills in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_weekly, _chal_metric_kills, 150, 22000 },
+	{ "Assassin's Creed", "Get 25 melee kills in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_weekly, _chal_metric_melee, 25, 13000 },
+	{ "Plasma Pitcher", "Get 20 grenade kills in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_weekly, _chal_metric_grenades, 20, 13000 },
+	{ "Sharpshooter Elite", "Get 50 headshot kills in Multiplayer", _ff_challenge_cat_multiplayer, _ff_challenge_period_weekly, _chal_metric_headshots, 50, 18000 },
+	{ "Showcase Legend", "Earn 100 medals across any mode", _ff_challenge_cat_multiplayer, _ff_challenge_period_weekly, _chal_metric_medals, 100, 21000 },
+	{ "Dominion", "Win 8 Multiplayer matches", _ff_challenge_cat_multiplayer, _ff_challenge_period_weekly, _chal_metric_mp_wins, 8, 24000 }
 };
 
 #define CHALLENGE_POOL_COUNT ((short)NUMBEROF(s_challenge_pool))
@@ -800,11 +1296,9 @@ static struct challenge_template_def const s_challenge_pool[] =
 static long g_challenge_day_id = 0;
 static long g_challenge_week_id = 0;
 static long g_daily_progress[CHALLENGE_POOL_COUNT];
-static unsigned long g_daily_completed_hi = 0;
-static unsigned long g_daily_completed_lo = 0;
+static unsigned long g_daily_completed[4] = { 0, 0, 0, 0 };
 static long g_weekly_progress[CHALLENGE_POOL_COUNT];
-static unsigned long g_weekly_completed_hi = 0;
-static unsigned long g_weekly_completed_lo = 0;
+static unsigned long g_weekly_completed[4] = { 0, 0, 0, 0 };
 
 static long current_utc_day_id(void)
 {
@@ -827,74 +1321,85 @@ static void check_and_rotate_challenge_periods(void)
 	{
 		g_challenge_day_id = d;
 		csmemset(g_daily_progress, 0, sizeof(g_daily_progress));
-		g_daily_completed_hi = 0;
-		g_daily_completed_lo = 0;
+		csmemset(g_daily_completed, 0, sizeof(g_daily_completed));
 	}
 	if (g_challenge_week_id != w)
 	{
 		g_challenge_week_id = w;
 		csmemset(g_weekly_progress, 0, sizeof(g_weekly_progress));
-		g_weekly_completed_hi = 0;
-		g_weekly_completed_lo = 0;
+		csmemset(g_weekly_completed, 0, sizeof(g_weekly_completed));
 	}
 }
 
 static short select_active_challenge_indices(short category, short period, short *out_indices, short max_out)
 {
-	short pool_indices[16];
+	short pool_indices[32];
 	short pool_count = 0;
 	short i, pick;
-	unsigned long seed;
+	long period_id, cycle;
+	int slot;
+	uint32_t seed;
+	short start;
 
 	check_and_rotate_challenge_periods();
-	for (i = 0; i < CHALLENGE_POOL_COUNT && pool_count < 16; i++)
+	for (i = 0; i < CHALLENGE_POOL_COUNT && pool_count < 32; i++)
 	{
 		if (s_challenge_pool[i].category == category && s_challenge_pool[i].period == period)
 			pool_indices[pool_count++] = i;
 	}
-	seed = (unsigned long)((period == _ff_challenge_period_daily ? g_challenge_day_id : g_challenge_week_id) * 2654435761UL) ^
-		((unsigned long)(category + 1) * 0x9E3779B9UL);
+	if (pool_count <= 0)
+		return 0;
+
+	/* Deterministic 4-period non-repeating deck rotation:
+	 * Shuffles the 16-item bucket once per 4 days (or 4 weeks) and deals slices
+	 * [0..3], [4..7], [8..11], [12..15] so consecutive periods never repeat. */
+	period_id = (period == _ff_challenge_period_daily) ? g_challenge_day_id : g_challenge_week_id;
+	cycle = (period_id >= 0) ? (period_id / 4L) : 0L;
+	slot = (period_id >= 0) ? (int)(period_id % 4L) : 0;
+
+	seed = ((uint32_t)cycle * 2654435761U) ^
+		((uint32_t)(category + 1) * 0x9E3779B9U) ^
+		((uint32_t)(period + 1) * 0x85EBCA6BU);
 	for (i = pool_count - 1; i > 0; i--)
 	{
 		short j;
 		short tmp;
-		seed = seed * 1664525UL + 1013904223UL;
-		j = (short)((seed >> 16) % (unsigned long)(i + 1));
+		seed = (uint32_t)(seed * 1664525U + 1013904223U);
+		j = (short)((seed >> 16) % (uint32_t)(i + 1));
 		tmp = pool_indices[i];
 		pool_indices[i] = pool_indices[j];
 		pool_indices[j] = tmp;
 	}
+
 	pick = MIN(pool_count, MIN(max_out, (short)CHALLENGES_PER_BUCKET));
+	start = (short)((slot * CHALLENGES_PER_BUCKET) % pool_count);
 	for (i = 0; i < pick; i++)
-		out_indices[i] = pool_indices[i];
+		out_indices[i] = pool_indices[(start + i) % pool_count];
 	return pick;
 }
 
 static boolean is_challenge_done_bit(short period, short pool_idx)
 {
-	unsigned long lo = (period == _ff_challenge_period_daily) ? g_daily_completed_lo : g_weekly_completed_lo;
-	unsigned long hi = (period == _ff_challenge_period_daily) ? g_daily_completed_hi : g_weekly_completed_hi;
-	if (pool_idx < 32)
-		return (lo & (1UL << pool_idx)) != 0;
-	return (hi & (1UL << (pool_idx - 32))) != 0;
+	unsigned long const *words;
+	int w, b;
+	if (pool_idx < 0 || pool_idx >= 128)
+		return FALSE;
+	words = (period == _ff_challenge_period_daily) ? g_daily_completed : g_weekly_completed;
+	w = pool_idx / 32;
+	b = pool_idx % 32;
+	return (words[w] & (1UL << b)) != 0;
 }
 
 static void set_challenge_done_bit(short period, short pool_idx)
 {
-	if (period == _ff_challenge_period_daily)
-	{
-		if (pool_idx < 32)
-			g_daily_completed_lo |= (1UL << pool_idx);
-		else
-			g_daily_completed_hi |= (1UL << (pool_idx - 32));
-	}
-	else
-	{
-		if (pool_idx < 32)
-			g_weekly_completed_lo |= (1UL << pool_idx);
-		else
-			g_weekly_completed_hi |= (1UL << (pool_idx - 32));
-	}
+	unsigned long *words;
+	int w, b;
+	if (pool_idx < 0 || pool_idx >= 128)
+		return;
+	words = (period == _ff_challenge_period_daily) ? g_daily_completed : g_weekly_completed;
+	w = pool_idx / 32;
+	b = pool_idx % 32;
+	words[w] |= (1UL << b);
 }
 
 static void advance_challenge_metric(short category, short metric, long delta)
@@ -925,6 +1430,7 @@ static void advance_challenge_metric(short category, short metric, long delta)
 				char msg[96];
 				*prog = def->target;
 				set_challenge_done_bit(period, idx);
+				g_total_challenges_completed++;
 				snprintf(msg, sizeof(msg), "CHALLENGE COMPLETE: %s (+%ld XP)", def->title, def->xp_reward);
 				print_hud_notice_to_all_local_players(msg);
 				firefight_stats_add_xp(def->xp_reward, def->title);
@@ -1006,6 +1512,13 @@ static boolean set_ach_bit_internal(short ach_id, boolean announce_hud)
 			if (local_player_get_player_index(lp) != NONE)
 				hud_print_message(lp, msg);
 		}
+		if (ach_id == _ach_ff_first_set || ach_id == _ach_camp_c10 ||
+			ach_id == _ach_camp_complete || ach_id == _ach_camp_c20 ||
+			ach_id == _ach_skull_elite_hunter || ach_id == _ach_lvl_legendary ||
+			ach_id == _ach_camp_legendary)
+		{
+			print_hud_notice_to_all_local_players("NEW EMBLEM / NAMEPLATE UNLOCKED IN EDIT PROFILE!");
+		}
 	}
 	return TRUE;
 }
@@ -1028,6 +1541,8 @@ static short camp_map_index_from_key(char const *map_key)
 	}
 	return NONE;
 }
+
+static long count_unlocked_skulls(void);
 
 static boolean sync_retroactive_achievements(boolean announce_hud)
 {
@@ -1113,6 +1628,12 @@ static boolean sync_retroactive_achievements(boolean announce_hud)
 			changed = TRUE;
 	}
 
+	if (count_unlocked_skulls() >= NUMBER_OF_SKULLS)
+	{
+		if (set_ach_bit_internal(_ach_skull_collector, announce_hud))
+			changed = TRUE;
+	}
+
 	return changed;
 }
 
@@ -1149,10 +1670,9 @@ static void load_profile_records(long profile_index)
 	g_challenge_week_id = current_utc_week_id();
 	csmemset(g_daily_progress, 0, sizeof(g_daily_progress));
 	csmemset(g_weekly_progress, 0, sizeof(g_weekly_progress));
-	g_daily_completed_hi = 0;
-	g_daily_completed_lo = 0;
-	g_weekly_completed_hi = 0;
-	g_weekly_completed_lo = 0;
+	csmemset(g_daily_completed, 0, sizeof(g_daily_completed));
+	csmemset(g_weekly_completed, 0, sizeof(g_weekly_completed));
+	reset_extended_profile_state();
 
 	if (!get_profile_file_path(profile_index, FIREFIGHT_RECORDS_FILE, path, sizeof(path)))
 		return;
@@ -1169,6 +1689,66 @@ static void load_profile_records(long profile_index)
 	if (file_buf)
 	{
 		char const *cursor = file_buf;
+		boolean tampered_save = FALSE;
+		boolean has_sig_line = FALSE;
+		char sig_hex[80] = "";
+		char file_id[24] = "";
+		char file_key[40] = "";
+
+		/* Pre-scan IDENTITY: and trailing SIG: before loading competitive stats */
+		{
+			char const *sig_pos = strstr(file_buf, "\nSIG:");
+			char const *id_pos = strstr(file_buf, "IDENTITY:");
+			size_t body_len = 0;
+			if (id_pos && (id_pos == file_buf || id_pos[-1] == '\n'))
+				sscanf(id_pos + 9, "%16[^:\r\n]:%32[^\r\n]", file_id, file_key);
+			if (sig_pos)
+			{
+				has_sig_line = TRUE;
+				body_len = (size_t)(sig_pos - file_buf) + 1; /* include trailing '\n' before SIG: */
+				sscanf(sig_pos + 5, "%64s", sig_hex);
+			}
+			if (has_sig_line && strlen(sig_hex) == 64)
+			{
+				boolean sig_ok = FALSE;
+				char dev_id_tmp[24] = "";
+				char dev_key_tmp[40] = "";
+				size_t msg_len = body_len + 14;
+				char *msg_buf = (char *)malloc(msg_len + 1);
+				if (msg_buf)
+				{
+					char expect_sig[65];
+					memcpy(msg_buf, "faber_save_v1:", 14);
+					memcpy(msg_buf + 14, file_buf, body_len);
+					msg_buf[msg_len] = '\0';
+					if (file_key[0])
+					{
+						faber_hmac_sha256_hex(file_key, strlen(file_key), msg_buf, msg_len, expect_sig);
+						if (faber_consttime_eq_hex(expect_sig, sig_hex, 64))
+							sig_ok = TRUE;
+					}
+					if (!sig_ok && derive_device_linked_identity(dev_id_tmp, sizeof(dev_id_tmp), dev_key_tmp, sizeof(dev_key_tmp)) && dev_key_tmp[0])
+					{
+						faber_hmac_sha256_hex(dev_key_tmp, strlen(dev_key_tmp), msg_buf, msg_len, expect_sig);
+						if (faber_consttime_eq_hex(expect_sig, sig_hex, 64))
+							sig_ok = TRUE;
+					}
+					free(msg_buf);
+				}
+				if (!sig_ok)
+				{
+					tampered_save = TRUE;
+					needs_identity_save = TRUE;
+					platform_log("firefight_stats: local records signature mismatch (tamper detected); resetting competitive counters");
+				}
+			}
+			else if (!has_sig_line)
+			{
+				/* Pre-v2.18.0 unsigned save: migrate cleanly to HMAC-signed format on next save */
+				needs_identity_save = TRUE;
+			}
+		}
+
 		while (*cursor)
 		{
 			size_t line_len = 0;
@@ -1185,6 +1765,46 @@ static void load_profile_records(long profile_index)
 			if (strncmp(line, "IDENTITY:", 9) == 0)
 			{
 				sscanf(line + 9, "%16[^:\r\n]:%32[^\r\n]", g_player_id, g_stats_key);
+			}
+			else if (strncmp(line, "EMBLEM:", 7) == 0)
+			{
+				int fg = 0, bg = 1, sec = 1, c1 = 11, c2 = 0, c3 = 3, np = 0;
+				if (sscanf(line + 7, "%d:%d:%d:%d:%d:%d:%d", &fg, &bg, &sec, &c1, &c2, &c3, &np) >= 6)
+				{
+					g_profile_emblem.foreground = (short)PIN(fg, 0, FIREFIGHT_EMBLEM_FOREGROUND_COUNT - 1);
+					g_profile_emblem.background = (short)PIN(bg, 0, FIREFIGHT_EMBLEM_BACKGROUND_COUNT - 1);
+					g_profile_emblem.secondary_layer = (sec != 0) ? TRUE : FALSE;
+					g_profile_emblem.primary_color = (short)PIN(c1, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+					g_profile_emblem.secondary_color = (short)PIN(c2, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+					g_profile_emblem.background_color = (short)PIN(c3, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+					g_profile_emblem.nameplate = (short)PIN(np, 0, FIREFIGHT_NAMEPLATE_COUNT - 1);
+				}
+			}
+			else if (strncmp(line, "COUNTRY:", 8) == 0)
+			{
+				int cidx = 0;
+				if (sscanf(line + 8, "%d", &cidx) == 1)
+					g_country_code_idx = (short)PIN(cidx, 0, FIREFIGHT_NAMEPLATE_FLAG_COUNT - 1);
+			}
+			else if (strncmp(line, "PINNED:", 7) == 0)
+			{
+				int p0 = 16, p1 = 17, p2 = 38, p3 = 39;
+				if (sscanf(line + 7, "%d:%d:%d:%d", &p0, &p1, &p2, &p3) == 4)
+				{
+					g_pinned_achievements[0] = (short)PIN(p0, 0, HALO_ACHIEVEMENT_COUNT - 1);
+					g_pinned_achievements[1] = (short)PIN(p1, 0, HALO_ACHIEVEMENT_COUNT - 1);
+					g_pinned_achievements[2] = (short)PIN(p2, 0, HALO_ACHIEVEMENT_COUNT - 1);
+					g_pinned_achievements[3] = (short)PIN(p3, 0, HALO_ACHIEVEMENT_COUNT - 1);
+				}
+			}
+			else if (strncmp(line, "ARMOR:", 6) == 0)
+			{
+				faber_armor_load_profile_line(line);
+			}
+			else if (tampered_save)
+			{
+				/* Reject all tampered progression/stat lines cleanly while preserving cosmetic prefs */
+				continue;
 			}
 			else if (strncmp(line, "CAREER:", 7) == 0)
 			{
@@ -1234,18 +1854,72 @@ static void load_profile_records(long profile_index)
 					g_career_stats.ranked_csr = g_career_stats.ranked_points;
 				}
 			}
-			else if (strncmp(line, "EMBLEM:", 7) == 0)
+			else if (strncmp(line, "WEAPON_KILLS:", 13) == 0)
 			{
-				int fg = 0, bg = 1, sec = 1, c1 = 11, c2 = 0, c3 = 3, np = 0;
-				if (sscanf(line + 7, "%d:%d:%d:%d:%d:%d:%d", &fg, &bg, &sec, &c1, &c2, &c3, &np) >= 6)
+				char const *p = line + 13;
+				short w;
+				for (w = 0; w < FIREFIGHT_MASTERY_WEAPON_COUNT && *p; w++)
 				{
-					g_profile_emblem.foreground = (short)PIN(fg, 0, 15);
-					g_profile_emblem.background = (short)PIN(bg, 0, 11);
-					g_profile_emblem.secondary_layer = (sec != 0) ? TRUE : FALSE;
-					g_profile_emblem.primary_color = (short)PIN(c1, 0, 17);
-					g_profile_emblem.secondary_color = (short)PIN(c2, 0, 17);
-					g_profile_emblem.background_color = (short)PIN(c3, 0, 17);
-					g_profile_emblem.nameplate = (short)PIN(np, 0, FIREFIGHT_NAMEPLATE_COUNT - 1);
+					g_career_stats.weapon_kills[w] = MAX(0L, strtol(p, (char **)&p, 10));
+					if (*p == ':')
+						p++;
+				}
+			}
+			else if (strncmp(line, "COMBAT_EXT:", 11) == 0)
+			{
+				long th = 0, ck = 0;
+				if (sscanf(line + 11, "%ld:%ld", &th, &ck) >= 1)
+				{
+					g_career_stats.total_headshots = MAX(0L, th);
+					g_career_stats.campaign_kills = MAX(0L, ck);
+				}
+			}
+			else if (strncmp(line, "CHAL_TOTAL:", 11) == 0)
+			{
+				long ct = 0;
+				if (sscanf(line + 11, "%ld", &ct) == 1)
+					g_total_challenges_completed = MAX(0L, ct);
+			}
+			else if (strncmp(line, "DAILY_CHAL2:", 12) == 0)
+			{
+				long saved_day = 0;
+				unsigned long w3 = 0, w2 = 0, w1 = 0, w0 = 0;
+				int consumed = 0;
+				if (sscanf(line + 12, "%ld:%lx:%lx:%lx:%lx:%n", &saved_day, &w3, &w2, &w1, &w0, &consumed) >= 5 &&
+					saved_day == current_utc_day_id())
+				{
+					char const *p = line + 12 + consumed;
+					short c_idx;
+					g_challenge_day_id = saved_day;
+					g_daily_completed[3] = w3; g_daily_completed[2] = w2;
+					g_daily_completed[1] = w1; g_daily_completed[0] = w0;
+					for (c_idx = 0; c_idx < CHALLENGE_POOL_COUNT && *p; c_idx++)
+					{
+						g_daily_progress[c_idx] = MAX(0L, strtol(p, (char **)&p, 10));
+						if (*p == ':')
+							p++;
+					}
+				}
+			}
+			else if (strncmp(line, "WEEKLY_CHAL2:", 13) == 0)
+			{
+				long saved_week = 0;
+				unsigned long w3 = 0, w2 = 0, w1 = 0, w0 = 0;
+				int consumed = 0;
+				if (sscanf(line + 13, "%ld:%lx:%lx:%lx:%lx:%n", &saved_week, &w3, &w2, &w1, &w0, &consumed) >= 5 &&
+					saved_week == current_utc_week_id())
+				{
+					char const *p = line + 13 + consumed;
+					short c_idx;
+					g_challenge_week_id = saved_week;
+					g_weekly_completed[3] = w3; g_weekly_completed[2] = w2;
+					g_weekly_completed[1] = w1; g_weekly_completed[0] = w0;
+					for (c_idx = 0; c_idx < CHALLENGE_POOL_COUNT && *p; c_idx++)
+					{
+						g_weekly_progress[c_idx] = MAX(0L, strtol(p, (char **)&p, 10));
+						if (*p == ':')
+							p++;
+					}
 				}
 			}
 			else if (strncmp(line, "DAILY_CHAL:", 11) == 0)
@@ -1259,11 +1933,11 @@ static void load_profile_records(long profile_index)
 					char const *p = line + 11 + consumed;
 					short c_idx;
 					g_challenge_day_id = saved_day;
-					g_daily_completed_hi = hi;
-					g_daily_completed_lo = lo;
-					for (c_idx = 0; c_idx < CHALLENGE_POOL_COUNT && *p; c_idx++)
+					g_daily_completed[1] = hi;
+					g_daily_completed[0] = lo;
+					for (c_idx = 0; c_idx < 40 && c_idx < CHALLENGE_POOL_COUNT && *p; c_idx++)
 					{
-						g_daily_progress[c_idx] = strtol(p, (char **)&p, 10);
+						g_daily_progress[c_idx] = MAX(0L, strtol(p, (char **)&p, 10));
 						if (*p == ':')
 							p++;
 					}
@@ -1280,14 +1954,44 @@ static void load_profile_records(long profile_index)
 					char const *p = line + 12 + consumed;
 					short c_idx;
 					g_challenge_week_id = saved_week;
-					g_weekly_completed_hi = hi;
-					g_weekly_completed_lo = lo;
-					for (c_idx = 0; c_idx < CHALLENGE_POOL_COUNT && *p; c_idx++)
+					g_weekly_completed[1] = hi;
+					g_weekly_completed[0] = lo;
+					for (c_idx = 0; c_idx < 40 && c_idx < CHALLENGE_POOL_COUNT && *p; c_idx++)
 					{
-						g_weekly_progress[c_idx] = strtol(p, (char **)&p, 10);
+						g_weekly_progress[c_idx] = MAX(0L, strtol(p, (char **)&p, 10));
 						if (*p == ':')
 							p++;
 					}
+				}
+			}
+			else if (strncmp(line, "GT_STATS:", 9) == 0)
+			{
+				int gidx = -1;
+				long gm = 0, gw = 0, gk = 0, gd = 0, ga = 0, gs = 0, gmod = 0;
+				if (sscanf(line + 9, "%d:%ld:%ld:%ld:%ld:%ld:%ld:%ld", &gidx, &gm, &gw, &gk, &gd, &ga, &gs, &gmod) >= 7 &&
+					gidx >= 0 && gidx < FIREFIGHT_MP_GAMETYPE_COUNT)
+				{
+					g_gametype_stats[gidx].matches = MAX(0L, gm);
+					g_gametype_stats[gidx].wins = MAX(0L, gw);
+					g_gametype_stats[gidx].kills = MAX(0L, gk);
+					g_gametype_stats[gidx].deaths = MAX(0L, gd);
+					g_gametype_stats[gidx].assists = MAX(0L, ga);
+					g_gametype_stats[gidx].score = MAX(0L, gs);
+					g_gametype_stats[gidx].modified_matches = MAX(0L, gmod);
+				}
+			}
+			else if (strncmp(line, "CUSTOM_STATS:", 13) == 0)
+			{
+				long cm = 0, cw = 0, ck = 0, cd = 0, ca = 0, cs = 0;
+				if (sscanf(line + 13, "%ld:%ld:%ld:%ld:%ld:%ld", &cm, &cw, &ck, &cd, &ca, &cs) >= 6)
+				{
+					g_custom_social_stats.matches = MAX(0L, cm);
+					g_custom_social_stats.wins = MAX(0L, cw);
+					g_custom_social_stats.kills = MAX(0L, ck);
+					g_custom_social_stats.deaths = MAX(0L, cd);
+					g_custom_social_stats.assists = MAX(0L, ca);
+					g_custom_social_stats.score = MAX(0L, cs);
+					g_custom_social_stats.modified_matches = MAX(0L, cm);
 				}
 			}
 			else if (strncmp(line, "ACHIEVEMENTS:", 13) == 0)
@@ -1348,6 +2052,50 @@ static void load_profile_records(long profile_index)
 					g_map_record_count++;
 				}
 			}
+			else if (strncmp(line, "CM:", 3) == 0)
+			{
+				int idx = -1, bd = -1, sk = 0, laso = 0, coop = 0;
+				long bs = 0, bt = 0;
+				if (sscanf(line + 3, "%d:%d:%ld:%ld:%d:%d:%d", &idx, &bd, &bs, &bt, &sk, &laso, &coop) >= 4 &&
+					idx >= 0 && idx < FIREFIGHT_CAMPAIGN_MISSION_COUNT)
+				{
+					g_camp_missions[idx].best_difficulty = (short)PIN(bd, -1, 3);
+					g_camp_missions[idx].best_score = bs;
+					g_camp_missions[idx].best_seconds = bt;
+					g_camp_missions[idx].skulls_found = (short)PIN(sk, 0, 4);
+					g_camp_missions[idx].laso_cleared = (laso != 0);
+					g_camp_missions[idx].coop_cleared = (coop != 0);
+				}
+			}
+			else if (strncmp(line, "MATCH:", 6) == 0 && g_recent_match_count < FIREFIGHT_RECENT_MATCH_MAX)
+			{
+				struct firefight_recent_match *rm = &g_recent_matches[g_recent_match_count];
+				int won = 0, kl = 0, dt = 0, as = 0, modv = 0;
+				long sc = 0, ts = 0;
+				int consumed = 0;
+				csmemset(rm, 0, sizeof(*rm));
+				if (sscanf(line + 6, "%31[^:]:%31[^:]:%d:%d:%d:%d:%ld:%ld%n",
+						rm->mode_name, rm->map_name, &won, &kl, &dt, &as, &sc, &ts, &consumed) >= 7)
+				{
+					rm->won = (won != 0);
+					rm->kills = (short)kl;
+					rm->deaths = (short)dt;
+					rm->assists = (short)as;
+					rm->score = sc;
+					rm->timestamp_utc = ts;
+					if (consumed > 0 && line[6 + consumed] == ':')
+					{
+						sscanf(line + 6 + consumed + 1, "%15[^:]:%d:%31[^:]:%95[^\r\n]",
+							rm->gametype_key, &modv, rm->variant_name, rm->mod_tags);
+						rm->modified = (modv != 0);
+					}
+					g_recent_match_count++;
+				}
+			}
+			else if (strncmp(line, "EVENT_PROG:", 11) == 0)
+			{
+				faber_events_load_profile_line(line);
+			}
 		}
 		free(file_buf);
 	}
@@ -1397,7 +2145,7 @@ static void load_profile_records(long profile_index)
 static void save_profile_records(long profile_index)
 {
 	char path[300];
-	size_t cap = 32768;
+	size_t cap = 65536;
 	char *buf;
 	size_t pos = 0;
 	short i;
@@ -1463,14 +2211,32 @@ static void save_profile_records(long profile_index)
 		(int)g_profile_emblem.background_color,
 		(int)g_profile_emblem.nameplate);
 
+	pos += (size_t)snprintf(buf + pos, cap - pos, "WEAPON_KILLS:");
+	for (i = 0; i < FIREFIGHT_MASTERY_WEAPON_COUNT && pos + 32 < cap; i++)
+	{
+		pos += (size_t)snprintf(
+			buf + pos,
+			cap - pos,
+			"%ld%s",
+			g_career_stats.weapon_kills[i],
+			(i + 1 < FIREFIGHT_MASTERY_WEAPON_COUNT) ? ":" : "\n");
+	}
+	pos += (size_t)snprintf(
+		buf + pos,
+		cap - pos,
+		"COMBAT_EXT:%ld:%ld\n",
+		MAX(0L, g_career_stats.total_headshots),
+		MAX(0L, g_career_stats.campaign_kills));
+	pos += (size_t)snprintf(buf + pos, cap - pos, "CHAL_TOTAL:%ld\n", MAX(0L, g_total_challenges_completed));
+
 	check_and_rotate_challenge_periods();
 	pos += (size_t)snprintf(
 		buf + pos,
 		cap - pos,
-		"DAILY_CHAL:%ld:%08lX:%08lX:",
+		"DAILY_CHAL2:%ld:%08lX:%08lX:%08lX:%08lX:",
 		g_challenge_day_id,
-		g_daily_completed_hi,
-		g_daily_completed_lo);
+		g_daily_completed[3], g_daily_completed[2],
+		g_daily_completed[1], g_daily_completed[0]);
 	for (i = 0; i < CHALLENGE_POOL_COUNT && pos + 32 < cap; i++)
 	{
 		pos += (size_t)snprintf(
@@ -1484,10 +2250,10 @@ static void save_profile_records(long profile_index)
 	pos += (size_t)snprintf(
 		buf + pos,
 		cap - pos,
-		"WEEKLY_CHAL:%ld:%08lX:%08lX:",
+		"WEEKLY_CHAL2:%ld:%08lX:%08lX:%08lX:%08lX:",
 		g_challenge_week_id,
-		g_weekly_completed_hi,
-		g_weekly_completed_lo);
+		g_weekly_completed[3], g_weekly_completed[2],
+		g_weekly_completed[1], g_weekly_completed[0]);
 	for (i = 0; i < CHALLENGE_POOL_COUNT && pos + 32 < cap; i++)
 	{
 		pos += (size_t)snprintf(
@@ -1497,6 +2263,20 @@ static void save_profile_records(long profile_index)
 			g_weekly_progress[i],
 			(i + 1 < CHALLENGE_POOL_COUNT) ? ":" : "\n");
 	}
+
+	for (i = 0; i < FIREFIGHT_MP_GAMETYPE_COUNT && pos + 128 < cap; i++)
+	{
+		struct firefight_gametype_stats const *gs = &g_gametype_stats[i];
+		if (gs->matches == 0 && gs->kills == 0 && gs->score == 0)
+			continue;
+		pos += (size_t)snprintf(buf + pos, cap - pos,
+			"GT_STATS:%d:%ld:%ld:%ld:%ld:%ld:%ld:%ld\n",
+			(int)i, gs->matches, gs->wins, gs->kills, gs->deaths, gs->assists, gs->score, gs->modified_matches);
+	}
+	pos += (size_t)snprintf(buf + pos, cap - pos,
+		"CUSTOM_STATS:%ld:%ld:%ld:%ld:%ld:%ld\n",
+		g_custom_social_stats.matches, g_custom_social_stats.wins, g_custom_social_stats.kills,
+		g_custom_social_stats.deaths, g_custom_social_stats.assists, g_custom_social_stats.score);
 
 	pos += (size_t)snprintf(
 		buf + pos,
@@ -1536,6 +2316,51 @@ static void save_profile_records(long profile_index)
 			(int)e->record.best_difficulty,
 			(int)e->record.best_skulls,
 			e->record.best_medals);
+	}
+
+	pos += (size_t)snprintf(buf + pos, cap - pos, "COUNTRY:%d\n", (int)g_country_code_idx);
+	pos += (size_t)snprintf(buf + pos, cap - pos, "PINNED:%d:%d:%d:%d\n",
+		(int)g_pinned_achievements[0], (int)g_pinned_achievements[1],
+		(int)g_pinned_achievements[2], (int)g_pinned_achievements[3]);
+	for (i = 0; i < FIREFIGHT_CAMPAIGN_MISSION_COUNT && pos + 96 < cap; i++)
+	{
+		pos += (size_t)snprintf(buf + pos, cap - pos, "CM:%d:%d:%ld:%ld:%d:%d:%d\n",
+			(int)i, (int)g_camp_missions[i].best_difficulty,
+			g_camp_missions[i].best_score, g_camp_missions[i].best_seconds,
+			(int)g_camp_missions[i].skulls_found,
+			g_camp_missions[i].laso_cleared ? 1 : 0,
+			g_camp_missions[i].coop_cleared ? 1 : 0);
+	}
+	for (i = 0; i < g_recent_match_count && pos + 256 < cap; i++)
+	{
+		struct firefight_recent_match const *rm = &g_recent_matches[i];
+		pos += (size_t)snprintf(buf + pos, cap - pos, "MATCH:%s:%s:%d:%d:%d:%d:%ld:%ld:%s:%d:%s:%s\n",
+			rm->mode_name[0] ? rm->mode_name : "Match",
+			rm->map_name[0] ? rm->map_name : "map",
+			rm->won ? 1 : 0, (int)rm->kills, (int)rm->deaths, (int)rm->assists,
+			rm->score, rm->timestamp_utc,
+			rm->gametype_key[0] ? rm->gametype_key : "-",
+			rm->modified ? 1 : 0,
+			rm->variant_name[0] ? rm->variant_name : "-",
+			rm->mod_tags[0] ? rm->mod_tags : "-");
+	}
+	pos = faber_events_append_profile_lines(buf, pos, cap);
+	pos = faber_armor_append_profile_line(buf, pos, cap);
+
+	/* Compute and append HMAC-SHA256 integrity seal */
+	if (pos + 80 < cap)
+	{
+		char *msg_buf = (char *)malloc(pos + 15);
+		if (msg_buf)
+		{
+			char sig_hex[65];
+			memcpy(msg_buf, "faber_save_v1:", 14);
+			memcpy(msg_buf + 14, buf, pos);
+			msg_buf[pos + 14] = '\0';
+			faber_hmac_sha256_hex(g_stats_key, strlen(g_stats_key), msg_buf, pos + 14, sig_hex);
+			pos += (size_t)snprintf(buf + pos, cap - pos, "SIG:%s\n", sig_hex);
+			free(msg_buf);
+		}
 	}
 
 	write_xbox_text_file(path, buf, pos);
@@ -1653,17 +2478,45 @@ static long count_unlocked_skulls(void)
 	return unlocked;
 }
 
+static void json_escape_stats_str(char const *src, char *dst, size_t cap)
+{
+	size_t i = 0;
+	if (!dst || cap == 0)
+		return;
+	if (!src)
+	{
+		dst[0] = '\0';
+		return;
+	}
+	while (*src && i + 2 < cap)
+	{
+		unsigned char c = (unsigned char)*src++;
+		if (c == '"' || c == '\\')
+		{
+			dst[i++] = '\\';
+			dst[i++] = (char)c;
+		}
+		else if (c >= 32 && c < 127)
+		{
+			dst[i++] = (char)c;
+		}
+	}
+	dst[i] = '\0';
+}
+
 static char *serialize_telemetry_json_payload(
 	long profile_index,
 	struct firefight_telemetry_session const *session)
 {
-	size_t capacity = 36864;
+	size_t capacity = 98304;
 	char *buf = (char *)malloc(capacity);
 	size_t pos = 0;
 	long total_medals = 0;
 	long mp_total_medals = 0;
 	short ach_unlocked = 0;
 	short ach_score = 0;
+	short ach_max_score = 0;
+	short ach_i;
 	boolean has_active_code = FALSE;
 	short i;
 
@@ -1678,6 +2531,8 @@ static char *serialize_telemetry_json_payload(
 	if (g_profile_records_dirty)
 		save_profile_records(profile_index);
 	ach_score = compute_unlocked_achievement_score(&ach_unlocked);
+	for (ach_i = 0; ach_i < HALO_ACHIEVEMENT_COUNT; ach_i++)
+		ach_max_score += s_achievement_defs[ach_i].points;
 
 	if (g_active_link_code[0] != '\0' &&
 		(g_active_link_expiry_ms == 0 || system_milliseconds() < g_active_link_expiry_ms))
@@ -1710,8 +2565,9 @@ static char *serialize_telemetry_json_payload(
 			buf + pos,
 			capacity - pos,
 			"{\n"
-			"  \"game\": \"OpenCE : Faber\",\n"
-			"  \"schema_version\": 2,\n"
+			"  \"game\": \"FaberCE\",\n"
+			"  \"schema_version\": 3,\n"
+			"  \"client_version\": \"2.18.0\",\n"
 			"  \"category\": \"%s\",\n"
 			"  \"player_id\": \"%s\",\n"
 			"  \"device_id\": \"%s\",\n"
@@ -1729,7 +2585,7 @@ static char *serialize_telemetry_json_payload(
 			"  \"duration_seconds\": %ld,\n"
 			"  \"skulls_unlocked_count\": %ld,\n"
 			"  \"achievement_score\": %d,\n"
-			"  \"max_achievement_score\": 1000,\n"
+			"  \"max_achievement_score\": %d,\n"
 			"  \"achievements_unlocked\": %d,\n"
 			"  \"achievements_total\": %d,\n"
 			"  \"achievements_lo\": %lu,\n"
@@ -1782,7 +2638,8 @@ static char *serialize_telemetry_json_payload(
 			"    \"ranked_wins\": %ld,\n"
 			"    \"ranked_losses\": %ld,\n"
 			"    \"ranked_draws\": %ld,\n"
-			"    \"career_xp\": %ld\n"
+			"    \"career_xp\": %ld,\n"
+			"    \"weapon_kills\": [%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld]\n"
 			"  },\n"
 			"  \"achievements\": {\n",
 			session->category[0] ? session->category : "firefight",
@@ -1802,6 +2659,7 @@ static char *serialize_telemetry_json_payload(
 			session->duration_seconds,
 			session->skulls_unlocked_count,
 			(int)ach_score,
+			(int)ach_max_score,
 			(int)ach_unlocked,
 			(int)HALO_ACHIEVEMENT_COUNT,
 			g_career_stats.achievements_lo,
@@ -1851,7 +2709,17 @@ static char *serialize_telemetry_json_payload(
 			h3_rk.wins,
 			h3_rk.losses,
 			h3_rk.draws,
-			g_career_stats.career_xp);
+			g_career_stats.career_xp,
+			g_career_stats.weapon_kills[0],
+			g_career_stats.weapon_kills[1],
+			g_career_stats.weapon_kills[2],
+			g_career_stats.weapon_kills[3],
+			g_career_stats.weapon_kills[4],
+			g_career_stats.weapon_kills[5],
+			g_career_stats.weapon_kills[6],
+			g_career_stats.weapon_kills[7],
+			g_career_stats.weapon_kills[8],
+			g_career_stats.weapon_kills[9]);
 	}
 
 	for (i = 0; i < HALO_ACHIEVEMENT_COUNT && pos + 128 < capacity; i++)
@@ -1923,7 +2791,146 @@ static char *serialize_telemetry_json_payload(
 			e->record.best_medals,
 			(i + 1 < g_map_record_count) ? "," : "");
 	}
-	snprintf(buf + pos, capacity - pos, "  ]\n}\n");
+	pos += (size_t)snprintf(buf + pos, capacity - pos, "  ],\n");
+	{
+		char fcode[16];
+		firefight_stats_get_friend_code(profile_index, fcode, sizeof(fcode));
+		pos += (size_t)snprintf(buf + pos, capacity - pos,
+			"  \"country_code_idx\": %d,\n"
+			"  \"friend_code\": \"%s\",\n"
+			"  \"pinned_achievements\": [%d,%d,%d,%d],\n"
+			"  \"weapon_kills\": [%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld],\n",
+			(int)g_country_code_idx, fcode,
+			(int)g_pinned_achievements[0], (int)g_pinned_achievements[1],
+			(int)g_pinned_achievements[2], (int)g_pinned_achievements[3],
+			g_career_stats.weapon_kills[0], g_career_stats.weapon_kills[1],
+			g_career_stats.weapon_kills[2], g_career_stats.weapon_kills[3],
+			g_career_stats.weapon_kills[4], g_career_stats.weapon_kills[5],
+			g_career_stats.weapon_kills[6], g_career_stats.weapon_kills[7],
+			g_career_stats.weapon_kills[8], g_career_stats.weapon_kills[9]);
+	}
+	pos = faber_armor_append_json(NULL, buf, pos, capacity);
+	pos = faber_events_append_telemetry_json(buf, pos, capacity);
+	pos += (size_t)snprintf(buf + pos, capacity - pos, "  \"camp_missions\": [");
+	for (i = 0; i < FIREFIGHT_CAMPAIGN_MISSION_COUNT && pos + 160 < capacity; i++)
+	{
+		struct firefight_campaign_mission_rec rec;
+		firefight_stats_get_campaign_mission(profile_index, i, &rec);
+		pos += (size_t)snprintf(buf + pos, capacity - pos,
+			"%s{\"best_diff\":%d,\"best_score\":%ld,\"best_seconds\":%ld,\"skulls\":%d,\"laso\":%d,\"coop\":%d}",
+			(i > 0) ? "," : "", (int)rec.best_difficulty, rec.best_score, rec.best_seconds,
+			(int)rec.skulls_found, rec.laso_cleared ? 1 : 0, rec.coop_cleared ? 1 : 0);
+	}
+	pos += (size_t)snprintf(buf + pos, capacity - pos, "],\n  \"gametypes\": {\n");
+	for (i = 0; i < FIREFIGHT_MP_GAMETYPE_COUNT && pos + 220 < capacity; i++)
+	{
+		struct firefight_gametype_stats const *gs = &g_gametype_stats[i];
+		pos += (size_t)snprintf(
+			buf + pos,
+			capacity - pos,
+			"    \"%s\": {\"matches\":%ld,\"wins\":%ld,\"kills\":%ld,\"deaths\":%ld,\"assists\":%ld,\"score\":%ld,\"modified_matches\":%ld}%s\n",
+			s_mp_gametype_keys[i],
+			gs->matches, gs->wins, gs->kills, gs->deaths, gs->assists, gs->score, gs->modified_matches,
+			(i + 1 < FIREFIGHT_MP_GAMETYPE_COUNT) ? "," : "");
+	}
+	pos += (size_t)snprintf(
+		buf + pos,
+		capacity - pos,
+		"  },\n"
+		"  \"custom_social\": {\"matches\":%ld,\"wins\":%ld,\"kills\":%ld,\"deaths\":%ld,\"assists\":%ld,\"score\":%ld},\n",
+		g_custom_social_stats.matches, g_custom_social_stats.wins, g_custom_social_stats.kills,
+		g_custom_social_stats.deaths, g_custom_social_stats.assists, g_custom_social_stats.score);
+
+	/* Serialize today's 12 Daily and this week's 12 Weekly challenges */
+	{
+		short cat, k;
+		boolean first_d = TRUE, first_w = TRUE;
+		check_and_rotate_challenge_periods();
+		pos += (size_t)snprintf(
+			buf + pos,
+			capacity - pos,
+			"  \"challenges\": {\n"
+			"    \"day_id\": %ld,\n"
+			"    \"week_id\": %ld,\n"
+			"    \"total_completed\": %ld,\n"
+			"    \"daily\": [",
+			g_challenge_day_id,
+			g_challenge_week_id,
+			g_total_challenges_completed);
+		for (cat = 0; cat < FIREFIGHT_CHALLENGE_CATEGORY_COUNT; cat++)
+		{
+			short d_idx[CHALLENGES_PER_BUCKET];
+			short dc = select_active_challenge_indices(cat, _ff_challenge_period_daily, d_idx, CHALLENGES_PER_BUCKET);
+			for (k = 0; k < dc && pos + 320 < capacity; k++)
+			{
+				short cid = d_idx[k];
+				struct challenge_template_def const *def = &s_challenge_pool[cid];
+				long prog = MIN(g_daily_progress[cid], def->target);
+				int done = (is_challenge_done_bit(_ff_challenge_period_daily, cid) || prog >= def->target) ? 1 : 0;
+				char etitle[96], edesc[192];
+				json_escape_stats_str(def->title, etitle, sizeof(etitle));
+				json_escape_stats_str(def->description, edesc, sizeof(edesc));
+				pos += (size_t)snprintf(
+					buf + pos, capacity - pos,
+					"%s{\"id\":%d,\"cat\":%d,\"title\":\"%s\",\"desc\":\"%s\",\"progress\":%ld,\"target\":%ld,\"xp\":%ld,\"done\":%d}",
+					first_d ? "" : ",", (int)cid, (int)cat, etitle, edesc, prog, def->target, def->xp_reward, done);
+				first_d = FALSE;
+			}
+		}
+		pos += (size_t)snprintf(buf + pos, capacity - pos, "],\n    \"weekly\": [");
+		for (cat = 0; cat < FIREFIGHT_CHALLENGE_CATEGORY_COUNT; cat++)
+		{
+			short w_idx[CHALLENGES_PER_BUCKET];
+			short wc = select_active_challenge_indices(cat, _ff_challenge_period_weekly, w_idx, CHALLENGES_PER_BUCKET);
+			for (k = 0; k < wc && pos + 320 < capacity; k++)
+			{
+				short cid = w_idx[k];
+				struct challenge_template_def const *def = &s_challenge_pool[cid];
+				long prog = MIN(g_weekly_progress[cid], def->target);
+				int done = (is_challenge_done_bit(_ff_challenge_period_weekly, cid) || prog >= def->target) ? 1 : 0;
+				char etitle[96], edesc[192];
+				json_escape_stats_str(def->title, etitle, sizeof(etitle));
+				json_escape_stats_str(def->description, edesc, sizeof(edesc));
+				pos += (size_t)snprintf(
+					buf + pos, capacity - pos,
+					"%s{\"id\":%d,\"cat\":%d,\"title\":\"%s\",\"desc\":\"%s\",\"progress\":%ld,\"target\":%ld,\"xp\":%ld,\"done\":%d}",
+					first_w ? "" : ",", (int)cid, (int)cat, etitle, edesc, prog, def->target, def->xp_reward, done);
+				first_w = FALSE;
+			}
+		}
+		pos += (size_t)snprintf(buf + pos, capacity - pos, "]\n  },\n");
+	}
+
+	if (session->has_attestation && session->att_match_id[0] && pos + 256 < capacity)
+	{
+		pos += (size_t)snprintf(
+			buf + pos,
+			capacity - pos,
+			"  \"match_attestation\": {\"match_id\":\"%s\",\"map\":\"%s\",\"player_count\":%d,\"won\":%d,\"kills\":%ld,\"deaths\":%ld,\"score\":%ld,\"is_host\":%d},\n",
+			session->att_match_id,
+			session->map_name[0] ? session->map_name : "unknown",
+			(int)session->att_player_count,
+			(int)session->att_won,
+			session->att_kills,
+			session->att_deaths,
+			session->att_score,
+			session->att_is_host ? 1 : 0);
+	}
+
+	pos += (size_t)snprintf(buf + pos, capacity - pos, "  \"recent_matches\": [");
+	for (i = 0; i < g_recent_match_count && pos + 320 < capacity; i++)
+	{
+		struct firefight_recent_match const *rm = &g_recent_matches[i];
+		char evname[64], emod[192];
+		json_escape_stats_str(rm->variant_name, evname, sizeof(evname));
+		json_escape_stats_str(rm->mod_tags, emod, sizeof(emod));
+		pos += (size_t)snprintf(buf + pos, capacity - pos,
+			"%s{\"mode\":\"%s\",\"map\":\"%s\",\"won\":%d,\"kills\":%d,\"deaths\":%d,\"assists\":%d,\"score\":%ld,\"ts\":%ld,\"gametype\":\"%s\",\"modified\":%d,\"variant_name\":\"%s\",\"mod_tags\":\"%s\"}",
+			(i > 0) ? "," : "", rm->mode_name, rm->map_name, rm->won ? 1 : 0,
+			(int)rm->kills, (int)rm->deaths, (int)rm->assists, rm->score, rm->timestamp_utc,
+			rm->gametype_key, rm->modified ? 1 : 0, evname, emod);
+	}
+	snprintf(buf + pos, capacity - pos, "]\n}\n");
 	return buf;
 }
 
@@ -1943,7 +2950,7 @@ static DWORD WINAPI stats_telemetry_thread_proc(LPVOID parameter)
 		update_request(
 			"POST",
 			job->url,
-			"Content-Type: application/json; charset=utf-8\r\n",
+			job->headers[0] ? job->headers : "Content-Type: application/json; charset=utf-8\r\n",
 			job->json_payload,
 			response,
 			sizeof(response),
@@ -1978,8 +2985,11 @@ static void dispatch_telemetry_post_async(
 		free(payload);
 		return;
 	}
+	csmemset(job, 0, sizeof(*job));
 
 	snprintf(job->url, sizeof(job->url), "%s", api_url);
+	if (!firefight_stats_build_signed_headers("/api/stats", payload, job->headers, sizeof(job->headers)))
+		snprintf(job->headers, sizeof(job->headers), "Content-Type: application/json; charset=utf-8\r\n");
 	job->json_payload = payload;
 
 	thread_handle = CreateThread(NULL, 0, stats_telemetry_thread_proc, job, 0, NULL);
@@ -2192,16 +3202,839 @@ void firefight_stats_set_emblem(long profile_index, struct firefight_emblem_info
 	if (!emblem)
 		return;
 	load_profile_records(profile_index);
-	g_profile_emblem.foreground = (short)PIN(emblem->foreground, 0, 15);
-	g_profile_emblem.background = (short)PIN(emblem->background, 0, 11);
+	g_profile_emblem.foreground = (short)PIN(emblem->foreground, 0, FIREFIGHT_EMBLEM_FOREGROUND_COUNT - 1);
+	g_profile_emblem.background = (short)PIN(emblem->background, 0, FIREFIGHT_EMBLEM_BACKGROUND_COUNT - 1);
 	g_profile_emblem.secondary_layer = emblem->secondary_layer ? TRUE : FALSE;
-	g_profile_emblem.primary_color = (short)PIN(emblem->primary_color, 0, 17);
-	g_profile_emblem.secondary_color = (short)PIN(emblem->secondary_color, 0, 17);
-	g_profile_emblem.background_color = (short)PIN(emblem->background_color, 0, 17);
+	g_profile_emblem.primary_color = (short)PIN(emblem->primary_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+	g_profile_emblem.secondary_color = (short)PIN(emblem->secondary_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+	g_profile_emblem.background_color = (short)PIN(emblem->background_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
 	g_profile_emblem.nameplate = (short)PIN(emblem->nameplate, 0, FIREFIGHT_NAMEPLATE_COUNT - 1);
 	save_profile_records(profile_index);
 	fill_sync_telemetry_session(profile_index, "auto_sync", &sync_session);
 	dispatch_telemetry_post_async(profile_index, &sync_session);
+}
+
+short firefight_stats_classify_mastery_weapon(char const *tag_name)
+{
+	if (!tag_name || !tag_name[0])
+		return NONE;
+	if (ff_str_contains_ci(tag_name, "grenade") ||
+		ff_str_contains_ci(tag_name, "frag") ||
+		ff_str_contains_ci(tag_name, "warthog") ||
+		ff_str_contains_ci(tag_name, "scorpion") ||
+		ff_str_contains_ci(tag_name, "banshee") ||
+		ff_str_contains_ci(tag_name, "ghost") ||
+		ff_str_contains_ci(tag_name, "vehicle") ||
+		ff_str_contains_ci(tag_name, "falling") ||
+		ff_str_contains_ci(tag_name, "melee"))
+	{
+		return NONE;
+	}
+	if (ff_str_contains_ci(tag_name, "plasma_pistol") || ff_str_contains_ci(tag_name, "plasma pistol"))
+		return 5;
+	if (ff_str_contains_ci(tag_name, "pistol") || ff_str_contains_ci(tag_name, "magnum"))
+		return 0;
+	if (ff_str_contains_ci(tag_name, "assault_rifle") || ff_str_contains_ci(tag_name, "assault rifle") || ff_str_contains_ci(tag_name, "ma5"))
+		return 1;
+	if (ff_str_contains_ci(tag_name, "shotgun") || ff_str_contains_ci(tag_name, "m90"))
+		return 2;
+	if (ff_str_contains_ci(tag_name, "sniper"))
+		return 3;
+	if (ff_str_contains_ci(tag_name, "rocket") || ff_str_contains_ci(tag_name, "spnkr"))
+		return 4;
+	if (ff_str_contains_ci(tag_name, "plasma_cannon") || ff_str_contains_ci(tag_name, "plasma cannon") ||
+		ff_str_contains_ci(tag_name, "fuel_rod") || ff_str_contains_ci(tag_name, "fuel rod"))
+	{
+		return 9;
+	}
+	if (ff_str_contains_ci(tag_name, "plasma_rifle") || ff_str_contains_ci(tag_name, "plasma rifle"))
+		return 6;
+	if (ff_str_contains_ci(tag_name, "needler") || ff_str_contains_ci(tag_name, "needle"))
+		return 7;
+	if (ff_str_contains_ci(tag_name, "flamethrower") || ff_str_contains_ci(tag_name, "flame"))
+		return 8;
+	return NONE;
+}
+
+void firefight_stats_record_weapon_kill(
+	long killing_player_index,
+	long killer_object_index,
+	long damage_definition_index)
+{
+	struct player_datum const *player;
+	char const *dmg_name;
+	short w = NONE;
+	long count;
+	short t;
+
+	if (killing_player_index == NONE)
+		return;
+	player = player_try_and_get(killing_player_index);
+	if (!player || player->local_player_index != 0)
+		return;
+
+	dmg_name = (damage_definition_index != NONE) ? tag_get_name(damage_definition_index) : NULL;
+	if (dmg_name)
+	{
+		if (ff_str_contains_ci(dmg_name, "grenade") ||
+			ff_str_contains_ci(dmg_name, "frag") ||
+			ff_str_contains_ci(dmg_name, "vehicle") ||
+			ff_str_contains_ci(dmg_name, "warthog") ||
+			ff_str_contains_ci(dmg_name, "scorpion") ||
+			ff_str_contains_ci(dmg_name, "banshee") ||
+			ff_str_contains_ci(dmg_name, "ghost") ||
+			ff_str_contains_ci(dmg_name, "falling") ||
+			ff_str_contains_ci(dmg_name, "melee"))
+		{
+			return;
+		}
+		w = firefight_stats_classify_mastery_weapon(dmg_name);
+	}
+
+	if (w == NONE)
+	{
+		long unit_idx = (player->unit_index != NONE) ? player->unit_index : killer_object_index;
+		struct unit_datum *unit = (unit_idx != NONE) ? unit_try_and_get(unit_idx) : NULL;
+		if (unit && unit->unit.current_weapon_index >= 0 &&
+			unit->unit.current_weapon_index < MAXIMUM_WEAPONS_PER_UNIT)
+		{
+			long weap_obj = unit->unit.weapon_object_indices[unit->unit.current_weapon_index];
+			struct object_datum *wobj = (weap_obj != NONE) ? object_try_and_get(weap_obj) : NULL;
+			if (wobj && wobj->definition_index != NONE)
+				w = firefight_stats_classify_mastery_weapon(tag_get_name(wobj->definition_index));
+		}
+	}
+
+	if (w < 0 || w >= FIREFIGHT_MASTERY_WEAPON_COUNT)
+		return;
+
+	load_profile_records(NONE);
+	count = ++g_career_stats.weapon_kills[w];
+	g_profile_records_dirty = TRUE;
+
+	for (t = 0; t < 4; t++)
+	{
+		if (count == s_mastery_kill_targets[t])
+		{
+			static char const *const s_tier_names[4] = { "BRONZE", "SILVER", "GOLD", "PLATINUM" };
+			char msg[96];
+			snprintf(msg, sizeof(msg), "NAMEPLATE UNLOCKED: %s %s!",
+				s_tier_names[t], s_mastery_weapon_names[w]);
+			print_hud_notice_to_all_local_players(msg);
+			save_profile_records(NONE);
+			return;
+		}
+	}
+	if ((count % 10L) == 0L || !game_in_progress())
+		save_profile_records(NONE);
+}
+
+long firefight_stats_get_career_level(long profile_index)
+{
+	struct firefight_mcc_rank_info rk;
+	firefight_stats_get_mcc_rank(profile_index, &rk);
+	return (long)(MAX(1, (int)rk.tour_number) - 1) * 30L + (long)PIN((int)rk.rank_in_tour, 1, 30);
+}
+
+static short count_unlocked_skull_achievements(void)
+{
+	short cnt = 0;
+	short i;
+	for (i = 0; i < 10; i++)
+	{
+		if (is_ach_bit_set((short)(_ach_skull_iron + i)))
+			cnt++;
+	}
+	return cnt;
+}
+
+static boolean all_achievements_unlocked(void)
+{
+	short i;
+	for (i = 0; i < HALO_ACHIEVEMENT_COUNT; i++)
+	{
+		if (!is_ach_bit_set(i))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static boolean all_ff_map_sets_unlocked(void)
+{
+	short i;
+	for (i = 0; i < 10; i++)
+	{
+		if (!is_ach_bit_set((short)(_ach_ff_a10 + i)))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+boolean firefight_stats_emblem_fg_unlocked(
+	long profile_index,
+	short fg_id,
+	char *out_req,
+	size_t req_sz,
+	long *out_cur,
+	long *out_target)
+{
+	static long const s_fg_levels[12] = { 5, 10, 15, 20, 25, 30, 40, 50, 65, 80, 100, 150 };
+	long lvl;
+	boolean ok = TRUE;
+	long cur = 1, tgt = 1;
+	char req[64] = "STARTER";
+
+	load_profile_records(profile_index);
+	lvl = firefight_stats_get_career_level(profile_index);
+
+	if (fg_id < 0 || fg_id >= FIREFIGHT_EMBLEM_FOREGROUND_COUNT)
+	{
+		ok = FALSE;
+		snprintf(req, sizeof(req), "UNKNOWN");
+	}
+	else if (fg_id < 12)
+	{
+		ok = TRUE;
+		snprintf(req, sizeof(req), "STARTER");
+	}
+	else if (fg_id < 24)
+	{
+		tgt = s_fg_levels[fg_id - 12];
+		cur = MIN(lvl, tgt);
+		ok = (lvl >= tgt);
+		snprintf(req, sizeof(req), "CAREER LEVEL %ld", tgt);
+	}
+	else if (fg_id == 24)
+	{
+		ok = is_ach_bit_set(_ach_ff_first_set);
+		cur = ok ? 1 : 0; tgt = 1;
+		snprintf(req, sizeof(req), "ACH: FF 1ST SET");
+	}
+	else if (fg_id == 25)
+	{
+		ok = is_ach_bit_set(_ach_camp_c10);
+		cur = ok ? 1 : 0; tgt = 1;
+		snprintf(req, sizeof(req), "ACH: 343 GUILTY SPARK");
+	}
+	else if (fg_id == 26)
+	{
+		ok = is_ach_bit_set(_ach_camp_complete);
+		cur = ok ? 1 : 0; tgt = 1;
+		snprintf(req, sizeof(req), "ACH: FINISH CAMPAIGN");
+	}
+	else if (fg_id == 27)
+	{
+		ok = is_ach_bit_set(_ach_camp_c20);
+		cur = ok ? 1 : 0; tgt = 1;
+		snprintf(req, sizeof(req), "ACH: THE LIBRARY");
+	}
+	else if (fg_id == 28)
+	{
+		ok = is_ach_bit_set(_ach_skull_elite_hunter);
+		cur = ok ? 1 : 0; tgt = 1;
+		snprintf(req, sizeof(req), "ACH: SKULL ELITE DROP");
+	}
+	else if (fg_id == 29)
+	{
+		ok = is_ach_bit_set(_ach_lvl_legendary);
+		cur = ok ? 1 : 0; tgt = 1;
+		snprintf(req, sizeof(req), "ACH: ANY LVL LEGENDARY");
+	}
+	else if (fg_id == 30)
+	{
+		short sc = count_unlocked_skull_achievements();
+		cur = MIN((long)sc, 5L); tgt = 5;
+		ok = (sc >= 5);
+		snprintf(req, sizeof(req), "ACH: %d/5 MAP SKULLS", (int)cur);
+	}
+	else
+	{
+		short ach_cnt = 0;
+		compute_unlocked_achievement_score(&ach_cnt);
+		ok = (all_achievements_unlocked() || lvl >= 301L);
+		cur = ok ? HALO_ACHIEVEMENT_COUNT : (long)ach_cnt;
+		tgt = HALO_ACHIEVEMENT_COUNT;
+		snprintf(req, sizeof(req), "100%% ACH OR TOUR 11");
+	}
+
+	if (out_req && req_sz > 0) snprintf(out_req, req_sz, "%s", req);
+	if (out_cur) *out_cur = cur;
+	if (out_target) *out_target = tgt;
+	return ok;
+}
+
+boolean firefight_stats_emblem_bg_unlocked(
+	long profile_index,
+	short bg_id,
+	char *out_req,
+	size_t req_sz,
+	long *out_cur,
+	long *out_target)
+{
+	static long const s_bg_levels[6] = { 10, 20, 35, 50, 65, 85 };
+	long lvl;
+	boolean ok = TRUE;
+	long cur = 1, tgt = 1;
+	char req[64] = "STARTER";
+
+	load_profile_records(profile_index);
+	lvl = firefight_stats_get_career_level(profile_index);
+
+	if (bg_id < 0 || bg_id >= FIREFIGHT_EMBLEM_BACKGROUND_COUNT)
+	{
+		ok = FALSE;
+		snprintf(req, sizeof(req), "UNKNOWN");
+	}
+	else if (bg_id < 8)
+	{
+		ok = TRUE;
+		snprintf(req, sizeof(req), "STARTER");
+	}
+	else if (bg_id < 14)
+	{
+		tgt = s_bg_levels[bg_id - 8];
+		cur = MIN(lvl, tgt);
+		ok = (lvl >= tgt);
+		snprintf(req, sizeof(req), "CAREER LEVEL %ld", tgt);
+	}
+	else if (bg_id == 14)
+	{
+		ok = is_ach_bit_set(_ach_camp_complete);
+		cur = ok ? 1 : 0; tgt = 1;
+		snprintf(req, sizeof(req), "ACH: FINISH CAMPAIGN");
+	}
+	else
+	{
+		ok = (is_ach_bit_set(_ach_camp_legendary) || is_ach_bit_set(_ach_ff_first_set));
+		cur = ok ? 1 : 0; tgt = 1;
+		snprintf(req, sizeof(req), "ACH: LEGENDARY OR FF SET");
+	}
+
+	if (out_req && req_sz > 0) snprintf(out_req, req_sz, "%s", req);
+	if (out_cur) *out_cur = cur;
+	if (out_target) *out_target = tgt;
+	return ok;
+}
+
+boolean firefight_stats_nameplate_is_animated(short np_id)
+{
+	if (np_id >= 10 && np_id <= 15)
+		return TRUE;
+	if (np_id >= 16 && np_id < FIREFIGHT_NAMEPLATE_EVENT_START)
+		return (((np_id - 16) % 4) == 3); /* Platinum Weapon Mastery tier */
+	if (np_id >= FIREFIGHT_NAMEPLATE_EVENT_START && np_id < FIREFIGHT_NAMEPLATE_FLAG_START)
+		return TRUE; /* Limited-Time Seasonal Event animated banners */
+	return FALSE;
+}
+
+boolean firefight_stats_nameplate_unlocked(
+	long profile_index,
+	short np_id,
+	char *out_req,
+	size_t req_sz,
+	long *out_cur,
+	long *out_target)
+{
+	long lvl;
+	boolean ok = FALSE;
+	long cur = 0, tgt = 1;
+	char req[64] = "LOCKED";
+
+	load_profile_records(profile_index);
+	lvl = firefight_stats_get_career_level(profile_index);
+
+	if (np_id == 0 || np_id == 1)
+	{
+		ok = TRUE; cur = 1; tgt = 1;
+		snprintf(req, sizeof(req), "STARTER");
+	}
+	else if (np_id == 2 || np_id == 3 || np_id == 4 || np_id == 5 || np_id == 6 || np_id == 13)
+	{
+		static long const s_lvl_map[6] = { 10, 20, 35, 50, 75, 150 };
+		int li = (np_id == 13) ? 5 : (np_id - 2);
+		tgt = s_lvl_map[li];
+		cur = MIN(lvl, tgt);
+		ok = (lvl >= tgt);
+		snprintf(req, sizeof(req), "CAREER LEVEL %ld", tgt);
+	}
+	else if (np_id == 7)
+	{
+		ok = is_ach_bit_set(_ach_ff_first_set);
+		cur = ok ? 1 : 0; tgt = 1;
+		snprintf(req, sizeof(req), "ACH: FF 1ST SET");
+	}
+	else if (np_id == 8)
+	{
+		ok = is_ach_bit_set(_ach_lvl_legendary);
+		cur = ok ? 1 : 0; tgt = 1;
+		snprintf(req, sizeof(req), "ACH: ANY LVL LEGENDARY");
+	}
+	else if (np_id == 9)
+	{
+		ok = is_ach_bit_set(_ach_camp_complete);
+		cur = ok ? 1 : 0; tgt = 1;
+		snprintf(req, sizeof(req), "ACH: FINISH CAMPAIGN");
+	}
+	else if (np_id == 10)
+	{
+		ok = is_ach_bit_set(_ach_camp_legendary);
+		cur = ok ? 1 : 0; tgt = 1;
+		snprintf(req, sizeof(req), "ACH: CAMPAIGN LEGENDARY");
+	}
+	else if (np_id == 11)
+	{
+		short cnt = 0, i;
+		for (i = 0; i < 10; i++)
+		{
+			if (is_ach_bit_set((short)(_ach_ff_a10 + i)))
+				cnt++;
+		}
+		ok = all_ff_map_sets_unlocked();
+		cur = cnt; tgt = 10;
+		snprintf(req, sizeof(req), "ACH: ALL 10 FF SETS");
+	}
+	else if (np_id == 12)
+	{
+		short cnt = count_unlocked_skull_achievements();
+		if (is_ach_bit_set(_ach_skull_elite_hunter))
+			cnt++;
+		ok = (cnt >= 11);
+		cur = cnt; tgt = 11;
+		snprintf(req, sizeof(req), "ACH: ALL SKULLS + ELITE");
+	}
+	else if (np_id == 14)
+	{
+		short ach_cnt = 0;
+		compute_unlocked_achievement_score(&ach_cnt);
+		ok = all_achievements_unlocked();
+		cur = ach_cnt; tgt = HALO_ACHIEVEMENT_COUNT;
+		snprintf(req, sizeof(req), "ACH: ALL %d ACHIEVEMENTS", (int)HALO_ACHIEVEMENT_COUNT);
+	}
+	else if (np_id == 15)
+	{
+		short plat_cnt = 0, w;
+		for (w = 0; w < FIREFIGHT_MASTERY_WEAPON_COUNT; w++)
+		{
+			if (g_career_stats.weapon_kills[w] >= 500L)
+				plat_cnt++;
+		}
+		ok = (lvl >= 301L || plat_cnt >= FIREFIGHT_MASTERY_WEAPON_COUNT);
+		cur = ok ? 10L : (long)plat_cnt;
+		tgt = 10L;
+		snprintf(req, sizeof(req), "TOUR 11 OR 10 PLATINUM");
+	}
+	else if (np_id >= 16 && np_id < FIREFIGHT_NAMEPLATE_EVENT_START)
+	{
+		short w = (short)((np_id - 16) / 4);
+		short t = (short)((np_id - 16) % 4);
+		long kills = g_career_stats.weapon_kills[w];
+		tgt = s_mastery_kill_targets[t];
+		cur = MIN(kills, tgt);
+		ok = (kills >= tgt);
+		snprintf(req, sizeof(req), "%s (%ld/%ld)", s_mastery_weapon_names[w], cur, tgt);
+	}
+	else if (np_id >= FIREFIGHT_NAMEPLATE_EVENT_START && np_id < FIREFIGHT_NAMEPLATE_FLAG_START)
+	{
+		ok = faber_events_is_nameplate_unlocked(np_id, req, sizeof(req), &cur, &tgt);
+	}
+	else if (np_id >= FIREFIGHT_NAMEPLATE_FLAG_START && np_id < FIREFIGHT_NAMEPLATE_COUNT)
+	{
+		ok = TRUE;
+		cur = 1;
+		tgt = 1;
+		snprintf(req, sizeof(req), "FREE / ALWAYS UNLOCKED");
+	}
+
+	if (out_req && req_sz > 0) snprintf(out_req, req_sz, "%s", req);
+	if (out_cur) *out_cur = cur;
+	if (out_target) *out_target = tgt;
+	return ok;
+}
+
+void firefight_stats_nameplate_unlock_details(
+	short np_id,
+	char *out_cat,
+	size_t cat_sz,
+	char *out_desc,
+	size_t desc_sz)
+{
+	char const *cat = "CORE";
+	char desc[224];
+
+	desc[0] = '\0';
+	if (np_id == 0)
+	{
+		cat = "CORE";
+		snprintf(desc, sizeof(desc),
+			"Starter nameplate unlocked for all Spartans. Features the UNSC Pillar of Autumn hull crest.");
+	}
+	else if (np_id == 1)
+	{
+		cat = "CORE";
+		snprintf(desc, sizeof(desc),
+			"Starter nameplate unlocked for all Spartans. Commemorates ODST ringfall onto Installation 04.");
+	}
+	else if (np_id >= 2 && np_id <= 6)
+	{
+		static long const s_lvl_core[5] = { 10, 20, 35, 50, 75 };
+		cat = "CORE";
+		snprintf(desc, sizeof(desc),
+			"Reach Career Level %ld by earning XP in Campaign, Firefight, and Multiplayer matches.",
+			s_lvl_core[np_id - 2]);
+	}
+	else if (np_id == 7)
+	{
+		cat = "CORE";
+		snprintf(desc, sizeof(desc),
+			"Complete 1 full Firefight Set on any map to unlock the FF: 1st Set achievement and this banner.");
+	}
+	else if (np_id == 8)
+	{
+		cat = "CORE";
+		snprintf(desc, sizeof(desc),
+			"Complete any Campaign mission on Legendary difficulty to earn the LVL: Legendary achievement.");
+	}
+	else if (np_id == 9)
+	{
+		cat = "CORE";
+		snprintf(desc, sizeof(desc),
+			"Complete all 10 Halo: Combat Evolved Campaign missions on any difficulty (Finish Campaign).");
+	}
+	else if (np_id == 10)
+	{
+		cat = "PRESTIGE";
+		snprintf(desc, sizeof(desc),
+			"Complete all 10 Halo: CE Campaign missions on Legendary difficulty. Features animated shield FX.");
+	}
+	else if (np_id == 11)
+	{
+		cat = "PRESTIGE";
+		snprintf(desc, sizeof(desc),
+			"Complete at least 1 Firefight Set on all 10 Halo: CE maps. Animated Firefight Legend banner.");
+	}
+	else if (np_id == 12)
+	{
+		cat = "PRESTIGE";
+		snprintf(desc, sizeof(desc),
+			"Find all 10 hidden Legendary map skulls and slay a Skull-Carrier Elite. Animated Skullmaster banner.");
+	}
+	else if (np_id == 13)
+	{
+		cat = "PRESTIGE";
+		snprintf(desc, sizeof(desc),
+			"Reach Career Level 150 (Master Class) across all modes to earn this animated gold-trimmed banner.");
+	}
+	else if (np_id == 14)
+	{
+		cat = "PRESTIGE";
+		snprintf(desc, sizeof(desc),
+			"Unlock all %d Faber Edition achievements to claim the animated Slipspace Prestige nameplate.",
+			(int)HALO_ACHIEVEMENT_COUNT);
+	}
+	else if (np_id == 15)
+	{
+		cat = "PRESTIGE";
+		snprintf(desc, sizeof(desc),
+			"Reach Tour 11 (Career Level 301) or unlock Platinum Mastery (500 kills) with all 10 weapons. Animated.");
+	}
+	else if (np_id >= 16 && np_id < FIREFIGHT_NAMEPLATE_EVENT_START)
+	{
+		static char const *const s_tier_names[4] = { "Bronze", "Silver", "Gold", "Platinum" };
+		short w = (short)((np_id - 16) / 4);
+		short t = (short)((np_id - 16) % 4);
+		cat = "WEAPONS";
+		snprintf(desc, sizeof(desc),
+			"Eliminate %ld enemies using the %s in Campaign, Firefight, or Multiplayer for %s Mastery%s.",
+			s_mastery_kill_targets[t],
+			s_mastery_weapon_names[w],
+			s_tier_names[t],
+			(t == 3) ? " (Animated)" : "");
+	}
+	else if (np_id >= FIREFIGHT_NAMEPLATE_EVENT_START && np_id < FIREFIGHT_NAMEPLATE_FLAG_START)
+	{
+		struct faber_live_event ev;
+		cat = "EVENTS";
+		if (faber_events_find_by_nameplate(np_id, &ev))
+		{
+			snprintf(desc, sizeof(desc), "%s [%s | %s -> %s]",
+				ev.description,
+				ev.currently_active ? "ACTIVE NOW" : "OFF-SEASON",
+				ev.start_utc, ev.end_utc);
+		}
+		else
+		{
+			snprintf(desc, sizeof(desc), "Limited-time Seasonal Event Nameplate synced via HaloStats.cc.");
+		}
+	}
+	else if (np_id >= FIREFIGHT_NAMEPLATE_FLAG_START && np_id < FIREFIGHT_NAMEPLATE_COUNT)
+	{
+		short cidx = (short)(np_id - FIREFIGHT_NAMEPLATE_FLAG_START);
+		cat = "FLAGS";
+		snprintf(desc, sizeof(desc),
+			"Free %s Country Flag nameplate. Unlocked immediately for all players.",
+			firefight_stats_country_name_str(cidx));
+	}
+	else
+	{
+		snprintf(desc, sizeof(desc), "Custom UNSC Service Nameplate.");
+	}
+
+	if (out_cat && cat_sz > 0) snprintf(out_cat, cat_sz, "%s", cat);
+	if (out_desc && desc_sz > 0) snprintf(out_desc, desc_sz, "%s", desc);
+}
+
+boolean firefight_stats_get_next_weapon_mastery(
+	long profile_index,
+	char *out_label,
+	size_t lbl_sz,
+	long *out_cur,
+	long *out_target)
+{
+	short best_w = 0;
+	short best_t = 0;
+	long best_rem = 1000000L;
+	long best_cur = 0;
+	long best_tgt = 50;
+	short w, t;
+	boolean found = FALSE;
+
+	load_profile_records(profile_index);
+	for (w = 0; w < FIREFIGHT_MASTERY_WEAPON_COUNT; w++)
+	{
+		long kills = g_career_stats.weapon_kills[w];
+		for (t = 0; t < 4; t++)
+		{
+			long tgt = s_mastery_kill_targets[t];
+			if (kills < tgt)
+			{
+				long rem = tgt - kills;
+				if (!found || rem < best_rem)
+				{
+					found = TRUE;
+					best_rem = rem;
+					best_w = w;
+					best_t = t;
+					best_cur = kills;
+					best_tgt = tgt;
+				}
+				break;
+			}
+		}
+	}
+
+	if (found)
+	{
+		static char const *const s_tier_names[4] = { "BRONZE", "SILVER", "GOLD", "PLATINUM" };
+		if (out_label && lbl_sz > 0)
+			snprintf(out_label, lbl_sz, "%s %s", s_tier_names[best_t], s_mastery_weapon_names[best_w]);
+		if (out_cur) *out_cur = best_cur;
+		if (out_target) *out_target = best_tgt;
+		return TRUE;
+	}
+
+	if (out_label && lbl_sz > 0)
+		snprintf(out_label, lbl_sz, "ALL 40 WEAPON CARDS MASTERED");
+	if (out_cur) *out_cur = 500;
+	if (out_target) *out_target = 500;
+	return FALSE;
+}
+
+static void append_mod_tag(char *out_tags, size_t tags_sz, char const *tag)
+{
+	size_t cur_len;
+	size_t tag_len;
+	if (!out_tags || tags_sz == 0 || !tag || !tag[0])
+		return;
+	cur_len = strlen(out_tags);
+	tag_len = strlen(tag);
+	if (cur_len == 0)
+	{
+		snprintf(out_tags, tags_sz, "%s", tag);
+	}
+	else if (cur_len + 1 + tag_len < tags_sz)
+	{
+		snprintf(out_tags + cur_len, tags_sz - cur_len, ",%s", tag);
+	}
+}
+
+static short classify_mp_gametype_and_mods(
+	char *out_variant_name,
+	size_t name_sz,
+	boolean *out_modified,
+	char *out_mod_tags,
+	size_t tags_sz)
+{
+	struct game_variant_options const *opts = game_variant_options_get();
+	short mode = game_modes_variant_mode(&global_variant, opts);
+	short gt_idx = _ff_mp_gt_slayer;
+	boolean modified = FALSE;
+	char name_buf[48];
+	char clean_name[48];
+	size_t npos = 0;
+	short i;
+
+	if (out_variant_name && name_sz > 0)
+		out_variant_name[0] = '\0';
+	if (out_mod_tags && tags_sz > 0)
+		out_mod_tags[0] = '\0';
+
+	if (mode == _game_mode_swat)
+		gt_idx = _ff_mp_gt_swat;
+	else if (mode == _game_mode_infection)
+		gt_idx = _ff_mp_gt_infection;
+	else if (mode == _game_mode_gun_game)
+		gt_idx = _ff_mp_gt_gun_game;
+	else
+	{
+		switch (global_variant.game_engine_index)
+		{
+		case game_engine_ctf:
+			gt_idx = _ff_mp_gt_ctf;
+			break;
+		case game_engine_oddball:
+			gt_idx = _ff_mp_gt_oddball;
+			break;
+		case game_engine_king:
+			gt_idx = _ff_mp_gt_koth;
+			break;
+		case game_engine_race:
+			gt_idx = _ff_mp_gt_race;
+			break;
+		case game_engine_slayer:
+		default:
+			gt_idx = _ff_mp_gt_slayer;
+			break;
+		}
+	}
+
+	csmemset(name_buf, 0, sizeof(name_buf));
+	for (i = 0; i < 12 && global_variant.human_readable_game_description[i] != 0 && npos + 1 < sizeof(name_buf); i++)
+	{
+		wchar_t wc = global_variant.human_readable_game_description[i];
+		if (wc >= 32 && wc <= 126)
+			name_buf[npos++] = (char)wc;
+		else
+			name_buf[npos++] = ' ';
+	}
+	name_buf[npos] = '\0';
+	sanitize_colon_field(name_buf, clean_name, sizeof(clean_name));
+	if (out_variant_name && name_sz > 0)
+		snprintf(out_variant_name, name_sz, "%s", clean_name[0] ? clean_name : s_mp_gametype_keys[gt_idx]);
+
+	if (TEST_FLAG(global_variant.universal_variant.flags, _game_variant_infinite_grenades_bit))
+	{
+		modified = TRUE;
+		append_mod_tag(out_mod_tags, tags_sz, "Inf Nades");
+	}
+	if (TEST_FLAG(global_variant.universal_variant.flags, _game_variant_no_shields_bit) && mode != _game_mode_swat)
+	{
+		modified = TRUE;
+		append_mod_tag(out_mod_tags, tags_sz, "No Shields");
+	}
+	if (TEST_FLAG(global_variant.universal_variant.flags, _game_variant_always_invisible_bit))
+	{
+		modified = TRUE;
+		append_mod_tag(out_mod_tags, tags_sz, "Active Camo");
+	}
+	if (global_variant.universal_variant.health < 0.99f || global_variant.universal_variant.health > 1.01f)
+	{
+		char hp_tag[24];
+		modified = TRUE;
+		snprintf(hp_tag, sizeof(hp_tag), "%d%% HP", (int)(global_variant.universal_variant.health * 100.0f + 0.5f));
+		append_mod_tag(out_mod_tags, tags_sz, hp_tag);
+	}
+	if (global_variant.universal_variant.lives > 0)
+	{
+		modified = TRUE;
+		append_mod_tag(out_mod_tags, tags_sz, "Limited Lives");
+	}
+	if (opts)
+	{
+		if (opts->loadout == _loadout_custom)
+		{
+			modified = TRUE;
+			append_mod_tag(out_mod_tags, tags_sz, "Custom Loadout");
+		}
+		if (opts->no_map_weapons)
+		{
+			modified = TRUE;
+			append_mod_tag(out_mod_tags, tags_sz, "No Map Weapons");
+		}
+		if (opts->hardcore)
+		{
+			modified = TRUE;
+			append_mod_tag(out_mod_tags, tags_sz, "Hardcore");
+		}
+		if (opts->friendly_fire == _friendly_fire_off && global_variant.universal_variant.teams)
+		{
+			modified = TRUE;
+			append_mod_tag(out_mod_tags, tags_sz, "FF Off");
+		}
+		if (opts->radar_players == _radar_players_none && !opts->hardcore && mode != _game_mode_swat)
+		{
+			modified = TRUE;
+			append_mod_tag(out_mod_tags, tags_sz, "No Radar");
+		}
+	}
+	if (g_forge_session_enabled)
+	{
+		modified = TRUE;
+		append_mod_tag(out_mod_tags, tags_sz, "Forge Session");
+	}
+
+	if (out_modified)
+		*out_modified = modified;
+	return gt_idx;
+}
+
+static uint32_t fnv1a_step_u32(uint32_t h, uint32_t v)
+{
+	h ^= (v & 0xFFu);
+	h *= 16777619u;
+	h ^= ((v >> 8) & 0xFFu);
+	h *= 16777619u;
+	return h;
+}
+
+static void build_ranked_match_id(
+	char const *map_key,
+	short gt_idx,
+	long total_players,
+	char *out_id,
+	size_t id_sz)
+{
+	uint32_t meta_h = 0x811C9DC5u;
+	uint32_t roster_sum = 0;
+	struct data_iterator iterator;
+	struct player_datum *p;
+	long bucket = (long)(time(NULL) / 300);
+	size_t i;
+
+	if (!out_id || id_sz == 0)
+		return;
+	for (i = 0; map_key && map_key[i]; i++)
+	{
+		meta_h ^= (uint8_t)map_key[i];
+		meta_h *= 16777619u;
+	}
+	meta_h = fnv1a_step_u32(meta_h, (uint32_t)(gt_idx + 1));
+	meta_h = fnv1a_step_u32(meta_h, (uint32_t)total_players);
+	meta_h ^= (uint32_t)bucket;
+	meta_h *= 16777619u;
+
+	if (player_data)
+	{
+		data_iterator_new(&iterator, player_data);
+		while ((p = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+		{
+			uint32_t ph = 0x811C9DC5u;
+			short c;
+			for (c = 0; c < 12 && p->name[c] != 0; c++)
+				ph = fnv1a_step_u32(ph, (uint32_t)p->name[c]);
+			roster_sum += ph;
+		}
+	}
+	snprintf(out_id, id_sz, "rnk_%08lx_%08lx", (unsigned long)meta_h, (unsigned long)roster_sum);
 }
 
 void firefight_stats_record_campaign_mission_end(
@@ -2226,6 +4059,8 @@ void firefight_stats_record_campaign_mission_end(
 	g_session_stats_recorded = TRUE;
 
 	load_profile_records(NONE);
+	if (session_is_tainted_for_competitive())
+		return;
 	normalize_map_key(raw_map, key, sizeof(key));
 
 	g_career_stats.total_matches++;
@@ -2290,6 +4125,13 @@ void firefight_stats_record_campaign_mission_end(
 		short camp_idx = camp_map_index_from_key(key);
 		if (camp_idx != NONE)
 		{
+			struct firefight_campaign_mission_rec *cm = &g_camp_missions[camp_idx];
+			if (difficulty > cm->best_difficulty)
+				cm->best_difficulty = difficulty;
+			if (score > cm->best_score)
+				cm->best_score = score;
+			if (seconds > 0 && (cm->best_seconds <= 0 || seconds < cm->best_seconds))
+				cm->best_seconds = seconds;
 			set_ach_bit_internal((short)(_ach_camp_a10 + camp_idx), TRUE);
 			if (difficulty >= 1)
 				set_ach_bit_internal(_ach_lvl_normal, TRUE);
@@ -2298,6 +4140,8 @@ void firefight_stats_record_campaign_mission_end(
 			if (difficulty >= 3)
 				set_ach_bit_internal(_ach_lvl_legendary, TRUE);
 		}
+		record_recent_match_entry(key, "Campaign", TRUE, (short)MIN(32000L, kills), (short)MIN(32000L, deaths), 0, score);
+		faber_events_notify_progress("matches", 1);
 		sync_retroactive_achievements(TRUE);
 	}
 
@@ -2345,6 +4189,8 @@ void firefight_stats_record_match_end(char const *map_name)
 	g_session_stats_recorded = TRUE;
 
 	load_profile_records(NONE);
+	if (session_is_tainted_for_competitive())
+		return;
 
 	for (i = 0; i < NUMBER_OF_SKULLS; i++)
 	{
@@ -2480,7 +4326,14 @@ void firefight_stats_record_match_end(char const *map_name)
 		set_ach_bit_internal(_ach_ff_first_set, TRUE);
 		if (camp_idx != NONE)
 			set_ach_bit_internal((short)(_ach_ff_a10 + camp_idx), TRUE);
+		faber_events_notify_progress("ff_sets", sets_this_match);
 	}
+	if (waves_cleared > 0)
+		faber_events_notify_progress("flood_waves", waves_cleared);
+	faber_events_notify_progress("matches", 1);
+	record_recent_match_entry(key, "Firefight", ff_state.match_won ? TRUE : FALSE,
+		(short)MIN(32000L, total_kills), (short)MIN(32000L, total_deaths),
+		(short)MIN(32000L, total_assists), session_score);
 
 	save_profile_records(NONE);
 
@@ -2517,13 +4370,35 @@ void firefight_stats_record_multiplayer_match_end(char const *map_name)
 		multiplayer_gamemode_is_ranked() ||
 		game_modes_variant_is_ranked(&global_variant, game_variant_options_get());
 	struct firefight_telemetry_session session;
+	short gt_idx = _ff_mp_gt_slayer;
+	char variant_name[48];
+	boolean is_modified = FALSE;
+	char mod_tags[128];
+	short outcome = NONE;
+	long active_player_count = 0;
+	long primary_player_index;
 
 	if (firefight_active() || g_session_stats_recorded)
 		return;
 	g_session_stats_recorded = TRUE;
 
 	load_profile_records(NONE);
+	if (session_is_tainted_for_competitive())
+		return;
 	normalize_map_key(raw_map, key, sizeof(key));
+	gt_idx = classify_mp_gametype_and_mods(variant_name, sizeof(variant_name), &is_modified, mod_tags, sizeof(mod_tags));
+
+	if (player_data)
+	{
+		struct data_iterator iterator;
+		struct player_datum *p;
+		data_iterator_new(&iterator, player_data);
+		while ((p = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+		{
+			if (!p->quit_out_of_game)
+				active_player_count++;
+		}
+	}
 
 	for (local_player_idx = 0; local_player_idx < MAXIMUM_NUMBER_OF_LOCAL_PLAYERS; local_player_idx++)
 	{
@@ -2540,6 +4415,27 @@ void firefight_stats_record_multiplayer_match_end(char const *map_name)
 		local_score += MAX(0L, local_kills * 100L);
 	}
 
+	primary_player_index = local_player_get_player_index(0);
+	if (primary_player_index != NONE)
+	{
+		if (!global_variant.universal_variant.teams && active_player_count >= 2)
+		{
+			struct game_engine_place place = game_engine_get_place(primary_player_index, _get_score_individual);
+			long win_places = MAX(1L, active_player_count / 2L);
+
+			if (TEST_FLAG(place.flags, _place_all_tied))
+				outcome = NONE;
+			else if (place.place < win_places)
+				outcome = TRUE;
+			else
+				outcome = FALSE;
+		}
+		else
+		{
+			outcome = game_engine_did_player_win((short)primary_player_index);
+		}
+	}
+
 	g_career_stats.total_matches++;
 	g_career_stats.total_kills += local_kills;
 	g_career_stats.total_deaths += local_deaths;
@@ -2549,57 +4445,47 @@ void firefight_stats_record_multiplayer_match_end(char const *map_name)
 	g_career_stats.total_score += local_score;
 	g_career_stats.total_seconds += session_seconds;
 
+	if (gt_idx >= 0 && gt_idx < FIREFIGHT_MP_GAMETYPE_COUNT)
+	{
+		g_gametype_stats[gt_idx].matches++;
+		if (outcome == TRUE)
+			g_gametype_stats[gt_idx].wins++;
+		g_gametype_stats[gt_idx].kills += local_kills;
+		g_gametype_stats[gt_idx].deaths += local_deaths;
+		g_gametype_stats[gt_idx].assists += local_assists;
+		g_gametype_stats[gt_idx].score += local_score;
+		if (is_modified)
+			g_gametype_stats[gt_idx].modified_matches++;
+	}
+	if (!is_ranked && is_modified)
+	{
+		g_custom_social_stats.matches++;
+		if (outcome == TRUE)
+			g_custom_social_stats.wins++;
+		g_custom_social_stats.kills += local_kills;
+		g_custom_social_stats.deaths += local_deaths;
+		g_custom_social_stats.assists += local_assists;
+		g_custom_social_stats.score += local_score;
+		g_custom_social_stats.modified_matches++;
+	}
+
 	firefight_stats_add_xp(
 		1500L + local_kills * 100L + local_assists * 50L,
 		"Multiplayer Match Complete");
 	advance_challenge_metric(_ff_challenge_cat_multiplayer, _chal_metric_completions, 1);
+	if (outcome == TRUE)
+		advance_challenge_metric(_ff_challenge_cat_multiplayer, _chal_metric_mp_wins, 1);
 	if (local_kills > 0)
 		advance_challenge_metric(_ff_challenge_cat_multiplayer, _chal_metric_kills, local_kills);
+	if (local_assists > 0)
+		advance_challenge_metric(_ff_challenge_cat_multiplayer, _chal_metric_assists, local_assists);
 	if (local_score > 0)
 		advance_challenge_metric(_ff_challenge_cat_multiplayer, _chal_metric_score, local_score);
+	if (!is_ranked)
+		advance_challenge_metric(_ff_challenge_cat_multiplayer, _chal_metric_custom_or_social, 1);
 
 	if (is_ranked)
 	{
-		long primary_player_index = local_player_get_player_index(0);
-		short outcome = NONE;
-		if (primary_player_index != NONE)
-		{
-			if (!global_variant.universal_variant.teams)
-			{
-				/* Halo 3 Lone Wolves (FFA): Top 50% (1st-3rd of 6, 1st-4th of 8) counts as a win */
-				struct data_iterator iterator;
-				struct player_datum *p;
-				long total_players = 0;
-
-				data_iterator_new(&iterator, player_data);
-				while ((p = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
-				{
-					if (!p->quit_out_of_game)
-						total_players++;
-				}
-				if (total_players >= 2)
-				{
-					struct game_engine_place place = game_engine_get_place(primary_player_index, _get_score_individual);
-					long win_places = MAX(1L, total_players / 2L);
-
-					if (TEST_FLAG(place.flags, _place_all_tied))
-						outcome = NONE;
-					else if (place.place < win_places)
-						outcome = TRUE;
-					else
-						outcome = FALSE;
-				}
-				else
-				{
-					outcome = game_engine_did_player_win((short)primary_player_index);
-				}
-			}
-			else
-			{
-				outcome = game_engine_did_player_win((short)primary_player_index);
-			}
-		}
-
 		g_career_stats.ranked_matches++;
 		g_career_stats.ranked_kills += local_kills;
 		g_career_stats.ranked_deaths += local_deaths;
@@ -2630,6 +4516,18 @@ void firefight_stats_record_multiplayer_match_end(char const *map_name)
 		g_career_stats.mp_score += local_score;
 	}
 
+	faber_events_notify_progress("matches", 1);
+	record_recent_match_entry_ext(
+		key,
+		is_ranked ? "Ranked MP" : (is_modified ? "Custom" : "Social MP"),
+		s_mp_gametype_keys[gt_idx],
+		variant_name,
+		is_modified,
+		mod_tags,
+		is_ranked ? (outcome == TRUE) : (outcome != FALSE),
+		(short)MIN(32000L, local_kills), (short)MIN(32000L, local_deaths),
+		(short)MIN(32000L, local_assists), local_score);
+
 	save_profile_records(NONE);
 
 	csmemset(&session, 0, sizeof(session));
@@ -2650,6 +4548,17 @@ void firefight_stats_record_multiplayer_match_end(char const *map_name)
 	session.generators_defended = 0;
 	session.duration_seconds = session_seconds;
 	session.skulls_unlocked_count = count_unlocked_skulls();
+	if (is_ranked && active_player_count >= 2)
+	{
+		session.has_attestation = TRUE;
+		build_ranked_match_id(key, gt_idx, active_player_count, session.att_match_id, sizeof(session.att_match_id));
+		session.att_player_count = (short)MIN(16L, active_player_count);
+		session.att_won = (outcome == TRUE) ? 1 : ((outcome == FALSE) ? 0 : 2);
+		session.att_kills = local_kills;
+		session.att_deaths = local_deaths;
+		session.att_score = local_score;
+		session.att_is_host = (global_network_game_server_get() != NULL);
+	}
 	dispatch_telemetry_post_async(NONE, &session);
 }
 
@@ -2696,6 +4605,8 @@ void firefight_stats_on_map_dispose(void)
 
 		g_session_stats_recorded = TRUE;
 		load_profile_records(NONE);
+		if (session_is_tainted_for_competitive())
+			return;
 		normalize_map_key(map_name, key, sizeof(key));
 
 		for (lp = 0; lp < MAXIMUM_NUMBER_OF_LOCAL_PLAYERS; lp++)
@@ -2836,13 +4747,17 @@ short firefight_stats_get_achievement_points(short ach_id)
 void firefight_stats_get_achievement_score(long profile_index, short *out_score, short *out_max_score)
 {
 	short score;
+	short max_score = 0;
+	short i;
 
 	load_profile_records(profile_index);
 	score = compute_unlocked_achievement_score(NULL);
+	for (i = 0; i < HALO_ACHIEVEMENT_COUNT; i++)
+		max_score += s_achievement_defs[i].points;
 	if (out_score)
 		*out_score = score;
 	if (out_max_score)
-		*out_max_score = 1000;
+		*out_max_score = max_score;
 }
 
 boolean firefight_stats_get_achievement_info(
@@ -3243,6 +5158,12 @@ void firefight_stats_add_xp(long xp_amount, char const *reason)
 	g_career_stats.career_xp += xp_amount;
 	compute_mcc_rank_from_xp(g_career_stats.career_xp, &after_rk);
 
+	{
+		long before_lvl = (long)(MAX(1, (int)before_rk.tour_number) - 1) * 30L + (long)PIN((int)before_rk.rank_in_tour, 1, 30);
+		long after_lvl = (long)(MAX(1, (int)after_rk.tour_number) - 1) * 30L + (long)PIN((int)after_rk.rank_in_tour, 1, 30);
+		check_announce_level_cosmetic_unlocks(before_lvl, after_lvl);
+	}
+
 	if (after_rk.tour_number > before_rk.tour_number)
 	{
 		char msg[96];
@@ -3343,6 +5264,12 @@ void firefight_stats_notify_enemy_kill(
 	long kill_xp = 50L;
 
 	load_profile_records(NONE);
+	if (session_is_tainted_for_competitive())
+		return;
+	if (headshot)
+		g_career_stats.total_headshots++;
+	if (category == _ff_challenge_cat_campaign)
+		g_career_stats.campaign_kills++;
 	if (headshot)
 		kill_xp += 25L;
 	if (melee || grenade)
@@ -3353,8 +5280,12 @@ void firefight_stats_notify_enemy_kill(
 	firefight_stats_add_xp(kill_xp, NULL);
 
 	advance_challenge_metric(category, _chal_metric_kills, 1);
+	faber_events_notify_progress("kills", 1);
 	if (headshot)
+	{
 		advance_challenge_metric(category, _chal_metric_headshots, 1);
+		faber_events_notify_progress("headshots", 1);
+	}
 	if (melee)
 	{
 		advance_challenge_metric(category, _chal_metric_melee, 1);
@@ -3370,6 +5301,54 @@ void firefight_stats_notify_enemy_kill(
 	if (points > 0)
 		advance_challenge_metric(category, _chal_metric_score, points);
 	g_profile_records_dirty = TRUE;
+}
+
+void firefight_stats_notify_campaign_kill(boolean headshot)
+{
+	load_profile_records(NONE);
+	if (session_is_tainted_for_competitive())
+		return;
+	g_career_stats.campaign_kills++;
+	if (headshot)
+		g_career_stats.total_headshots++;
+	g_profile_records_dirty = TRUE;
+}
+
+void firefight_stats_get_skull_milestone_progress(
+	long profile_index,
+	long *out_campaign_kills,
+	long *out_total_headshots,
+	long *out_legendary_missions,
+	long *out_ff_sets)
+{
+	static char const *const s_camp_levels[10] =
+	{
+		"levels\\a10\\a10", "levels\\a30\\a30", "levels\\a50\\a50",
+		"levels\\b30\\b30", "levels\\b40\\b40", "levels\\c10\\c10",
+		"levels\\c20\\c20", "levels\\c40\\c40", "levels\\d20\\d20",
+		"levels\\d40\\d40"
+	};
+	long leg_missions = 0;
+	short i;
+
+	load_profile_records(profile_index);
+	for (i = 0; i < 10; i++)
+	{
+		struct campaign_score_record crec;
+		if (campaign_score_level_record(s_camp_levels[i], profile_index, &crec) &&
+			crec.difficulty >= _game_difficulty_level_impossible)
+		{
+			leg_missions++;
+		}
+	}
+	if (out_campaign_kills)
+		*out_campaign_kills = MAX(g_career_stats.campaign_kills, g_career_stats.total_kills);
+	if (out_total_headshots)
+		*out_total_headshots = MAX(0L, g_career_stats.total_headshots);
+	if (out_legendary_missions)
+		*out_legendary_missions = leg_missions;
+	if (out_ff_sets)
+		*out_ff_sets = MAX(0L, g_career_stats.total_sets_completed);
 }
 
 short firefight_stats_get_challenges(
@@ -3452,4 +5431,194 @@ void firefight_stats_get_challenge_summary(
 		*out_weekly_done = w_done;
 	if (out_weekly_total)
 		*out_weekly_total = w_total;
+}
+
+/* ---------- Extended Service Record, Pinned Achievements, Country & Identity Helpers */
+
+boolean firefight_stats_get_campaign_mission(long profile_index, short mission_index, struct firefight_campaign_mission_rec *out_rec)
+{
+	static char const *const s_camp_levels[10] =
+	{
+		"levels\\a10\\a10", "levels\\a30\\a30", "levels\\a50\\a50",
+		"levels\\b30\\b30", "levels\\b40\\b40", "levels\\c10\\c10",
+		"levels\\c20\\c20", "levels\\c40\\c40", "levels\\d20\\d20",
+		"levels\\d40\\d40"
+	};
+	struct campaign_score_record crec;
+
+	if (!out_rec || mission_index < 0 || mission_index >= FIREFIGHT_CAMPAIGN_MISSION_COUNT)
+		return FALSE;
+
+	load_profile_records(profile_index);
+	*out_rec = g_camp_missions[mission_index];
+	if (campaign_score_level_record(s_camp_levels[mission_index], profile_index, &crec))
+	{
+		if (crec.difficulty > out_rec->best_difficulty && crec.difficulty <= 3)
+			out_rec->best_difficulty = crec.difficulty;
+		if (crec.score > out_rec->best_score)
+			out_rec->best_score = crec.score;
+	}
+	return TRUE;
+}
+
+short firefight_stats_get_recent_matches(long profile_index, struct firefight_recent_match *out_list, short max_count)
+{
+	short n, i;
+	if (!out_list || max_count <= 0)
+		return 0;
+	load_profile_records(profile_index);
+	n = MIN(g_recent_match_count, max_count);
+	for (i = 0; i < n; i++)
+		out_list[i] = g_recent_matches[i];
+	return n;
+}
+
+void firefight_stats_get_pinned_achievements(long profile_index, short out_ids[4])
+{
+	short i;
+	load_profile_records(profile_index);
+	if (!out_ids)
+		return;
+	for (i = 0; i < 4; i++)
+		out_ids[i] = g_pinned_achievements[i];
+}
+
+void firefight_stats_toggle_pinned_achievement(long profile_index, short ach_id)
+{
+	short i;
+	if (ach_id < 0 || ach_id >= HALO_ACHIEVEMENT_COUNT)
+		return;
+	load_profile_records(profile_index);
+	for (i = 0; i < 4; i++)
+	{
+		if (g_pinned_achievements[i] == ach_id)
+			return;
+	}
+	memmove(&g_pinned_achievements[1], &g_pinned_achievements[0], sizeof(short) * 3);
+	g_pinned_achievements[0] = ach_id;
+	save_profile_records(profile_index);
+}
+
+short firefight_stats_get_country_code_idx(long profile_index)
+{
+	load_profile_records(profile_index);
+	return (short)PIN(g_country_code_idx, 0, FIREFIGHT_NAMEPLATE_FLAG_COUNT - 1);
+}
+
+void firefight_stats_set_country_code_idx(long profile_index, short country_idx)
+{
+	struct firefight_telemetry_session sync_session;
+	load_profile_records(profile_index);
+	g_country_code_idx = (short)PIN(country_idx, 0, FIREFIGHT_NAMEPLATE_FLAG_COUNT - 1);
+	save_profile_records(profile_index);
+	fill_sync_telemetry_session(profile_index, "auto_sync", &sync_session);
+	dispatch_telemetry_post_async(profile_index, &sync_session);
+}
+
+char const *firefight_stats_country_code_str(short country_idx)
+{
+	return s_country_codes[PIN(country_idx, 0, FIREFIGHT_NAMEPLATE_FLAG_COUNT - 1)];
+}
+
+char const *firefight_stats_country_name_str(short country_idx)
+{
+	return s_country_names[PIN(country_idx, 0, FIREFIGHT_NAMEPLATE_FLAG_COUNT - 1)];
+}
+
+void firefight_stats_force_save(long profile_index)
+{
+	struct firefight_telemetry_session sync_session;
+	load_profile_records(profile_index);
+	save_profile_records(profile_index);
+	fill_sync_telemetry_session(profile_index, "auto_sync", &sync_session);
+	dispatch_telemetry_post_async(profile_index, &sync_session);
+}
+
+void firefight_stats_get_friend_code(long profile_index, char *out_code, size_t code_sz)
+{
+	size_t len;
+	if (!out_code || code_sz == 0)
+		return;
+	load_profile_records(profile_index);
+	len = strlen(g_player_id);
+	if (len >= 4)
+		snprintf(out_code, code_sz, "FBR-%s", g_player_id + (len - 4));
+	else
+		snprintf(out_code, code_sz, "FBR-1170");
+}
+
+void firefight_stats_get_api_base_url(char *out_base, size_t base_sz)
+{
+	char const *url = get_stats_telemetry_url();
+	char *p;
+	if (!out_base || base_sz == 0)
+		return;
+	if (!url || !url[0])
+	{
+		snprintf(out_base, base_sz, "https://halostats.cc");
+		return;
+	}
+	snprintf(out_base, base_sz, "%s", url);
+	p = strstr(out_base, "/api/stats");
+	if (p)
+		*p = '\0';
+	{
+		size_t l = strlen(out_base);
+		while (l > 0 && out_base[l - 1] == '/')
+			out_base[--l] = '\0';
+	}
+	if (!out_base[0])
+		snprintf(out_base, base_sz, "https://halostats.cc");
+}
+
+boolean firefight_stats_build_signed_headers(
+	char const *path,
+	char const *body,
+	char *out_headers,
+	size_t headers_sz)
+{
+	uint8_t body_digest[32];
+	char enroll_hex[65];
+	char body_hash_hex[65];
+	char sig_hex[65];
+	char canonical[512];
+	long ts;
+	char const *req_path = (path && path[0]) ? path : "/api/stats";
+	char const *req_body = body ? body : "";
+
+	if (!out_headers || headers_sz == 0)
+		return FALSE;
+
+	load_profile_records(NONE);
+	if (!g_player_id[0])
+		return FALSE;
+
+	ts = (long)time(NULL);
+	derive_wire_auth_secret(g_stats_key, enroll_hex);
+
+	faber_sha256((uint8_t const *)req_body, strlen(req_body), body_digest);
+	faber_bytes_to_hex(body_digest, 32, body_hash_hex);
+
+	snprintf(canonical, sizeof(canonical), "POST\n%s\n%ld\n%s\n%s",
+		req_path, ts, g_player_id, body_hash_hex);
+	faber_hmac_sha256_hex(
+		enroll_hex,
+		strlen(enroll_hex),
+		(uint8_t const *)canonical,
+		strlen(canonical),
+		sig_hex);
+
+	snprintf(
+		out_headers,
+		headers_sz,
+		"Content-Type: application/json; charset=utf-8\r\n"
+		"X-Faber-Player: %s\r\n"
+		"X-Faber-Ts: %ld\r\n"
+		"X-Faber-Enroll: %s\r\n"
+		"X-Faber-Sig: %s\r\n",
+		g_player_id,
+		ts,
+		enroll_hex,
+		sig_hex);
+	return TRUE;
 }

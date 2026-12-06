@@ -938,3 +938,8 @@ void hud_hires_map_loaded(const long *assets, long count)
 	(void)count;
 #endif
 }
+
+int hud_hires_asset_is_title(long asset)
+{
+	return asset >= 0 && asset < hud_hires_asset_count() && hud_hires_embedded[asset].title;
+}

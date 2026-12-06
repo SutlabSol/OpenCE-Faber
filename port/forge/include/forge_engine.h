@@ -1,5 +1,5 @@
 /*
- * OpenCE : Faber ("OpenCE - Faber.exe")
+ * OpenCE : Faber ("FaberCE.exe")
  * Runtime Engine Header - Shared across all Forge runtime modules.
  * Strictly modular inside FORGE CODE/ with zero modifications to source/ or port/.
  */
@@ -14,9 +14,9 @@
 extern "C" {
 #endif
 
-/* ---------- Forge Release Version & Network Protocol Isolation (v2.6.0, 0x4631) */
+/* ---------- Forge Release Version & Network Protocol Isolation (v2.18.1, 0x4631) */
 
-#define FORGE_VERSION_STRING "2.6.0"
+#define FORGE_VERSION_STRING "2.18.1"
 #define FORGE_NETWORK_VERSION 0x4631
 /* Standard (non-Forge) sessions use OpenCE's own HALO_PORT_NETWORK_VERSION
  * (port/linux/include/halo_port_limits.h), read in forge_get_network_version(),
@@ -64,6 +64,7 @@ static inline short GetAsyncKeyState(int vKey) { (void)vKey; return 0; }
 #define VK_F4        0x73
 #define VK_F5        0x74
 #define VK_F6        0x75
+#define VK_F7        0x76
 #define VK_OEM_PLUS  0xBB
 #define VK_OEM_MINUS 0xBD
 #define VK_OEM_4     0xDB
@@ -85,7 +86,9 @@ enum forge_ui_modal
 	_forge_modal_spawn_palette,
 	_forge_modal_object_properties,
 
-	_forge_modal_save_copy_as
+	_forge_modal_save_copy_as,
+	_forge_modal_dev_commands,
+	_forge_modal_firefight_config
 };
 
 enum forge_palette_category
@@ -100,6 +103,7 @@ enum forge_palette_category
 	_forge_cat_spawns_teleporters,
 	_forge_cat_objectives,
 	_forge_cat_ai_squads,
+	_forge_cat_firefight,
 	NUMBER_OF_FORGE_PALETTE_CATEGORIES
 };
 
@@ -127,7 +131,16 @@ enum forge_ff_spawn_type
 	_forge_ff_spawn_enemy_heavy_veh = 4,    /* Approved Enemy Wraith / Scorpion / Banshee spawn */
 	_forge_ff_spawn_dropship_zone = 5,      /* Approved Covenant Spirit / Pelican dropship zone */
 	_forge_ff_spawn_player_vehicle = 6,     /* Approved Player Vehicle Pad (Round 4 Warthog / Round 5 Scorpion) */
-	NUMBER_OF_FORGE_FF_SPAWN_TYPES = 7
+	_forge_ff_spawn_player_spawn = 7,       /* Firefight Player Spawn point */
+	_forge_ff_spawn_ordnance = 8,           /* Firefight Ordnance Drop pad */
+	_forge_ff_spawn_koth_hill = 9,          /* Firefight KOTH Hill center + radius */
+	_forge_ff_spawn_hvt_boss = 10,          /* Named HVT Boss spawn point */
+	_forge_ff_spawn_generator = 11,         /* Generator Defense pad */
+	_forge_ff_spawn_req_terminal = 12,      /* Requisition Terminal pad */
+	_forge_ff_spawn_ally_reinforce = 13,    /* Friendly AI reinforcement spawn */
+	_forge_ff_spawn_trigger_zone = 14,      /* Scriptable Firefight Trigger Zone */
+	_forge_ff_spawn_director_excl = 15,     /* AI Director Exclusion Zone */
+	NUMBER_OF_FORGE_FF_SPAWN_TYPES = 16
 };
 
 enum forge_ff_round_filter
@@ -192,6 +205,11 @@ struct forge_live_instance
 	float orig_x, orig_y, orig_z; /* Original scenario position if is_default_scenario_object == 1 */
 	float x, y, z;
 	float yaw, pitch, roll;
+	float ff_radius;
+	uint8_t ff_trigger_cond;
+	uint8_t ff_trigger_action;
+	uint8_t ff_trigger_channel;
+	uint8_t ff_inst_pad;
 	char tag_path[FORGE_TAG_PATH_MAX];
 	char label[64];
 };
@@ -329,6 +347,38 @@ struct forge_runtime_state
 	int snap_point_locked;
 	float snap_lock_world_x, snap_lock_world_y, snap_lock_world_z;
 	char snap_lock_label[64];
+
+	/* Forge Radial Category Wheel State */
+	int radial_active;
+	int radial_hovered_sector;
+	int radial_sector_count;
+	float radial_cursor_x;
+	float radial_cursor_y;
+	int radial_prev_hold;
+	int radial_locked_category_mode;
+	int radial_locked_category;
+
+	/* Clean Screenshot / No-HUD Mode, Photo FOV & Monitor Avatar State */
+	int no_hud_mode;
+	int no_hud_saved_show_hud;
+	int hide_avatar_in_no_hud;
+	float photo_fov_deg;
+	int monitor_avatar_mode; /* 0 = 343 Monitor, 1 = Master Chief, 2 = Hidden */
+	int preview_capture_stage; /* 0 = idle, 1 = armed clean frame, 2 = restore HUD after capture */
+	int preview_capture_prev_no_hud;
+	int preview_capture_write_bmp;
+	char preview_capture_bmp_path[512];
+
+	/* Dev Commands Modal State */
+	int dev_menu_tab;
+	int dev_menu_cursor;
+	int dev_menu_scroll;
+
+	/* Firefight Map Settings & Trigger Manager Modal State ([F8]) */
+	int ff_config_tab;
+	int ff_config_cursor;
+	int ff_config_scroll;
+	int ff_audit_cursor;
 };
 
 enum forge_bind_action
@@ -344,8 +394,12 @@ enum forge_bind_action
 	FORGE_BIND_OBJECT_OPTIONS = 8,
 	FORGE_BIND_DELETE_OBJECT = 9,
 	FORGE_BIND_COPY_OBJECT = 10,
-	FORGE_BIND_COUNT = 11
+	FORGE_BIND_RADIAL_HOLD = 11,
+	FORGE_BIND_NO_HUD = 12,
+	FORGE_BIND_COUNT = 13
 };
+
+#define FORGE_CONTROLS_UI_ROWS 12
 
 enum forge_gamepad_button
 {
@@ -397,6 +451,10 @@ int forge_is_multiplayer_session(void);
 int forge_catalog_entry_allowed(struct forge_catalog_entry const *entry);
 long forge_resolve_engine_tag(uint32_t group_tag, char const *tag_path, uint32_t *out_actual_group);
 uint32_t forge_get_base_map_tag_count(void);
+int forge_ff_get_map_config_raw(unsigned char *out10, int max_bytes);
+int forge_ff_get_trigger_raw(int index, unsigned char *out_active, unsigned char *out_cond, unsigned char *out_act, unsigned char *out_chan, short *out_param);
+int forge_ff_get_marker_ext(float x, float y, float z, float *out_radius, unsigned char *out_cond, unsigned char *out_act, unsigned char *out_chan);
+int forge_ff_get_zone_markers(unsigned char ff_type, float *out_xyz3, float *out_radius, unsigned char *out_channel, int max_count);
 int forge_ui_save_copy_as(char const *new_map_name);
 void forge_trigger_save_map_action(void);
 void forge_load_saved_map_state_if_present(char const *map_name);
@@ -458,6 +516,15 @@ void forge_apply_host_player_monitor_state(int player_abs_idx, int is_monitor, f
 int32_t forge_3d_adopt_or_find_object_instance(long object_index);
 void forge_cancel_or_release_held_item(void);
 int forge_has_held_item_to_cancel(void);
+int forge_radial_look_locked(void);
+char const *forge_version_string(void);
+int forge_dev_commands_allowed(void);
+void forge_3d_toggle_mode(void);
+int forge_spartan_third_person_active(void);
+int forge_3d_fill_spartan_third_person_observer(void *out_observer_result);
+void forge_set_no_hud_mode(int enabled, int announce);
+void forge_request_map_preview_capture(int write_custom_bmp);
+void forge_dev_commands_reload_ini(void);
 
 /* ---------- Prototypes: forge_network.c */
 

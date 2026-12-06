@@ -1,8 +1,8 @@
-# OpenCE Forge - Native Xbox Map Tag Catalog
+# FaberCE - Native Xbox Map Tag Catalog
 
 Indexed natively from Xbox maps in `maps/`.
 
-## Xbox Map: `a10` (`OpenCE Forge/cached_tags/xbox_cache/a10.map`)
+## Xbox Map: `a10` (`Faber_data/cached_tags/xbox_cache/a10.map`)
 - `scenery\vehicles\pelican\pelican` (`scen`)
 - `vehicles\fighterbomber\fighterbomber_scenery` (`scen`)
 - `weapons\assault rifle\assault rifle` (`weap`)
@@ -40,7 +40,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `weapons\plasma pistol\plasma pistol` (`weap`)
 - `weapons\plasma grenade\plasma grenade` (`eqip`)
 
-## Xbox Map: `a30` (`OpenCE Forge/cached_tags/xbox_cache/a30.map`)
+## Xbox Map: `a30` (`Faber_data/cached_tags/xbox_cache/a30.map`)
 - `scenery\vehicles\lifepod_crashed\lifepod_crashed` (`scen`)
 - `scenery\trees\tree_pine_tall\tree_pine_tall` (`scen`)
 - `scenery\trees\tree_pine\tree_pine` (`scen`)
@@ -71,7 +71,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `powerups\needler ammo\needler ammo` (`eqip`)
 - `weapons\plasma grenade\plasma grenade` (`eqip`)
 
-## Xbox Map: `a50` (`OpenCE Forge/cached_tags/xbox_cache/a50.map`)
+## Xbox Map: `a50` (`Faber_data/cached_tags/xbox_cache/a50.map`)
 - `vehicles\c_dropship\c_dropship` (`scen`)
 - `weapons\assault rifle\assault rifle` (`weap`)
 - `powerups\assault rifle ammo\assault rifle ammo` (`eqip`)
@@ -118,7 +118,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `scenery\rocks\rock_sharpsmall\rock_sharpsmall` (`scen`)
 - `weapons\plasma grenade\plasma grenade` (`eqip`)
 
-## Xbox Map: `b30` (`OpenCE Forge/cached_tags/xbox_cache/b30.map`)
+## Xbox Map: `b30` (`Faber_data/cached_tags/xbox_cache/b30.map`)
 - `scenery\trees\tree_leafy\tree_leafy` (`scen`)
 - `scenery\trees\tree_leafy_doublewide\tree_leafy_doublewide` (`scen`)
 - `scenery\trees\tree_leafy_fallentrunk\tree_leafy_fallentrunk` (`scen`)
@@ -165,7 +165,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `powerups\needler ammo\needler ammo` (`eqip`)
 - `weapons\plasma grenade\plasma grenade` (`eqip`)
 
-## Xbox Map: `b40` (`OpenCE Forge/cached_tags/xbox_cache/b40.map`)
+## Xbox Map: `b40` (`Faber_data/cached_tags/xbox_cache/b40.map`)
 - `weapons\assault rifle\assault rifle` (`weap`)
 - `powerups\assault rifle ammo\assault rifle ammo` (`eqip`)
 - `weapons\pistol\pistol` (`weap`)
@@ -213,7 +213,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `scenery\shrubs\shrub_large\shrub_large` (`scen`)
 - `weapons\plasma grenade\plasma grenade` (`eqip`)
 
-## Xbox Map: `beavercreek` (`OpenCE Forge/cached_tags/xbox_cache/beavercreek.map`)
+## Xbox Map: `beavercreek` (`Faber_data/cached_tags/xbox_cache/beavercreek.map`)
 - `scenery\trees\tree_pine\tree_pine` (`scen`)
 - `scenery\trees\tree_leafy\tree_leafy` (`scen`)
 - `scenery\trees\tree_leafy_medium\tree_leafy_medium` (`scen`)
@@ -244,7 +244,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `vehicles\ghost\ghost_mp` (`vehi`)
 - `vehicles\scorpion\scorpion_mp` (`vehi`)
 
-## Xbox Map: `bloodgulch` (`OpenCE Forge/cached_tags/xbox_cache/bloodgulch.map`)
+## Xbox Map: `bloodgulch` (`Faber_data/cached_tags/xbox_cache/bloodgulch.map`)
 - `scenery\rocks\boulder\boulder` (`scen`)
 - `scenery\rocks\boulder_crouch\boulder_crouch` (`scen`)
 - `scenery\rocks\boulder_doublewide\boulder_doublewide` (`scen`)
@@ -283,7 +283,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `weapons\needler\needler` (`weap`)
 - `powerups\needler ammo\needler ammo` (`eqip`)
 
-## Xbox Map: `boardingaction` (`OpenCE Forge/cached_tags/xbox_cache/boardingaction.map`)
+## Xbox Map: `boardingaction` (`Faber_data/cached_tags/xbox_cache/boardingaction.map`)
 - `scenery\h_barricade_small_visor\h_barricade_small_visor` (`scen`)
 - `scenery\h_barricade_large_gap\h_barricade_large_gap` (`scen`)
 - `scenery\h_barricade_large\h_barricade_large` (`scen`)
@@ -312,7 +312,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `vehicles\ghost\ghost_mp` (`vehi`)
 - `vehicles\scorpion\scorpion_mp` (`vehi`)
 
-## Xbox Map: `c10` (`OpenCE Forge/cached_tags/xbox_cache/c10.map`)
+## Xbox Map: `c10` (`Faber_data/cached_tags/xbox_cache/c10.map`)
 - `characters\elite\elite_corpse\elite_corpse` (`scen`)
 - `weapons\assault rifle\assault rifle` (`weap`)
 - `powerups\assault rifle ammo\assault rifle ammo` (`eqip`)
@@ -357,7 +357,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `weapons\frag grenade\frag grenade` (`eqip`)
 - `weapons\plasma grenade\plasma grenade` (`eqip`)
 
-## Xbox Map: `c20` (`OpenCE Forge/cached_tags/xbox_cache/c20.map`)
+## Xbox Map: `c20` (`Faber_data/cached_tags/xbox_cache/c20.map`)
 - `weapons\rocket launcher\rocket launcher` (`weap`)
 - `powerups\rocket launcher ammo\rocket launcher ammo` (`eqip`)
 - `levels\c20\devices\door_large\door_large` (`mach`)
@@ -378,7 +378,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `weapons\frag grenade\frag grenade` (`eqip`)
 - `weapons\plasma grenade\plasma grenade` (`eqip`)
 
-## Xbox Map: `c40` (`OpenCE Forge/cached_tags/xbox_cache/c40.map`)
+## Xbox Map: `c40` (`Faber_data/cached_tags/xbox_cache/c40.map`)
 - `scenery\rocks\boulder_granite_large\boulder_granite_large` (`scen`)
 - `scenery\landing beacon\landing beacon` (`scen`)
 - `levels\b40\scenery\b40_shaftring\b40_shaftring` (`scen`)
@@ -424,7 +424,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `weapons\needler\needler` (`weap`)
 - `powerups\needler ammo\needler ammo` (`eqip`)
 
-## Xbox Map: `carousel` (`OpenCE Forge/cached_tags/xbox_cache/carousel.map`)
+## Xbox Map: `carousel` (`Faber_data/cached_tags/xbox_cache/carousel.map`)
 - `levels\b40\scenery\b40_metal_wide\metal_wide` (`scen`)
 - `levels\b40\scenery\b40_metal_tall\metal_tall` (`scen`)
 - `levels\b40\scenery\b40_metal_small\metal_small` (`scen`)
@@ -453,7 +453,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `vehicles\ghost\ghost_mp` (`vehi`)
 - `vehicles\scorpion\scorpion_mp` (`vehi`)
 
-## Xbox Map: `chillout` (`OpenCE Forge/cached_tags/xbox_cache/chillout.map`)
+## Xbox Map: `chillout` (`Faber_data/cached_tags/xbox_cache/chillout.map`)
 - `scenery\teleporter_base\teleporter_base` (`scen`)
 - `scenery\flag_base\flag_base` (`scen`)
 - `weapons\plasma rifle\plasma rifle` (`weap`)
@@ -479,7 +479,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `vehicles\ghost\ghost_mp` (`vehi`)
 - `vehicles\scorpion\scorpion_mp` (`vehi`)
 
-## Xbox Map: `d20` (`OpenCE Forge/cached_tags/xbox_cache/d20.map`)
+## Xbox Map: `d20` (`Faber_data/cached_tags/xbox_cache/d20.map`)
 - `weapons\assault rifle\assault rifle` (`weap`)
 - `powerups\assault rifle ammo\assault rifle ammo` (`eqip`)
 - `weapons\pistol\pistol` (`weap`)
@@ -526,7 +526,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `powerups\sniper rifle ammo\sniper rifle ammo` (`eqip`)
 - `weapons\frag grenade\frag grenade` (`eqip`)
 
-## Xbox Map: `d40` (`OpenCE Forge/cached_tags/xbox_cache/d40.map`)
+## Xbox Map: `d40` (`Faber_data/cached_tags/xbox_cache/d40.map`)
 - `vehicles\fighterbomber\fighterbomber_scenery` (`scen`)
 - `scenery\cyborg_helmet\cyborg_helmet` (`scen`)
 - `weapons\assault rifle\assault rifle` (`weap`)
@@ -573,7 +573,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `levels\a10\devices\doors\door engineering\door engineering` (`mach`)
 - `levels\a10\devices\doors\door blast half\door blast half` (`mach`)
 
-## Xbox Map: `damnation` (`OpenCE Forge/cached_tags/xbox_cache/damnation.map`)
+## Xbox Map: `damnation` (`Faber_data/cached_tags/xbox_cache/damnation.map`)
 - `scenery\c_storage\c_storage` (`scen`)
 - `scenery\c_uplink\c_uplink` (`scen`)
 - `scenery\c_storage_large\c_storage_large` (`scen`)
@@ -603,7 +603,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `vehicles\ghost\ghost_mp` (`vehi`)
 - `vehicles\scorpion\scorpion_mp` (`vehi`)
 
-## Xbox Map: `hangemhigh` (`OpenCE Forge/cached_tags/xbox_cache/hangemhigh.map`)
+## Xbox Map: `hangemhigh` (`Faber_data/cached_tags/xbox_cache/hangemhigh.map`)
 - `scenery\flag_base\flag_base` (`scen`)
 - `weapons\assault rifle\assault rifle` (`weap`)
 - `powerups\assault rifle ammo\assault rifle ammo` (`eqip`)
@@ -628,7 +628,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `vehicles\ghost\ghost_mp` (`vehi`)
 - `vehicles\scorpion\scorpion_mp` (`vehi`)
 
-## Xbox Map: `longest` (`OpenCE Forge/cached_tags/xbox_cache/longest.map`)
+## Xbox Map: `longest` (`Faber_data/cached_tags/xbox_cache/longest.map`)
 - `scenery\h_barricade_large_gap\h_barricade_large_gap` (`scen`)
 - `scenery\flag_base\flag_base` (`scen`)
 - `powerups\over shield` (`eqip`)
@@ -654,7 +654,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `vehicles\ghost\ghost_mp` (`vehi`)
 - `vehicles\scorpion\scorpion_mp` (`vehi`)
 
-## Xbox Map: `prisoner` (`OpenCE Forge/cached_tags/xbox_cache/prisoner.map`)
+## Xbox Map: `prisoner` (`Faber_data/cached_tags/xbox_cache/prisoner.map`)
 - `scenery\flag_base\flag_base` (`scen`)
 - `weapons\assault rifle\assault rifle` (`weap`)
 - `powerups\assault rifle ammo\assault rifle ammo` (`eqip`)
@@ -679,7 +679,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `vehicles\ghost\ghost_mp` (`vehi`)
 - `vehicles\scorpion\scorpion_mp` (`vehi`)
 
-## Xbox Map: `putput` (`OpenCE Forge/cached_tags/xbox_cache/putput.map`)
+## Xbox Map: `putput` (`Faber_data/cached_tags/xbox_cache/putput.map`)
 - `scenery\flag_base\flag_base` (`scen`)
 - `powerups\health pack` (`eqip`)
 - `powerups\active camouflage` (`eqip`)
@@ -704,7 +704,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `vehicles\ghost\ghost_mp` (`vehi`)
 - `vehicles\scorpion\scorpion_mp` (`vehi`)
 
-## Xbox Map: `ratrace` (`OpenCE Forge/cached_tags/xbox_cache/ratrace.map`)
+## Xbox Map: `ratrace` (`Faber_data/cached_tags/xbox_cache/ratrace.map`)
 - `scenery\c_field_generator\c_field_generator` (`scen`)
 - `scenery\flag_base\flag_base` (`scen`)
 - `weapons\assault rifle\assault rifle` (`weap`)
@@ -731,7 +731,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `vehicles\ghost\ghost_mp` (`vehi`)
 - `vehicles\scorpion\scorpion_mp` (`vehi`)
 
-## Xbox Map: `sidewinder` (`OpenCE Forge/cached_tags/xbox_cache/sidewinder.map`)
+## Xbox Map: `sidewinder` (`Faber_data/cached_tags/xbox_cache/sidewinder.map`)
 - `scenery\rocks\b40_snowrocks\snowrock` (`scen`)
 - `scenery\landing beacon\landing beacon` (`scen`)
 - `scenery\teleporter_base\teleporter_base` (`scen`)
@@ -765,7 +765,7 @@ Indexed natively from Xbox maps in `maps/`.
 - `weapons\plasma grenade\plasma grenade` (`eqip`)
 - `weapons\plasma pistol\plasma pistol` (`weap`)
 
-## Xbox Map: `wizard` (`OpenCE Forge/cached_tags/xbox_cache/wizard.map`)
+## Xbox Map: `wizard` (`Faber_data/cached_tags/xbox_cache/wizard.map`)
 - `scenery\flag_base\flag_base` (`scen`)
 - `weapons\assault rifle\assault rifle` (`weap`)
 - `powerups\assault rifle ammo\assault rifle ammo` (`eqip`)

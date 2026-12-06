@@ -240,6 +240,12 @@ int community_net_get(const char *url, const char *headers, int answer_maximum)
 	return answer_maximum > 0 ? community_net_start(url, headers ? headers : "", NULL, answer_maximum) : 0;
 }
 
+int community_net_post_url(const char *url, const char *headers, const char *body, int answer_maximum)
+{
+	return (url && url[0] && answer_maximum > 0) ?
+		community_net_start(url, headers ? headers : "Content-Type: application/json; charset=utf-8\r\n", body, answer_maximum) : 0;
+}
+
 static struct community_net_slot *community_net_slot_of(int ticket)
 {
 	int index;

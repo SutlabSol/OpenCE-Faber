@@ -2,7 +2,6 @@
 <!-- The PC version's menus: ui\shell\main_menu\gametype_select (tools/ce_menus.py) -->
 <menus>
 	<widget name="main_menu/gametype_select/gametype_extended_desc" width="640" height="480">
-		<child widget="main_menu/current_profile_name"/>
 		<child widget="main_menu/gametype_select/gametype_right_item" x="22" y="2"/>
 	</widget>
 	<widget name="main_menu/gametype_select/gametype_right_data" type="text" controller="1" left="417" top="258" width="156" height="136" font="ui\small_ui" color="#FF2896FF">

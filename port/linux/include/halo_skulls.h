@@ -134,6 +134,31 @@ void skulls_level_unloaded(void);
 void skulls_level_won(void);
 void skulls_unlock_next_by_milestone(char const *reason);
 
+enum skull_unlock_category
+{
+	_skull_cat_starter = 0,
+	_skull_cat_legendary_map,
+	_skull_cat_super_elite,
+	_skull_cat_firefight_set,
+	_skull_cat_milestone,
+	SKULL_UNLOCK_CATEGORY_COUNT
+};
+
+struct skull_unlock_info
+{
+	short category;
+	char const *category_label;
+	char const *how_to_unlock;
+	char const *map_or_source;
+	long progress_cur;
+	long progress_target;
+	int has_achievement;
+	int disables_achievements;
+};
+
+void skulls_get_unlock_info(int skull, struct skull_unlock_info *out_info);
+void skulls_evaluate_deterministic_unlocks(int announce_hud);
+
 /* the sound cache's samples of the birthday party's sound, from memory
 (xbox_sound_cache.c); FALSE for any other sound */
 struct sound_permutation;

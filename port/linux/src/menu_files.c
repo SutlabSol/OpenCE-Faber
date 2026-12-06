@@ -1104,6 +1104,32 @@ void halo_menus_art_register(void const *texture, char const *png)
 	art_filter[art_filter_bit(data) >> 3] |= (unsigned char)(1 << (art_filter_bit(data) & 7));
 }
 
+int halo_menus_art_is_disk_override(char const *png)
+{
+	long index;
+	char full[1200];
+	FILE *f;
+
+	if (!png || !png[0] || !path_inside_folder(png))
+		return 0;
+	index = file_find(png);
+	if (index >= 0)
+		return files[index].loaded ? 1 : 0;
+	if (!folder[0])
+	{
+		config_folder(folder, sizeof(folder));
+		snprintf(folder + strlen(folder), sizeof(folder) - strlen(folder), "menus");
+	}
+	snprintf(full, sizeof(full), "%s/%s", folder, png);
+	f = fopen(full, "rb");
+	if (f)
+	{
+		fclose(f);
+		return 1;
+	}
+	return 0;
+}
+
 void halo_menus_art_forget(void)
 {
 	long index;

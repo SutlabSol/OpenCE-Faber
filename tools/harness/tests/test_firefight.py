@@ -45,6 +45,7 @@ CORE_FUNCTIONS = (
     "firefight_notify_actor_or_unit_killed",
     "firefight_variant_options_default",
     "firefight_player_killed_player",
+    "firefight_active_enemy_team",
     "firefight_apply_tick_player_traits",
     "firefight_update",
 )

@@ -31,4 +31,40 @@ struct bitmap_data *forge_tag_preview_get_bitmap(void)
 	return (struct bitmap_data *)0;
 }
 
+/* port/forge/src/forge_3d_mode.c's: the Faber release string, or NULL elsewhere */
+char const *forge_version_string(void)
+{
+	return (char const *)0;
+}
+
+/* port/forge/src/forge_runtime_tags.c's: base cache tag count before injected/loose tags */
+unsigned int forge_get_base_map_tag_count(void)
+{
+	return 0x7FFFFFFFU;
+}
+
+int forge_ff_get_map_config_raw(unsigned char *out10, int max_bytes)
+{
+	(void)out10; (void)max_bytes;
+	return 0;
+}
+
+int forge_ff_get_trigger_raw(int index, unsigned char *out_active, unsigned char *out_cond, unsigned char *out_act, unsigned char *out_chan, short *out_param)
+{
+	(void)index; (void)out_active; (void)out_cond; (void)out_act; (void)out_chan; (void)out_param;
+	return 0;
+}
+
+int forge_ff_get_marker_ext(float x, float y, float z, float *out_radius, unsigned char *out_cond, unsigned char *out_act, unsigned char *out_chan)
+{
+	(void)x; (void)y; (void)z; (void)out_radius; (void)out_cond; (void)out_act; (void)out_chan;
+	return 0;
+}
+
+int forge_ff_get_zone_markers(unsigned char ff_type, float *out_xyz3, float *out_radius, unsigned char *out_channel, int max_count)
+{
+	(void)ff_type; (void)out_xyz3; (void)out_radius; (void)out_channel; (void)max_count;
+	return 0;
+}
+
 #endif /* HALO_WINDOWS */

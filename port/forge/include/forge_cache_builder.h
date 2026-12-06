@@ -26,6 +26,7 @@ extern "C" {
 #define FORGE_MAX_NETGAME_EQUIPMENT 200
 #define FORGE_MAX_AI_SPAWNS 128
 #define FORGE_MAX_DEFAULT_OBJECT_EDITS 256
+#define FORGE_MAX_FF_TRIGGERS 16
 #define FORGE_TAG_PATH_MAX 256
 
 enum forge_placed_object_category
@@ -97,6 +98,35 @@ struct forge_netgame_flag_entry
 	int16_t type; /* _netgame_flag_ctf_flag, _netgame_flag_hill_flag, _netgame_flag_oddball_ball_spawn, _netgame_flag_race_track, _netgame_flag_teleport_from, _netgame_flag_teleport_to */
 	int16_t usage_id; /* team index (0=Red, 1=Blue) or teleporter pair ID / hill order */
 	char weapon_group_path[FORGE_TAG_PATH_MAX];
+	float ff_radius;
+	uint8_t ff_trigger_cond;
+	uint8_t ff_trigger_action;
+	uint8_t ff_trigger_channel;
+	uint8_t ff_pad;
+};
+
+struct forge_ff_map_config
+{
+	uint8_t enabled;
+	uint8_t default_submode;
+	uint8_t faction;
+	uint8_t difficulty;
+	uint8_t set_limit;
+	int8_t starting_lives;
+	uint8_t wave_twists;
+	uint8_t hvt_bosses;
+	uint8_t bonus_style;
+	uint8_t map_overrides_mode;
+};
+
+struct forge_ff_trigger
+{
+	uint8_t active;
+	uint8_t condition;
+	uint8_t action;
+	uint8_t channel;
+	int16_t param;
+	uint16_t pad;
 };
 
 struct forge_netgame_equipment_entry
@@ -150,6 +180,10 @@ struct forge_scenario_edit_state
 
 	int32_t default_edit_count;
 	struct forge_default_object_edit default_edits[FORGE_MAX_DEFAULT_OBJECT_EDITS];
+
+	struct forge_ff_map_config ff_config;
+	int32_t ff_trigger_count;
+	struct forge_ff_trigger ff_triggers[FORGE_MAX_FF_TRIGGERS];
 };
 
 /* Summary of a map's 2D floorplan & existing placements (read by the map exporter) */

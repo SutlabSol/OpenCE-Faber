@@ -81,6 +81,7 @@ machine's, and a network game's machines must have the same tag table.
 #include "memory/data.h"
 #include "cutscene/cinematics.h"
 #include "interface/hud_messaging.h"
+#include "cache/cache_files.h"
 #include "cache_file_formats.h"
 #include "custom_edition_cache.h"
 #include "custom_edition_maps.h"
@@ -2538,7 +2539,8 @@ boolean tag_injector_maps_available(
 		reason_set(reason, reason_size, "Custom Edition maps are off (game.custom_edition in config.toml), or cannot run here.");
 		return FALSE;
 	}
-	if (custom_edition_cache_tags_loaded())
+	if (custom_edition_cache_tags_loaded() &&
+		cache_files_loaded_scenario_type() != 2 /* _scenario_type_main_menu */)
 	{
 		reason_set(reason, reason_size, "A Custom Edition map is being played.");
 		return FALSE;

@@ -518,6 +518,13 @@ void decals_initialize(
 	return;
 }
 
+/* port: active decal datum count for telemetry */
+long decals_active_count(
+	void)
+{
+	return (global_decal_data && global_decal_data->valid) ? global_decal_data->actual_count : 0;
+}
+
 void decals_initialize_for_new_map(
 	void)
 {
