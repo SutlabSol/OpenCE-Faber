@@ -1164,6 +1164,8 @@ static const struct config_setting config_settings[] =
 		"every map. A downloaded map's scripts may not change the player's\n"
 		"settings or other players' games (debug.txt names what they were\n"
 		"refused)." },
+	{ "game.lua_scripts", _config_boolean, "true", "HALO_LUA_SCRIPTS", _environment_value, _platform_all,
+		"Run sandboxed Chimera/OpenCE Lua scripts for maps and mods." },
 
 	{ "game.maps.path", _config_string, "\"\"", "HALO_MAPS_PATH", _environment_value, _platform_all,
 		"The folder the game's maps are read from; empty for the maps folder in\n"
@@ -1206,6 +1208,8 @@ static const struct config_setting config_settings[] =
 		"Folder holding SPV3 .yelo maps and bitmaps.map/sounds.map/loc.map\n"
 		"(an extracted spv3_maps/ library or an existing SPV3 install); empty\n"
 		"looks in spv3_maps next to the data root." },
+	{ "paths.lua_scripts", _config_string, "\"\"", "HALO_LUA_SCRIPTS_PATH", _environment_value, _platform_desktop,
+		"Optional folder holding Lua scripts (scripts/global, scripts/map)." },
 	{ "game.mcc_campaigns", _config_boolean, "true", "HALO_MCC_CAMPAIGNS", _environment_value, _platform_all,
 		"Use explicit MCC campaign manifests for mission discovery, ordering and\n"
 		"progression. Reopen the map list after changing this." },

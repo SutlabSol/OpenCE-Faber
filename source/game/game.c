@@ -190,6 +190,7 @@ struct game_options;
 #include "biped_ragdoll.h" /* port: port/linux/game/biped_ragdoll.c */
 #include "mcc_loading.h" /* port: port/linux/game/mcc_loading.c */
 #include "opensauce_hs.h" /* port: port/linux/game/opensauce_hs.c */
+#include "ce_lua.h" /* port: port/linux/game/ce_lua.c */
 #ifdef HALO_PROFILE
 #include "profile_console.h" /* port: port/linux/game/profile_console.c */
 #endif
@@ -341,6 +342,7 @@ void game_initialize(
 
 		randomizer_initialize();
 	}
+	ce_lua_initialize();
 
 	return;
 }
@@ -402,11 +404,13 @@ void game_tick(
 	/* port: in network co-op only the host runs the scripts. A client running
 	them would place the map's actors and objects a second time and make
 	decisions that belong to the host. */
+	ce_lua_on_pre_tick();
 	/* port: firefight */
 	if (!(network_game_distributed_client() && network_coop_active()) &&
 		!(firefight_active() && global_scenario_get()->type == _scenario_type_solo))
 		profile_scope(game_tick_hs_section, hs_update();)
 	opensauce_hs_tick();
+	ce_lua_on_tick();
 	profile_scope(game_tick_recorded_animations_section, recorded_animations_update();)
 	profile_scope(game_tick_objects_section, objects_update();)
 	profile_scope(game_tick_players_after_section, players_update_after_game();)
@@ -486,6 +490,7 @@ void game_initial_pulse(
 	while (data_iterator_next(&iterator))
 		game_engine_player_added(iterator.datum_index);
 	game_engine_game_starting();
+	ce_lua_on_map_load(game_globals->options.map_name);
 
 	return;
 }
@@ -887,6 +892,7 @@ void game_dispose(
 	void)
 {
 	render_prepare_end(); /* port: release optional preparation before renderer shutdown */
+	ce_lua_dispose();
 	recorded_animations_dispose();
 	cinematic_dispose();
 	hs_dispose();
@@ -1097,6 +1103,7 @@ void game_dispose_from_old_map(
 
 	/* port: a replay being recorded ends with its map (port/linux/game/network_replay.c) */
 	network_replay_stop();
+	ce_lua_on_map_unload();
 	/* port: the Switch GPU may still be reading this map (port/switch/host/host_dk.c) */
 #ifdef HALO_SWITCH
 	halo_switch_renderer_idle();
@@ -1157,6 +1164,7 @@ void game_frame(
 		game_globals->active);
 
 	collision_log_begin_period(1);
+	ce_lua_on_pre_frame(frame_dt);
 	particles_update(frame_dt);
 	contrails_update(frame_dt);
 	particle_systems_update(frame_dt);
@@ -1165,6 +1173,7 @@ void game_frame(
 	scenario_frame_update(frame_dt);
 	rasterizer_frame_update(frame_dt);
 	numeric_countdown_timer_update();
+	ce_lua_on_frame(frame_dt);
 	collision_log_end_period();
 
 	return;
