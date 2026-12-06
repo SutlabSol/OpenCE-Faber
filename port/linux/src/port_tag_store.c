@@ -48,10 +48,39 @@ files are untrusted, and may come from elsewhere.
 #include <stdlib.h>
 #include <string.h>
 
-/* the game's zlib's (source/memory/zlib: its names are not prefixed, where
-zlib_prefixed.h makes this one z_compress2, which the port's has not got) */
-#undef compress2
-int compress2(Bytef *destination, uLongf *destination_length, const Bytef *source, uLong source_length, int level);
+/* Compresses `source_length` bytes via port/third_party/zlib (`zlib_prefixed.h`). */
+static int port_zlib_compress2(Bytef *destination, uLongf *destination_length, const Bytef *source, uLong source_length, int level)
+{
+	z_stream stream;
+	int err;
+
+	memset(&stream, 0, sizeof(stream));
+	err = deflateInit(&stream, level);
+	if (err != Z_OK)
+		return err;
+	stream.next_in = (Bytef *)source;
+	stream.avail_in = (uInt)source_length;
+	if ((uLong)stream.avail_in != source_length)
+	{
+		deflateEnd(&stream);
+		return Z_BUF_ERROR;
+	}
+	stream.next_out = destination;
+	stream.avail_out = (uInt)*destination_length;
+	if ((uLongf)stream.avail_out != *destination_length)
+	{
+		deflateEnd(&stream);
+		return Z_BUF_ERROR;
+	}
+	err = deflate(&stream, Z_FINISH);
+	if (err != Z_STREAM_END)
+	{
+		deflateEnd(&stream);
+		return err == Z_OK ? Z_BUF_ERROR : err;
+	}
+	*destination_length = (uLongf)stream.total_out;
+	return deflateEnd(&stream);
+}
 
 /* ---------- constants */
 
@@ -501,7 +530,7 @@ static unsigned long store_bytes(const unsigned char *bytes, unsigned long size,
 
 	*flags = 0;
 	if (size < 64 || !buffer_room(compressed, capacity, bound) ||
-		compress2(*compressed, &length, bytes, (uLong)size, COMPRESSION_LEVEL) != Z_OK ||
+		port_zlib_compress2(*compressed, &length, bytes, (uLong)size, COMPRESSION_LEVEL) != Z_OK ||
 		(unsigned long)length > size - size / 8)
 		return size;
 	*flags = STORED_DEFLATED;

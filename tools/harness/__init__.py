@@ -86,9 +86,11 @@ def build(test, generated, extra_sources=(), extra_flags=()):
     work.mkdir(parents=True, exist_ok=True)
     for name, text in generated:
         (work / name).write_text(text)
-    executable = work / (f"{test}.exe" if os.name == "nt" else test)
-    target_flags = ["--target=i686-pc-windows-msvc", "-fms-extensions", "-D_CRT_SECURE_NO_WARNINGS",
-                    "-D_CRT_NONSTDC_NO_WARNINGS", "-D_CRT_NON_CONFORMING_SWPRINTFS"] if os.name == "nt" else ["-m32"]
+    # Windows asks to elevate a program whose name contains "update", "setup" or "install".
+    executable = work / ("case.exe" if os.name == "nt" else "case")
+    target_flags = ["--target=i686-pc-windows-msvc", "-fms-extensions", "-D_CRT_SECURE_NO_WARNINGS=",
+                    "-D_CRT_NONSTDC_NO_WARNINGS", "-D_CRT_NON_CONFORMING_SWPRINTFS",
+                    "-I", str(ROOT / "port/windows/include/posix")] if os.name == "nt" else ["-m32"]
     link_flags = [] if os.name == "nt" else ["-lm"]
     command = [os.environ.get("CC", "clang"), *target_flags, "-std=gnu99", "-O2", "-Wall", "-Werror",
                "-Wno-unused-function", "-Wno-unused-variable", "-I", str(HARNESS / "include"), "-I", str(work),

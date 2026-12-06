@@ -9,28 +9,28 @@ import zlib
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-ZLIB_DIR = ROOT / "port/third_party/zlib"
-ZLIB_SOURCES = ("adler32.c", "crc32.c", "deflate.c", "inffast.c", "inflate.c", "inftrees.c", "trees.c", "uncompr.c", "zutil.c")
-ZLIB_DEFINES = ("-DZ_PREFIX", "-Dz_errmsg=z_port_errmsg")
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tools.linux_build import ZLIB_DEFINES, ZLIB_DIR, ZLIB_SOURCES  # noqa: E402
+
+ZLIB_DIR = ROOT / ZLIB_DIR
 ZLIB_FLAGS = (*ZLIB_DEFINES, "-I", str(ZLIB_DIR))
 
 
-def compile_zlib(work, m32=False):
+def compile_zlib(work):
     clang = shutil.which("clang")
     if not clang:
         pytest.skip("clang required")
-    obj_dir = work / "zlib_obj"
-    obj_dir.mkdir(parents=True, exist_ok=True)
-    target_flags = ["--target=i686-pc-windows-msvc", "-D_CRT_SECURE_NO_WARNINGS"] if sys.platform == "win32" else (["-m32"] if m32 else [])
-    objects = []
+    flags = ["--target=i686-pc-windows-msvc", "-D_CRT_SECURE_NO_WARNINGS"] if sys.platform == "win32" else []
+    objs = []
     for name in ZLIB_SOURCES:
-        obj = obj_dir / (Path(name).stem + ".o")
-        result = subprocess.run([clang, *target_flags, "-std=gnu11", *ZLIB_FLAGS, "-w",
-                                 "-c", str(ZLIB_DIR / name), "-o", str(obj)],
-                                capture_output=True, text=True)
-        assert result.returncode == 0, result.stderr
-        objects.append(obj)
-    return objects
+        src = ZLIB_DIR / name
+        obj = work / ("zlib_" + src.stem + ".o")
+        res = subprocess.run([clang, *flags, "-std=gnu11", *ZLIB_FLAGS, "-w", "-c", str(src), "-o", str(obj)],
+                             capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        objs.append(obj)
+    return objs
 
 
 def compile_tool(work, sources, extra_flags=()):
@@ -39,10 +39,9 @@ def compile_tool(work, sources, extra_flags=()):
         pytest.skip("clang required")
     exe = work / ("test.exe" if sys.platform == "win32" else "test")
     flags = ["--target=i686-pc-windows-msvc", "-fuse-ld=lld", "-D_CRT_SECURE_NO_WARNINGS"] if sys.platform == "win32" else []
-    result = subprocess.run([clang, *flags, "-std=gnu89", "-Wall", "-Wextra", "-Werror",
+    result = subprocess.run([clang, *flags, "-std=gnu89", "-Wall", "-Wextra", "-Werror", *extra_flags,
                              "-I", str(work), "-I", str(ROOT / "port/linux/game"),
-                             *extra_flags, *map(str, sources), "-o", str(exe)],
-                            capture_output=True, text=True)
+                             *map(str, sources), "-o", str(exe)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     return exe
 

@@ -5961,8 +5961,38 @@ static long load_native_ocetags_package_runtime(
 
 #define OCETAGS_COMPRESSED_MAGIC 0x5A45434Fu /* 'OCEZ' */
 
-#undef compress2
-extern int compress2(Bytef *dest, uLongf *destLen, const Bytef *source, uLong sourceLen, int level);
+static int forge_zlib_compress2(Bytef *dest, uLongf *destLen, const Bytef *source, uLong sourceLen, int level)
+{
+	z_stream stream;
+	int err;
+
+	memset(&stream, 0, sizeof(stream));
+	err = deflateInit(&stream, level);
+	if (err != Z_OK)
+		return err;
+	stream.next_in = (Bytef *)source;
+	stream.avail_in = (uInt)sourceLen;
+	if ((uLong)stream.avail_in != sourceLen)
+	{
+		deflateEnd(&stream);
+		return Z_BUF_ERROR;
+	}
+	stream.next_out = dest;
+	stream.avail_out = (uInt)*destLen;
+	if ((uLongf)stream.avail_out != *destLen)
+	{
+		deflateEnd(&stream);
+		return Z_BUF_ERROR;
+	}
+	err = deflate(&stream, Z_FINISH);
+	if (err != Z_STREAM_END)
+	{
+		deflateEnd(&stream);
+		return err == Z_OK ? Z_BUF_ERROR : err;
+	}
+	*destLen = (uLongf)stream.total_out;
+	return deflateEnd(&stream);
+}
 
 int forge_compress_ocetags_buffer_to_file(char const *out_path, uint8_t const *raw_buf, size_t raw_len)
 {
@@ -5986,7 +6016,7 @@ int forge_compress_ocetags_buffer_to_file(char const *out_path, uint8_t const *r
 	comp_buf = (uint8_t *)malloc((size_t)comp_cap);
 	if (!comp_buf)
 		return 0;
-	if (compress2((Bytef *)comp_buf, &comp_cap, (Bytef const *)raw_buf, (uLong)raw_len, 9) != Z_OK)
+	if (forge_zlib_compress2((Bytef *)comp_buf, &comp_cap, (Bytef const *)raw_buf, (uLong)raw_len, 9) != Z_OK)
 	{
 		free(comp_buf);
 		return 0;

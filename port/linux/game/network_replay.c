@@ -50,7 +50,7 @@ as a recording starts).
 #include <time.h>
 #include <xtl.h>
 
-#include "zlib.h" /* source/memory/zlib */
+#include "../../third_party/zlib/zlib_prefixed.h"
 
 int config_boolean(char const *name);
 long config_integer(char const *name);

@@ -176,6 +176,7 @@ struct game_options;
 #include "saved games/saved_game_files.h"
 #include "scenario/scenario.h"
 #include "scenario/scenario_definitions.h" /* port: firefight */
+#include "modern_shadows.h" /* port: latch desktop shadow mode at actual map boundaries */
 #include "shaders/shaders.h"
 #include "sound/game_sound.h"
 #include "sound/sound_classes.h"
@@ -684,6 +685,7 @@ boolean game_load(
 		game_options_verify(options));
 
 	random_seed_debug_log(TRUE);
+	render_prepare_end(); /* port: clear recipes even when the next load fails */
 	mcc_loading_begin(options->map_name); /* port: no-op for Xbox/CE loads */
 	csmemcpy(&game_globals->options, options, sizeof(*options));
 	{
@@ -694,6 +696,9 @@ boolean game_load(
 		if (scenario_load(options->map_name))
 		{
 			game_globals->map_loaded = TRUE;
+			modern_shadows_map_loaded(!game_time_menu_scene()); /* port: next-map shadow preference */
+			render_prepare_map(options->map_name); /* port: optional map-scoped shader preparation */
+			texture_prepare_map(); /* port: optional bounded Xbox/CE texture preparation */
 		}
 		platform_log("map load: %s: scenario_load %lu ms", options->map_name, GetTickCount() - started);
 	}
@@ -787,6 +792,7 @@ void game_initialize_for_new_map(
 	from now on go elsewhere, port/linux/game/network_objects.c) */
 	network_objects_placed();
 	ui_widgets_safe_to_load(TRUE);
+	material_prepare_map(); /* port: select optional material shaders before gameplay */
 
 	return;
 }
@@ -831,6 +837,7 @@ void game_loading_progress_show(
 void game_unload(
 	void)
 {
+	render_prepare_end(); /* port: save observed recipes and release unused prepared programs */
 	if (cache_files_precache_in_progress())
 	{
 		long map_status;
@@ -854,6 +861,7 @@ void game_unload(
 
 	if (game_globals->map_loaded)
 	{
+		modern_shadows_map_loaded(FALSE); /* port: discard the map-scoped shadow preference */
 		scenario_unload();
 		random_seed_debug_log(FALSE);
 		game_globals->map_loaded = FALSE;
@@ -865,6 +873,7 @@ void game_unload(
 void game_dispose(
 	void)
 {
+	render_prepare_end(); /* port: release optional preparation before renderer shutdown */
 	recorded_animations_dispose();
 	cinematic_dispose();
 	hs_dispose();

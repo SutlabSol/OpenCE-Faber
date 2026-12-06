@@ -54,7 +54,7 @@ Halo 1 CE-styled Firefight HUD module:
 #include "rasterizer/rasterizer_swizzle.h"
 #include <xtl.h>
 #include "rasterizer/xbox/rasterizer_xbox.h"
-#include "zlib.h"
+#include "../../third_party/zlib/zlib_prefixed.h"
 #include "mcc_rank_icons_data.h"
 #include "mcc_emblem_nameplate_data.h"
 #include "hd_spartan_data.h"

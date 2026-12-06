@@ -1,5 +1,10 @@
 # Changelog
 
+## FaberCE v2.18.2
+
+- **Upstream OpenCE Sync (`OpenCommunityEdition/OpenCE` `main` `cda675c8`, 143 commits)**:
+  - Merged latest OpenCE `main` (`cda675c8`) cleanly into `testing`, bringing the Multiplayer Talking Timer & voice assets (`Rose on Toast`, CC BY 4.0), DualSense adaptive trigger & lightbar support, PC/Xbox main menu switcher (`#830`) & new-profile crash fix (`#831`), modern dynamic lighting & shadow improvements, unified Xbox ADPCM/PNG/streaming SHA-256 helpers, unified `network_host_policy`, and compressed map sharing / harness updates while preserving all FaberCE Forge, Firefight, Armor/Nameplates, and HaloStats features.
+
 ## FaberCE v2.18.1
 
 - **Upstream OpenCE Sync (`OpenCommunityEdition/OpenCE` `main` `f31a6545`, PR #833)**:

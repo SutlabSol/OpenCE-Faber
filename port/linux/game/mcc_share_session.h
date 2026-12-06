@@ -17,6 +17,13 @@
 
 #define MCC_SHARE_LEVEL_SIZE 64
 #define MCC_SHARE_CHUNK_BYTES 3072
+#define MCC_SHARE_ZBLOCK_BYTES 65536u
+#define MCC_SHARE_ZLEVEL 3
+#define MCC_SHARE_ZWINDOW 4
+#define MCC_SHARE_CODEC_ZLIB 0x01u
+#define MCC_SHARE_ZFLAG_COMPRESSED 0x01u
+#define MCC_SHARE_ZFLAG_FINAL 0x02u
+#define MCC_SHARE_CAPS_WAIT_MS 500u
 #define MCC_SHARE_WINDOW 16
 /* The joiner's chunk requests in flight: every host queues MCC_SHARE_WINDOW * 2
  * (32) of a transfer and ignores more, which stalls it, so never above that. */
@@ -25,24 +32,13 @@
 #define MCC_SHARE_HOST_MACHINES 128
 #define MCC_SHARE_MANIFEST_PAGE 16
 
-#define MCC_SHARE_ZBLOCK_BYTES 65536u
-#define MCC_SHARE_ZLEVEL 3
-#define MCC_SHARE_ZWINDOW 4
-#define MCC_SHARE_CODEC_ZLIB 0x01u
-#define MCC_SHARE_ZFLAG_COMPRESSED 0x01u
-#define MCC_SHARE_ZFLAG_FINAL 0x02u
-#define MCC_SHARE_CAPS_WAIT_MS 500u
-
 enum mcc_share_op {
     MCC_SHARE_OP_MANIFEST = 1,   /* request: what files make the level; response: the list */
     MCC_SHARE_OP_CHUNK = 2,      /* request: bytes of one file; response: those bytes */
     MCC_SHARE_OP_DONE = 3,       /* request only: the joiner has finished (flags 1) or given up (0) */
-    MCC_SHARE_OP_HAVE = 4        /* request only: this resource was copied locally and verified */
-};
-/* Additive V2 opcodes (unpatched peers ignore unknown ops and stay on V1). */
-enum {
+    MCC_SHARE_OP_HAVE = 4,       /* request only: this resource was copied locally and verified */
     MCC_SHARE_OP_CAPS = 5,       /* codec capability probe and reply */
-    MCC_SHARE_OP_CHUNK_Z = 6     /* request 64 KiB block; response streams <= 3072-byte fragments */
+    MCC_SHARE_OP_CHUNK_Z = 6     /* request: compressed block; response: streamed fragments */
 };
 
 enum mcc_share_result {
@@ -153,7 +149,7 @@ struct mcc_share_env {
     /* Select a managed snapshot folder after consent, without changing the wire level. */
     int (*destination)(void *user, char const *level, struct mcc_share_file const *files,
         int count, char folder[64]);
-    /* Optional compression toggle callback; NULL disables V2 compression (V1 only). */
+    /* Optional: nonzero when compressed transfer blocks may be negotiated (NULL = V1 only). */
     int (*compress_enabled)(void *user);
     struct mcc_share_io io;
     char root[200];                  /* prefix of the staging and mcc_maps folders, "" or ending in / */
@@ -175,7 +171,7 @@ struct mcc_share_host_transfer {
     struct mcc_share_file files[MCC_SHARE_STAGE_FILES];
     int hash_file;                   /* hashing: the file in hand and how far */
     uint32_t hash_offset;
-    struct mcc_sha256 hash;
+    struct sha256 hash;
     FILE *hash_stream;
     /* hash_begin's job for the file in hand (hash_job_active: there is one),
      * and what releases it should the transfer end first */
@@ -192,14 +188,14 @@ struct mcc_share_host_transfer {
         uint32_t offset, length;
     } queue[MCC_SHARE_WINDOW * 2];
     int queued;
-    uint32_t sent_bytes;
-    unsigned reused_files;
-    uint8_t peer_codecs;
+    uint8_t local_codecs, peer_codecs;
     int caps_replied;
     int z_active;
     uint8_t z_flags;
     uint32_t z_total, z_sent;
     uint8_t *z_buf;
+    uint32_t sent_bytes;
+    unsigned reused_files;
 };
 
 enum mcc_share_client_state {
@@ -247,14 +243,14 @@ struct mcc_share {
     int outstanding;
     FILE *reuse_stream;
     int reuse_checked_file, reuse_file, have_pending;
-    char credit[MCC_SHARE_CREDIT_SIZE];
-    struct mcc_share_stage stage;
-    uint8_t peer_codecs;
+    uint8_t local_codecs, peer_codecs;
     int caps_pending, caps_heard;
     uint32_t caps_sent_at;
     uint8_t *z_recv_buf;
     uint32_t z_recv_len;
     uint8_t z_recv_compressed;
+    char credit[MCC_SHARE_CREDIT_SIZE];
+    struct mcc_share_stage stage;
 };
 
 /* Host admission requires sharing enabled and a validated package identity.

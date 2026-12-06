@@ -224,7 +224,7 @@ enum
 
 #define FRAME_MAGIC 0x3153484DUL /* 'MHS1' */
 #define FRAME_VERSION 1
-#define MAP_SHARE_CODEC_ZLIB 1
+#define MAP_SHARE_CODEC_ZLIB 1UL
 #define MAP_SHARE_ZLEVEL 3
 
 enum
@@ -474,7 +474,8 @@ struct connection
 	unsigned long bytes_out;
 	boolean hello_heard;
 	boolean caps_heard;
-	unsigned long remote_codecs;
+	unsigned long offered_codecs;
+	unsigned long agreed_codecs;
 	/* the files it is about, and for each: the download's file, the
 	catalog's file this machine sends (map_share_files.c), what the other
 	end has (by piece: a bit each of the pieces it covers, as many as the
@@ -917,7 +918,8 @@ static void send_capabilities(
 	if (!config_boolean("network.map_share_compress") || !frame_room(connection, 4))
 		return;
 	body = frame_begin(connection, _frame_capabilities, 4);
-	put_long(body, MAP_SHARE_CODEC_ZLIB);
+	connection->offered_codecs = MAP_SHARE_CODEC_ZLIB;
+	put_long(body, connection->offered_codecs);
 }
 
 /* what this end has of a connection's file, once it knows */
@@ -2415,8 +2417,7 @@ static void frame_capabilities(
 	if (size != 4 || connection->caps_heard)
 		return;
 	connection->caps_heard = TRUE;
-	if (config_boolean("network.map_share_compress"))
-		connection->remote_codecs = get_long(body) & MAP_SHARE_CODEC_ZLIB;
+	connection->agreed_codecs = get_long(body) & connection->offered_codecs;
 }
 
 static void frame_state(
@@ -2652,7 +2653,7 @@ static void frame_block_compressed(
 	long piece;
 	boolean ok;
 
-	if (!config_boolean("network.map_share_compress") || !(connection->remote_codecs & MAP_SHARE_CODEC_ZLIB))
+	if (!(connection->agreed_codecs & MAP_SHARE_CODEC_ZLIB))
 	{
 		connection_close(connection, "unexpected compressed block");
 		return;
@@ -3147,8 +3148,7 @@ static void serve_blocks(
 			}
 			serving = &connection->serving[0];
 			if (!serving->offset && !serving->compressed &&
-				(connection->remote_codecs & MAP_SHARE_CODEC_ZLIB) &&
-				config_boolean("network.map_share_compress"))
+				(connection->agreed_codecs & MAP_SHARE_CODEC_ZLIB))
 			{
 				unsigned long piece_bytes = 0;
 				byte *compressed_buffer = NULL;

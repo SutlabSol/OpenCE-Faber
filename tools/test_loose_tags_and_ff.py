@@ -814,7 +814,7 @@ def test_windows_release_packaging_and_legacy_cleanup():
 
 def test_v2131_bug_sweep_guards():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.18.1"' in eng_h
+    assert '#define FORGE_VERSION_STRING "2.18.2"' in eng_h
 
     hud_c = (ROOT / "port/linux/game/firefight_hud.c").read_text(encoding="utf-8")
     for tok in ("console_is_active()", "network_chat_typing()", "ui_widgets_active()", "scroll_top"):
@@ -953,7 +953,7 @@ def test_v2160_profile_nameplate_skulls_and_spartan_guards():
 
 def test_v2170_social_events_armor_and_halostats_guards():
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.18.1"' in forge_h
+    assert '#define FORGE_VERSION_STRING "2.18.2"' in forge_h
 
     ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
     assert "#define FIREFIGHT_NAMEPLATE_COUNT 72" in ff_h
@@ -981,7 +981,7 @@ def test_v2170_social_events_armor_and_halostats_guards():
 
 def test_v2180_security_gametypes_and_challenges_guards():
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.18.1"' in forge_h
+    assert '#define FORGE_VERSION_STRING "2.18.2"' in forge_h
 
     ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
     for tok in ("FIREFIGHT_MP_GAMETYPE_COUNT", "firefight_gametype_stats", "firefight_stats_build_signed_headers"):

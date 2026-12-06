@@ -204,7 +204,8 @@ The Linux, Android and web builds (`ninja linux`, `ninja android`, `ninja web`; 
 ---
 
 ## Credits & License
-- **OpenCE : Faber** is developed by **SutlabSol**, expanding upon the [OpenCE](https://github.com/OpenCommunityEdition/OpenCE) project.
-- Built on the decompilation of Halo: Combat Evolved (`01.01.14.2342`) and the OpenCE cross-platform runtime layer.
+- **OpenCE : Faber** is developed by **SutlabSol**, expanding upon the [OpenCE](https://github.com/OpenCommunityEdition/OpenCE) project (`bnunu/halo-1`, `punpckhdq/halo`, and contributors).
+- The high-res HUD is built on the work of Aerocatia and Jessie in [Halo PC Restored](https://github.com/Aerocatia/halopc-restored).
+- The talking timer's voice is recorded by Rose on Toast (https://www.instagram.com/NyxFinSharkCat/), under CC BY 4.0 (`port/assets/sound/talking_timer`).
 - Community custom map tags extracted by the local tag cache builder are automatically attributed to their original map creators in `Faber_data/credits.md`.
 - Licensed under the [GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)](LICENSE). Each vendored library's licence, version and upstream are listed in its README under [`port/third_party/`](port/third_party).

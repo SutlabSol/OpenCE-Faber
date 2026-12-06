@@ -24,15 +24,14 @@
 static z_stream mcc_z_deflate_stream;
 static int mcc_z_deflate_ready;
 
-static int share_compress_enabled(struct mcc_share const *share)
+static uint8_t share_local_codecs(struct mcc_share const *share)
 {
-    return share->env.compress_enabled && share->env.compress_enabled(share->env.user);
+    return share->env.compress_enabled && share->env.compress_enabled(share->env.user) ? MCC_SHARE_CODEC_ZLIB : 0;
 }
 
 static uint32_t share_compress_block(uint8_t const *in, uint32_t raw_len, uint8_t *out, uint32_t out_cap)
 {
     int rc;
-    uint32_t produced;
     if (!raw_len || !out_cap) return 0;
     if (!mcc_z_deflate_ready) {
         memset(&mcc_z_deflate_stream,0,sizeof(mcc_z_deflate_stream));
@@ -40,18 +39,15 @@ static uint32_t share_compress_block(uint8_t const *in, uint32_t raw_len, uint8_
             return 0;
         mcc_z_deflate_ready=1;
     } else if (z_deflateReset(&mcc_z_deflate_stream)!=Z_OK) {
-        z_deflateEnd(&mcc_z_deflate_stream);
-        mcc_z_deflate_ready=0;
         return 0;
     }
-    mcc_z_deflate_stream.next_in=(Bytef *)(uintptr_t)in;
-    mcc_z_deflate_stream.avail_in=raw_len;
-    mcc_z_deflate_stream.next_out=out;
-    mcc_z_deflate_stream.avail_out=out_cap;
+    mcc_z_deflate_stream.next_in=(Bytef *)in;
+    mcc_z_deflate_stream.avail_in=(uInt)raw_len;
+    mcc_z_deflate_stream.next_out=(Bytef *)out;
+    mcc_z_deflate_stream.avail_out=(uInt)out_cap;
     rc=z_deflate(&mcc_z_deflate_stream,Z_FINISH);
-    produced=(uint32_t)(out_cap-mcc_z_deflate_stream.avail_out);
-    if (rc!=Z_STREAM_END || mcc_z_deflate_stream.avail_in!=0 || !produced || produced>out_cap) return 0;
-    return produced;
+    if (rc!=Z_STREAM_END || mcc_z_deflate_stream.avail_in!=0) return 0;
+    return out_cap-(uint32_t)mcc_z_deflate_stream.avail_out;
 }
 
 static int share_elapsed(uint32_t now, uint32_t since, uint32_t span)
@@ -230,7 +226,7 @@ static void host_free(struct mcc_share_host_transfer *transfer)
         transfer->hash_job_cancel(transfer->hash_job_user,transfer->hash_job);
     if (transfer->hash_stream) fclose(transfer->hash_stream);
     if (transfer->serve_stream) fclose(transfer->serve_stream);
-    free(transfer->z_buf);
+    if (transfer->z_buf) free(transfer->z_buf);
     memset(transfer,0,sizeof(*transfer));
 }
 
@@ -288,25 +284,25 @@ static void host_send_manifest(struct mcc_share *share, struct mcc_share_host_tr
 
 static void host_offer(struct mcc_share *share, struct mcc_share_host_transfer *transfer, int hashed);
 
-static void hash_text(struct mcc_sha256 *hash, char const *text, unsigned size)
+static void hash_text(struct sha256 *hash, char const *text, unsigned size)
 {
     char const *end=memchr(text,0,size);
-    mcc_sha256_add(hash,text,end ? (int)(end-text)+1 : (int)size);
+    sha256_add(hash,text,end ? (int)(end-text)+1 : (int)size);
 }
 
 /* What the package is made of: its level and its files' kinds, leaves and paths. */
 static void host_package_key(struct mcc_share_host_transfer const *transfer, uint8_t key[32])
 {
-    struct mcc_sha256 hash;
+    struct sha256 hash;
     int i;
-    mcc_sha256_begin(&hash);
+    sha256_begin(&hash);
     hash_text(&hash,transfer->level,sizeof(transfer->level));
     for (i=0;i<transfer->package.count;i++) {
-        mcc_sha256_add(&hash,&transfer->package.files[i].kind,1);
+        sha256_add(&hash,&transfer->package.files[i].kind,1);
         hash_text(&hash,transfer->package.files[i].leaf,sizeof(transfer->package.files[i].leaf));
         hash_text(&hash,transfer->package.files[i].path,sizeof(transfer->package.files[i].path));
     }
-    mcc_sha256_end(&hash,key);
+    sha256_end(&hash,key);
 }
 
 /* Take the digests of the package hashed last if it is the same package and its
@@ -382,6 +378,7 @@ static void host_request_manifest(struct mcc_share *share, long machine, struct 
         return;
     }
     transfer->used=1;
+    transfer->local_codecs=share_local_codecs(share);
     transfer->machine=machine;
     transfer->hashing=1;
     transfer->heard_at=transfer->advanced_at=now;
@@ -451,7 +448,7 @@ static void host_hash(struct mcc_share *share, struct mcc_share_host_transfer *t
             }
             file->size=(uint32_t)size;
             transfer->hash_offset=0;
-            mcc_sha256_begin(&transfer->hash);
+            sha256_begin(&transfer->hash);
         }
         {
             uint32_t want=file->size-transfer->hash_offset;
@@ -463,12 +460,12 @@ static void host_hash(struct mcc_share *share, struct mcc_share_host_transfer *t
                 host_fail(share,transfer,MCC_SHARE_RESULT_UNAVAILABLE,"a file read short");
                 return;
             }
-            mcc_sha256_add(&transfer->hash,block,(int)got);
+            sha256_add(&transfer->hash,block,(int)got);
             transfer->hash_offset+=(uint32_t)got;
             budget-=(uint32_t)got;
         }
         if (transfer->hash_offset==file->size) {
-            mcc_sha256_end(&transfer->hash,file->sha256);
+            sha256_end(&transfer->hash,file->sha256);
             fclose(transfer->hash_stream);
             transfer->hash_stream=NULL;
             transfer->hash_file++;
@@ -508,10 +505,9 @@ static void host_request_caps(struct mcc_share *share, long machine, struct mcc_
     uint8_t agreed;
     if (!transfer) return;
     if (host_expired(transfer,share_now(share))) { host_free(transfer); return; }
-    if (transfer->hashing || !transfer->offer_complete) return;
-    if (request->session!=transfer->session || !share_same(request->level,transfer->level)) return;
-    if (transfer->caps_replied) return;
-    agreed=share_compress_enabled(share) ? (uint8_t)(request->flags & MCC_SHARE_CODEC_ZLIB) : 0u;
+    if (transfer->hashing || !transfer->offer_complete || request->session!=transfer->session ||
+        !share_same(request->level,transfer->level) || transfer->caps_replied) return;
+    agreed=request->flags & transfer->local_codecs;
     if (!host_reply(share,machine,MCC_SHARE_OP_CAPS,MCC_SHARE_RESULT_OK,transfer->level,
         transfer->session,0,agreed,0,0,NULL,NULL,0)) return;
     transfer->peer_codecs=agreed;
@@ -524,9 +520,9 @@ static void host_request_chunk(struct mcc_share *share, long machine, struct mcc
 {
     struct mcc_share_host_transfer *transfer=host_find(share,machine);
     struct mcc_share_file const *file;
-    uint8_t op=compressed ? (uint8_t)MCC_SHARE_OP_CHUNK_Z : (uint8_t)MCC_SHARE_OP_CHUNK;
+    uint8_t op=(uint8_t)(compressed ? MCC_SHARE_OP_CHUNK_Z : MCC_SHARE_OP_CHUNK);
     uint32_t max_len=compressed ? MCC_SHARE_ZBLOCK_BYTES : MCC_SHARE_CHUNK_BYTES;
-    int max_q=compressed ? (int)MCC_SHARE_ZWINDOW : (int)(sizeof(transfer->queue)/sizeof(transfer->queue[0]));
+    int max_queue=compressed ? MCC_SHARE_ZWINDOW : (int)(sizeof(transfer->queue)/sizeof(transfer->queue[0]));
     if (!transfer) return;
     if (host_expired(transfer,share_now(share))) { host_free(transfer); return; }
     if (transfer->hashing || !transfer->offer_complete) return;
@@ -535,29 +531,22 @@ static void host_request_chunk(struct mcc_share *share, long machine, struct mcc
             request->file,0,request->offset,0,NULL,NULL,0);
         return;
     }
-    if (compressed && (!share_compress_enabled(share) || !(transfer->peer_codecs & MCC_SHARE_CODEC_ZLIB))) {
-        host_reply(share,machine,op,MCC_SHARE_RESULT_BAD_REQUEST,request->level,request->session,
-            request->file,0,request->offset,0,NULL,NULL,0);
-        return;
-    }
-    if (request->file>=transfer->package.count || !request->length || request->length>max_len) {
+    if ((compressed && !(transfer->peer_codecs & MCC_SHARE_CODEC_ZLIB)) ||
+        request->file>=transfer->package.count || !request->length || request->length>max_len ||
+        request->offset>=transfer->files[request->file].size ||
+        request->length>transfer->files[request->file].size-request->offset) {
         host_reply(share,machine,op,MCC_SHARE_RESULT_BAD_REQUEST,request->level,request->session,
             request->file,0,request->offset,0,NULL,NULL,0);
         return;
     }
     file=&transfer->files[request->file];
-    if (request->offset>=file->size || request->length>file->size-request->offset) {
-        host_reply(share,machine,op,MCC_SHARE_RESULT_BAD_REQUEST,request->level,request->session,
-            request->file,0,request->offset,0,NULL,NULL,0);
-        return;
-    }
     /* The receiver requests each range once, in file order, over one reliable
      * stream. Repeats must not replenish its download hold or consume upload. */
     if (request->file!=transfer->request_file || request->offset!=transfer->request_offset) return;
-    if (transfer->queued>=max_q) return;
+    if (transfer->queued>=max_queue) return;
     transfer->heard_at=share_now(share);
     transfer->queue[transfer->queued].file=request->file;
-    transfer->queue[transfer->queued].compressed=(uint8_t)compressed;
+    transfer->queue[transfer->queued].compressed=(uint8_t)(compressed ? 1 : 0);
     transfer->queue[transfer->queued].offset=request->offset;
     transfer->queue[transfer->queued].length=request->length;
     transfer->queued++;
@@ -595,45 +584,52 @@ static FILE *host_serve_stream(struct mcc_share *share, struct mcc_share_host_tr
     return stream;
 }
 
+static void host_queue_pop(struct mcc_share_host_transfer *transfer)
+{
+    memmove(&transfer->queue[0],&transfer->queue[1],(size_t)(transfer->queued-1)*sizeof(transfer->queue[0]));
+    transfer->queued--;
+}
+
 static void host_serve(struct mcc_share *share, struct mcc_share_host_transfer *transfer)
 {
     uint32_t now=share_now(share);
     while (transfer->queued) {
-        static uint8_t data[MCC_SHARE_CHUNK_BYTES];
         static uint8_t raw[MCC_SHARE_ZBLOCK_BYTES];
         FILE *stream;
         uint32_t length=transfer->queue[0].length,offset=transfer->queue[0].offset;
         uint8_t index=transfer->queue[0].file;
+        int compressed=transfer->queue[0].compressed;
+        uint8_t op=(uint8_t)(compressed ? MCC_SHARE_OP_CHUNK_Z : MCC_SHARE_OP_CHUNK);
         /* A chunk goes whenever the budget is positive and puts it in debt, so a
          * limit lower than a chunk still moves at the limit on average. */
         if (share->budget<=0) return;
-        if (transfer->queue[0].compressed) {
+        if (!compressed || !transfer->z_active) {
+            stream=host_serve_stream(share,transfer,index,offset);
+            if (!stream || fread(raw,1,length,stream)!=length) {
+                host_reply(share,transfer->machine,op,MCC_SHARE_RESULT_CHANGED,transfer->level,
+                    transfer->session,index,0,offset,0,NULL,NULL,0);
+                host_free(transfer);
+                return;
+            }
+            transfer->serve_offset=offset+length;
+        }
+        if (compressed) {
             if (!transfer->z_active) {
                 uint32_t out_len;
-                stream=host_serve_stream(share,transfer,index,offset);
-                if (!stream || fread(raw,1,length,stream)!=length) {
-                    host_reply(share,transfer->machine,MCC_SHARE_OP_CHUNK_Z,MCC_SHARE_RESULT_CHANGED,transfer->level,
-                        transfer->session,index,0,offset,0,NULL,NULL,0);
+                if (!transfer->z_buf) transfer->z_buf=(uint8_t *)malloc(MCC_SHARE_ZBLOCK_BYTES);
+                if (!transfer->z_buf) {
+                    host_reply(share,transfer->machine,op,MCC_SHARE_RESULT_UNAVAILABLE,
+                        transfer->level,transfer->session,index,0,offset,0,NULL,NULL,0);
                     host_free(transfer);
                     return;
                 }
-                transfer->serve_offset=offset+length;
-                if (!transfer->z_buf) {
-                    transfer->z_buf=malloc(MCC_SHARE_ZBLOCK_BYTES);
-                    if (!transfer->z_buf) {
-                        host_reply(share,transfer->machine,MCC_SHARE_OP_CHUNK_Z,MCC_SHARE_RESULT_UNAVAILABLE,
-                            transfer->level,transfer->session,index,0,offset,0,NULL,NULL,0);
-                        host_free(transfer);
-                        return;
-                    }
-                }
                 out_len=length>1u ? share_compress_block(raw,length,transfer->z_buf,length-1u) : 0u;
-                if (out_len>0u) {
+                if (out_len) {
                     transfer->z_flags=MCC_SHARE_ZFLAG_COMPRESSED;
                     transfer->z_total=out_len;
                 } else {
                     memcpy(transfer->z_buf,raw,length);
-                    transfer->z_flags=0u;
+                    transfer->z_flags=0;
                     transfer->z_total=length;
                 }
                 transfer->z_active=1;
@@ -641,12 +637,11 @@ static void host_serve(struct mcc_share *share, struct mcc_share_host_transfer *
             }
             while (transfer->z_active && share->budget>0) {
                 uint32_t frag=transfer->z_total-transfer->z_sent;
-                int last;
                 uint8_t flags;
                 if (frag>MCC_SHARE_CHUNK_BYTES) frag=MCC_SHARE_CHUNK_BYTES;
-                last=(transfer->z_sent+frag==transfer->z_total);
-                flags=(uint8_t)(transfer->z_flags | (last ? MCC_SHARE_ZFLAG_FINAL : 0u));
-                if (!host_reply(share,transfer->machine,MCC_SHARE_OP_CHUNK_Z,MCC_SHARE_RESULT_OK,transfer->level,
+                flags=(uint8_t)(transfer->z_flags |
+                    (transfer->z_sent+frag==transfer->z_total ? MCC_SHARE_ZFLAG_FINAL : 0u));
+                if (!host_reply(share,transfer->machine,op,MCC_SHARE_RESULT_OK,transfer->level,
                     transfer->session,index,flags,offset,frag,NULL,transfer->z_buf+transfer->z_sent,frag)) return;
                 share->budget-=(int32_t)(sizeof(struct mcc_share_response)+frag);
                 transfer->sent_bytes+=frag;
@@ -654,29 +649,17 @@ static void host_serve(struct mcc_share *share, struct mcc_share_host_transfer *
                 transfer->z_sent+=frag;
                 if (transfer->z_sent==transfer->z_total) {
                     transfer->z_active=0;
-                    memmove(&transfer->queue[0],&transfer->queue[1],
-                        (size_t)(transfer->queued-1)*sizeof(transfer->queue[0]));
-                    transfer->queued--;
+                    host_queue_pop(transfer);
                 }
             }
-            if (transfer->z_active) return;
-        } else {
-            stream=host_serve_stream(share,transfer,index,offset);
-            if (!stream || fread(data,1,length,stream)!=length) {
-                host_reply(share,transfer->machine,MCC_SHARE_OP_CHUNK,MCC_SHARE_RESULT_CHANGED,transfer->level,
-                    transfer->session,index,0,offset,0,NULL,NULL,0);
-                host_free(transfer);
-                return;
-            }
-            transfer->serve_offset=offset+length;
-            if (!host_reply(share,transfer->machine,MCC_SHARE_OP_CHUNK,MCC_SHARE_RESULT_OK,transfer->level,
-                transfer->session,index,0,offset,length,NULL,data,length)) return;
-            share->budget-=(int32_t)(sizeof(struct mcc_share_response)+length);
-            transfer->sent_bytes+=length;
-            transfer->advanced_at=now;
-            memmove(&transfer->queue[0],&transfer->queue[1],(size_t)(transfer->queued-1)*sizeof(transfer->queue[0]));
-            transfer->queued--;
+            continue;
         }
+        if (!host_reply(share,transfer->machine,op,MCC_SHARE_RESULT_OK,transfer->level,
+            transfer->session,index,0,offset,length,NULL,raw,length)) return;
+        share->budget-=(int32_t)(sizeof(struct mcc_share_response)+length);
+        transfer->sent_bytes+=length;
+        transfer->advanced_at=now;
+        host_queue_pop(transfer);
     }
 }
 
@@ -689,8 +672,7 @@ static void host_request_have(struct mcc_share *share, long machine, struct mcc_
     if (host_expired(transfer,now)) { host_free(transfer); return; }
     if (transfer->hashing || !transfer->offer_complete || request->session!=transfer->session ||
         !share_same(request->level,transfer->level) || request->file>=transfer->package.count ||
-        request->file!=transfer->request_file || transfer->request_offset || transfer->queued ||
-        transfer->z_active) return;
+        request->file!=transfer->request_file || transfer->request_offset || transfer->queued || transfer->z_active) return;
     kind=transfer->files[request->file].kind;
     if (kind!=MCC_SHARE_FILE_BITMAPS && kind!=MCC_SHARE_FILE_SOUNDS) return;
     /* Only a whole, next-in-order resource can advance progress. Replayed HAVE
@@ -764,15 +746,15 @@ static void client_idle(struct mcc_share *share)
 {
     if (share->reuse_stream) fclose(share->reuse_stream);
     share->reuse_stream=NULL;
-    share->have_pending=0;
-    free(share->z_recv_buf);
+    if (share->z_recv_buf) free(share->z_recv_buf);
     share->z_recv_buf=NULL;
     share->z_recv_len=0;
     share->z_recv_compressed=0;
-    share->peer_codecs=0;
     share->caps_pending=0;
     share->caps_heard=0;
     share->caps_sent_at=0;
+    share->peer_codecs=0;
+    share->have_pending=0;
     share->state=MCC_SHARE_CLIENT_IDLE;
     share->outstanding=0;
 }
@@ -821,15 +803,6 @@ static void client_fail(struct mcc_share *share, char const *message)
     share->env.finished(share->env.user,0,message);
 }
 
-static void client_retry_caps(struct mcc_share *share)
-{
-    if (!share->caps_pending || !share_compress_enabled(share)) return;
-    if (client_send(share,MCC_SHARE_OP_CAPS,0,MCC_SHARE_CODEC_ZLIB,0,0)) {
-        share->caps_pending=0;
-        share->caps_sent_at=share_now(share);
-    }
-}
-
 static int client_pump_one(struct mcc_share *share, uint8_t op, uint8_t flags, uint32_t max_len)
 {
     uint32_t size=share->stage.files[share->request_file].size;
@@ -869,26 +842,22 @@ static void client_pump(struct mcc_share *share)
             return;
         }
     }
-    if (share_compress_enabled(share)) {
+    /* Decide reuse before requesting a file. The chunk window stays within that
+     * file so no speculative resource requests precede its local verification. */
+    if (share->local_codecs) {
         if (share->caps_pending) return;
-        if (!share->caps_heard) {
-            if (!share_elapsed(share_now(share),share->caps_sent_at,MCC_SHARE_CAPS_WAIT_MS)) return;
-            share->caps_heard=1;
-        }
+        if (!share->caps_heard && !share_elapsed(share_now(share),share->caps_sent_at,MCC_SHARE_CAPS_WAIT_MS)) return;
+        if (!share->caps_heard) share->caps_heard=1;
         if (share->peer_codecs & MCC_SHARE_CODEC_ZLIB) {
-            while (share->outstanding<(int)MCC_SHARE_ZWINDOW && share->request_file==current &&
-                share->request_file<share->stage.count) {
-                if (!client_pump_one(share,MCC_SHARE_OP_CHUNK_Z,MCC_SHARE_CODEC_ZLIB,MCC_SHARE_ZBLOCK_BYTES)) return;
-            }
+            while (share->outstanding<MCC_SHARE_ZWINDOW && share->request_file==current &&
+                share->request_file<share->stage.count &&
+                client_pump_one(share,MCC_SHARE_OP_CHUNK_Z,MCC_SHARE_CODEC_ZLIB,MCC_SHARE_ZBLOCK_BYTES)) {}
             return;
         }
     }
-    /* Decide reuse before requesting a file. The chunk window stays within that
-     * file so no speculative resource requests precede its local verification. */
     while (share->outstanding<MCC_SHARE_CLIENT_WINDOW && share->request_file==current &&
-        share->request_file<share->stage.count) {
-        if (!client_pump_one(share,MCC_SHARE_OP_CHUNK,0,MCC_SHARE_CHUNK_BYTES)) return;
-    }
+        share->request_file<share->stage.count &&
+        client_pump_one(share,MCC_SHARE_OP_CHUNK,0,MCC_SHARE_CHUNK_BYTES)) {}
 }
 
 static void client_reuse(struct mcc_share *share)
@@ -947,12 +916,7 @@ int mcc_share_client_begin(struct mcc_share *share, char const *level, unsigned 
     share->reuse_checked_file=-1;
     share->offer_count=share->offer_received=0;
     share->offer_total=0;
-    share->peer_codecs=0;
-    share->caps_pending=0;
-    share->caps_heard=0;
-    share->caps_sent_at=0;
-    share->z_recv_len=0;
-    share->z_recv_compressed=0;
+    share->local_codecs=share_local_codecs(share);
     share->state=MCC_SHARE_CLIENT_ASKING;
     share->asked_at=share->progress_at=share_now(share);
     share->ask_pending=share->terminal_pending || !client_send(share,MCC_SHARE_OP_MANIFEST,0,0,0,0);
@@ -1044,17 +1008,35 @@ static void client_manifest(struct mcc_share *share, struct mcc_share_response c
     }
     share->state=MCC_SHARE_CLIENT_WAITING;
     share->reported_at=share->progress_at=share_now(share);
-    if (share_compress_enabled(share)) {
+    if (share->local_codecs) {
         share->caps_sent_at=share->progress_at;
-        share->caps_pending=!client_send(share,MCC_SHARE_OP_CAPS,0,MCC_SHARE_CODEC_ZLIB,0,0);
+        share->caps_pending=!client_send(share,MCC_SHARE_OP_CAPS,0,share->local_codecs,0,0);
     }
     if (share->env.offered) share->env.offered(share->env.user,share->offer_total,share->credit);
     else mcc_share_client_accept(share);
 }
 
+static int client_inflate_exact(uint8_t const *in, uint32_t in_len, uint8_t *out, uint32_t expected)
+{
+    z_stream strm;
+    int rc;
+    memset(&strm,0,sizeof(strm));
+    if (z_inflateInit(&strm)!=Z_OK) return 0;
+    strm.next_in=(Bytef *)in;
+    strm.avail_in=(uInt)in_len;
+    strm.next_out=(Bytef *)out;
+    strm.avail_out=(uInt)expected;
+    rc=z_inflate(&strm,Z_FINISH);
+    if (rc!=Z_STREAM_END || strm.avail_in!=0 || strm.total_out!=expected) {
+        z_inflateEnd(&strm);
+        return 0;
+    }
+    z_inflateEnd(&strm);
+    return 1;
+}
+
 static void client_stage_advance(struct mcc_share *share, enum mcc_share_stage_result result)
 {
-    share->progress_at=share_now(share);
     switch (result) {
     case MCC_SHARE_STAGE_OK:
     case MCC_SHARE_STAGE_FILE_DONE:
@@ -1072,21 +1054,6 @@ static void client_stage_advance(struct mcc_share *share, enum mcc_share_stage_r
     }
 }
 
-static int client_inflate_exact(uint8_t const *in, uint32_t in_len, uint8_t *out, uint32_t out_len)
-{
-    z_stream strm;
-    int rc;
-    memset(&strm,0,sizeof(strm));
-    if (z_inflateInit(&strm)!=Z_OK) return 0;
-    strm.next_in=(Bytef *)(uintptr_t)in;
-    strm.avail_in=in_len;
-    strm.next_out=out;
-    strm.avail_out=out_len;
-    rc=z_inflate(&strm,Z_FINISH);
-    z_inflateEnd(&strm);
-    return rc==Z_STREAM_END && strm.avail_in==0 && strm.total_out==out_len;
-}
-
 static void client_chunk(struct mcc_share *share, struct mcc_share_response const *head, uint8_t const *data,
     unsigned bytes)
 {
@@ -1099,6 +1066,7 @@ static void client_chunk(struct mcc_share *share, struct mcc_share_response cons
     }
     share->outstanding--;
     result=mcc_share_stage_write(&share->stage,data,head->length);
+    share->progress_at=share_now(share);
     client_stage_advance(share,result);
 }
 
@@ -1106,20 +1074,14 @@ static void client_chunk_z(struct mcc_share *share, struct mcc_share_response co
     unsigned bytes)
 {
     static uint8_t raw[MCC_SHARE_ZBLOCK_BYTES];
+    enum mcc_share_stage_result result;
     uint32_t expected;
     uint8_t compressed;
-    enum mcc_share_stage_result result;
-    if (!share_compress_enabled(share) || !(share->peer_codecs & MCC_SHARE_CODEC_ZLIB)) {
-        client_fail(share,"The host sent compressed map data unexpectedly. The download was stopped.");
-        return;
-    }
-    if ((head->count & ~(MCC_SHARE_ZFLAG_COMPRESSED | MCC_SHARE_ZFLAG_FINAL))!=0 ||
-        !head->length || head->length!=bytes || head->length>MCC_SHARE_CHUNK_BYTES ||
-        head->file!=share->stage.current || share->outstanding<=0) {
-        client_fail(share,"The host sent data this machine did not ask for. The download was stopped.");
-        return;
-    }
-    if (head->session!=share->session) {
+    if (!(share->peer_codecs & MCC_SHARE_CODEC_ZLIB) ||
+        !share_zero(head->credit,sizeof(head->credit)) ||
+        (head->count & ~(MCC_SHARE_ZFLAG_COMPRESSED | MCC_SHARE_ZFLAG_FINAL)) ||
+        !head->length || head->length!=bytes || head->length>MCC_SHARE_CHUNK_BYTES || share->outstanding<=0 ||
+        head->file!=share->stage.current || head->session!=share->session) {
         client_fail(share,"The host sent data this machine did not ask for. The download was stopped.");
         return;
     }
@@ -1127,51 +1089,45 @@ static void client_chunk_z(struct mcc_share *share, struct mcc_share_response co
         client_fail(share,"The host sent data this machine did not ask for. The download was stopped.");
         return;
     }
-    compressed=(uint8_t)((head->count & MCC_SHARE_ZFLAG_COMPRESSED)!=0);
+    expected=mcc_share_stage_wanted(&share->stage);
+    if (expected>MCC_SHARE_ZBLOCK_BYTES) expected=MCC_SHARE_ZBLOCK_BYTES;
+    compressed=(uint8_t)(head->count & MCC_SHARE_ZFLAG_COMPRESSED);
     if (share->z_recv_len && compressed!=share->z_recv_compressed) {
         client_fail(share,"The host sent a malformed map chunk. The download was stopped.");
         return;
     }
-    expected=mcc_share_stage_wanted(&share->stage);
-    if (expected>MCC_SHARE_ZBLOCK_BYTES) expected=MCC_SHARE_ZBLOCK_BYTES;
     if (!expected || head->length>expected-share->z_recv_len) {
-        client_fail(share,"The host sent data this machine did not ask for. The download was stopped.");
+        client_fail(share,"The host sent a corrupt compressed map block. Nothing was installed.");
         return;
     }
     if (!share->z_recv_buf) {
-        share->z_recv_buf=malloc(MCC_SHARE_ZBLOCK_BYTES);
+        share->z_recv_buf=(uint8_t *)malloc(MCC_SHARE_ZBLOCK_BYTES);
         if (!share->z_recv_buf) {
-            client_fail(share,"Out of memory while receiving compressed map data. Nothing was installed.");
+            client_fail(share,"Out of memory while receiving the map.");
             return;
         }
     }
-    if (!share->z_recv_len) share->z_recv_compressed=compressed;
     memcpy(share->z_recv_buf+share->z_recv_len,data,head->length);
     share->z_recv_len+=head->length;
-    if (!(head->count & MCC_SHARE_ZFLAG_FINAL)) {
-        share->progress_at=share_now(share);
-        return;
-    }
+    share->z_recv_compressed=compressed;
+    share->progress_at=share_now(share);
+    if (!(head->count & MCC_SHARE_ZFLAG_FINAL)) return;
     share->outstanding--;
     if (share->z_recv_compressed) {
-        if (share->z_recv_len>=expected || !client_inflate_exact(share->z_recv_buf,share->z_recv_len,raw,expected)) {
-            share->z_recv_len=0;
-            share->z_recv_compressed=0;
-            client_fail(share,"The host sent corrupt compressed map data. The download was stopped.");
+        if (share->z_recv_len>=expected ||
+            !client_inflate_exact(share->z_recv_buf,share->z_recv_len,raw,expected)) {
+            client_fail(share,"The host sent a corrupt compressed map block. Nothing was installed.");
             return;
         }
         result=mcc_share_stage_write(&share->stage,raw,expected);
     } else {
         if (share->z_recv_len!=expected) {
-            share->z_recv_len=0;
-            share->z_recv_compressed=0;
-            client_fail(share,"The host sent data this machine did not ask for. The download was stopped.");
+            client_fail(share,"The host sent a malformed map chunk. The download was stopped.");
             return;
         }
         result=mcc_share_stage_write(&share->stage,share->z_recv_buf,expected);
     }
     share->z_recv_len=0;
-    share->z_recv_compressed=0;
     client_stage_advance(share,result);
 }
 
@@ -1187,15 +1143,14 @@ void mcc_share_client_response(struct mcc_share *share, void const *message, uns
     if (!share_level_text(head.level) || !share_same(head.level,share->level)) return;
     bytes-=(unsigned)sizeof(head);
     if (head.result!=MCC_SHARE_RESULT_OK) {
-        if ((head.op!=MCC_SHARE_OP_MANIFEST && head.op!=MCC_SHARE_OP_CHUNK &&
-             head.op!=MCC_SHARE_OP_CHUNK_Z) || bytes ||
-            head.result>MCC_SHARE_RESULT_CHANGED || head.count || head.length ||
+        if ((head.op!=MCC_SHARE_OP_MANIFEST && head.op!=MCC_SHARE_OP_CHUNK && head.op!=MCC_SHARE_OP_CHUNK_Z) ||
+            bytes || head.result>MCC_SHARE_RESULT_CHANGED || head.count || head.length ||
             !share_zero(head.credit,sizeof(head.credit))) return;
         if (head.op==MCC_SHARE_OP_MANIFEST && (head.file || head.offset || head.session ||
             (share->state!=MCC_SHARE_CLIENT_ASKING && share->state!=MCC_SHARE_CLIENT_WAITING))) return;
         if ((head.op==MCC_SHARE_OP_CHUNK || head.op==MCC_SHARE_OP_CHUNK_Z) &&
-            (share->state!=MCC_SHARE_CLIENT_TRANSFERRING ||
-             head.session!=share->session || head.file!=share->stage.current || head.offset!=share->stage.written)) return;
+            (share->state!=MCC_SHARE_CLIENT_TRANSFERRING || head.session!=share->session ||
+             head.file!=share->stage.current || head.offset!=share->stage.written)) return;
         mcc_share_refusal_text((enum mcc_share_result)head.result,share->level,text,sizeof(text));
         client_fail(share,text);
         return;
@@ -1207,11 +1162,10 @@ void mcc_share_client_response(struct mcc_share *share, void const *message, uns
         client_manifest(share,&head,body);
     } else if (head.op==MCC_SHARE_OP_CAPS) {
         if ((share->state!=MCC_SHARE_CLIENT_WAITING && share->state!=MCC_SHARE_CLIENT_TRANSFERRING) ||
-            !share_compress_enabled(share) || bytes || head.file || head.offset || head.length ||
-            head.session!=share->session || !share_zero(head.credit,sizeof(head.credit)) ||
-            share->caps_heard) return;
+            !share->local_codecs || bytes || head.file || head.offset || head.length ||
+            head.session!=share->session || !share_zero(head.credit,sizeof(head.credit)) || share->caps_heard) return;
         share->caps_heard=1;
-        share->peer_codecs=(uint8_t)(head.count & MCC_SHARE_CODEC_ZLIB);
+        share->peer_codecs=(uint8_t)(head.count & share->local_codecs);
         if (share->state==MCC_SHARE_CLIENT_TRANSFERRING) client_pump(share);
     } else if (head.op==MCC_SHARE_OP_CHUNK) {
         if (share->state!=MCC_SHARE_CLIENT_TRANSFERRING) return;
@@ -1222,10 +1176,6 @@ void mcc_share_client_response(struct mcc_share *share, void const *message, uns
         client_chunk(share,&head,body,bytes);
     } else if (head.op==MCC_SHARE_OP_CHUNK_Z) {
         if (share->state!=MCC_SHARE_CLIENT_TRANSFERRING) return;
-        if (!share_zero(head.credit,sizeof(head.credit))) {
-            client_fail(share,"The host sent a malformed map chunk. The download was stopped.");
-            return;
-        }
         client_chunk_z(share,&head,body,bytes);
     }
 }
@@ -1280,6 +1230,14 @@ int mcc_share_client_percent(struct mcc_share const *share)
     return (int)(((uint64_t)share->stage.done*100u)/share->stage.total);
 }
 
+static void client_retry_caps(struct mcc_share *share, uint32_t now)
+{
+    if (share->caps_pending && client_send(share,MCC_SHARE_OP_CAPS,0,share->local_codecs,0,0)) {
+        share->caps_pending=0;
+        share->caps_sent_at=now;
+    }
+}
+
 static void client_update(struct mcc_share *share)
 {
     uint32_t now=share_now(share);
@@ -1294,18 +1252,16 @@ static void client_update(struct mcc_share *share)
     } else if (share->state==MCC_SHARE_CLIENT_ASKING && share->ask_pending) {
         share->ask_pending=!client_send(share,MCC_SHARE_OP_MANIFEST,0,0,0,0);
     } else if (share->state==MCC_SHARE_CLIENT_WAITING) {
+        client_retry_caps(share,now);
         if (share_elapsed(now,share->progress_at,MCC_SHARE_OFFER_TIMEOUT))
             client_fail(share,"The map download offer expired. Join again to request it.");
-        else {
-            client_retry_caps(share);
-            if (share_elapsed(now,share->reported_at,MCC_SHARE_OFFER_HEARTBEAT) &&
-                client_send(share,MCC_SHARE_OP_MANIFEST,0,0,0,0)) share->reported_at=now;
-        }
+        else if (share_elapsed(now,share->reported_at,MCC_SHARE_OFFER_HEARTBEAT) &&
+            client_send(share,MCC_SHARE_OP_MANIFEST,0,0,0,0)) share->reported_at=now;
     } else if (share->state==MCC_SHARE_CLIENT_TRANSFERRING &&
         share_elapsed(now,share->progress_at,MCC_SHARE_STALL_TIMEOUT)) {
         client_fail(share,"The download stopped: the host sent nothing for a minute.");
     } else if (share->state==MCC_SHARE_CLIENT_TRANSFERRING) {
-        client_retry_caps(share);
+        client_retry_caps(share,now);
         client_pump(share);
         if (share->state==MCC_SHARE_CLIENT_TRANSFERRING) client_reuse(share);
     } else if (share->state==MCC_SHARE_CLIENT_VERIFYING) {

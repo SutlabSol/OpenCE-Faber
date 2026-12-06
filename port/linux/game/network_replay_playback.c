@@ -118,7 +118,7 @@ the way put back (playback_seek_chase); back, once it is let go.
 #include <stdlib.h>
 #include <string.h>
 
-#include "zlib.h" /* source/memory/zlib */
+#include "../../third_party/zlib/zlib_prefixed.h"
 
 /* the touch controls (port/linux/src/touch_input.c): whether they show, and
 the replay's buttons for them to press, each TOUCH_TARGET_FIELDS ints (x0,

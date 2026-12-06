@@ -138,6 +138,10 @@ def main() -> int:
         return 0
     # OpenCE's own licence, the AGPL, which asks each copy to carry its text
     shutil.copy2(ROOT / "LICENSE", dist / "LICENSE.txt")
+    # DualSense effect packing and SDL's PS5 output format/palette.
+    for name in ("TriggerEffectGenerator", "SDL"):
+        shutil.copy2(ROOT / f"port/third_party/dualsense/{name}-LICENSE.txt",
+                     dist / f"dualsense-{name}-LICENSE.txt")
     if args.platform != "web":
         # internet play's DTLS with browsers, and the Linux self-updater's TLS
         # (port/third_party/mbedtls), whose Apache license asks the same
@@ -171,10 +175,30 @@ def main() -> int:
     # notice
     shutil.copy2(ROOT / "port/assets/menus/controllers/Gamepad-Asset-Pack-LICENSE.txt",
                  dist / "Gamepad-Asset-Pack-LICENSE.txt")
+    # the talking timer's voice, shipped with every build: CC BY 4.0 asks
+    # copies to credit its creator
+    shutil.copy2(ROOT / "port/assets/sound/talking_timer/LICENSE", dist / "talking-timer-voice-LICENSE.txt")
     # internet play's MQTT brokers, a file beside the game (network.brokers_file;
     # Android's APK has its own copy)
     if args.platform != "android":
         shutil.copy2(ROOT / "port/assets/network/brokers.txt", dist / "brokers.txt")
+        # the master servers that list dedicated servers, for the server
+        # browser and the dedicated server (network.masters_file and
+        # server.masters_file, docs/dedicated_server.md)
+        masters = ROOT / "port/assets/network/masters.txt"
+        if masters.exists():
+            shutil.copy2(masters, dist / "masters.txt")
+    if args.platform in ("linux", "windows"):
+        shutil.copy2(ROOT / "build" / args.platform / "talking-timer.bin", dist)
+        # the dedicated server's examples: init.txt's commands and gametype
+        # files (docs/dedicated_server.md, "Files")
+        shutil.copy2(ROOT / "deploy/init.txt.example", dist / "init.txt.example")
+        shutil.copytree(ROOT / "deploy/gametypes", dist / "gametypes")
+    if args.platform == "linux":
+        # halo --server's script, and the ways to deploy a server
+        # (deploy/: systemd, Docker, Pterodactyl, Kubernetes, other panels)
+        shutil.copy2(ROOT / "deploy/halo-server", dist / "halo-server")
+        shutil.copytree(ROOT / "deploy", dist / "deploy", ignore=shutil.ignore_patterns("*.zip", "__pycache__"))
     if args.zip:
         zip_path = ROOT / "dist" / f"{dist_name}.zip"
         _write_zip(dist, zip_path)
