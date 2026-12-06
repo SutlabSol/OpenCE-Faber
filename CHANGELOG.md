@@ -1,5 +1,17 @@
 # Changelog
 
+## FaberCE v2.19.0
+
+- **HaloStats.cc v2.19.0 Positive-Progression Redesign & Zero-Account Ed25519 Auth (`halostats-web/`)**:
+  - Redesigned `halostats.cc` with a clean Halo CE titanium/navy palette, 5-link single-row header, Directory with Firefight / Campaign / Social Playlists / Custom & Fun sandbox / Peer-Attested Ranked tabs, per-gametype objective columns (`CTF` captures/returns, `Oddball` hold time, `KOTH` hill time, `Race` laps), and 6-tab Full-View Service Record.
+  - Removed all public K/D ratios and death counts from public API responses (`stripPublicCombatStats`) and remote inspection (`buildRemoteProfile`); authenticated profile owners can privately toggle their separated **Firefight / Social MP / Ranked MP** K/D breakdown.
+  - Added deterministic Ed25519 profile keys (`ed25519:<64-hex>`), passwordless Ed25519 challenge login (`ed25519_challenge` / `ed25519_login`), monotonic `reset_epoch` protection, scoped stat reset (`reset_stats`), directory visibility (`public` / `unlisted` / `private`), and online record deletion (`delete_profile`).
+- **In-Game 3-Way K/D Split, Custom/Meme Quarantine & Objective Capture (`port/linux/game/firefight_stats.c`, `menu_functions.c`)**:
+  - Separated Firefight PvE K/D (`ff_*`), Social MP K/D (`mp_*`), and Ranked MP K/D (`ranked_*`) cleanly across Classic Service Record views and the Full Dossier Tab 0 (3 side-by-side color-coded cards), removing the `total_kills` fallback in Social MP.
+  - Quarantined Custom/Meme/Zombies/Forge matches strictly into `g_custom_social_stats`, extracted real CTF/Oddball/KOTH/Race objective telemetry from engine `multiplayer_statistics`, honored `stats.web_sync` in `dispatch_telemetry_post_async`, and added one-click `COPY KEY` and `RESET STATS` actions to the Dossier.
+- **Baked Social Menu & Dossier UI Textures (`tools/bake_social_ui_assets.py`, `firefight_hud.c`, `faber_social.c`)**:
+  - Baked chamfered 9-slice titanium panel chrome, 3-slice gold/cyan brushed headers, and a 4x-supersampled 16-icon atlas into `port/linux/game/faber_social_ui_data.h` with `D3DFMT_A8R8G8B8` hardware rendering across the 248px Social Roster Drawer, Chat panel, Invite toast, Dossier, and Remote Profile modal.
+
 ## FaberCE v2.18.2
 
 - **Upstream OpenCE Sync (`OpenCommunityEdition/OpenCE` `main` `cda675c8`, 143 commits)**:

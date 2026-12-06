@@ -1,5 +1,5 @@
 /**
- * Standalone Node.js ESM test suite for HaloStats.cc (FaberCE v2.18.0)
+ * Standalone Node.js ESM test suite for HaloStats.cc (FaberCE v2.19.0)
  * Exercises security.js, /api/stats, /api/social, and 96-challenge deck rotation
  * against an in-memory SQLite-style D1 mock DB (plus pure-memory mode).
  */
@@ -26,6 +26,7 @@ function createMockD1() {
     user_accounts: new Map(),
     user_linked_devices: new Map(),
     player_signing_keys: new Map(),
+    ed25519_challenges: new Map(),
     match_attestations: new Map(),
     social_presence: new Map(),
     social_friends: new Map(),
@@ -38,21 +39,52 @@ function createMockD1() {
     const bindFn = (...args) => makeStmt(sql, args);
 
     async function run() {
-      if (s.startsWith("CREATE TABLE") || s.startsWith("CREATE INDEX")) {
+      if (s.startsWith("CREATE TABLE") || s.startsWith("CREATE INDEX") || s.startsWith("ALTER TABLE")) {
+        return { success: true };
+      }
+      if (s.startsWith("INSERT OR REPLACE INTO ed25519_challenges")) {
+        tables.ed25519_challenges.set(bound[0], { nonce: bound[0], expires_at: bound[1] });
+        return { success: true };
+      }
+      if (s.startsWith("DELETE FROM ed25519_challenges")) {
+        tables.ed25519_challenges.delete(bound[0]);
         return { success: true };
       }
       if (s.startsWith("INSERT INTO player_signing_keys")) {
-        tables.player_signing_keys.set(bound[0], {
-          player_id: bound[0],
-          secret_hex: bound[1],
-          first_seen_ts: bound[2],
-          last_seen_ts: bound[3]
-        });
+        if (bound.length >= 5) {
+          tables.player_signing_keys.set(bound[0], {
+            player_id: bound[0],
+            secret_hex: bound[1],
+            ed25519_pubkey: bound[2],
+            first_seen_ts: bound[3],
+            last_seen_ts: bound[4]
+          });
+        } else {
+          tables.player_signing_keys.set(bound[0], {
+            player_id: bound[0],
+            secret_hex: bound[1],
+            ed25519_pubkey: "",
+            first_seen_ts: bound[2],
+            last_seen_ts: bound[3]
+          });
+        }
         return { success: true };
       }
       if (s.startsWith("UPDATE player_signing_keys SET last_seen_ts")) {
-        const r = tables.player_signing_keys.get(bound[1]);
-        if (r) r.last_seen_ts = bound[0];
+        if (bound.length >= 3) {
+          const r = tables.player_signing_keys.get(bound[2]);
+          if (r) {
+            r.last_seen_ts = bound[0];
+            if (!r.ed25519_pubkey && bound[1]) r.ed25519_pubkey = bound[1];
+          }
+        } else {
+          const r = tables.player_signing_keys.get(bound[1]);
+          if (r) r.last_seen_ts = bound[0];
+        }
+        return { success: true };
+      }
+      if (s.startsWith("DELETE FROM player_signing_keys")) {
+        tables.player_signing_keys.delete(bound[0]);
         return { success: true };
       }
       if (s.startsWith("INSERT INTO user_accounts")) {
@@ -94,18 +126,27 @@ function createMockD1() {
         });
         return { success: true };
       }
+      if (s.startsWith("DELETE FROM user_linked_devices WHERE upper(device_id)")) {
+        tables.user_linked_devices.delete(String(bound[0]).toUpperCase());
+        return { success: true };
+      }
       if (s.startsWith("INSERT INTO spartan_profiles")) {
         const pid = String(bound[0]).toUpperCase();
         const prev = tables.spartan_profiles.get(pid);
+        const ep = Math.max(prev ? Number(prev.reset_epoch || 0) : 0, Number(bound[8] || 0));
+        const resetBump = prev && Number(bound[8] || 0) > Number(prev.reset_epoch || 0);
         tables.spartan_profiles.set(pid, {
           player_id: pid,
           gamertag: bound[1] || (prev ? prev.gamertag : ""),
-          firefight_score: Math.max(prev ? prev.firefight_score : 0, bound[2] || 0),
-          total_kills: Math.max(prev ? prev.total_kills : 0, bound[3] || 0),
+          firefight_score: resetBump ? (bound[2] || 0) : Math.max(prev ? prev.firefight_score : 0, bound[2] || 0),
+          total_kills: resetBump ? (bound[3] || 0) : Math.max(prev ? prev.total_kills : 0, bound[3] || 0),
           achievement_score: Math.max(prev ? prev.achievement_score : 0, bound[4] || 0),
           link_code: bound[5] || (prev ? prev.link_code : ""),
           link_code_expires_at: bound[6] > 0 ? bound[6] : (prev ? prev.link_code_expires_at : 0),
-          payload_json: bound[7],
+          ed25519_pubkey: bound[7] || (prev ? (prev.ed25519_pubkey || "") : ""),
+          reset_epoch: ep,
+          visibility: (prev && prev.visibility) ? prev.visibility : (bound[9] || "public"),
+          payload_json: bound[10],
           updated_at: new Date().toISOString()
         });
         return { success: true };
@@ -116,6 +157,35 @@ function createMockD1() {
           r.link_code = "";
           r.link_code_expires_at = 0;
         }
+        return { success: true };
+      }
+      if (s.startsWith("UPDATE spartan_profiles SET firefight_score = ?1")) {
+        const r = tables.spartan_profiles.get(String(bound[5]).toUpperCase());
+        if (r) {
+          r.firefight_score = bound[0];
+          r.total_kills = bound[1];
+          r.achievement_score = bound[2];
+          r.reset_epoch = bound[3];
+          r.payload_json = bound[4];
+          r.updated_at = new Date().toISOString();
+        }
+        return { success: true };
+      }
+      if (s.startsWith("UPDATE spartan_profiles SET visibility = ?1")) {
+        const r = tables.spartan_profiles.get(String(bound[2]).toUpperCase());
+        if (r) {
+          r.visibility = bound[0];
+          r.payload_json = bound[1];
+          r.updated_at = new Date().toISOString();
+        }
+        return { success: true };
+      }
+      if (s.startsWith("DELETE FROM spartan_profiles")) {
+        tables.spartan_profiles.delete(String(bound[0]).toUpperCase());
+        return { success: true };
+      }
+      if (s.startsWith("DELETE FROM social_presence")) {
+        tables.social_presence.delete(String(bound[0]).toUpperCase());
         return { success: true };
       }
       if (s.startsWith("INSERT INTO match_attestations")) {
@@ -186,6 +256,13 @@ function createMockD1() {
         if (r) r.status = "accepted";
         return { success: true };
       }
+      if (s.startsWith("DELETE FROM social_friends WHERE user_a = ?1 OR user_b = ?1")) {
+        const pid = String(bound[0]).toUpperCase();
+        for (const [k, v] of tables.social_friends.entries()) {
+          if (v.user_a === pid || v.user_b === pid) tables.social_friends.delete(k);
+        }
+        return { success: true };
+      }
       if (s.startsWith("DELETE FROM social_friends")) {
         tables.social_friends.delete(`${bound[0]}|${bound[1]}`);
         return { success: true };
@@ -212,8 +289,25 @@ function createMockD1() {
     }
 
     async function first() {
+      if (s.includes("FROM ed25519_challenges WHERE nonce = ?1")) {
+        return tables.ed25519_challenges.get(bound[0]) || null;
+      }
       if (s.includes("FROM player_signing_keys WHERE player_id")) {
         return tables.player_signing_keys.get(bound[0]) || null;
+      }
+      if (s.includes("FROM player_signing_keys WHERE lower(ed25519_pubkey) = ?1")) {
+        const want = String(bound[0] || "").toLowerCase();
+        for (const row of tables.player_signing_keys.values()) {
+          if (String(row.ed25519_pubkey || "").toLowerCase() === want) return { ...row };
+        }
+        return null;
+      }
+      if (s.includes("FROM spartan_profiles WHERE lower(ed25519_pubkey) = ?1")) {
+        const want = String(bound[0] || "").toLowerCase();
+        for (const row of tables.spartan_profiles.values()) {
+          if (String(row.ed25519_pubkey || "").toLowerCase() === want) return { ...row };
+        }
+        return null;
       }
       if (s.includes("FROM user_accounts WHERE lower(username)")) {
         for (const u of tables.user_accounts.values()) {
@@ -704,4 +798,207 @@ const env = { DB };
   }
 }
 
-console.log("ALL HALOSTATS-WEB v2.18.0 SECURITY, API, SOCIAL & CHALLENGE ROTATION TESTS PASSED!");
+// 7. v2.19.0 Tests: Ed25519 TOFU + challenge login, public K/D strip vs owner 3-way private_combat, reset_epoch, visibility, delete_profile
+{
+  const kp = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const rawPubBytes = new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey));
+  const edPub = "ed25519:" + Array.from(rawPubBytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  const signEdHex = async (msg) => {
+    const sig = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, kp.privateKey, new TextEncoder().encode(msg)));
+    return Array.from(sig, (b) => b.toString(16).padStart(2, "0")).join("");
+  };
+
+  const pidEd = "ED25519TEST00001";
+  const secretEd = "FEDCBA9876543210FEDCBA9876543210";
+  const bodyEd = {
+    device_id: pidEd,
+    gamertag: "NobelSix",
+    career_xp: 20000,
+    career: {
+      total_matches: 15,
+      total_kills: 210,
+      total_deaths: 45,
+      total_assists: 24,
+      total_score: 45000,
+      total_seconds: 5400,
+      ff_matches: 7,
+      ff_kills: 120,
+      ff_deaths: 10,
+      ff_assists: 11,
+      ff_seconds: 2400,
+      mp_matches: 5,
+      mp_kills: 60,
+      mp_deaths: 22,
+      mp_assists: 9,
+      mp_score: 6000,
+      mp_seconds: 1800,
+      ranked_matches: 3,
+      ranked_kills: 30,
+      ranked_deaths: 13,
+      ranked_assists: 4,
+      ranked_wins: 2,
+      ranked_losses: 1,
+      ranked_seconds: 1200,
+      reset_epoch: 0
+    }
+  };
+  const sEd = await makeSignedRequest("/api/stats", bodyEd, pidEd, secretEd);
+  const tsEd = sEd.headers.get("X-Faber-Ts");
+  const bodyHashEd = await security.sha256Hex(sEd.rawBody);
+  const canonicalEd = `POST\n/api/stats\n${tsEd}\n${pidEd}\n${bodyHashEd}`;
+  sEd.headers.set("X-Faber-PubKey", edPub);
+  sEd.headers.set("X-Faber-EdSig", await signEdHex(canonicalEd));
+
+  const rEdSync = await statsApi.onRequestPost({
+    request: new Request("https://halostats.cc/api/stats", { method: "POST", headers: sEd.headers, body: sEd.rawBody }),
+    env
+  });
+  assert.equal(rEdSync.status, 200);
+  const jEdSync = await rEdSync.json();
+  assert.equal(jEdSync.trust_tier, "verified");
+
+  // Reject mismatched Ed25519 public key
+  const kpOther = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const rawOther = new Uint8Array(await crypto.subtle.exportKey("raw", kpOther.publicKey));
+  const otherPub = "ed25519:" + Array.from(rawOther, (b) => b.toString(16).padStart(2, "0")).join("");
+  const otherSig = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, kpOther.privateKey, new TextEncoder().encode(canonicalEd)));
+  const badHdrs = new Headers(sEd.headers);
+  badHdrs.set("X-Faber-PubKey", otherPub);
+  badHdrs.set("X-Faber-EdSig", Array.from(otherSig, (b) => b.toString(16).padStart(2, "0")).join(""));
+  const rMismatch = await statsApi.onRequestPost({
+    request: new Request("https://halostats.cc/api/stats", { method: "POST", headers: badHdrs, body: sEd.rawBody }),
+    env
+  });
+  assert.equal(rMismatch.status, 401);
+
+  // Public GET /api/stats MUST strip all K/D & death fields + private_combat
+  const rPubGet = await statsApi.onRequestGet({
+    request: new Request(`https://halostats.cc/api/stats?player_id=${pidEd}`),
+    env
+  });
+  const jPubGet = await rPubGet.json();
+  assert.equal(jPubGet.player.is_owner, false);
+  assert.equal(jPubGet.player.private_combat, undefined);
+  assert.equal(jPubGet.player.career.total_kills, undefined);
+  assert.equal(jPubGet.player.career.total_deaths, undefined);
+  assert.equal(jPubGet.player.career.mp_deaths, undefined);
+  assert.equal(jPubGet.player.career.ff_deaths, undefined);
+  assert.equal(jPubGet.player.career.ranked_deaths, undefined);
+
+  // Passwordless Ed25519 challenge login -> returns Bearer token
+  const rChal = await statsApi.onRequestPost({
+    request: new Request("https://halostats.cc/api/stats", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "ed25519_challenge", pubkey: edPub })
+    }),
+    env
+  });
+  const jChal = await rChal.json();
+  assert.equal(jChal.ok, true);
+  assert.ok(jChal.challenge.startsWith("halostats-ed25519-login:"));
+
+  const rLogin = await statsApi.onRequestPost({
+    request: new Request("https://halostats.cc/api/stats", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "ed25519_login",
+        nonce: jChal.nonce,
+        pubkey: edPub,
+        signature: await signEdHex(jChal.challenge)
+      })
+    }),
+    env
+  });
+  assert.equal(rLogin.status, 200);
+  const jLogin = await rLogin.json();
+  assert.equal(jLogin.ok, true);
+  assert.equal(jLogin.device_id, pidEd);
+  const edToken = jLogin.token;
+
+  // Owner GET /api/stats MUST include private_combat 3-way split
+  const rOwnGet = await statsApi.onRequestGet({
+    request: new Request(`https://halostats.cc/api/stats?player_id=${pidEd}`, {
+      headers: { Authorization: `Bearer ${edToken}` }
+    }),
+    env
+  });
+  const jOwnGet = await rOwnGet.json();
+  assert.equal(jOwnGet.player.is_owner, true);
+  assert.equal(jOwnGet.player.private_combat.firefight.kills, 120);
+  assert.equal(jOwnGet.player.private_combat.firefight.deaths, 10);
+  assert.equal(jOwnGet.player.private_combat.social.kills, 60);
+  assert.equal(jOwnGet.player.private_combat.social.deaths, 22);
+  assert.equal(jOwnGet.player.private_combat.ranked.kills, 30);
+  assert.equal(jOwnGet.player.private_combat.ranked.deaths, 13);
+
+  // Scoped reset ("social") zeroes social MP while preserving Firefight, and increments reset_epoch
+  const rReset = await statsApi.onRequestPost({
+    request: new Request("https://halostats.cc/api/stats", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${edToken}` },
+      body: JSON.stringify({ action: "reset_stats", player_id: pidEd, scope: "social" })
+    }),
+    env
+  });
+  assert.equal(rReset.status, 200);
+  const jReset = await rReset.json();
+  assert.equal(jReset.reset_epoch, 1);
+  assert.equal(jReset.player.private_combat.social.kills, 0);
+  assert.equal(jReset.player.private_combat.firefight.kills, 120);
+
+  // Stale telemetry at reset_epoch 0 must be ignored
+  const rStaleEpoch = await statsApi.onRequestPost({
+    request: new Request("https://halostats.cc/api/stats", { method: "POST", headers: sEd.headers, body: sEd.rawBody }),
+    env
+  });
+  const jStaleEpoch = await rStaleEpoch.json();
+  assert.equal(jStaleEpoch.ignored, "stale_reset_epoch");
+  assert.equal(jStaleEpoch.reset_epoch, 1);
+
+  // Visibility = private hides from public GET /api/stats and /api/social?action=profile
+  const rVis = await statsApi.onRequestPost({
+    request: new Request("https://halostats.cc/api/stats", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${edToken}` },
+      body: JSON.stringify({ action: "set_visibility", player_id: pidEd, visibility: "private" })
+    }),
+    env
+  });
+  assert.equal((await rVis.json()).visibility, "private");
+  const rHiddenGet = await statsApi.onRequestGet({
+    request: new Request(`https://halostats.cc/api/stats?player_id=${pidEd}`),
+    env
+  });
+  assert.equal(rHiddenGet.status, 404);
+  const rPrivProf = await socialApi.onRequestGet({
+    request: new Request(`https://halostats.cc/api/social?action=profile&target_id=${pidEd}`),
+    env
+  });
+  assert.equal((await rPrivProf.json()).profile.private, 1);
+
+  // Owner still sees private profile
+  const rOwnHidden = await statsApi.onRequestGet({
+    request: new Request(`https://halostats.cc/api/stats?player_id=${pidEd}`, {
+      headers: { Authorization: `Bearer ${edToken}` }
+    }),
+    env
+  });
+  assert.equal(rOwnHidden.status, 200);
+
+  // Delete profile removes D1 rows cleanly
+  const rDel = await statsApi.onRequestPost({
+    request: new Request("https://halostats.cc/api/stats", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${edToken}` },
+      body: JSON.stringify({ action: "delete_profile", player_id: pidEd })
+    }),
+    env
+  });
+  assert.equal(rDel.status, 200);
+  assert.equal(DB.tables.spartan_profiles.get(pidEd), undefined);
+  assert.equal(DB.tables.player_signing_keys.get(pidEd), undefined);
+}
+
+console.log("ALL HALOSTATS-WEB v2.19.0 SECURITY, ED25519, PRIVACY, SOCIAL & CHALLENGE TESTS PASSED!");

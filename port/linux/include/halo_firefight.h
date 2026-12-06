@@ -856,6 +856,14 @@ struct firefight_career_stats
 	long weapon_kills[10];
 	long total_headshots;
 	long campaign_kills;
+	long ff_matches;
+	long ff_kills;
+	long ff_deaths;
+	long ff_assists;
+	long ff_seconds;
+	long mp_seconds;
+	long ranked_seconds;
+	long reset_epoch;
 };
 
 enum firefight_challenge_category
@@ -949,6 +957,10 @@ struct firefight_gametype_stats
 	long assists;
 	long score;
 	long modified_matches;
+	long play_seconds;
+	long obj_primary;
+	long obj_secondary;
+	long sprees;
 };
 
 struct firefight_recent_match
@@ -1298,6 +1310,32 @@ boolean firefight_stats_build_signed_headers(
 	char const *body,
 	char *out_headers,
 	size_t out_size);
+boolean firefight_stats_get_ed25519_pubkey(long profile_index, char *out_buf, size_t out_sz);
+boolean firefight_stats_reset_career(long profile_index, char const *scope);
+boolean firefight_stats_copy_key_to_clipboard(long profile_index);
+
+/* ---------- Public API: firefight_hud.c Social UI Baked Assets (v2.19.0) */
+
+#define FIREFIGHT_SOCIAL_ICON_FRIENDS   0
+#define FIREFIGHT_SOCIAL_ICON_CHAT      1
+#define FIREFIGHT_SOCIAL_ICON_INVITE    2
+#define FIREFIGHT_SOCIAL_ICON_ONLINE    3
+#define FIREFIGHT_SOCIAL_ICON_OFFLINE   4
+#define FIREFIGHT_SOCIAL_ICON_ALERT     5
+#define FIREFIGHT_SOCIAL_ICON_KEY       6
+#define FIREFIGHT_SOCIAL_ICON_SHIELD    7
+#define FIREFIGHT_SOCIAL_ICON_CROWN     8
+#define FIREFIGHT_SOCIAL_ICON_SWORDS    9
+#define FIREFIGHT_SOCIAL_ICON_FLAG      10
+#define FIREFIGHT_SOCIAL_ICON_SKULL     11
+#define FIREFIGHT_SOCIAL_ICON_TROPHY    12
+#define FIREFIGHT_SOCIAL_ICON_GEAR      13
+#define FIREFIGHT_SOCIAL_ICON_RESET     14
+#define FIREFIGHT_SOCIAL_ICON_CLOSE     15
+
+void firefight_draw_social_panel(short x, short y, short w, short h, real alpha);
+void firefight_draw_social_header(short x, short y, short w, short h, boolean gold_accent, real alpha);
+void firefight_draw_social_icon(short icon_index, short x, short y, short size, pixel32 tint_argb);
 
 /* ---------- Public API: firefight_network.c */
 

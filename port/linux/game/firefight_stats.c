@@ -68,6 +68,8 @@ int platform_open_web_overlay(const char *url);
 void platform_clipboard_set(const char *text);
 unsigned long system_milliseconds(void);
 void p2p_hardware_id(char *hex, int size);
+void p2p_ed25519_public(const unsigned char *seed, unsigned char *public_key, unsigned char *x25519_secret);
+void p2p_ed25519_sign(const unsigned char *seed, const unsigned char *public_key, const void *message, int size, unsigned char *signature);
 int posix_command_line_argument(int index, char *buffer, unsigned long size);
 int posix_register_url_scheme(const char *scheme, const char *description);
 int posix_socket(int family, int type, int protocol);
@@ -184,7 +186,7 @@ struct firefight_telemetry_session
 struct firefight_telemetry_post_job
 {
 	char url[512];
-	char headers[512];
+	char headers[768];
 	char *json_payload;
 };
 
@@ -555,6 +557,35 @@ static void derive_wire_auth_secret(char const *stats_key, char out_hex[65])
 	snprintf(preimage, sizeof(preimage), "faber_auth_v1:%s", (stats_key && stats_key[0]) ? stats_key : "0");
 	faber_sha256(preimage, strlen(preimage), dig);
 	faber_bytes_to_hex(dig, 32, out_hex);
+}
+
+static void derive_ed25519_keypair(
+	char const *stats_key,
+	unsigned char out_seed[32],
+	unsigned char out_pub[32],
+	char out_prefixed[80])
+{
+	char preimage[96];
+	unsigned char seed[32];
+	unsigned char pub[32];
+	unsigned char x25519_tmp[32];
+	char pub_hex[65];
+
+	snprintf(preimage, sizeof(preimage), "faber_ed25519_v1:%s", (stats_key && stats_key[0]) ? stats_key : "0");
+	faber_sha256(preimage, strlen(preimage), seed);
+	p2p_ed25519_public(seed, pub, x25519_tmp);
+	csmemset(x25519_tmp, 0, sizeof(x25519_tmp));
+
+	if (out_seed)
+		memcpy(out_seed, seed, 32);
+	if (out_pub)
+		memcpy(out_pub, pub, 32);
+	if (out_prefixed)
+	{
+		faber_bytes_to_hex(pub, 32, pub_hex);
+		snprintf(out_prefixed, 80, "ed25519:%s", pub_hex);
+	}
+	csmemset(seed, 0, sizeof(seed));
 }
 
 /* ---------- helpers */
@@ -1686,6 +1717,8 @@ static void load_profile_records(long profile_index)
 			needs_identity_save = TRUE;
 	}
 
+	boolean saw_ff_stats = FALSE;
+
 	if (file_buf)
 	{
 		char const *cursor = file_buf;
@@ -1994,6 +2027,41 @@ static void load_profile_records(long profile_index)
 					g_custom_social_stats.modified_matches = MAX(0L, cm);
 				}
 			}
+			else if (strncmp(line, "CUSTOM_STATS2:", 14) == 0)
+			{
+				long csec = 0;
+				if (sscanf(line + 14, "%ld", &csec) == 1)
+					g_custom_social_stats.play_seconds = MAX(0L, csec);
+			}
+			else if (strncmp(line, "GT_STATS2:", 10) == 0)
+			{
+				int gidx = -1;
+				long gsec = 0, go1 = 0, go2 = 0, gsp = 0;
+				if (sscanf(line + 10, "%d:%ld:%ld:%ld:%ld", &gidx, &gsec, &go1, &go2, &gsp) >= 4 &&
+					gidx >= 0 && gidx < FIREFIGHT_MP_GAMETYPE_COUNT)
+				{
+					g_gametype_stats[gidx].play_seconds = MAX(0L, gsec);
+					g_gametype_stats[gidx].obj_primary = MAX(0L, go1);
+					g_gametype_stats[gidx].obj_secondary = MAX(0L, go2);
+					g_gametype_stats[gidx].sprees = MAX(0L, gsp);
+				}
+			}
+			else if (strncmp(line, "FF_STATS:", 9) == 0)
+			{
+				long fm = 0, fk = 0, fd = 0, fa = 0, fs = 0, mps = 0, rks = 0, rep = 0;
+				if (sscanf(line + 9, "%ld:%ld:%ld:%ld:%ld:%ld:%ld:%ld", &fm, &fk, &fd, &fa, &fs, &mps, &rks, &rep) >= 5)
+				{
+					g_career_stats.ff_matches = MAX(0L, fm);
+					g_career_stats.ff_kills = MAX(0L, fk);
+					g_career_stats.ff_deaths = MAX(0L, fd);
+					g_career_stats.ff_assists = MAX(0L, fa);
+					g_career_stats.ff_seconds = MAX(0L, fs);
+					g_career_stats.mp_seconds = MAX(0L, mps);
+					g_career_stats.ranked_seconds = MAX(0L, rks);
+					g_career_stats.reset_epoch = MAX(0L, rep);
+					saw_ff_stats = TRUE;
+				}
+			}
 			else if (strncmp(line, "ACHIEVEMENTS:", 13) == 0)
 			{
 				sscanf(
@@ -2100,6 +2168,15 @@ static void load_profile_records(long profile_index)
 		free(file_buf);
 	}
 
+	if (!saw_ff_stats && (g_career_stats.total_matches > 0 || g_career_stats.total_kills > 0))
+	{
+		g_career_stats.ff_matches = MAX(0L, g_career_stats.total_matches - g_career_stats.mp_matches - g_career_stats.ranked_matches);
+		g_career_stats.ff_kills = MAX(0L, g_career_stats.total_kills - g_career_stats.mp_kills - g_career_stats.ranked_kills);
+		g_career_stats.ff_deaths = MAX(0L, g_career_stats.total_deaths - g_career_stats.mp_deaths - g_career_stats.ranked_deaths);
+		g_career_stats.ff_assists = MAX(0L, g_career_stats.total_assists - g_career_stats.mp_assists - g_career_stats.ranked_assists);
+		g_career_stats.ff_seconds = MAX(0L, g_career_stats.total_seconds - g_career_stats.mp_seconds - g_career_stats.ranked_seconds);
+	}
+
 	if (g_career_stats.career_xp <= 0 &&
 		(g_career_stats.total_kills > 0 || g_career_stats.total_matches > 0 || g_career_stats.total_sets_completed > 0))
 	{
@@ -2190,6 +2267,18 @@ static void save_profile_records(long profile_index)
 		g_career_stats.ranked_deaths,
 		g_career_stats.ranked_assists,
 		g_career_stats.ranked_csr);
+	pos += (size_t)snprintf(
+		buf + pos,
+		cap - pos,
+		"FF_STATS:%ld:%ld:%ld:%ld:%ld:%ld:%ld:%ld\n",
+		g_career_stats.ff_matches,
+		g_career_stats.ff_kills,
+		g_career_stats.ff_deaths,
+		g_career_stats.ff_assists,
+		g_career_stats.ff_seconds,
+		g_career_stats.mp_seconds,
+		g_career_stats.ranked_seconds,
+		g_career_stats.reset_epoch);
 	pos += (size_t)snprintf(buf + pos, cap - pos, "CAREER_XP:%ld\n", g_career_stats.career_xp);
 	pos += (size_t)snprintf(
 		buf + pos,
@@ -2264,19 +2353,24 @@ static void save_profile_records(long profile_index)
 			(i + 1 < CHALLENGE_POOL_COUNT) ? ":" : "\n");
 	}
 
-	for (i = 0; i < FIREFIGHT_MP_GAMETYPE_COUNT && pos + 128 < cap; i++)
+	for (i = 0; i < FIREFIGHT_MP_GAMETYPE_COUNT && pos + 160 < cap; i++)
 	{
 		struct firefight_gametype_stats const *gs = &g_gametype_stats[i];
-		if (gs->matches == 0 && gs->kills == 0 && gs->score == 0)
+		if (gs->matches == 0 && gs->kills == 0 && gs->score == 0 && gs->obj_primary == 0)
 			continue;
 		pos += (size_t)snprintf(buf + pos, cap - pos,
 			"GT_STATS:%d:%ld:%ld:%ld:%ld:%ld:%ld:%ld\n",
 			(int)i, gs->matches, gs->wins, gs->kills, gs->deaths, gs->assists, gs->score, gs->modified_matches);
+		pos += (size_t)snprintf(buf + pos, cap - pos,
+			"GT_STATS2:%d:%ld:%ld:%ld:%ld\n",
+			(int)i, gs->play_seconds, gs->obj_primary, gs->obj_secondary, gs->sprees);
 	}
 	pos += (size_t)snprintf(buf + pos, cap - pos,
-		"CUSTOM_STATS:%ld:%ld:%ld:%ld:%ld:%ld\n",
+		"CUSTOM_STATS:%ld:%ld:%ld:%ld:%ld:%ld\n"
+		"CUSTOM_STATS2:%ld\n",
 		g_custom_social_stats.matches, g_custom_social_stats.wins, g_custom_social_stats.kills,
-		g_custom_social_stats.deaths, g_custom_social_stats.assists, g_custom_social_stats.score);
+		g_custom_social_stats.deaths, g_custom_social_stats.assists, g_custom_social_stats.score,
+		g_custom_social_stats.play_seconds);
 
 	pos += (size_t)snprintf(
 		buf + pos,
@@ -2550,9 +2644,11 @@ static char *serialize_telemetry_json_payload(
 		struct firefight_mcc_rank_info rk;
 		struct firefight_h3_ranked_info h3_rk;
 		struct player_profile prof_data;
+		char ed_pubkey[80];
 		int armor_col = 6;
 		if (profile_index != NONE && player_profile_get(profile_index, &prof_data))
 			armor_col = (int)PIN(prof_data.primary_color_index, 0, 17);
+		derive_ed25519_keypair(g_stats_key, NULL, NULL, ed_pubkey);
 		compute_mcc_rank_from_xp(g_career_stats.career_xp, &rk);
 		compute_h3_ranked_from_points(
 			g_career_stats.ranked_points,
@@ -2566,11 +2662,13 @@ static char *serialize_telemetry_json_payload(
 			capacity - pos,
 			"{\n"
 			"  \"game\": \"FaberCE\",\n"
-			"  \"schema_version\": 3,\n"
-			"  \"client_version\": \"2.18.0\",\n"
+			"  \"schema_version\": 4,\n"
+			"  \"client_version\": \"2.19.0\",\n"
 			"  \"category\": \"%s\",\n"
 			"  \"player_id\": \"%s\",\n"
 			"  \"device_id\": \"%s\",\n"
+			"  \"ed25519_pubkey\": \"%s\",\n"
+			"  \"reset_epoch\": %ld,\n"
 			"  \"link_code\": \"%s\",\n"
 			"  \"player_name\": \"%s\",\n"
 			"  \"map_name\": \"%s\",\n"
@@ -2624,15 +2722,23 @@ static char *serialize_telemetry_json_payload(
 			"    \"total_seconds\": %ld,\n"
 			"    \"total_medals\": %ld,\n"
 			"    \"mp_total_medals\": %ld,\n"
+			"    \"ff_matches\": %ld,\n"
+			"    \"ff_kills\": %ld,\n"
+			"    \"ff_deaths\": %ld,\n"
+			"    \"ff_assists\": %ld,\n"
+			"    \"ff_seconds\": %ld,\n"
 			"    \"mp_matches\": %ld,\n"
 			"    \"mp_kills\": %ld,\n"
 			"    \"mp_deaths\": %ld,\n"
 			"    \"mp_assists\": %ld,\n"
 			"    \"mp_score\": %ld,\n"
+			"    \"mp_seconds\": %ld,\n"
 			"    \"ranked_matches\": %ld,\n"
 			"    \"ranked_kills\": %ld,\n"
 			"    \"ranked_deaths\": %ld,\n"
 			"    \"ranked_assists\": %ld,\n"
+			"    \"ranked_seconds\": %ld,\n"
+			"    \"reset_epoch\": %ld,\n"
 			"    \"ranked_csr\": %ld,\n"
 			"    \"ranked_points\": %ld,\n"
 			"    \"ranked_wins\": %ld,\n"
@@ -2645,6 +2751,8 @@ static char *serialize_telemetry_json_payload(
 			session->category[0] ? session->category : "firefight",
 			g_player_id[0] ? g_player_id : "0000000000000000",
 			g_player_id[0] ? g_player_id : "0000000000000000",
+			ed_pubkey,
+			g_career_stats.reset_epoch,
 			has_active_code ? g_active_link_code : "",
 			session->player_name,
 			session->map_name[0] ? session->map_name : "unknown",
@@ -2695,15 +2803,23 @@ static char *serialize_telemetry_json_payload(
 			g_career_stats.total_seconds,
 			total_medals,
 			mp_total_medals,
+			g_career_stats.ff_matches,
+			g_career_stats.ff_kills,
+			g_career_stats.ff_deaths,
+			g_career_stats.ff_assists,
+			g_career_stats.ff_seconds,
 			g_career_stats.mp_matches,
 			g_career_stats.mp_kills,
 			g_career_stats.mp_deaths,
 			g_career_stats.mp_assists,
 			g_career_stats.mp_score,
+			g_career_stats.mp_seconds,
 			g_career_stats.ranked_matches,
 			g_career_stats.ranked_kills,
 			g_career_stats.ranked_deaths,
 			g_career_stats.ranked_assists,
+			g_career_stats.ranked_seconds,
+			g_career_stats.reset_epoch,
 			h3_rk.points,
 			h3_rk.points,
 			h3_rk.wins,
@@ -2822,24 +2938,25 @@ static char *serialize_telemetry_json_payload(
 			(int)rec.skulls_found, rec.laso_cleared ? 1 : 0, rec.coop_cleared ? 1 : 0);
 	}
 	pos += (size_t)snprintf(buf + pos, capacity - pos, "],\n  \"gametypes\": {\n");
-	for (i = 0; i < FIREFIGHT_MP_GAMETYPE_COUNT && pos + 220 < capacity; i++)
+	for (i = 0; i < FIREFIGHT_MP_GAMETYPE_COUNT && pos + 260 < capacity; i++)
 	{
 		struct firefight_gametype_stats const *gs = &g_gametype_stats[i];
 		pos += (size_t)snprintf(
 			buf + pos,
 			capacity - pos,
-			"    \"%s\": {\"matches\":%ld,\"wins\":%ld,\"kills\":%ld,\"deaths\":%ld,\"assists\":%ld,\"score\":%ld,\"modified_matches\":%ld}%s\n",
+			"    \"%s\": {\"matches\":%ld,\"wins\":%ld,\"play_seconds\":%ld,\"obj_primary\":%ld,\"obj_secondary\":%ld,\"sprees\":%ld,\"kills\":%ld,\"deaths\":%ld,\"assists\":%ld,\"score\":%ld,\"modified_matches\":%ld}%s\n",
 			s_mp_gametype_keys[i],
-			gs->matches, gs->wins, gs->kills, gs->deaths, gs->assists, gs->score, gs->modified_matches,
+			gs->matches, gs->wins, gs->play_seconds, gs->obj_primary, gs->obj_secondary, gs->sprees,
+			gs->kills, gs->deaths, gs->assists, gs->score, gs->modified_matches,
 			(i + 1 < FIREFIGHT_MP_GAMETYPE_COUNT) ? "," : "");
 	}
 	pos += (size_t)snprintf(
 		buf + pos,
 		capacity - pos,
 		"  },\n"
-		"  \"custom_social\": {\"matches\":%ld,\"wins\":%ld,\"kills\":%ld,\"deaths\":%ld,\"assists\":%ld,\"score\":%ld},\n",
-		g_custom_social_stats.matches, g_custom_social_stats.wins, g_custom_social_stats.kills,
-		g_custom_social_stats.deaths, g_custom_social_stats.assists, g_custom_social_stats.score);
+		"  \"custom_social\": {\"matches\":%ld,\"wins\":%ld,\"play_seconds\":%ld,\"kills\":%ld,\"deaths\":%ld,\"assists\":%ld,\"score\":%ld},\n",
+		g_custom_social_stats.matches, g_custom_social_stats.wins, g_custom_social_stats.play_seconds,
+		g_custom_social_stats.kills, g_custom_social_stats.deaths, g_custom_social_stats.assists, g_custom_social_stats.score);
 
 	/* Serialize today's 12 Daily and this week's 12 Weekly challenges */
 	{
@@ -2972,7 +3089,7 @@ static void dispatch_telemetry_post_async(
 	char *payload;
 	HANDLE thread_handle;
 
-	if (!api_url || !api_url[0] || !session)
+	if (!api_url || !api_url[0] || !session || !config_boolean("stats.web_sync"))
 		return;
 
 	payload = serialize_telemetry_json_payload(profile_index, session);
@@ -4247,6 +4364,11 @@ void firefight_stats_record_match_end(char const *map_name)
 		g_career_stats.total_waves_cleared += waves_cleared;
 		g_career_stats.total_score += session_score;
 		g_career_stats.total_seconds += session_seconds;
+		g_career_stats.ff_matches++;
+		g_career_stats.ff_kills += total_kills;
+		g_career_stats.ff_deaths += total_deaths;
+		g_career_stats.ff_assists += total_assists;
+		g_career_stats.ff_seconds += session_seconds;
 
 		firefight_stats_add_xp(
 			500L + sets_this_match * 4000L + waves_cleared * 250L + total_kills * 25L + MAX(0L, session_score / 15L),
@@ -4364,6 +4486,8 @@ void firefight_stats_record_multiplayer_match_end(char const *map_name)
 	long local_deaths = 0;
 	long local_assists = 0;
 	long local_score = 0;
+	long obj_primary = 0;
+	long obj_secondary = 0;
 	long best_spree = 0;
 	short local_player_idx;
 	boolean is_ranked = config_boolean("network.ranked") != 0 ||
@@ -4373,6 +4497,7 @@ void firefight_stats_record_multiplayer_match_end(char const *map_name)
 	short gt_idx = _ff_mp_gt_slayer;
 	char variant_name[48];
 	boolean is_modified = FALSE;
+	boolean is_quarantined_custom = FALSE;
 	char mod_tags[128];
 	short outcome = NONE;
 	long active_player_count = 0;
@@ -4387,6 +4512,7 @@ void firefight_stats_record_multiplayer_match_end(char const *map_name)
 		return;
 	normalize_map_key(raw_map, key, sizeof(key));
 	gt_idx = classify_mp_gametype_and_mods(variant_name, sizeof(variant_name), &is_modified, mod_tags, sizeof(mod_tags));
+	is_quarantined_custom = (!is_ranked && (is_modified || gt_idx == _ff_mp_gt_infection || gt_idx == _ff_mp_gt_gun_game || g_forge_session_enabled != 0));
 
 	if (player_data)
 	{
@@ -4412,7 +4538,25 @@ void firefight_stats_record_multiplayer_match_end(char const *map_name)
 		local_assists += MAX(0, (int)player->statistics.assists[0]);
 		if (player->statistics.kills_in_a_row > best_spree)
 			best_spree = player->statistics.kills_in_a_row;
-		local_score += MAX(0L, local_kills * 100L);
+		if (gt_idx == _ff_mp_gt_ctf)
+		{
+			obj_primary += MAX(0, (int)player->statistics.multiplayer_statistics.ctf_statistics.flag_scores);
+			obj_secondary += MAX(0, (int)player->statistics.multiplayer_statistics.ctf_statistics.flag_returns);
+		}
+		else if (gt_idx == _ff_mp_gt_oddball)
+		{
+			obj_primary += MAX(0L, (long)player->statistics.multiplayer_statistics.oddball_statistics.time_with_the_ball / TICKS_PER_SECOND);
+			obj_secondary += MAX(0, (int)player->statistics.multiplayer_statistics.oddball_statistics.ball_carrier_kills);
+		}
+		else if (gt_idx == _ff_mp_gt_koth)
+		{
+			obj_primary += MAX(0L, (long)player->statistics.multiplayer_statistics.king_statistics.time_on_hill / TICKS_PER_SECOND);
+		}
+		else if (gt_idx == _ff_mp_gt_race)
+		{
+			obj_primary += MAX(0, (int)player->statistics.multiplayer_statistics.race_statistics.laps);
+		}
+		local_score += MAX(0L, local_kills * 100L + obj_primary * 25L);
 	}
 
 	primary_player_index = local_player_get_player_index(0);
@@ -4445,28 +4589,34 @@ void firefight_stats_record_multiplayer_match_end(char const *map_name)
 	g_career_stats.total_score += local_score;
 	g_career_stats.total_seconds += session_seconds;
 
-	if (gt_idx >= 0 && gt_idx < FIREFIGHT_MP_GAMETYPE_COUNT)
+	if (is_quarantined_custom)
+	{
+		g_custom_social_stats.matches++;
+		if (outcome == TRUE)
+			g_custom_social_stats.wins++;
+		g_custom_social_stats.play_seconds += session_seconds;
+		g_custom_social_stats.kills += local_kills;
+		g_custom_social_stats.deaths += local_deaths;
+		g_custom_social_stats.assists += local_assists;
+		g_custom_social_stats.score += local_score;
+		g_custom_social_stats.modified_matches++;
+	}
+	else if (gt_idx >= 0 && gt_idx < FIREFIGHT_MP_GAMETYPE_COUNT)
 	{
 		g_gametype_stats[gt_idx].matches++;
 		if (outcome == TRUE)
 			g_gametype_stats[gt_idx].wins++;
+		g_gametype_stats[gt_idx].play_seconds += session_seconds;
+		g_gametype_stats[gt_idx].obj_primary += obj_primary;
+		g_gametype_stats[gt_idx].obj_secondary += obj_secondary;
+		if (best_spree >= 5)
+			g_gametype_stats[gt_idx].sprees++;
 		g_gametype_stats[gt_idx].kills += local_kills;
 		g_gametype_stats[gt_idx].deaths += local_deaths;
 		g_gametype_stats[gt_idx].assists += local_assists;
 		g_gametype_stats[gt_idx].score += local_score;
 		if (is_modified)
 			g_gametype_stats[gt_idx].modified_matches++;
-	}
-	if (!is_ranked && is_modified)
-	{
-		g_custom_social_stats.matches++;
-		if (outcome == TRUE)
-			g_custom_social_stats.wins++;
-		g_custom_social_stats.kills += local_kills;
-		g_custom_social_stats.deaths += local_deaths;
-		g_custom_social_stats.assists += local_assists;
-		g_custom_social_stats.score += local_score;
-		g_custom_social_stats.modified_matches++;
 	}
 
 	firefight_stats_add_xp(
@@ -4490,6 +4640,7 @@ void firefight_stats_record_multiplayer_match_end(char const *map_name)
 		g_career_stats.ranked_kills += local_kills;
 		g_career_stats.ranked_deaths += local_deaths;
 		g_career_stats.ranked_assists += local_assists;
+		g_career_stats.ranked_seconds += session_seconds;
 
 		if (outcome == TRUE)
 		{
@@ -4507,13 +4658,14 @@ void firefight_stats_record_multiplayer_match_end(char const *map_name)
 		}
 		g_career_stats.ranked_csr = g_career_stats.ranked_points;
 	}
-	else
+	else if (!is_quarantined_custom)
 	{
 		g_career_stats.mp_matches++;
 		g_career_stats.mp_kills += local_kills;
 		g_career_stats.mp_deaths += local_deaths;
 		g_career_stats.mp_assists += local_assists;
 		g_career_stats.mp_score += local_score;
+		g_career_stats.mp_seconds += session_seconds;
 	}
 
 	faber_events_notify_progress("matches", 1);
@@ -5578,9 +5730,12 @@ boolean firefight_stats_build_signed_headers(
 	size_t headers_sz)
 {
 	uint8_t body_digest[32];
+	unsigned char ed_seed[32], ed_pub[32], ed_sig[64];
 	char enroll_hex[65];
 	char body_hash_hex[65];
 	char sig_hex[65];
+	char ed_pubkey_hex[80];
+	char ed_sig_hex[129];
 	char canonical[512];
 	long ts;
 	char const *req_path = (path && path[0]) ? path : "/api/stats";
@@ -5595,6 +5750,7 @@ boolean firefight_stats_build_signed_headers(
 
 	ts = (long)time(NULL);
 	derive_wire_auth_secret(g_stats_key, enroll_hex);
+	derive_ed25519_keypair(g_stats_key, ed_seed, ed_pub, ed_pubkey_hex);
 
 	faber_sha256((uint8_t const *)req_body, strlen(req_body), body_digest);
 	faber_bytes_to_hex(body_digest, 32, body_hash_hex);
@@ -5607,6 +5763,9 @@ boolean firefight_stats_build_signed_headers(
 		(uint8_t const *)canonical,
 		strlen(canonical),
 		sig_hex);
+	p2p_ed25519_sign(ed_seed, ed_pub, canonical, (int)strlen(canonical), ed_sig);
+	csmemset(ed_seed, 0, sizeof(ed_seed));
+	faber_bytes_to_hex(ed_sig, 64, ed_sig_hex);
 
 	snprintf(
 		out_headers,
@@ -5615,10 +5774,143 @@ boolean firefight_stats_build_signed_headers(
 		"X-Faber-Player: %s\r\n"
 		"X-Faber-Ts: %ld\r\n"
 		"X-Faber-Enroll: %s\r\n"
-		"X-Faber-Sig: %s\r\n",
+		"X-Faber-Sig: %s\r\n"
+		"X-Faber-PubKey: %s\r\n"
+		"X-Faber-EdSig: %s\r\n",
 		g_player_id,
 		ts,
 		enroll_hex,
-		sig_hex);
+		sig_hex,
+		ed_pubkey_hex,
+		ed_sig_hex);
+	return TRUE;
+}
+
+boolean firefight_stats_get_ed25519_pubkey(long profile_index, char *out_buf, size_t out_sz)
+{
+	char pub_prefixed[80];
+	if (!out_buf || out_sz == 0)
+		return FALSE;
+	load_profile_records(profile_index);
+	derive_ed25519_keypair(g_stats_key, NULL, NULL, pub_prefixed);
+	snprintf(out_buf, out_sz, "%s", pub_prefixed);
+	return TRUE;
+}
+
+boolean firefight_stats_copy_key_to_clipboard(long profile_index)
+{
+	char pub[80];
+	if (!firefight_stats_get_ed25519_pubkey(profile_index, pub, sizeof(pub)))
+		return FALSE;
+	platform_clipboard_set(pub);
+	return TRUE;
+}
+
+boolean firefight_stats_reset_career(long profile_index, char const *scope_in)
+{
+	char const *scope = (scope_in && scope_in[0]) ? scope_in : "all";
+	boolean reset_all = (strcmp(scope, "all") == 0);
+	boolean reset_ff = (reset_all || strcmp(scope, "firefight") == 0);
+	boolean reset_soc = (reset_all || strcmp(scope, "social") == 0);
+	boolean reset_rk = (reset_all || strcmp(scope, "ranked") == 0);
+	boolean reset_cust = (reset_all || strcmp(scope, "custom") == 0);
+
+	profile_index = get_active_profile_index(profile_index);
+	load_profile_records(profile_index);
+
+	if (reset_ff)
+	{
+		g_career_stats.ff_matches = 0;
+		g_career_stats.ff_kills = 0;
+		g_career_stats.ff_deaths = 0;
+		g_career_stats.ff_assists = 0;
+		g_career_stats.ff_seconds = 0;
+		g_career_stats.total_sets_completed = 0;
+		g_career_stats.total_waves_cleared = 0;
+		g_career_stats.total_boss_kills = 0;
+	}
+	if (reset_soc)
+	{
+		g_career_stats.mp_matches = 0;
+		g_career_stats.mp_kills = 0;
+		g_career_stats.mp_deaths = 0;
+		g_career_stats.mp_assists = 0;
+		g_career_stats.mp_score = 0;
+		g_career_stats.mp_seconds = 0;
+		csmemset(g_gametype_stats, 0, sizeof(g_gametype_stats));
+	}
+	if (reset_rk)
+	{
+		g_career_stats.ranked_matches = 0;
+		g_career_stats.ranked_kills = 0;
+		g_career_stats.ranked_deaths = 0;
+		g_career_stats.ranked_assists = 0;
+		g_career_stats.ranked_seconds = 0;
+		g_career_stats.ranked_wins = 0;
+		g_career_stats.ranked_losses = 0;
+		g_career_stats.ranked_draws = 0;
+		g_career_stats.ranked_points = 0;
+		g_career_stats.ranked_csr = 0;
+	}
+	if (reset_cust)
+	{
+		csmemset(&g_custom_social_stats, 0, sizeof(g_custom_social_stats));
+	}
+	if (reset_all)
+	{
+		g_career_stats.total_score = 0;
+		g_career_stats.best_kill_spree = 0;
+		csmemset(g_career_stats.medal_counts, 0, sizeof(g_career_stats.medal_counts));
+		csmemset(g_career_stats.mp_medal_counts, 0, sizeof(g_career_stats.mp_medal_counts));
+		csmemset(g_career_stats.weapon_kills, 0, sizeof(g_career_stats.weapon_kills));
+		g_career_stats.total_headshots = 0;
+		g_recent_match_count = 0;
+	}
+
+	g_career_stats.total_matches = g_career_stats.ff_matches + g_career_stats.mp_matches + g_career_stats.ranked_matches;
+	g_career_stats.total_kills = g_career_stats.ff_kills + g_career_stats.mp_kills + g_career_stats.ranked_kills;
+	g_career_stats.total_deaths = g_career_stats.ff_deaths + g_career_stats.mp_deaths + g_career_stats.ranked_deaths;
+	g_career_stats.total_assists = g_career_stats.ff_assists + g_career_stats.mp_assists + g_career_stats.ranked_assists;
+	g_career_stats.total_seconds = g_career_stats.ff_seconds + g_career_stats.mp_seconds + g_career_stats.ranked_seconds;
+	g_career_stats.reset_epoch++;
+
+	save_profile_records(profile_index);
+
+	if (config_boolean("stats.web_sync"))
+	{
+		char const *api_url = get_stats_telemetry_url();
+		if (api_url && api_url[0])
+		{
+			struct firefight_telemetry_post_job *job =
+				(struct firefight_telemetry_post_job *)calloc(1, sizeof(*job));
+			if (job)
+			{
+				char payload[256];
+				HANDLE thread_handle;
+				snprintf(payload, sizeof(payload),
+					"{\"action\":\"reset_stats\",\"player_id\":\"%s\",\"scope\":\"%s\",\"reset_epoch\":%ld}",
+					g_player_id, scope, g_career_stats.reset_epoch);
+				snprintf(job->url, sizeof(job->url), "%s", api_url);
+				job->json_payload = (char *)malloc(strlen(payload) + 1);
+				if (job->json_payload)
+				{
+					strcpy(job->json_payload, payload);
+					firefight_stats_build_signed_headers("/api/stats", job->json_payload, job->headers, sizeof(job->headers));
+					thread_handle = CreateThread(NULL, 0, stats_telemetry_thread_proc, job, 0, NULL);
+					if (thread_handle)
+						CloseHandle(thread_handle);
+					else
+					{
+						free(job->json_payload);
+						free(job);
+					}
+				}
+				else
+				{
+					free(job);
+				}
+			}
+		}
+	}
 	return TRUE;
 }

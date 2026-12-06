@@ -15328,8 +15328,10 @@ static void service_record_update(struct widget_instance *list)
 	else if (view == 1)
 	{
 		/* Tab 1: FIREFIGHT STATS */
-		long kd_whole = career.total_deaths > 0 ? (career.total_kills / career.total_deaths) : career.total_kills;
-		long kd_frac = career.total_deaths > 0 ? (((career.total_kills % career.total_deaths) * 100) / career.total_deaths) : 0;
+		long ff_k = career.ff_kills;
+		long ff_d = career.ff_deaths;
+		long kd_whole = ff_d > 0 ? (ff_k / ff_d) : ff_k;
+		long kd_frac = ff_d > 0 ? (((ff_k % ff_d) * 100) / ff_d) : 0;
 		short ff_map_shown = 0;
 		short r;
 
@@ -15486,30 +15488,30 @@ static void service_record_update(struct widget_instance *list)
 	}
 	else if (view == 3)
 	{
-		/* Tab 3: MP STANDARD */
-		long mp_k = career.mp_kills > 0 ? career.mp_kills : career.total_kills;
-		long mp_d = career.mp_deaths > 0 ? career.mp_deaths : career.total_deaths;
-		long mp_a = career.mp_assists > 0 ? career.mp_assists : career.total_assists;
-		long mp_m = career.mp_matches > 0 ? career.mp_matches : career.total_matches;
-		long mp_s = career.mp_score > 0 ? career.mp_score : career.total_score;
+		/* Tab 3: SOCIAL MP (strictly isolated from Firefight & Custom/Meme totals) */
+		long mp_k = career.mp_kills;
+		long mp_d = career.mp_deaths;
+		long mp_a = career.mp_assists;
+		long mp_m = career.mp_matches;
+		long mp_s = career.mp_score;
 		long kd_whole = mp_d > 0 ? (mp_k / mp_d) : mp_k;
 		long kd_frac = mp_d > 0 ? (((mp_k % mp_d) * 100) / mp_d) : 0;
 		long avg_score = mp_m > 0 ? (mp_s / mp_m) : 0;
 
 		usnprintf(val, NUMBEROF(val) - 1, L"%ld", mp_m);
-		service_record_set_row(desc, 1, L"STANDARD MATCHES:", val);
+		service_record_set_row(desc, 1, L"SOCIAL MP MATCHES:", val);
 
 		usnprintf(val, NUMBEROF(val) - 1, L"%ld", mp_k);
-		service_record_set_row(desc, 2, L"STANDARD KILLS:", val);
+		service_record_set_row(desc, 2, L"SOCIAL MP KILLS:", val);
 
 		usnprintf(val, NUMBEROF(val) - 1, L"%ld", mp_d);
-		service_record_set_row(desc, 3, L"STANDARD DEATHS:", val);
+		service_record_set_row(desc, 3, L"SOCIAL MP DEATHS:", val);
 
 		usnprintf(val, NUMBEROF(val) - 1, L"%ld.%02ld", kd_whole, kd_frac);
-		service_record_set_row(desc, 4, L"STANDARD K/D:", val);
+		service_record_set_row(desc, 4, L"SOCIAL MP K/D:", val);
 
 		usnprintf(val, NUMBEROF(val) - 1, L"%ld", mp_a);
-		service_record_set_row(desc, 5, L"STANDARD ASSISTS:", val);
+		service_record_set_row(desc, 5, L"SOCIAL MP ASSISTS:", val);
 
 		usnprintf(val, NUMBEROF(val) - 1, L"%ld", career.best_kill_spree);
 		service_record_set_row(desc, 6, L"BEST KILL SPREE:", val);
@@ -18576,11 +18578,8 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			total_medals += career.medal_counts[i] + career.mp_medal_counts[i];
 
 		/* Full Dossier Backdrop */
-		menu_draw_quad_rect(18, 12, 622, 468, 0xF2050C18UL);
-		menu_draw_quad_rect(18, 12, 622, 13, 0xFF38A8FFUL);
-		menu_draw_quad_rect(18, 467, 622, 468, 0xFF38A8FFUL);
-		menu_draw_quad_rect(18, 12, 19, 468, 0xFF38A8FFUL);
-		menu_draw_quad_rect(621, 12, 622, 468, 0xFF38A8FFUL);
+		firefight_draw_social_panel(18, 12, 604, 456, 0.97f);
+		firefight_draw_social_header(24, 15, 592, 34, FALSE, 0.94f);
 
 		/* Top Identity Header (y=16..48) */
 		firefight_draw_mcc_nameplate(26, 16, 356, 48, emb.nameplate, 0xFF2896FFUL, 1.0f);
@@ -18608,8 +18607,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 		for (i = 0; i < 6; i++)
 		{
 			boolean act = (sr_dossier_tab == i);
-			menu_draw_quad_rect(s_sr_x0[i], 52, s_sr_x1[i], 72, act ? 0xE0144674UL : 0xB0091828UL);
-			menu_draw_quad_rect(s_sr_x0[i], 52, s_sr_x1[i], 53, act ? 0xFF72E2FFUL : 0x882896FFUL);
+			firefight_draw_social_header(s_sr_x0[i], 52, (short)(s_sr_x1[i] - s_sr_x0[i]), 20, act, act ? 0.98f : 0.72f);
 			menu_draw_unicode_text_scaled_vcentered((short)(s_sr_x0[i] + 3), (short)(s_sr_x1[i] - 3), 62.0f,
 				small_font, 0.66f, act ? &white_col : &lbl_col, s_sr_tabs[i]);
 		}
@@ -18619,47 +18617,89 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 
 		if (sr_dossier_tab == 0)
 		{
-			/* TAB 0: OVERVIEW */
-			long kd_w = career.total_deaths > 0 ? (career.total_kills / career.total_deaths) : career.total_kills;
-			long kd_f = career.total_deaths > 0 ? (((career.total_kills % career.total_deaths) * 100) / career.total_deaths) : 0;
+			/* TAB 0: OVERVIEW (3-Way Separated Firefight / Social MP / Ranked MP K/D Cards) */
+			long ff_w = career.ff_deaths > 0 ? (career.ff_kills / career.ff_deaths) : career.ff_kills;
+			long ff_f = career.ff_deaths > 0 ? (((career.ff_kills % career.ff_deaths) * 100) / career.ff_deaths) : 0;
+			long mp_w = career.mp_deaths > 0 ? (career.mp_kills / career.mp_deaths) : career.mp_kills;
+			long mp_f = career.mp_deaths > 0 ? (((career.mp_kills % career.mp_deaths) * 100) / career.mp_deaths) : 0;
+			long rk_w = career.ranked_deaths > 0 ? (career.ranked_kills / career.ranked_deaths) : career.ranked_kills;
+			long rk_f = career.ranked_deaths > 0 ? (((career.ranked_kills % career.ranked_deaths) * 100) / career.ranked_deaths) : 0;
 			long hrs = career.total_seconds / 3600L;
 			long mins = (career.total_seconds % 3600L) / 60L;
 			short pinned[4];
-			char line[96];
-			wchar_t wline[96];
+			char ed_pub[80] = "";
+			char line[112];
+			wchar_t wline[112];
+
+			firefight_stats_get_ed25519_pubkey(NONE, ed_pub, sizeof(ed_pub));
 
 			/* Top Left: Character & Armor Summary */
 			menu_draw_quad_rect(34, 84, 210, 304, 0xAA071324UL);
-			firefight_draw_hd_spartan_colored(48, 92, 196, 258, ar.primary_color, ar.secondary_color, ar.species, 1.0f);
+			firefight_draw_hd_spartan_colored(48, 92, 196, 248, ar.primary_color, ar.secondary_color, ar.species, 1.0f);
 			snprintf(line, sizeof(line), "%s (%s)",
-				(ar.species == _faber_species_elite) ? "SANGHEILI ELITE" : "SPARTAN-II",
-				(ar.species == _faber_species_elite) ? faber_armor_elite_preset_name(ar.elite_preset) : "Custom Armor");
+				(ar.species == _faber_species_elite) ? "SANGHEILI" : "SPARTAN-II",
+				(ar.species == _faber_species_elite) ? faber_armor_elite_preset_name(ar.elite_preset) : "Custom");
 			text_widen(wline, NUMBEROF(wline), line);
-			menu_draw_unicode_text_scaled_vcentered(38, 206, 272.0f, small_font, 0.64f, &lbl_col, wline);
-			snprintf(line, sizeof(line), "ID: %s", pid_str);
+			menu_draw_unicode_text_scaled_vcentered(38, 206, 260.0f, small_font, 0.62f, &lbl_col, wline);
+			snprintf(line, sizeof(line), "TIME: %ldh %ldm | MEDALS: %ld", hrs, mins, total_medals);
 			text_widen(wline, NUMBEROF(wline), line);
-			menu_draw_unicode_text_scaled_vcentered(38, 206, 290.0f, small_font, 0.60f, &muted_col, wline);
+			menu_draw_unicode_text_scaled_vcentered(38, 206, 276.0f, small_font, 0.56f, &muted_col, wline);
+			snprintf(line, sizeof(line), "KEY: %.18s...", ed_pub[0] ? ed_pub : pid_str);
+			text_widen(wline, NUMBEROF(wline), line);
+			menu_draw_unicode_text_scaled_vcentered(38, 206, 292.0f, small_font, 0.55f, &green_col, wline);
 
-			/* Middle: Career Metrics & Ranks */
-			menu_draw_quad_rect(218, 84, 606, 174, 0xAA071324UL);
-			snprintf(line, sizeof(line), "MCC RANK: %s  (%s)  |  XP: %ld  |  H3 RANKED: %s (%ld PTS, %ldW-%ldL)",
+			/* Middle: Career Header + 3 Side-by-Side Mode K/D Cards */
+			menu_draw_quad_rect(218, 84, 606, 176, 0xAA071324UL);
+			snprintf(line, sizeof(line), "MCC: %s (%s)  |  XP: %ld  |  H3: %s (%ld PTS, %ldW-%ldL)",
 				rk.rank_name ? rk.rank_name : "Recruit",
 				rk.tour_name ? rk.tour_name : "Tour 1",
 				rk.total_xp,
 				h3.rank_name ? h3.rank_name : "Recruit",
 				h3.points, h3.wins, h3.losses);
 			text_widen(wline, NUMBEROF(wline), line);
-			menu_draw_unicode_text_scaled_vcentered(226, 598, 100.0f, small_font, 0.66f, &gold_col, wline);
+			menu_draw_unicode_text_scaled_vcentered(224, 600, 93.0f, small_font, 0.60f, &gold_col, wline);
 
-			snprintf(line, sizeof(line), "KILLS: %ld   DEATHS: %ld   K/D: %ld.%02ld   HEADSHOTS: %ld   ASSISTS: %ld",
-				career.total_kills, career.total_deaths, kd_w, kd_f, career.total_headshots, career.total_assists);
+			/* Card 1: Firefight PvE K/D */
+			menu_draw_quad_rect(222, 105, 346, 173, 0xCC0A1B30UL);
+			menu_draw_quad_rect(222, 105, 346, 107, 0xFF36A3FFUL);
+			menu_draw_unicode_text_scaled_vcentered(226, 342, 114.0f, small_font, 0.54f, &lbl_col, L"FIREFIGHT PvE K/D");
+			snprintf(line, sizeof(line), "%ld.%02ld", ff_w, ff_f);
 			text_widen(wline, NUMBEROF(wline), line);
-			menu_draw_unicode_text_scaled_vcentered(226, 598, 124.0f, small_font, 0.70f, &white_col, wline);
+			menu_draw_unicode_text_scaled_vcentered(226, 342, 132.0f, large_font, 0.78f, &white_col, wline);
+			snprintf(line, sizeof(line), "%ldK / %ldD (%ldA)", career.ff_kills, career.ff_deaths, career.ff_assists);
+			text_widen(wline, NUMBEROF(wline), line);
+			menu_draw_unicode_text_scaled_vcentered(226, 342, 150.0f, small_font, 0.52f, &muted_col, wline);
+			snprintf(line, sizeof(line), "%ld Matches | %ld Sets", career.ff_matches, career.total_sets_completed);
+			text_widen(wline, NUMBEROF(wline), line);
+			menu_draw_unicode_text_scaled_vcentered(226, 342, 163.0f, small_font, 0.48f, &lbl_col, wline);
 
-			snprintf(line, sizeof(line), "MATCHES: %ld   FIREFIGHT SETS: %ld   TOTAL MEDALS: %ld   BEST SPREE: %ld   TIME: %ldh %ldm",
-				career.total_matches + career.mp_matches, career.total_sets_completed, total_medals, career.best_kill_spree, hrs, mins);
+			/* Card 2: Social MP K/D */
+			menu_draw_quad_rect(350, 105, 474, 173, 0xCC092222UL);
+			menu_draw_quad_rect(350, 105, 474, 107, 0xFF34D399UL);
+			menu_draw_unicode_text_scaled_vcentered(354, 470, 114.0f, small_font, 0.54f, &green_col, L"SOCIAL MP K/D");
+			snprintf(line, sizeof(line), "%ld.%02ld", mp_w, mp_f);
 			text_widen(wline, NUMBEROF(wline), line);
-			menu_draw_unicode_text_scaled_vcentered(226, 598, 148.0f, small_font, 0.66f, &muted_col, wline);
+			menu_draw_unicode_text_scaled_vcentered(354, 470, 132.0f, large_font, 0.78f, &white_col, wline);
+			snprintf(line, sizeof(line), "%ldK / %ldD (%ldA)", career.mp_kills, career.mp_deaths, career.mp_assists);
+			text_widen(wline, NUMBEROF(wline), line);
+			menu_draw_unicode_text_scaled_vcentered(354, 470, 150.0f, small_font, 0.52f, &muted_col, wline);
+			snprintf(line, sizeof(line), "%ld Social Matches", career.mp_matches);
+			text_widen(wline, NUMBEROF(wline), line);
+			menu_draw_unicode_text_scaled_vcentered(354, 470, 163.0f, small_font, 0.48f, &green_col, wline);
+
+			/* Card 3: Ranked MP K/D */
+			menu_draw_quad_rect(478, 105, 602, 173, 0xCC241C0AUL);
+			menu_draw_quad_rect(478, 105, 602, 107, 0xFFFFD040UL);
+			menu_draw_unicode_text_scaled_vcentered(482, 598, 114.0f, small_font, 0.54f, &gold_col, L"RANKED MP K/D");
+			snprintf(line, sizeof(line), "%ld.%02ld", rk_w, rk_f);
+			text_widen(wline, NUMBEROF(wline), line);
+			menu_draw_unicode_text_scaled_vcentered(482, 598, 132.0f, large_font, 0.78f, &white_col, wline);
+			snprintf(line, sizeof(line), "%ldK / %ldD (%ldA)", career.ranked_kills, career.ranked_deaths, career.ranked_assists);
+			text_widen(wline, NUMBEROF(wline), line);
+			menu_draw_unicode_text_scaled_vcentered(482, 598, 150.0f, small_font, 0.52f, &muted_col, wline);
+			snprintf(line, sizeof(line), "%ld Ranked Matches", career.ranked_matches);
+			text_widen(wline, NUMBEROF(wline), line);
+			menu_draw_unicode_text_scaled_vcentered(482, 598, 163.0f, small_font, 0.48f, &gold_col, wline);
 
 			/* Bottom Right: Pinned Achievements Showcase */
 			menu_draw_quad_rect(218, 182, 606, 304, 0xAA071324UL);
@@ -18908,22 +18948,21 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			}
 		}
 
-		/* Bottom Action Bar (y=434..458) */
+		/* Bottom Action Bar (y=434..458, 6 buttons) */
 		{
-			static wchar_t const *const s_act_lbl[5] =
+			static wchar_t const *const s_act_lbl[6] =
 			{
-				L"OPEN HALOSTATS.CC", L"EXPORT JSON", L"LINK ACCOUNT", L"COPY ID", L"BACK"
+				L"HALOSTATS.CC", L"EXPORT JSON", L"LINK CODE", L"COPY KEY", L"RESET STATS", L"BACK"
 			};
-			static short const s_act_x0[5] = { 26, 166, 282, 404, 526 };
-			static short const s_act_x1[5] = { 160, 276, 398, 520, 614 };
-			for (i = 0; i < 5; i++)
+			static short const s_act_x0[6] = { 26, 134, 232, 326, 420, 526 };
+			static short const s_act_x1[6] = { 130, 228, 322, 416, 522, 614 };
+			for (i = 0; i < 6; i++)
 			{
-				menu_draw_quad_rect(s_act_x0[i], 434, s_act_x1[i], 458, (i == 0) ? 0xD8144674UL : 0xC00B1C30UL);
-				menu_draw_quad_rect(s_act_x0[i], 434, s_act_x1[i], 435, 0xAA2896FFUL);
-				menu_draw_unicode_text_scaled_vcentered((short)(s_act_x0[i] + 4), (short)(s_act_x1[i] - 4), 446.0f,
-					small_font, 0.66f, &white_col, s_act_lbl[i]);
+				firefight_draw_social_header(s_act_x0[i], 434, (short)(s_act_x1[i] - s_act_x0[i]), 24, (i == 0 || i == 4), 0.92f);
+				menu_draw_unicode_text_scaled_vcentered((short)(s_act_x0[i] + 3), (short)(s_act_x1[i] - 3), 446.0f,
+					small_font, 0.60f, (i == 4) ? &warn_col : &white_col, s_act_lbl[i]);
 			}
-			if (ff_stats_sync_time != 0 && now_ms - ff_stats_sync_time < 4000 && ff_stats_sync_status[0])
+			if (ff_stats_sync_time != 0 && now_ms - ff_stats_sync_time < 4500 && ff_stats_sync_status[0])
 			{
 				menu_draw_quad_rect(26, 406, 614, 426, 0xDD0B2438UL);
 				menu_draw_unicode_text_scaled_vcentered(34, 606, 416.0f, small_font, 0.66f, &green_col, ff_stats_sync_status);
@@ -18931,7 +18970,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 		}
 	}
 
-	/* 6. Remote Player Inspection Modal (from [F10] Social Drawer) */
+	/* 6. Remote Player Inspection Modal (from [F10] Social Drawer - ZERO Public K/D) */
 	{
 		struct faber_remote_profile const *rp = faber_social_get_cached_profile();
 		if (rp && (rp->loaded || rp->loading))
@@ -18942,11 +18981,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			real_argb_color green_col = { 1.0f, 0.35f, 0.92f, 0.55f };
 			real_argb_color muted_col = { 1.0f, 0.68f, 0.78f, 0.90f };
 
-			menu_draw_quad_rect(58, 42, 582, 438, 0xF4060E1CUL);
-			menu_draw_quad_rect(58, 42, 582, 44, 0xFF56D4FFUL);
-			menu_draw_quad_rect(58, 436, 582, 438, 0xFF56D4FFUL);
-			menu_draw_quad_rect(58, 42, 60, 438, 0xFF56D4FFUL);
-			menu_draw_quad_rect(580, 42, 582, 438, 0xFF56D4FFUL);
+			firefight_draw_social_panel(58, 42, 524, 396, 0.97f);
 
 			if (!rp->loaded)
 			{
@@ -18956,8 +18991,8 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			{
 				char buf[96];
 				wchar_t wb[96];
-				long kd_w = rp->total_deaths > 0 ? (rp->total_kills / rp->total_deaths) : rp->total_kills;
-				long kd_f = rp->total_deaths > 0 ? (((rp->total_kills % rp->total_deaths) * 100) / rp->total_deaths) : 0;
+				long hrs = rp->total_seconds / 3600L;
+				long mins = (rp->total_seconds % 3600L) / 60L;
 
 				firefight_draw_mcc_nameplate(70, 52, 430, 88, rp->emblem.nameplate, 0xFF2896FFUL, 1.0f);
 				firefight_draw_player_emblem(76, 57, 26, &rp->emblem, 1.0f);
@@ -18982,29 +19017,29 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				text_widen(wb, NUMBEROF(wb), buf);
 				menu_draw_unicode_text_scaled_vcentered(74, 210, 320.0f, small_font, 0.64f, &lbl_col, wb);
 
-				/* Remote Career Metrics */
+				/* Remote Positive Career Metrics (K/D & deaths omitted) */
 				menu_draw_quad_rect(222, 96, 570, 344, 0xAA081424UL);
 				snprintf(buf, sizeof(buf), "CAREER XP: %ld   |   ACHIEVEMENTS: %dG (%d UNLOCKED)",
 					rp->mcc_rank.total_xp, (int)rp->achievement_score, (int)rp->achievements_unlocked);
 				text_widen(wb, NUMBEROF(wb), buf);
 				menu_draw_unicode_text_scaled_vcentered(232, 562, 118.0f, small_font, 0.68f, &gold_col, wb);
 
-				snprintf(buf, sizeof(buf), "MATCHES: %ld   KILLS: %ld   DEATHS: %ld   K/D: %ld.%02ld",
-					rp->total_matches, rp->total_kills, rp->total_deaths, kd_w, kd_f);
+				snprintf(buf, sizeof(buf), "MATCHES: %ld   ASSISTS: %ld   TIME PLAYED: %ldh %ldm",
+					rp->total_matches, rp->total_assists, hrs, mins);
 				text_widen(wb, NUMBEROF(wb), buf);
-				menu_draw_unicode_text_scaled_vcentered(232, 562, 146.0f, small_font, 0.70f, &white_col, wb);
+				menu_draw_unicode_text_scaled_vcentered(232, 562, 146.0f, small_font, 0.68f, &white_col, wb);
 
-				snprintf(buf, sizeof(buf), "HEADSHOTS: %ld   BEST SPREE: %ld   MEDALS: %ld   RANKED: %ldW-%ldL",
-					rp->total_headshots, rp->best_spree, rp->total_medals, rp->ranked_wins, rp->ranked_losses);
+				snprintf(buf, sizeof(buf), "MEDALS: %ld   BEST SPREE: %ld   RANKED WINS: %ldW",
+					rp->total_medals, rp->best_spree, rp->ranked_wins);
 				text_widen(wb, NUMBEROF(wb), buf);
-				menu_draw_unicode_text_scaled_vcentered(232, 562, 174.0f, small_font, 0.66f, &muted_col, wb);
+				menu_draw_unicode_text_scaled_vcentered(232, 562, 174.0f, small_font, 0.66f, &green_col, wb);
 
-				menu_draw_unicode_text_scaled_vcentered(232, 562, 206.0f, small_font, 0.66f, &lbl_col,
-					L"TOP WEAPON KILLS (MAGNUM / AR / SHOTGUN / SNIPER / ROCKET)");
-				snprintf(buf, sizeof(buf), "M6D:%ld  MA5B:%ld  M90:%ld  S2:%ld  SPNKr:%ld",
+				menu_draw_unicode_text_scaled_vcentered(232, 562, 206.0f, small_font, 0.64f, &lbl_col,
+					L"PUBLIC K/D & DEATHS HIDDEN BY HALOSTATS.CC PRIVACY");
+				snprintf(buf, sizeof(buf), "MASTERY  M6D:%ld  MA5B:%ld  M90:%ld  S2:%ld  SPNKr:%ld",
 					rp->weapon_kills[0], rp->weapon_kills[1], rp->weapon_kills[2], rp->weapon_kills[3], rp->weapon_kills[4]);
 				text_widen(wb, NUMBEROF(wb), buf);
-				menu_draw_unicode_text_scaled_vcentered(232, 562, 232.0f, small_font, 0.68f, &white_col, wb);
+				menu_draw_unicode_text_scaled_vcentered(232, 562, 236.0f, small_font, 0.62f, &white_col, wb);
 			}
 
 			/* Modal Action Buttons (y=396..424) */
@@ -19211,8 +19246,9 @@ boolean menu_functions_handle_pointer(struct halo_ui_pointer const *pointer)
 	{
 		static short const s_sr_x0[6] = { 26, 118, 212, 302, 414, 530 };
 		static short const s_sr_x1[6] = { 114, 208, 298, 410, 526, 614 };
-		static short const s_act_x0[5] = { 26, 166, 282, 404, 526 };
-		static short const s_act_x1[5] = { 160, 276, 398, 520, 614 };
+		static short const s_act_x0[6] = { 26, 134, 232, 326, 420, 526 };
+		static short const s_act_x1[6] = { 130, 228, 322, 416, 522, 614 };
+		static unsigned long s_sr_reset_arm_ms = 0;
 		short i;
 
 		if (pointer->wheel_steps != 0)
@@ -19273,14 +19309,36 @@ boolean menu_functions_handle_pointer(struct halo_ui_pointer const *pointer)
 			}
 			if (cy >= 434 && cy <= 458)
 			{
-				for (i = 0; i < 5; i++)
+				for (i = 0; i < 6; i++)
 				{
 					if (cx >= s_act_x0[i] && cx <= s_act_x1[i])
 					{
 						if (i == 0) service_record_check_leaderboards(NULL);
 						else if (i == 1) service_record_export_json(NULL);
 						else if (i == 2) service_record_link_account(NULL);
-						else if (i == 3) service_record_copy_id(NULL);
+						else if (i == 3)
+						{
+							firefight_stats_copy_key_to_clipboard(NONE);
+							service_record_set_status("COPIED ED25519 PUBLIC KEY TO CLIPBOARD");
+							ui_play_audio_feedback_sound(SOUND_FORWARD);
+						}
+						else if (i == 4)
+						{
+							unsigned long now_arm = system_milliseconds();
+							if (s_sr_reset_arm_ms != 0 && (now_arm - s_sr_reset_arm_ms) < 4500UL)
+							{
+								s_sr_reset_arm_ms = 0;
+								firefight_stats_reset_career(NONE, "all");
+								service_record_set_status("CAREER STATS RESET (SIGNED EPOCH UPDATED)");
+								ui_play_audio_feedback_sound(SOUND_FORWARD);
+							}
+							else
+							{
+								s_sr_reset_arm_ms = now_arm;
+								service_record_set_status("CLICK RESET STATS AGAIN TO CLEAR CAREER");
+								ui_play_audio_feedback_sound(SOUND_CURSOR);
+							}
+						}
 						else { ui_widget_port_go_back(screen); ui_play_audio_feedback_sound(SOUND_BACK); }
 						return TRUE;
 					}
