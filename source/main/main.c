@@ -415,6 +415,7 @@ symbols in this file:
 #include "halo_ui_theme.h" /* port: port/linux/src/ui_theme.c */
 #include "halo_menus.h" /* port: port/linux/src/menu_files.c */
 #include "view_fov.h" /* port: display.fov, before the projection and culling */
+#include "launchpad_mode.h" /* port: port/linux/game/launchpad_mode.c */
 
 extern void text_hires_reload_theme(void); /* port: port/linux/src/text_hires.c */
 extern void hud_hires_reload_theme(void); /* port: port/linux/src/hud_hires.c */
@@ -4103,6 +4104,12 @@ static boolean main_loop_iteration(
 				game_unload();
 				main_menu_unload();
 				main_globals.want_to_be_at_main_menu = TRUE;
+			}
+
+			/* port: F6 returns to Launchpad anytime */
+			if (launchpad_consume_return_request())
+			{
+				launchpad_return_to_screen();
 			}
 
 			if (main_globals.want_to_be_at_main_menu)

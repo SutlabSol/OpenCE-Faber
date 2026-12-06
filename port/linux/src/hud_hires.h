@@ -105,6 +105,12 @@ unsigned int hud_hires_png_texture(const void *png, unsigned long size, unsigned
 /* decode any standard 8-bit non-interlaced PNG to malloc'd RGBA bytes */
 unsigned char *hud_hires_decode_png_rgba(const unsigned char *data, unsigned long size,
 	unsigned long *out_w, unsigned long *out_h);
+/* decode an 8-bit RGB/RGBA PNG into malloc'd RGBA pixels (caller frees); NULL on failure */
+unsigned char *hud_hires_png_decode(const unsigned char *data, unsigned long size,
+	unsigned long *png_width, unsigned long *png_height);
+/* upload malloc'd RGBA pixels to a mipmapped GL texture (takes ownership & frees pixels) */
+unsigned int hud_hires_rgba_texture(unsigned char *pixels, unsigned long width, unsigned long height,
+	unsigned long *levels);
 /* the HUD's textures for a map's bitmaps (port/linux/game/hud_hires_tags.c),
 decoded from their PNGs as it loads, on a thread of their own, so that they
 are only uploaded when first drawn; and, as it is unloaded, that stopped and
