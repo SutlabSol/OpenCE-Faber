@@ -81,6 +81,7 @@ static void *custom_edition_tag_cache = NULL;
 (halo_custom_edition_tag_cache_problem) */
 static char custom_edition_tag_cache_problem[320];
 static void custom_edition_tag_cache_problem_describe(void *wanted, int error_number);
+static unsigned long custom_edition_tag_cache_size = 0;
 #ifdef HALO_ANDROID
 static BOOL custom_edition_tag_cache_place_elsewhere(void);
 #endif
@@ -181,6 +182,7 @@ static void custom_edition_tag_cache_reserve(void)
 	if (result == wanted)
 	{
 		custom_edition_tag_cache = result;
+		custom_edition_tag_cache_size = CUSTOM_EDITION_TAG_CACHE_BYTES;
 	}
 	else
 	{
@@ -190,12 +192,18 @@ static void custom_edition_tag_cache_reserve(void)
 
 		if (result != MAP_FAILED)
 			munmap(result, CUSTOM_EDITION_TAG_CACHE_BYTES);
+		result = mmap(wanted, STOCK_CUSTOM_EDITION_TAG_CACHE_BYTES, PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+		if (result == wanted)
+		{
+			custom_edition_tag_cache = result;
+			custom_edition_tag_cache_size = STOCK_CUSTOM_EDITION_TAG_CACHE_BYTES;
+			return;
+		}
+		if (result != MAP_FAILED)
+			munmap(result, STOCK_CUSTOM_EDITION_TAG_CACHE_BYTES);
 		custom_edition_tag_cache_problem_describe(wanted, error_number);
 #ifdef HALO_ANDROID
-		/* (the Java runtime's large object space can hold it, from before
-		the game's process started: the tag cache goes wherever there is
-		room, and its maps' addresses are moved to it as they are checked,
-		as the window's are: PORT_CUSTOM_EDITION_SHIFT) */
 		if (custom_edition_tag_cache_place_elsewhere())
 			return;
 #endif
@@ -279,6 +287,15 @@ void *halo_custom_edition_tag_cache(void)
 	return web_custom_edition_tag_cache();
 #else
 	return custom_edition_tag_cache;
+#endif
+}
+
+unsigned long halo_custom_edition_tag_cache_capacity(void)
+{
+#ifdef HALO_WEB
+	return web_custom_edition_tag_cache() ? STOCK_CUSTOM_EDITION_TAG_CACHE_BYTES : 0;
+#else
+	return custom_edition_tag_cache_size;
 #endif
 }
 

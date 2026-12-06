@@ -472,7 +472,7 @@ static void custom_edition_map_add(
 	short map_index;
 	short scenario_type;
 
-	if (csstrcasecmp(extension, "map"))
+	if (csstrcasecmp(extension, "map") && csstrcasecmp(extension, "yelo"))
 	{
 		return;
 	}

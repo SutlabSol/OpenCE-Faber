@@ -32,9 +32,11 @@ where its offset falls in their combined offset space.
 #include "tag_schema.h"
 #include "tag_bundle.h"
 #include "map_share.h"
+#include "opensauce_hs.h"
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <xtl.h>
 
 #ifdef HALO_SWITCH
@@ -48,10 +50,15 @@ void host_texture_cache_put(uint64_t key, uint32_t buffer, uint32_t size);
 void memory_watch_prepare_write(void *address, unsigned long size);
 #define CUSTOM_EDITION_TEXTURE_KEY(offset) ((1ull << 63) | (uint64_t)(unsigned long)(offset))
 #endif
+extern unsigned long halo_custom_edition_tag_cache_capacity(void);
+extern void platform_translate_data_path(const char *xbox_path, char *host_path, unsigned long host_path_size);
+extern int platform_enum_host_files(const char *host_dir,
+	void (*callback)(const char *name, void *context), void *context);
 
 /* ---------- constants */
 
 #define MAP_FILE_EXTENSION ".map"
+#define YELO_FILE_EXTENSION ".yelo"
 /* as the cache file loader's own map paths */
 #define MAP_PATH_SIZE 256
 /* where a cache header keeps the file's length (cache_files.c) */
@@ -63,10 +70,9 @@ typedef char verify_custom_edition_tag_cache_bytes[
 
 /* the combined offset space: the map (CUSTOM_EDITION_CACHE_FILE_MAXIMUM_BYTES
 at most), the Ogg Vorbis sounds decoded at load (custom_edition_sounds.c)
-after the largest map it takes, bitmaps.map, sounds.map */
-#define COMBINED_DECODED_OFFSET 0x30000000UL
-#define COMBINED_BITMAPS_OFFSET 0x40000000UL
-#define COMBINED_SOUNDS_OFFSET 0x60000000UL
+after the largest map it takes, then resource map extent tokens */
+#define COMBINED_DECODED_OFFSET 0x40000000UL
+#define COMBINED_TOKEN_BASE 0x50000000UL
 #define COMBINED_OFFSET_LIMIT 0x80000000UL
 
 /* The renderer write-protects the memory it has made textures of and learns
@@ -84,12 +90,23 @@ struct custom_edition_file
 	struct cache_file_source source;
 };
 
+struct custom_edition_virtual_extent
+{
+	uint64_t file_offset;
+	uint32_t size;
+	uint8_t resource_type;
+};
+
 struct custom_edition_file_set
 {
 	struct custom_edition_file map;
 	struct custom_edition_file resource_files[NUMBER_OF_RESOURCE_MAP_TYPES];
 	struct resource_map resource_map_storage[NUMBER_OF_RESOURCE_MAP_TYPES];
 	struct resource_map *resource_maps[NUMBER_OF_RESOURCE_MAP_TYPES];
+	struct custom_edition_virtual_extent *extents;
+	uint32_t extent_count;
+	uint32_t extent_capacity;
+	uint32_t extent_virtual_next;
 };
 
 struct custom_edition_bundle_state
@@ -106,6 +123,7 @@ struct custom_edition_bundle_state
 struct custom_edition_cache_globals
 {
 	boolean tags_loaded;
+	boolean is_spv3;
 	/* a map's tags loaded to be taken out as bundles (custom_edition_cache_bundle_open),
 	isolated from an active Custom Edition main-menu ui.map */
 	struct custom_edition_bundle_state bundle;
@@ -150,37 +168,67 @@ static char const *custom_edition_unavailable_reason(
 #endif
 }
 
-static int custom_edition_file_read(
-	void *context,
-	uint32_t offset,
+static int custom_edition_stream_read64(
+	FILE *stream,
+	uint64_t offset,
 	uint32_t size,
 	void *buffer)
 {
-	FILE *stream = context;
+	if (!stream || !buffer)
+		return 0;
+	if (size == 0)
+		return 1;
+#ifdef _WIN32
+	if (_fseeki64(stream, (__int64)offset, SEEK_SET) != 0)
+		return 0;
+#else
+	if (fseeko(stream, (off_t)offset, SEEK_SET) != 0)
+		return 0;
+#endif
+	return fread(buffer, 1, size, stream) == size;
+}
 
-	return fseek(stream, (long)offset, SEEK_SET) == 0 && fread(buffer, 1, size, stream) == size;
+static int custom_edition_file_read(
+	void *context,
+	uint64_t offset,
+	uint32_t size,
+	void *buffer)
+{
+	return custom_edition_stream_read64((FILE *)context, offset, size, buffer);
 }
 
 static boolean custom_edition_file_open(
 	struct custom_edition_file *file,
 	char const *path)
 {
-	long size;
+	uint64_t size = 0;
 
+	memset(file, 0, sizeof(*file));
 	file->stream = fopen(path, "rb");
 	if (!file->stream)
 	{
 		return FALSE;
 	}
-	if (fseek(file->stream, 0, SEEK_END) != 0 || (size = ftell(file->stream)) < 0)
 	{
-		fclose(file->stream);
-		file->stream = NULL;
-		return FALSE;
+#ifdef _WIN32
+		__int64 end_pos;
+		if (_fseeki64(file->stream, 0, SEEK_END) != 0 || (end_pos = _ftelli64(file->stream)) < 0 ||
+			_fseeki64(file->stream, 0, SEEK_SET) != 0)
+#else
+		off_t end_pos;
+		if (fseeko(file->stream, 0, SEEK_END) != 0 || (end_pos = ftello(file->stream)) < 0 ||
+			fseeko(file->stream, 0, SEEK_SET) != 0)
+#endif
+		{
+			fclose(file->stream);
+			file->stream = NULL;
+			return FALSE;
+		}
+		size = (uint64_t)end_pos;
 	}
 	file->source.context = file->stream;
 	file->source.read = custom_edition_file_read;
-	file->source.size = (uint32_t)size;
+	file->source.size = size;
 
 	return TRUE;
 }
@@ -215,16 +263,62 @@ boolean custom_edition_install_present(
 	return platform_custom_edition_root()[0] != 0;
 }
 
-/* the maps folders looked in, in order: the game's custom_maps, then the
-Custom Edition install's */
+/* the maps folders looked in, in order: custom_maps, yelo_maps, SPV3, then a Halo CE install's */
 static char const *maps_folder(
 	short index)
 {
-	return index == 0 ? CUSTOM_EDITION_MAP_DIRECTORY : CUSTOM_EDITION_INSTALL_MAP_DIRECTORY;
+	switch (index)
+	{
+	case 0: return CUSTOM_EDITION_MAP_DIRECTORY;
+	case 1: return YELO_MAP_DIRECTORY;
+	case 2: return SPV3_MAP_DIRECTORY;
+	case 3: return CUSTOM_EDITION_INSTALL_MAP_DIRECTORY;
+	default: return CUSTOM_EDITION_MAP_DIRECTORY;
+	}
 }
-#define NUMBER_OF_MAPS_FOLDERS 2
+#define NUMBER_OF_MAPS_FOLDERS 4
 
-/* whether <folder><name><extension>, made in path, exists */
+static struct
+{
+	char const *prefix;
+	char const *directory;
+} const custom_edition_folder_prefixes[] =
+{
+	{ CUSTOM_EDITION_LEVEL_NAME_PREFIX, CUSTOM_EDITION_MAP_DIRECTORY },
+	{ YELO_LEVEL_NAME_PREFIX, YELO_MAP_DIRECTORY },
+	{ SPV3_LEVEL_NAME_PREFIX, SPV3_MAP_DIRECTORY },
+};
+
+static char const *custom_edition_level_split(
+	char const *level_name,
+	char const **out_bare_name)
+{
+	size_t i;
+
+	if (!level_name)
+	{
+		if (out_bare_name) *out_bare_name = "";
+		return NULL;
+	}
+	for (i = 0; i < sizeof(custom_edition_folder_prefixes) / sizeof(custom_edition_folder_prefixes[0]); i++)
+	{
+		char const *prefix = custom_edition_folder_prefixes[i].prefix;
+		size_t plen = strlen(prefix);
+		if (strlen(level_name) >= plen &&
+			_strnicmp(level_name, prefix, plen - 1) == 0 &&
+			(level_name[plen - 1] == '\\' || level_name[plen - 1] == '/'))
+		{
+			if (out_bare_name)
+				*out_bare_name = level_name + plen;
+			return custom_edition_folder_prefixes[i].directory;
+		}
+	}
+	if (out_bare_name)
+		*out_bare_name = tag_name_strip_path(level_name);
+	return NULL;
+}
+
+/* whether <folder><name><extension> (or .yelo for maps), made in path, exists */
 static boolean maps_folder_has(
 	char const *folder,
 	char const *name,
@@ -234,13 +328,21 @@ static boolean maps_folder_has(
 	/* (the install's only when there is one: an Xbox drive of the save
 	folder is made when first looked in, port/linux/src/xbox_files.c) */
 	if (strlen(folder) + strlen(name) + strlen(extension) >= MAP_PATH_SIZE ||
-		(folder == maps_folder(1) && !custom_edition_install_present()))
+		(!strcmp(folder, CUSTOM_EDITION_INSTALL_MAP_DIRECTORY) && !custom_edition_install_present()))
 	{
 		return FALSE;
 	}
 	sprintf(path, "%s%s%s", folder, name, extension);
 
-	return file_path_exists(path);
+	if (file_path_exists(path))
+		return TRUE;
+	if (!strcmp(extension, MAP_FILE_EXTENSION) &&
+		strlen(folder) + strlen(name) + strlen(YELO_FILE_EXTENSION) < MAP_PATH_SIZE)
+	{
+		sprintf(path, "%s%s%s", folder, name, YELO_FILE_EXTENSION);
+		return file_path_exists(path);
+	}
+	return FALSE;
 }
 
 /* <folder>\<subfolder>\<name><extension>, the first subfolder that has it.
@@ -346,7 +448,8 @@ static boolean custom_edition_map_named(
 	char const *map_name,
 	char *path)
 {
-	char const *name = tag_name_strip_path(map_name);
+	char const *name = NULL;
+	char const *preferred_dir = custom_edition_level_split(map_name, &name);
 	char hashed[MAP_PATH_SIZE];
 	short folder;
 
@@ -355,19 +458,34 @@ static boolean custom_edition_map_named(
 		char const *script_name = tag_name_strip_path(custom_edition_script_map_path);
 		size_t length = strlen(name);
 
-		if (!_strnicmp(script_name, name, length) && !csstrcasecmp(script_name + length, MAP_FILE_EXTENSION) &&
+		if (!_strnicmp(script_name, name, length) &&
+			(!csstrcasecmp(script_name + length, MAP_FILE_EXTENSION) ||
+			 !csstrcasecmp(script_name + length, YELO_FILE_EXTENSION)) &&
 			file_path_exists(custom_edition_script_map_path))
 		{
 			strcpy(path, custom_edition_script_map_path);
 			return TRUE;
 		}
 	}
-	for (folder = 0; folder < NUMBER_OF_MAPS_FOLDERS; folder++)
+	if (preferred_dir)
 	{
-		if (maps_folder_has(maps_folder(folder), name, MAP_FILE_EXTENSION, path) ||
-			maps_subfolder_has(maps_folder(folder), name, MAP_FILE_EXTENSION, path))
-		{
+		if (maps_folder_has(preferred_dir, name, MAP_FILE_EXTENSION, path) ||
+			maps_subfolder_has(preferred_dir, name, MAP_FILE_EXTENSION, path))
 			return TRUE;
+		if (!strcmp(preferred_dir, CUSTOM_EDITION_MAP_DIRECTORY) &&
+			(maps_folder_has(CUSTOM_EDITION_INSTALL_MAP_DIRECTORY, name, MAP_FILE_EXTENSION, path) ||
+			 maps_subfolder_has(CUSTOM_EDITION_INSTALL_MAP_DIRECTORY, name, MAP_FILE_EXTENSION, path)))
+			return TRUE;
+	}
+	else
+	{
+		for (folder = 0; folder < NUMBER_OF_MAPS_FOLDERS; folder++)
+		{
+			if (maps_folder_has(maps_folder(folder), name, MAP_FILE_EXTENSION, path) ||
+				maps_subfolder_has(maps_folder(folder), name, MAP_FILE_EXTENSION, path))
+			{
+				return TRUE;
+			}
 		}
 	}
 	if (maps_folder_hashed_name(name, hashed) && maps_folder_has(maps_folder(0), hashed, MAP_FILE_EXTENSION, path))
@@ -457,24 +575,69 @@ static boolean custom_edition_map_path(
 	return custom_edition_map_named(map_name, path);
 }
 
+static boolean custom_edition_parent_dir(
+	char const *file_path,
+	char *out_dir)
+{
+	char const *b;
+	char const *f;
+	char const *sep;
+	size_t len;
+
+	if (!file_path || !file_path[0])
+		return FALSE;
+	b = strrchr(file_path, '\\');
+	f = strrchr(file_path, '/');
+	sep = b && f ? (b > f ? b : f) : (b ? b : f);
+	if (!sep)
+		return FALSE;
+	len = (size_t)(sep - file_path) + 1;
+	if (len >= MAP_PATH_SIZE)
+		return FALSE;
+	memcpy(out_dir, file_path, len);
+	out_dir[len] = 0;
+	return TRUE;
+}
+
+static boolean custom_edition_resource_map_path_for_map(
+	char const *map_path,
+	enum resource_map_type type,
+	char *path)
+{
+	char const *name = resource_map_type_describe(type);
+	char map_dir[MAP_PATH_SIZE];
+	short folder;
+
+	if (custom_edition_parent_dir(map_path, map_dir) &&
+		maps_folder_has(map_dir, name, MAP_FILE_EXTENSION, path))
+		return TRUE;
+	if (map_path && _strnicmp(map_path, YELO_MAP_DIRECTORY, strlen(YELO_MAP_DIRECTORY)) == 0 &&
+		maps_folder_has(YELO_MAP_DIRECTORY, name, MAP_FILE_EXTENSION, path))
+		return TRUE;
+	if (maps_folder_has(CUSTOM_EDITION_MAP_DIRECTORY, name, MAP_FILE_EXTENSION, path))
+		return TRUE;
+	if (maps_folder_has(CUSTOM_EDITION_INSTALL_MAP_DIRECTORY, name, MAP_FILE_EXTENSION, path))
+		return TRUE;
+	for (folder = 0; folder < NUMBER_OF_MAPS_FOLDERS; folder++)
+	{
+		if (maps_folder_has(maps_folder(folder), name, MAP_FILE_EXTENSION, path))
+			return TRUE;
+	}
+	if (custom_edition_parent_dir(map_path, map_dir))
+		sprintf(path, "%s%s%s", map_dir, name, MAP_FILE_EXTENSION);
+	else
+		sprintf(path, "%s%s%s", maps_folder(0), name, MAP_FILE_EXTENSION);
+
+	return FALSE;
+}
+
 /* A cache's resource map of `type`, bitmaps.map and so on, in the first maps
 folder that has it; the game's when none does, for the message. */
 static boolean custom_edition_resource_map_path(
 	enum resource_map_type type,
 	char *path)
 {
-	char const *name = resource_map_type_describe(type);
-	short folder;
-
-	for (folder = 0; folder < NUMBER_OF_MAPS_FOLDERS; folder++)
-	{
-		if (maps_folder_has(maps_folder(folder), name, MAP_FILE_EXTENSION, path))
-		{
-			return TRUE;
-		}
-	}
-	sprintf(path, "%s%s%s", maps_folder(0), name, MAP_FILE_EXTENSION);
-
+	custom_edition_resource_map_path_for_map(custom_edition_cache_globals.map_path, type, path);
 	return TRUE;
 }
 
@@ -640,6 +803,12 @@ static void custom_edition_file_set_close(
 		custom_edition_file_close(&files->resource_files[type]);
 	}
 	custom_edition_file_close(&files->map);
+	if (files->extents)
+		free(files->extents);
+	files->extents = NULL;
+	files->extent_count = 0;
+	files->extent_capacity = 0;
+	files->extent_virtual_next = COMBINED_TOKEN_BASE;
 }
 
 static void custom_edition_cache_files_close(
@@ -653,12 +822,12 @@ static void custom_edition_cache_files_close(
 	return;
 }
 
-/* Opens the resource maps (bitmaps.map, sounds.map, loc.map) of the maps
-folders, those there are; FALSE after logging why when one is too large
-for the combined offset space, which serves bitmaps.map and sounds.map after
-the map itself. */
+/* Opens the resource maps (bitmaps.map, sounds.map, loc.map) beside `map_path`
+or from the maps folders, those there are; resource payloads are addressed by
+virtual extent tokens (COMBINED_TOKEN_BASE..COMBINED_OFFSET_LIMIT). */
 static boolean custom_edition_file_set_resource_maps_open(
-	struct custom_edition_file_set *files)
+	struct custom_edition_file_set *files,
+	char const *map_path)
 {
 	short type;
 
@@ -667,7 +836,7 @@ static boolean custom_edition_file_set_resource_maps_open(
 		char resource_path[MAP_PATH_SIZE];
 		enum cache_file_status status;
 
-		if (!custom_edition_resource_map_path((enum resource_map_type)type, resource_path) ||
+		if (!custom_edition_resource_map_path_for_map(map_path, (enum resource_map_type)type, resource_path) ||
 			!custom_edition_file_open(&files->resource_files[type], resource_path))
 		{
 			error(_error_silent, "custom edition: no resource map '%s'", resource_path);
@@ -684,14 +853,6 @@ static boolean custom_edition_file_set_resource_maps_open(
 		}
 		files->resource_maps[type] = &files->resource_map_storage[type];
 	}
-	if ((files->resource_files[_resource_map_bitmaps].stream &&
-		files->resource_files[_resource_map_bitmaps].source.size > COMBINED_SOUNDS_OFFSET - COMBINED_BITMAPS_OFFSET) ||
-		(files->resource_files[_resource_map_sounds].stream &&
-		files->resource_files[_resource_map_sounds].source.size > COMBINED_OFFSET_LIMIT - COMBINED_SOUNDS_OFFSET))
-	{
-		error(_error_silent, "custom edition: a resource map is too large for this loader");
-		return FALSE;
-	}
 
 	return TRUE;
 }
@@ -699,7 +860,9 @@ static boolean custom_edition_file_set_resource_maps_open(
 static boolean custom_edition_cache_resource_maps_open(
 	void)
 {
-	return custom_edition_file_set_resource_maps_open(&custom_edition_cache_globals.files);
+	return custom_edition_file_set_resource_maps_open(
+		&custom_edition_cache_globals.files,
+		custom_edition_cache_globals.map_path);
 }
 
 /* Converts the loaded map's models for this build from its model data,
@@ -774,6 +937,72 @@ static void custom_edition_behaviours_log(
 	return;
 }
 
+static int custom_edition_extent_allocate(
+	void *context,
+	enum resource_map_type type,
+	int is_fallback,
+	uint64_t file_offset,
+	uint32_t size,
+	uint32_t *out_virtual_offset)
+{
+	struct custom_edition_file_set *files = (struct custom_edition_file_set *)context;
+	uint32_t idx;
+
+	(void)is_fallback;
+	if (!files || !out_virtual_offset || type <= _resource_map_none || type >= NUMBER_OF_RESOURCE_MAP_TYPES)
+		return 0;
+	if (files->extent_count >= 0x10000000U)
+		return 0;
+
+	if (files->extent_count == files->extent_capacity)
+	{
+		uint32_t new_cap = files->extent_capacity ? files->extent_capacity * 2U : 2048U;
+		struct custom_edition_virtual_extent *grown = (struct custom_edition_virtual_extent *)realloc(
+			files->extents, (size_t)new_cap * sizeof(*grown));
+		if (!grown)
+			return 0;
+		files->extents = grown;
+		files->extent_capacity = new_cap;
+	}
+	idx = files->extent_count++;
+	files->extents[idx].file_offset = file_offset;
+	files->extents[idx].size = size;
+	files->extents[idx].resource_type = (uint8_t)type;
+	*out_virtual_offset = COMBINED_TOKEN_BASE + idx;
+	return 1;
+}
+
+struct custom_edition_room_context
+{
+	uint8_t *tag_cache;
+	struct custom_edition_load_report *report;
+};
+
+static void *custom_edition_tag_validate_room(
+	unsigned long size,
+	void *context)
+{
+	struct custom_edition_room_context *ctx = (struct custom_edition_room_context *)context;
+	uint32_t used;
+	uint32_t aligned;
+	uint32_t limit;
+
+	if (!ctx || !ctx->tag_cache || !ctx->report || size == 0)
+		return NULL;
+	used = ctx->report->tag_data_bytes + ctx->report->resource_tag_bytes;
+	aligned = (used + 3U) & ~3U;
+	limit = ctx->report->lowest_structure_bsp_address > CUSTOM_EDITION_TAG_CACHE_ADDRESS ?
+		(ctx->report->lowest_structure_bsp_address - CUSTOM_EDITION_TAG_CACHE_ADDRESS) :
+		ctx->report->tag_cache_bytes;
+	if (limit > ctx->report->tag_cache_bytes)
+		limit = ctx->report->tag_cache_bytes;
+	if (aligned < used || aligned > limit || size > (unsigned long)(limit - aligned))
+		return NULL;
+
+	ctx->report->resource_tag_bytes = aligned + (uint32_t)size - ctx->report->tag_data_bytes;
+	return ctx->tag_cache + aligned;
+}
+
 /* The tags custom_edition_cache_load loaded and custom_edition_cache_convert
 converted, checked as an Xbox map's are before the game reads them
 (port/linux/game/tag_validate.c): their pixels and samples in the files of
@@ -781,10 +1010,11 @@ the combined offset space, and the sounds decoded at load. */
 static boolean custom_edition_file_set_tags_validate(
 	struct custom_edition_file_set const *files,
 	uint8_t *tag_cache,
-	struct custom_edition_load_report const *report,
+	struct custom_edition_load_report *report,
 	boolean isolated)
 {
 	struct tag_validate_file_range ranges[MAXIMUM_TAG_VALIDATE_FILE_RANGES];
+	struct custom_edition_room_context room_ctx;
 	short range_count = 0;
 	long corrections = 0;
 	boolean ok;
@@ -793,32 +1023,36 @@ static boolean custom_edition_file_set_tags_validate(
 	ranges[range_count++].size = report->identity.file_length;
 	ranges[range_count].offset = COMBINED_DECODED_OFFSET;
 	ranges[range_count++].size = custom_edition_sounds_decoded_bytes();
-	if (files->resource_files[_resource_map_bitmaps].stream)
+	if (files->extent_count > 0)
 	{
-		ranges[range_count].offset = COMBINED_BITMAPS_OFFSET;
-		ranges[range_count++].size = files->resource_files[_resource_map_bitmaps].source.size;
+		ranges[range_count].offset = COMBINED_TOKEN_BASE;
+		ranges[range_count++].size = COMBINED_OFFSET_LIMIT - COMBINED_TOKEN_BASE;
 	}
-	if (files->resource_files[_resource_map_sounds].stream)
+	if (isolated)
 	{
-		ranges[range_count].offset = COMBINED_SOUNDS_OFFSET;
-		ranges[range_count++].size = files->resource_files[_resource_map_sounds].source.size;
-	}
-	ok = isolated ?
-		tag_validate_custom_edition_bundle_tags(
+		ok = tag_validate_custom_edition_bundle_tags(
 			tag_cache,
 			(long)(report->tag_data_bytes + report->resource_tag_bytes),
 			report->tag_cache_bytes,
 			ranges,
 			range_count,
 			report->identity.name,
-			&corrections) :
-		tag_validate_custom_edition_tags(
+			&corrections);
+	}
+	else
+	{
+		room_ctx.tag_cache = tag_cache;
+		room_ctx.report = report;
+		tag_validate_set_room_proc(custom_edition_tag_validate_room, &room_ctx);
+		ok = tag_validate_custom_edition_tags(
 			tag_cache,
 			(long)(report->tag_data_bytes + report->resource_tag_bytes),
 			report->tag_cache_bytes,
 			ranges,
 			range_count,
 			report->identity.name);
+		tag_validate_set_room_proc(NULL, NULL);
+	}
 	if (!ok)
 	{
 		return FALSE;
@@ -836,20 +1070,21 @@ static boolean custom_edition_file_set_tags_validate(
 
 static boolean custom_edition_cache_tags_validate(
 	uint8_t *tag_cache,
-	struct custom_edition_load_report const *report)
+	struct custom_edition_load_report *report)
 {
 	return custom_edition_file_set_tags_validate(&custom_edition_cache_globals.files, tag_cache, report, FALSE);
 }
 
 /* Makes the tags custom_edition_cache_load loaded into `tag_cache` this
-build's: their resource offsets combined, their bytes converted, then
+build's: their resource offsets mapped, their bytes converted, then
 checked as an Xbox map's tags are; then their bitmaps checked, their
 scripts given this build's functions and their models converted, all from
 tags the checks passed. */
 static boolean custom_edition_cache_tags_convert(
 	uint8_t *tag_cache,
-	struct custom_edition_load_report const *report)
+	struct custom_edition_load_report *report)
 {
+	struct custom_edition_cache_globals *globals = &custom_edition_cache_globals;
 	uint32_t loaded_bytes = report->tag_data_bytes + report->resource_tag_bytes;
 	struct custom_edition_conversion_report conversion;
 	enum cache_file_status status;
@@ -869,15 +1104,21 @@ static boolean custom_edition_cache_tags_convert(
 			"custom edition: %ld tags had their group (scrambled by map protection) taken from the references to them",
 			regrouped);
 	}
-	
-	custom_edition_cache_combine_resource_offsets(
+
+	globals->files.extent_count = 0;
+	globals->files.extent_virtual_next = COMBINED_TOKEN_BASE;
+	if (!custom_edition_cache_remap_resource_offsets_ex(
 		tag_cache,
 		loaded_bytes,
-		COMBINED_BITMAPS_OFFSET,
-		COMBINED_SOUNDS_OFFSET);
+		custom_edition_extent_allocate,
+		&globals->files))
+	{
+		error(_error_silent, "custom edition: resource token table exhausted");
+		return FALSE;
+	}
 	/* (before the conversion, which silences sounds this build cannot play) */
 	custom_edition_sounds_decode(tag_cache, loaded_bytes, (long)COMBINED_DECODED_OFFSET,
-		COMBINED_BITMAPS_OFFSET - COMBINED_DECODED_OFFSET);
+		COMBINED_TOKEN_BASE - COMBINED_DECODED_OFFSET);
 	status = custom_edition_cache_convert(tag_cache, loaded_bytes, report->identity.name, &conversion);
 	if (status != _cache_file_status_ok)
 	{
@@ -937,8 +1178,10 @@ static boolean custom_edition_cache_tags_convert(
 		error(_error_silent, "custom edition: the multiplayer score hint names the BACK button where Halo PC names a key");
 	}
 
-	return custom_edition_cache_tags_validate(tag_cache, report) &&
-		custom_edition_bitmaps_verify(tag_cache, loaded_bytes) &&
+	if (!custom_edition_cache_tags_validate(tag_cache, report))
+		return FALSE;
+	loaded_bytes = report->tag_data_bytes + report->resource_tag_bytes;
+	return custom_edition_bitmaps_verify(tag_cache, loaded_bytes) &&
 		custom_edition_reordered_bitmaps_find(tag_cache, loaded_bytes, custom_edition_cache_globals.behaviours) &&
 		custom_edition_scripts_convert(tag_cache, loaded_bytes) &&
 		custom_edition_cache_models_convert(tag_cache, report);
@@ -1080,8 +1323,7 @@ boolean custom_edition_level_name(
 	char path[MAP_PATH_SIZE];
 	unsigned long now;
 
-	if (!level_name ||
-		_strnicmp(level_name, CUSTOM_EDITION_LEVEL_NAME_PREFIX, csstrlen(CUSTOM_EDITION_LEVEL_NAME_PREFIX)) != 0)
+	if (!level_name || !custom_edition_level_split(level_name, NULL))
 	{
 		return FALSE;
 	}
@@ -1125,7 +1367,8 @@ boolean custom_edition_map_find_version(
 	unsigned long version,
 	char *path)
 {
-	char const *name = tag_name_strip_path(level_name);
+	char const *name = NULL;
+	char const *preferred_dir = custom_edition_level_split(level_name, &name);
 	char pattern[MAP_PATH_SIZE];
 	char digits[MAP_SHARE_NAME_DIGITS + 1];
 	WIN32_FIND_DATAA data;
@@ -1133,6 +1376,13 @@ boolean custom_edition_map_find_version(
 	unsigned long found_version;
 	boolean found = FALSE;
 	short folder;
+
+	if (preferred_dir &&
+		maps_folder_has(preferred_dir, name, MAP_FILE_EXTENSION, path) &&
+		map_share_map_version(path, &found_version) && found_version == version)
+	{
+		return TRUE;
+	}
 
 	for (folder = 0; folder < NUMBER_OF_MAPS_FOLDERS; folder++)
 	{
@@ -1214,6 +1464,103 @@ unsigned long custom_edition_map_resource_maps_needed(
 		custom_edition_file_close(&file);
 	}
 	return types;
+}
+
+boolean custom_edition_cache_identify_info(
+	char const *level_name,
+	struct cache_file_identity *identity,
+	unsigned long *out_file_bytes)
+{
+	char path[MAP_PATH_SIZE];
+	struct custom_edition_file file;
+	boolean identified = FALSE;
+
+	if (out_file_bytes)
+		*out_file_bytes = 0;
+	if (!halo_custom_edition_tag_cache() ||
+		!custom_edition_map_path(level_name, path) ||
+		!custom_edition_file_open(&file, path))
+	{
+		return FALSE;
+	}
+	if (out_file_bytes)
+		*out_file_bytes = (unsigned long)MIN(file.source.size, 0xFFFFFFFFULL);
+	if (cache_file_identify(&file.source, identity) == _cache_file_status_ok &&
+		identity->format == _cache_file_format_custom_edition_cache)
+	{
+		identified = TRUE;
+	}
+	custom_edition_file_close(&file);
+	return identified;
+}
+
+boolean custom_edition_folder_has_resource(
+	char const *folder,
+	short resource_type)
+{
+	char path[MAP_PATH_SIZE];
+	char const *name = resource_map_type_describe((enum resource_map_type)resource_type);
+
+	if (!folder || !folder[0] || !name)
+		return FALSE;
+	return maps_folder_has(folder, name, MAP_FILE_EXTENSION, path);
+}
+
+static void count_folder_maps_cb(const char *name, void *context)
+{
+	long *count = (long *)context;
+	size_t len;
+
+	if (!name || !count)
+		return;
+	if (!_stricmp(name, "ui.map") || !_stricmp(name, "ui.yelo") ||
+		!_stricmp(name, "bitmaps.map") || !_stricmp(name, "sounds.map") || !_stricmp(name, "loc.map"))
+	{
+		return;
+	}
+	len = strlen(name);
+	if ((len > 4 && !_stricmp(name + len - 4, ".map")) ||
+		(len > 5 && !_stricmp(name + len - 5, ".yelo")))
+	{
+		(*count)++;
+	}
+}
+
+static long count_folder_maps(char const *xbox_dir)
+{
+	char host_dir[512];
+	long count = 0;
+
+	platform_translate_data_path(xbox_dir, host_dir, sizeof(host_dir));
+	if (host_dir[0])
+		platform_enum_host_files(host_dir, count_folder_maps_cb, &count);
+	return count;
+}
+
+boolean custom_edition_spv3_ui_present(
+	void)
+{
+	char path[MAP_PATH_SIZE];
+
+	return maps_folder_has(SPV3_MAP_DIRECTORY, "ui", MAP_FILE_EXTENSION, path);
+}
+
+boolean custom_edition_spv3_map_present(
+	char const *map_name)
+{
+	char path[MAP_PATH_SIZE];
+	char const *bare;
+
+	if (!map_name || !map_name[0])
+		return FALSE;
+	bare = tag_name_strip_path(map_name);
+	return maps_folder_has(SPV3_MAP_DIRECTORY, bare, MAP_FILE_EXTENSION, path);
+}
+
+long custom_edition_spv3_map_count(
+	void)
+{
+	return count_folder_maps("d:\\spv3_maps");
 }
 
 char const *custom_edition_cache_loaded_path(
@@ -1345,12 +1692,7 @@ boolean custom_edition_cache_present(
 
 		if (!(needed & (1u << type)))
 			continue;
-		for (folder = 0; folder < NUMBER_OF_MAPS_FOLDERS; folder++)
-		{
-			if (maps_folder_has(maps_folder(folder), resource_name, MAP_FILE_EXTENSION, resource_path))
-				break;
-		}
-		if (folder == NUMBER_OF_MAPS_FOLDERS)
+		if (!custom_edition_resource_map_path_for_map(path, (enum resource_map_type)type, resource_path))
 		{
 			error(_error_silent, "custom edition: the map '%s' needs %s.map, which no maps folder has", level_name,
 				resource_name);
@@ -1433,6 +1775,24 @@ struct cache_file_tag_header *custom_edition_cache_tags_load(
 		custom_edition_cache_files_close();
 		return NULL;
 	}
+	{
+		size_t plen = strlen(path);
+		boolean is_yelo_ext = (plen > 5 && !_stricmp(path + plen - 5, YELO_FILE_EXTENSION));
+		boolean is_spv3_dir = (_strnicmp(path, SPV3_MAP_DIRECTORY, strlen(SPV3_MAP_DIRECTORY)) == 0);
+		unsigned long cap = halo_custom_edition_tag_cache_capacity();
+		unsigned long commit_bytes = ((identity.opensauce_flags & 1U) || is_yelo_ext) ? cap : STOCK_CUSTOM_EDITION_TAG_CACHE_BYTES;
+
+		globals->is_spv3 = (identity.opensauce_flags != 0U) || is_yelo_ext || is_spv3_dir;
+		if (!commit_bytes || commit_bytes > cap || commit_bytes > CUSTOM_EDITION_TAG_CACHE_BYTES)
+		{
+			error(_error_silent, "custom edition: tag cache capacity %lu too small for '%s'",
+				(unsigned long)cap, path);
+			globals->is_spv3 = FALSE;
+			custom_edition_cache_files_close();
+			return NULL;
+		}
+		globals->tag_cache_bytes = (uint32_t)commit_bytes;
+	}
 	/* (the length the loader went by: the whole file's where Invader left 0) */
 	{
 		uint32_t file_length = identity.file_length;
@@ -1446,17 +1806,19 @@ struct cache_file_tag_header *custom_edition_cache_tags_load(
 			(unsigned long)tag_cache, (unsigned long)CUSTOM_EDITION_TAG_CACHE_ADDRESS);
 	}
 
-	if (!custom_edition_cache_resource_maps_open())
+	if (!custom_edition_file_set_resource_maps_open(&globals->files, path))
 	{
+		globals->is_spv3 = FALSE;
 		custom_edition_cache_files_close();
 		return NULL;
 	}
 
-	status = custom_edition_cache_load(
+	status = custom_edition_cache_load_ex(
 		&globals->files.map.source,
 		globals->files.resource_maps,
+		NULL,
 		tag_cache,
-		CUSTOM_EDITION_TAG_CACHE_BYTES,
+		globals->tag_cache_bytes,
 		&report);
 	if (status != _cache_file_status_ok)
 	{
@@ -1467,13 +1829,17 @@ struct cache_file_tag_header *custom_edition_cache_tags_load(
 			cache_file_status_describe(status),
 			(long)report.problem_tag_index,
 			(unsigned long)report.problem_location);
+		globals->is_spv3 = FALSE;
 		custom_edition_cache_files_close();
 		return NULL;
 	}
 	custom_edition_cache_report_log(&report);
+	opensauce_map_on_load(tag_cache, report.tag_data_bytes + report.resource_tag_bytes);
 	if (!custom_edition_cache_tags_convert(tag_cache, &report))
 	{
 		error(_error_silent, "custom edition: cannot run '%s'", path);
+		globals->is_spv3 = FALSE;
+		opensauce_map_on_load(NULL, 0);
 		custom_edition_sounds_dispose();
 		custom_edition_models_dispose();
 		custom_edition_bitmaps_dispose();
@@ -1547,8 +1913,16 @@ boolean custom_edition_cache_tag_window(
 		*used_out = (unsigned long)(custom_edition_cache_globals.loaded_bytes ?
 			custom_edition_cache_globals.loaded_bytes : custom_edition_cache_globals.tag_cache_bytes);
 	if (max_out)
-		*max_out = (unsigned long)CUSTOM_EDITION_TAG_CACHE_BYTES;
+		*max_out = (unsigned long)(custom_edition_cache_globals.tag_cache_bytes ?
+			custom_edition_cache_globals.tag_cache_bytes : STOCK_CUSTOM_EDITION_TAG_CACHE_BYTES);
 	return TRUE;
+}
+
+boolean custom_edition_cache_spv3_loaded(
+	void)
+{
+	return custom_edition_cache_globals.tags_loaded &&
+		custom_edition_cache_globals.is_spv3;
 }
 
 boolean custom_edition_cache_relies_on(
@@ -1562,14 +1936,19 @@ boolean custom_edition_cache_relies_on(
 void custom_edition_cache_tags_unload(
 	void)
 {
+	extern void xgpu_spv3_texture_reset(void);
+
 	/* the structure BSP goes first, as scenario_structure_bsp_unload would
 	have released it */
 	custom_edition_structure_bsp_unload();
+	xgpu_spv3_texture_reset();
+	opensauce_map_dispose();
 	custom_edition_sounds_dispose();
 	custom_edition_models_dispose();
 	custom_edition_bitmaps_dispose();
 	custom_edition_cache_files_close();
 	custom_edition_cache_globals.tags_loaded = FALSE;
+	custom_edition_cache_globals.is_spv3 = FALSE;
 	custom_edition_cache_globals.behaviours = 0;
 	custom_edition_cache_globals.tag_cache = NULL;
 	custom_edition_cache_globals.loaded_bytes = 0;
@@ -1583,6 +1962,18 @@ struct resource_map const *custom_edition_cache_bitmap_resources(void)
 		custom_edition_cache_globals.files.resource_maps[_resource_map_bitmaps] : NULL;
 }
 
+static struct custom_edition_virtual_extent const *custom_edition_extent_find(
+	struct custom_edition_file_set const *files,
+	uint32_t virtual_offset)
+{
+	uint32_t idx;
+
+	if (virtual_offset < COMBINED_TOKEN_BASE)
+		return NULL;
+	idx = virtual_offset - COMBINED_TOKEN_BASE;
+	return idx < files->extent_count ? &files->extents[idx] : NULL;
+}
+
 /* Reads `size` bytes at `offset` in the combined offset space into
 `buffer`: FALSE unless every one was read. */
 static boolean custom_edition_file_set_read_bytes(
@@ -1593,19 +1984,23 @@ static boolean custom_edition_file_set_read_bytes(
 {
 	struct custom_edition_cache_globals *globals = &custom_edition_cache_globals;
 	struct custom_edition_file *file;
-	unsigned long file_offset;
+	uint64_t file_offset;
 	long read_bytes;
 	boolean read;
 
-	if (offset >= COMBINED_SOUNDS_OFFSET)
+	if (offset >= COMBINED_TOKEN_BASE)
 	{
-		file = &files->resource_files[_resource_map_sounds];
-		file_offset = offset - COMBINED_SOUNDS_OFFSET;
-	}
-	else if (offset >= COMBINED_BITMAPS_OFFSET)
-	{
-		file = &files->resource_files[_resource_map_bitmaps];
-		file_offset = offset - COMBINED_BITMAPS_OFFSET;
+		struct custom_edition_virtual_extent const *ext =
+			custom_edition_extent_find(files, (uint32_t)offset);
+
+		if (!ext || size < 0 || (uint32_t)size > ext->size)
+		{
+			error(_error_silent, "custom edition: resource token miss at 0x%08lX (0x%lX bytes)",
+				(unsigned long)offset, (unsigned long)size);
+			return FALSE;
+		}
+		file = &files->resource_files[ext->resource_type];
+		file_offset = ext->file_offset;
 	}
 	else if (offset >= COMBINED_DECODED_OFFSET)
 	{
@@ -1614,7 +2009,7 @@ static boolean custom_edition_file_set_read_bytes(
 	else
 	{
 		file = &files->map;
-		file_offset = offset;
+		file_offset = (uint64_t)offset;
 	}
 
 	/* the game reads its map from its main thread only (scenario and
@@ -1626,7 +2021,7 @@ static boolean custom_edition_file_set_read_bytes(
 	{
 		long chunk_bytes = MIN(size - read_bytes, READ_STAGING_BYTES);
 
-		read = file->source.read(file->source.context, file_offset + read_bytes, (uint32_t)chunk_bytes, globals->read_staging);
+		read = file->source.read(file->source.context, file_offset + (uint64_t)read_bytes, (uint32_t)chunk_bytes, globals->read_staging);
 		if (read)
 		{
 			csmemcpy((byte *)buffer + read_bytes, globals->read_staging, chunk_bytes);
@@ -1694,7 +2089,7 @@ static boolean custom_edition_cache_bundle_read(
 	(void)context;
 	if (!globals->bundle.open)
 		return FALSE;
-	if (offset >= COMBINED_DECODED_OFFSET && offset < COMBINED_BITMAPS_OFFSET)
+	if (offset >= COMBINED_DECODED_OFFSET && offset < COMBINED_TOKEN_BASE)
 	{
 		custom_edition_sounds_swap(&globals->bundle.sounds);
 		ok = custom_edition_file_set_read_bytes(&globals->bundle.files, offset, (long)size, buffer);
@@ -1779,7 +2174,7 @@ void *custom_edition_cache_bundle_open(
 		memset(bundle, 0, sizeof(*bundle));
 		return NULL;
 	}
-	if (!custom_edition_file_set_resource_maps_open(&bundle->files))
+	if (!custom_edition_file_set_resource_maps_open(&bundle->files, path))
 	{
 		custom_edition_file_set_close(&bundle->files);
 		if (uses_heap)
@@ -1787,9 +2182,10 @@ void *custom_edition_cache_bundle_open(
 		memset(bundle, 0, sizeof(*bundle));
 		return NULL;
 	}
-	status = custom_edition_cache_load(
+	status = custom_edition_cache_load_ex(
 		&bundle->files.map.source,
 		bundle->files.resource_maps,
+		NULL,
 		tag_cache,
 		CUSTOM_EDITION_TAG_CACHE_BYTES,
 		report);
@@ -1808,8 +2204,21 @@ void *custom_edition_cache_bundle_open(
 	the bitmaps whose channels are elsewhere, found again where the bundle's
 	tags are played) */
 	loaded_bytes = report->tag_data_bytes + report->resource_tag_bytes;
-	custom_edition_cache_combine_resource_offsets(tag_cache, loaded_bytes, COMBINED_BITMAPS_OFFSET,
-		COMBINED_SOUNDS_OFFSET);
+	bundle->files.extent_count = 0;
+	bundle->files.extent_virtual_next = COMBINED_TOKEN_BASE;
+	if (!custom_edition_cache_remap_resource_offsets_ex(
+		tag_cache,
+		loaded_bytes,
+		custom_edition_extent_allocate,
+		&bundle->files))
+	{
+		error(_error_silent, "custom edition: resource token table exhausted taking tags out of '%s'", path);
+		custom_edition_file_set_close(&bundle->files);
+		if (uses_heap)
+			free(tag_cache);
+		memset(bundle, 0, sizeof(*bundle));
+		return NULL;
+	}
 	custom_edition_sounds_swap(&bundle->sounds);
 	/* (none for the tags to be listed alone: decoding a map's every sound
 	takes seconds) */
@@ -1817,7 +2226,7 @@ void *custom_edition_cache_bundle_open(
 	{
 		globals->bundle_sound_decode = TRUE;
 		custom_edition_sounds_decode_tags(tag_cache, loaded_bytes, (long)COMBINED_DECODED_OFFSET,
-			COMBINED_BITMAPS_OFFSET - COMBINED_DECODED_OFFSET, sound_tags, sound_tag_count);
+			COMBINED_TOKEN_BASE - COMBINED_DECODED_OFFSET, sound_tags, sound_tag_count);
 		globals->bundle_sound_decode = FALSE;
 	}
 	status = custom_edition_cache_convert(tag_cache, loaded_bytes, report->identity.name, &conversion);
@@ -1878,4 +2287,44 @@ void custom_edition_cache_bundle_close(
 	memset(bundle, 0, sizeof(*bundle));
 
 	return;
+}
+
+boolean custom_edition_cache_read_raw(
+	long offset,
+	long size,
+	void *buffer)
+{
+	struct custom_edition_cache_globals *globals = &custom_edition_cache_globals;
+	struct custom_edition_file *file;
+	uint64_t file_offset;
+
+	if (!globals->tags_loaded || !buffer || size < 0)
+		return FALSE;
+
+	if ((unsigned long)offset >= COMBINED_TOKEN_BASE)
+	{
+		struct custom_edition_virtual_extent const *ext =
+			custom_edition_extent_find(&globals->files, (uint32_t)offset);
+
+		if (!ext || (uint32_t)size > ext->size)
+			return FALSE;
+		file = &globals->files.resource_files[ext->resource_type];
+		file_offset = ext->file_offset;
+	}
+	else if ((unsigned long)offset >= COMBINED_DECODED_OFFSET)
+	{
+		return FALSE;
+	}
+	else
+	{
+		file = &globals->files.map;
+		file_offset = (uint64_t)(unsigned long)offset;
+	}
+
+	if (!file->stream)
+		return FALSE;
+	if (size == 0)
+		return TRUE;
+
+	return file->source.read(file->source.context, file_offset, (uint32_t)size, buffer) != 0;
 }

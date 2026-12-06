@@ -91,6 +91,10 @@ symbols in this file:
 /* port: static transparent part links for the newly loaded model tags. */
 #include "models/models.h"
 #include "structure_culling.h" /* port: port/linux/game/structure_culling.c */
+#include "opensauce_hs.h" /* port: port/linux/game/opensauce_hs.h */
+
+extern void halo_screen_spv3_postprocess(short x0, short y0, short x1, short y1,
+	float visr, float flare, float thermal, float reflex, float sprint);
 
 /* ---------- constants */
 
@@ -482,6 +486,22 @@ static void render_window(
 			(port/linux/game/network_replay_playback.c) */
 			if (network_replay_hold_wanted())
 				network_replay_hold_taken(rasterizer_port_hold_capture());
+			/* port: SPV3 VISR / Thermal / Reflex / Sprint full-screen post-process */
+			{
+				real pp_visr = 0.0f, pp_flare = 0.0f, pp_thermal = 0.0f, pp_reflex = 0.0f, pp_sprint = 0.0f;
+
+				opensauce_hs_get_local_postprocess(&pp_visr, &pp_flare, &pp_thermal, &pp_reflex, &pp_sprint);
+				if (pp_visr > 0.001f || pp_flare > 0.001f || pp_thermal > 0.001f ||
+					pp_reflex > 0.001f || pp_sprint > 0.001f)
+				{
+					halo_screen_spv3_postprocess(
+						rasterizer_camera->viewport_bounds.x0,
+						rasterizer_camera->viewport_bounds.y0,
+						rasterizer_camera->viewport_bounds.x1,
+						rasterizer_camera->viewport_bounds.y1,
+						pp_visr, pp_flare, pp_thermal, pp_reflex, pp_sprint);
+				}
+			}
 		}
 		halo_render_marker("screen effect");
 		interface_draw_screen();

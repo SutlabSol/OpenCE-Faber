@@ -189,6 +189,7 @@ struct game_options;
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
 #include "biped_ragdoll.h" /* port: port/linux/game/biped_ragdoll.c */
 #include "mcc_loading.h" /* port: port/linux/game/mcc_loading.c */
+#include "opensauce_hs.h" /* port: port/linux/game/opensauce_hs.c */
 #ifdef HALO_PROFILE
 #include "profile_console.h" /* port: port/linux/game/profile_console.c */
 #endif
@@ -405,6 +406,7 @@ void game_tick(
 	if (!(network_game_distributed_client() && network_coop_active()) &&
 		!(firefight_active() && global_scenario_get()->type == _scenario_type_solo))
 		profile_scope(game_tick_hs_section, hs_update();)
+	opensauce_hs_tick();
 	profile_scope(game_tick_recorded_animations_section, recorded_animations_update();)
 	profile_scope(game_tick_objects_section, objects_update();)
 	profile_scope(game_tick_players_after_section, players_update_after_game();)

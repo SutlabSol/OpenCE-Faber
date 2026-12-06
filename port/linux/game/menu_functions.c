@@ -113,6 +113,7 @@ their handlers open opens.
 #include "mcc_pause.h"
 #include "custom_edition_maps.h"
 #include "mcc_maps.h"
+#include "yelo_maps.h"
 #include "mcc_progress.h"
 #include "mcc_menu_text.h"
 #include "mcc_share.h"
@@ -1145,6 +1146,8 @@ enum
 	MAP_KIND_CUSTOM_MULTIPLAYER,
 	MAP_KIND_MCC_SINGLEPLAYER,
 	MAP_KIND_MCC_MULTIPLAYER,
+	MAP_KIND_YELO_SINGLEPLAYER,
+	MAP_KIND_YELO_MULTIPLAYER,
 	NUMBER_OF_MAP_KINDS
 };
 
@@ -1156,7 +1159,7 @@ short ui_widget_port_multiplayer_maps(char const *const **names, short *last_use
 
 static boolean map_kind_singleplayer(short kind)
 {
-	if (kind == MAP_KIND_MCC_SINGLEPLAYER)
+	if (kind == MAP_KIND_MCC_SINGLEPLAYER || kind == MAP_KIND_YELO_SINGLEPLAYER)
 		return TRUE;
 	return kind == MAP_KIND_SINGLEPLAYER || kind == MAP_KIND_CUSTOM_SINGLEPLAYER;
 }
@@ -1164,6 +1167,11 @@ static boolean map_kind_singleplayer(short kind)
 static boolean map_kind_mcc(short kind)
 {
 	return kind == MAP_KIND_MCC_SINGLEPLAYER || kind == MAP_KIND_MCC_MULTIPLAYER;
+}
+
+static boolean map_kind_yelo(short kind)
+{
+	return kind == MAP_KIND_YELO_SINGLEPLAYER || kind == MAP_KIND_YELO_MULTIPLAYER;
 }
 
 /* The kind the chooser shows, kept to the multiplayer kinds unless
@@ -1688,6 +1696,94 @@ static boolean mcc_solo_choose(short controller)
 	return FALSE;
 }
 
+static struct
+{
+	short first, chosen;
+	boolean campaign;
+} yelo_solo_list;
+
+static struct yelo_map_browser yelo_solo_browsers[2];
+
+static void yelo_browser_focus(struct widget_instance *list, struct yelo_map_browser *browser,
+	short *first, short *chosen)
+{
+	*chosen = browser->chosen;
+	*first = map_kind_first(*chosen, browser->count);
+	if (browser->count)
+		map_kind_focus(list, *first, *chosen);
+	else
+		focus_row(list, 0);
+}
+
+static void yelo_solo_map_text(short row, wchar_t *text)
+{
+	yelo_map_browser_text(&yelo_solo_browsers[yelo_solo_list.campaign], row, text);
+}
+
+static void yelo_browser_description(struct widget_instance *description, struct yelo_map_browser *browser)
+{
+	short index = yelo_map_browser_index(browser, browser->chosen);
+	wchar_t text[ROW_TEXT_LENGTH];
+
+	visible_set(named(description, "mp_map_right_item", 0), TRUE);
+	map_description_show(description, NONE, index == NONE ? NONE : (short)(YELO_MAPS_FIRST_DISPLAY_INDEX + index));
+	if (index == NONE)
+	{
+		wchar_t const *help = browser->count ? L"Open folder to\r\nchoose a .yelo map." :
+			L"No .yelo maps found\r\nin this category.";
+
+		yelo_map_browser_text(browser, browser->chosen, text);
+		text_set(named(description, "mcc_folder_name", 0), text);
+		text_set(named(description, "mcc_folder_help", 0), help);
+		visible_set(named(description, "mcc_folder_name", 0), TRUE);
+		visible_set(named(description, "mcc_folder_help", 0), TRUE);
+	}
+}
+
+static boolean yelo_solo_folder_choose(struct widget_instance *list)
+{
+	struct yelo_map_browser *browser = &yelo_solo_browsers[yelo_solo_list.campaign];
+
+	if (!yelo_map_browser_enter(browser, yelo_solo_list.chosen))
+		return FALSE;
+	yelo_browser_focus(list, browser, &yelo_solo_list.first, &yelo_solo_list.chosen);
+	ui_play_audio_feedback_sound(SOUND_FORWARD);
+	return TRUE;
+}
+
+static void yelo_solo_list_update(struct widget_instance *list)
+{
+	struct widget_instance *description = list->parameters.list.extended_description;
+	struct yelo_map_browser *browser = &yelo_solo_browsers[yelo_solo_list.campaign];
+	short row = map_kind_rows_update(list, &yelo_solo_list.first, browser->count, yelo_solo_map_text);
+
+	if (row != NONE)
+	{
+		yelo_solo_list.chosen = row;
+		yelo_map_browser_select(browser, row);
+	}
+	yelo_browser_description(description, browser);
+	profile_name_show(description);
+}
+
+static boolean yelo_solo_choose(short controller)
+{
+	short index = yelo_map_browser_index(&yelo_solo_browsers[yelo_solo_list.campaign], yelo_solo_list.chosen);
+	char const *level_name = yelo_maps_level_name(index);
+	struct player_profile profile;
+
+	if (!level_name || !campaign_profile(controller, &profile))
+		return campaign_fail();
+	if (yelo_maps_campaign(index))
+	{
+		main_set_map_name(level_name);
+		main_defer_map_map_change();
+		return TRUE;
+	}
+	campaign_start(level_name, main_get_difficulty(), controller);
+	return FALSE;
+}
+
 /* New Game's list: SINGLEPLAYER's levels, the profile's reached, or
 MULTIPLAYER's maps, played alone to walk around (no game engine: a campaign
 game on the map); CUSTOM SINGLEPLAYER's maps played as the campaign's levels
@@ -1729,6 +1825,13 @@ static boolean mcc_solo_back(struct widget_instance *list, boolean *widget_delet
 		ui_play_audio_feedback_sound(SOUND_BACK);
 		return TRUE;
 	}
+	if (map_kind_yelo(level_list.kind) && yelo_map_browser_back(&yelo_solo_browsers[yelo_solo_list.campaign]))
+	{
+		yelo_browser_focus(list, &yelo_solo_browsers[yelo_solo_list.campaign],
+			&yelo_solo_list.first, &yelo_solo_list.chosen);
+		ui_play_audio_feedback_sound(SOUND_BACK);
+		return TRUE;
+	}
 	ui_play_audio_feedback_sound(SOUND_BACK);
 	ui_widget_port_go_back(list);
 	*widget_deleted = TRUE;
@@ -1751,6 +1854,10 @@ static short map_kind_count(short kind, short multiplayer_map_count, char const 
 		return mcc_maps_type_count(TRUE);
 	case MAP_KIND_MCC_MULTIPLAYER:
 		return mcc_maps_type_count(FALSE);
+	case MAP_KIND_YELO_SINGLEPLAYER:
+		return yelo_maps_type_count(TRUE);
+	case MAP_KIND_YELO_MULTIPLAYER:
+		return yelo_maps_type_count(FALSE);
 	default:
 		return map_browse_count(FALSE, category);
 	}
@@ -1786,6 +1893,8 @@ static boolean level_list_initialize(struct widget_instance *list, short control
 
 	mcc_maps_rescan();
 	mcc_solo_list.first = mcc_solo_list.chosen = 0;
+	yelo_maps_rescan();
+	yelo_solo_list.first = yelo_solo_list.chosen = 0;
 
 	if (!campaign_profile(controller, &profile))
 		return FALSE;
@@ -1805,7 +1914,7 @@ static boolean level_list_initialize(struct widget_instance *list, short control
 	level_list.first = map_kind_first(level, NUMBER_OF_SINGLE_PLAYER_LEVELS);
 	map_kind_set(list, level_list.kind);
 	map_kind_focus(list, level_list.first, level_list.chosen);
-	/* MCC keeps its folder when the difficulty screen recreates this list. */
+	/* MCC and YELO keep their folders when the difficulty screen recreates this list. */
 	if (map_kind_mcc(mcc_kind))
 	{
 		level_list.kind = mcc_kind;
@@ -1814,6 +1923,15 @@ static boolean level_list_initialize(struct widget_instance *list, short control
 		map_kind_set(list, mcc_kind);
 		mcc_browser_focus(list, &mcc_solo_browsers[mcc_solo_list.campaign],
 			&mcc_solo_list.first, &mcc_solo_list.chosen);
+	}
+	else if (map_kind_yelo(mcc_kind))
+	{
+		level_list.kind = mcc_kind;
+		yelo_solo_list.campaign = mcc_kind == MAP_KIND_YELO_SINGLEPLAYER;
+		yelo_map_browser_open(&yelo_solo_browsers[yelo_solo_list.campaign], yelo_solo_list.campaign);
+		map_kind_set(list, mcc_kind);
+		yelo_browser_focus(list, &yelo_solo_browsers[yelo_solo_list.campaign],
+			&yelo_solo_list.first, &yelo_solo_list.chosen);
 	}
 	return TRUE;
 }
@@ -1884,6 +2002,17 @@ static void level_list_update(struct widget_instance *list)
 			if (chooser)
 				focus_row(list, 0);
 		}
+		else if (map_kind_yelo(kind))
+		{
+			boolean chooser = focused_row(list) == 0;
+
+			yelo_solo_list.campaign = kind == MAP_KIND_YELO_SINGLEPLAYER;
+			yelo_map_browser_open(&yelo_solo_browsers[yelo_solo_list.campaign], yelo_solo_list.campaign);
+			yelo_browser_focus(list, &yelo_solo_browsers[yelo_solo_list.campaign],
+				&yelo_solo_list.first, &yelo_solo_list.chosen);
+			if (chooser)
+				focus_row(list, 0);
+		}
 		level_list.kind = kind;
 		level_list.category[0] = 0;
 		level_list.first = level_list.chosen = 0;
@@ -1891,6 +2020,11 @@ static void level_list_update(struct widget_instance *list)
 	if (map_kind_mcc(kind))
 	{
 		mcc_solo_list_update(list);
+		return;
+	}
+	if (map_kind_yelo(kind))
+	{
+		yelo_solo_list_update(list);
 		return;
 	}
 	count = map_kind_count(kind, level_list.map_count, level_list.category);
@@ -1953,6 +2087,8 @@ static boolean level_choose(struct widget_instance *list, short controller)
 
 	if (map_kind_mcc(level_list.kind))
 		return mcc_solo_choose(controller);
+	if (map_kind_yelo(level_list.kind))
+		return yelo_solo_choose(controller);
 
 	if (custom)
 		flat = map_browse_flat(custom_campaign, level_list.category, level_list.chosen);
@@ -1993,6 +2129,26 @@ static boolean level_choose(struct widget_instance *list, short controller)
 	return TRUE;
 }
 
+/* the difficulty menu: "difficulty item select" starts the game at the
+item's; "set difficulty" (its OK button) at the one its description shows */
+static boolean difficulty_start(short difficulty, short controller)
+{
+	struct player_profile profile;
+	char const *map_name = main_get_map_name();
+
+	if (!campaign_profile(controller, &profile))
+		return campaign_fail();
+	if (mcc_maps_level_campaign(map_name) || yelo_maps_level_campaign(map_name))
+	{
+		campaign_start(map_name, PIN(difficulty, 0, 3), controller);
+		return TRUE;
+	}
+	/* (a campaign level, or a Custom Edition campaign map) */
+	if (!custom_edition_maps_level_campaign(map_name))
+		map_name = main_get_solo_level_name(0);
+	campaign_start(map_name, PIN(difficulty, 0, 3), controller);
+	return TRUE;
+}
 static short difficulty_shown(struct widget_instance *widget)
 {
 	for (; widget; widget = widget->parent)
@@ -6540,6 +6696,77 @@ static boolean mcc_host_list_choose(struct widget_instance *list, boolean *widge
 	return FALSE;
 }
 
+static struct
+{
+	short first, chosen, step, level;
+	boolean multiplayer_only;
+	boolean campaign;
+} yelo_host_list;
+
+static struct yelo_map_browser yelo_host_browsers[2];
+
+static void yelo_host_map_text(short row, wchar_t *text)
+{
+	yelo_map_browser_text(&yelo_host_browsers[yelo_host_list.campaign], row, text);
+}
+
+static void yelo_host_list_update(struct widget_instance *list)
+{
+	struct widget_instance *description = list->parameters.list.extended_description;
+	struct yelo_map_browser *browser = &yelo_host_browsers[yelo_host_list.campaign];
+	short count = yelo_host_list.step == MAP_STEP_DIFFICULTIES ? NUMBER_OF_GAME_DIFFICULTY_LEVELS :
+		browser->count;
+	short row = map_kind_rows_update(list, &yelo_host_list.first, count,
+		yelo_host_list.step == MAP_STEP_DIFFICULTIES ? map_difficulty_text : yelo_host_map_text);
+
+	if (row != NONE)
+	{
+		yelo_host_list.chosen = row;
+		if (yelo_host_list.step != MAP_STEP_DIFFICULTIES)
+			yelo_map_browser_select(browser, row);
+	}
+	if (yelo_host_list.step == MAP_STEP_DIFFICULTIES)
+		map_description_show(description, NONE, (short)(YELO_MAPS_FIRST_DISPLAY_INDEX + yelo_host_list.level));
+	else
+		yelo_browser_description(description, browser);
+	profile_name_show(description);
+}
+
+static boolean yelo_host_list_choose(struct widget_instance *list, boolean *widget_deleted)
+{
+	struct yelo_map_browser *browser = &yelo_host_browsers[yelo_host_list.campaign];
+	short index = yelo_host_list.step == MAP_STEP_DIFFICULTIES ? yelo_host_list.level :
+		yelo_map_browser_index(browser, yelo_host_list.chosen);
+	char const *level_name = yelo_maps_level_name(index);
+
+	if (yelo_host_list.step != MAP_STEP_DIFFICULTIES && yelo_map_browser_enter(browser, yelo_host_list.chosen))
+	{
+		yelo_browser_focus(list, browser, &yelo_host_list.first, &yelo_host_list.chosen);
+		ui_play_audio_feedback_sound(SOUND_FORWARD);
+		return FALSE;
+	}
+	if (!level_name)
+		return campaign_fail();
+	if (yelo_host_list.step == MAP_STEP_DIFFICULTIES)
+	{
+		if (!ui_widget_port_yelo_cooperative_level_choose(level_name, yelo_host_list.chosen))
+			return campaign_fail();
+		return ui_widget_port_open(list, SERVER_SETUP_NAME, widget_deleted);
+	}
+	if (!yelo_maps_campaign(index))
+		return ui_widget_port_yelo_multiplayer_map_choose(level_name);
+	if (yelo_host_list.multiplayer_only)
+		return campaign_fail();
+	yelo_map_browser_select(browser, yelo_host_list.chosen);
+	yelo_host_list.level = index;
+	yelo_host_list.step = MAP_STEP_DIFFICULTIES;
+	yelo_host_list.chosen = (short)PIN(main_get_difficulty(), 0, NUMBER_OF_GAME_DIFFICULTY_LEVELS - 1);
+	yelo_host_list.first = 0;
+	map_kind_focus(list, 0, yelo_host_list.chosen);
+	ui_play_audio_feedback_sound(SOUND_FORWARD);
+	return FALSE;
+}
+
 /* "mp level list initialize": on the multiplayer map used last */
 static boolean map_list_initialize(struct widget_instance *list)
 {
@@ -6551,6 +6778,9 @@ static boolean map_list_initialize(struct widget_instance *list)
 	mcc_maps_rescan();
 	csmemset(&mcc_host_list, 0, sizeof(mcc_host_list));
 	mcc_host_list.multiplayer_only = !map_list.hosting;
+	yelo_maps_rescan();
+	csmemset(&yelo_host_list, 0, sizeof(yelo_host_list));
+	yelo_host_list.multiplayer_only = !map_list.hosting;
 	/* (the maps folders looked for again as the list opens) */
 	custom_edition_maps_look_again();
 	map_browse_forget();
@@ -6591,6 +6821,15 @@ static boolean map_list_initialize(struct widget_instance *list)
 		map_kind_set(list, mcc_kind);
 		mcc_browser_focus(list, &mcc_host_browsers[mcc_host_list.campaign],
 			&mcc_host_list.first, &mcc_host_list.chosen);
+	}
+	else if (map_kind_yelo(mcc_kind) && (map_list.hosting || mcc_kind == MAP_KIND_YELO_MULTIPLAYER))
+	{
+		map_list.kind = mcc_kind;
+		yelo_host_list.campaign = mcc_kind == MAP_KIND_YELO_SINGLEPLAYER;
+		yelo_map_browser_open(&yelo_host_browsers[yelo_host_list.campaign], yelo_host_list.campaign);
+		map_kind_set(list, mcc_kind);
+		yelo_browser_focus(list, &yelo_host_browsers[yelo_host_list.campaign],
+			&yelo_host_list.first, &yelo_host_list.chosen);
 	}
 	return TRUE;
 }
@@ -6691,6 +6930,19 @@ static void map_list_update(struct widget_instance *list)
 			if (chooser)
 				focus_row(list, 0);
 		}
+		else if (map_kind_yelo(kind))
+		{
+			boolean chooser = focused_row(list) == 0;
+
+			csmemset(&yelo_host_list, 0, sizeof(yelo_host_list));
+			yelo_host_list.multiplayer_only = !map_list.hosting;
+			yelo_host_list.campaign = kind == MAP_KIND_YELO_SINGLEPLAYER;
+			yelo_map_browser_open(&yelo_host_browsers[yelo_host_list.campaign], yelo_host_list.campaign);
+			yelo_browser_focus(list, &yelo_host_browsers[yelo_host_list.campaign],
+				&yelo_host_list.first, &yelo_host_list.chosen);
+			if (chooser)
+				focus_row(list, 0);
+		}
 		map_list.kind = kind;
 		map_list.step = MAP_STEP_MAPS;
 		map_list.category[0] = 0;
@@ -6699,6 +6951,11 @@ static void map_list_update(struct widget_instance *list)
 	if (map_kind_mcc(kind))
 	{
 		mcc_host_list_update(list);
+		return;
+	}
+	if (map_kind_yelo(kind))
+	{
+		yelo_host_list_update(list);
 		return;
 	}
 	count = map_step_count();
@@ -6767,6 +7024,8 @@ static boolean map_list_choose(struct widget_instance *list, boolean *widget_del
 
 	if (map_kind_mcc(map_list.kind))
 		return mcc_host_list_choose(list, widget_deleted);
+	if (map_kind_yelo(map_list.kind))
+		return yelo_host_list_choose(list, widget_deleted);
 
 	if (chosen >= map_step_count())
 		return campaign_fail();
@@ -6832,6 +7091,21 @@ static boolean map_list_back(struct widget_instance *list, boolean *widget_delet
 	{
 		mcc_browser_focus(list, &mcc_host_browsers[mcc_host_list.campaign],
 			&mcc_host_list.first, &mcc_host_list.chosen);
+		ui_play_audio_feedback_sound(SOUND_BACK);
+		return TRUE;
+	}
+	if (map_kind_yelo(map_list.kind) && yelo_host_list.step == MAP_STEP_DIFFICULTIES)
+	{
+		yelo_host_list.step = MAP_STEP_MAPS;
+		yelo_browser_focus(list, &yelo_host_browsers[yelo_host_list.campaign],
+			&yelo_host_list.first, &yelo_host_list.chosen);
+		ui_play_audio_feedback_sound(SOUND_BACK);
+		return TRUE;
+	}
+	if (map_kind_yelo(map_list.kind) && yelo_map_browser_back(&yelo_host_browsers[yelo_host_list.campaign]))
+	{
+		yelo_browser_focus(list, &yelo_host_browsers[yelo_host_list.campaign],
+			&yelo_host_list.first, &yelo_host_list.chosen);
 		ui_play_audio_feedback_sound(SOUND_BACK);
 		return TRUE;
 	}
@@ -7467,7 +7741,7 @@ static boolean mcc_host_back(struct widget_instance *widget, boolean *widget_del
 {
 	struct widget_instance *list = named(widget, "mp_map_select_list_2", 0);
 
-	if (list && map_kind_mcc(map_list.kind))
+	if (list && (map_kind_mcc(map_list.kind) || map_kind_yelo(map_list.kind)))
 		return map_list_back(list, widget_deleted);
 	if (list && map_folder_back(list))
 	{
@@ -8069,6 +8343,9 @@ static boolean game_cooperative(struct network_game const *game)
 	if (game && mcc_level_name(game->map.name))
 		return !game->variant.game_engine_index &&
 			(mcc_maps_level_campaign(game->map.name) || mcc_maps_find(game->map.name) == NONE);
+	if (game && yelo_level_name(game->map.name))
+		return !game->variant.game_engine_index &&
+			(yelo_maps_level_campaign(game->map.name) || yelo_maps_find(game->map.name) == NONE);
 	return game && !game->variant.game_engine_index &&
 		(custom_edition_maps_level_campaign(game->map.name) ||
 		(custom_edition_level_name(game->map.name) && custom_edition_maps_display_index(game->map.name) == NONE));
@@ -8883,7 +9160,7 @@ static short campaign_level_of(char const *map_name)
 {
 	short level;
 
-	if (mcc_level_name(map_name))
+	if (mcc_level_name(map_name) || yelo_level_name(map_name))
 		return NONE;
 
 	/* (a Custom Edition map, custom_maps\a30, is never one) */
@@ -8940,6 +9217,23 @@ static void map_display_name(char const *map_name, wchar_t *text)
 		{
 			for (index = 0; map_name[index] && index < ROW_TEXT_LENGTH - 1; index++)
 				text[index] = (wchar_t)(unsigned char)map_name[index];
+			text[index] = 0;
+		}
+		text[ROW_TEXT_LENGTH - 1] = 0;
+		return;
+	}
+	if (yelo_level_name(map_name))
+	{
+		short yelo_index = yelo_maps_find(map_name);
+
+		if (yelo_index != NONE)
+			ustrncpy(text, yelo_maps_name(yelo_index), ROW_TEXT_LENGTH - 1);
+		else
+		{
+			char const *stem = scenario_name(map_name);
+
+			for (index = 0; stem[index] && index < ROW_TEXT_LENGTH - 1; index++)
+				text[index] = (wchar_t)(unsigned char)stem[index];
 			text[index] = 0;
 		}
 		text[ROW_TEXT_LENGTH - 1] = 0;
@@ -10946,17 +11240,21 @@ static void lobby_map_show(struct widget_instance *description, char const *map_
 	short level = campaign_level_of(map_name);
 	struct widget_instance *widget;
 	short mcc_index = mcc_maps_find(map_name);
+	short yelo_index = yelo_maps_find(map_name);
 
-	if (mcc_index != NONE)
+	if (mcc_index != NONE || yelo_index != NONE)
 	{
+		short display = mcc_index != NONE ?
+			(short)(MCC_MAPS_FIRST_DISPLAY_INDEX + mcc_index) :
+			(short)(YELO_MAPS_FIRST_DISPLAY_INDEX + yelo_index);
 		visible_set(named(description, "lobby_map_pic", 0), TRUE);
 		visible_set(named(description, "lobby_map_name", 0), TRUE);
 		visible_set(named(description, "replay_level_right_pic", 0), FALSE);
 		visible_set(named(description, "replay_level_right_name", 0), FALSE);
 		if ((widget = named(description, "lobby_map_pic", 0)) != NULL)
-			widget->animation.current_frame_index = MCC_MAPS_FIRST_DISPLAY_INDEX + mcc_index;
+			widget->animation.current_frame_index = display;
 		if ((widget = named(description, "lobby_map_name", 0)) != NULL)
-			widget->parameters.text_box.string_list_index = MCC_MAPS_FIRST_DISPLAY_INDEX + mcc_index;
+			widget->parameters.text_box.string_list_index = display;
 		return;
 	}
 
@@ -16050,6 +16348,8 @@ boolean pc_menu_event_function_invoke(
 		else if (!strcmp(name, "solo level set map"))
 		{
 			if (map_kind_mcc(level_list.kind) && mcc_solo_folder_choose(widget))
+				return FALSE;
+			if (map_kind_yelo(level_list.kind) && yelo_solo_folder_choose(widget))
 				return FALSE;
 			return level_choose(widget, controller);
 		}
