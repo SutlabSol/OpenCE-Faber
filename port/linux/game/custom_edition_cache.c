@@ -33,6 +33,7 @@ where its offset falls in their combined offset space.
 #include "tag_bundle.h"
 #include "map_share.h"
 #include "opensauce_hs.h"
+#include "mcc_loading.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -1128,6 +1129,7 @@ static boolean custom_edition_cache_tags_convert(
 
 	globals->files.extent_count = 0;
 	globals->files.extent_virtual_next = COMBINED_TOKEN_BASE;
+	mcc_loading_update(MCC_LOADING_TAGS, 1, 2);
 	if (!custom_edition_cache_remap_resource_offsets_ex(
 		tag_cache,
 		loaded_bytes,
@@ -1138,8 +1140,10 @@ static boolean custom_edition_cache_tags_convert(
 		return FALSE;
 	}
 	/* (before the conversion, which silences sounds this build cannot play) */
+	mcc_loading_stage(MCC_LOADING_AUDIO);
 	custom_edition_sounds_decode(tag_cache, loaded_bytes, (long)COMBINED_DECODED_OFFSET,
 		COMBINED_TOKEN_BASE - COMBINED_DECODED_OFFSET);
+	mcc_loading_stage(MCC_LOADING_BITMAPS);
 	status = custom_edition_cache_convert(tag_cache, loaded_bytes, report->identity.name, &conversion);
 	if (status != _cache_file_status_ok)
 	{
@@ -1199,6 +1203,7 @@ static boolean custom_edition_cache_tags_convert(
 		error(_error_silent, "custom edition: the multiplayer score hint names the BACK button where Halo PC names a key");
 	}
 
+	mcc_loading_stage(MCC_LOADING_VALIDATION);
 	if (!custom_edition_cache_tags_validate(tag_cache, report))
 		return FALSE;
 	loaded_bytes = report->tag_data_bytes + report->resource_tag_bytes;
@@ -1842,6 +1847,7 @@ struct cache_file_tag_header *custom_edition_cache_tags_load(
 		memcpy((byte *)header + CACHE_FILE_HEADER_FILE_LENGTH_OFFSET, &file_length, sizeof(file_length));
 	}
 	error(_error_silent, "custom edition: loading '%s' (build %s)", path, identity.build);
+	mcc_loading_update(MCC_LOADING_RESOURCES, 1, 2);
 	if ((unsigned long)tag_cache != CUSTOM_EDITION_TAG_CACHE_ADDRESS)
 	{
 		error(_error_silent, "custom edition: its tags go to %08lx, %08lx being taken; their addresses are moved there",
@@ -1855,6 +1861,7 @@ struct cache_file_tag_header *custom_edition_cache_tags_load(
 		return NULL;
 	}
 
+	mcc_loading_stage(MCC_LOADING_TAGS);
 	status = custom_edition_cache_load_ex(
 		&globals->files.map.source,
 		globals->files.resource_maps,

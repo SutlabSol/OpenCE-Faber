@@ -709,7 +709,9 @@ boolean game_load(
 			game_globals->map_loaded = TRUE;
 			modern_shadows_map_loaded(!game_time_menu_scene()); /* port: next-map shadow preference */
 			render_prepare_map(options->map_name); /* port: optional map-scoped shader preparation */
+			mcc_loading_stage(MCC_LOADING_SCENARIO);
 			texture_prepare_map(); /* port: optional bounded Xbox/CE texture preparation */
+			mcc_loading_pulse();
 		}
 		platform_log("map load: %s: scenario_load %lu ms", options->map_name, GetTickCount() - started);
 	}
