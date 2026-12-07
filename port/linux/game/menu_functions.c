@@ -149,6 +149,7 @@ their handlers open opens.
 #include "faber_guide.h"
 #include "menu_chief.h"
 #include "launchpad_mode.h"
+#include "opensauce_hs.h"
 #include "spv3_coop.h"
 #include "spv3_maps.h"
 #include "../src/spv3_extractor.h"
