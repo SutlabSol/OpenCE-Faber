@@ -749,6 +749,8 @@ WINDOWS_COMPANION_FILES = (
     ("deploy/gametypes/lone_wolves.toml", "gametypes/lone_wolves.toml"),
     ("LICENSE", "LICENSE.txt"),
     ("port/third_party/bcdec/LICENSE", "bcdec-LICENSE.txt"),
+    ("port/third_party/dualsense/TriggerEffectGenerator-LICENSE.txt", "dualsense-TriggerEffectGenerator-LICENSE.txt"),
+    ("port/third_party/dualsense/SDL-LICENSE.txt", "dualsense-SDL-LICENSE.txt"),
     ("port/third_party/expat/COPYING", "expat-COPYING.txt"),
     ("port/third_party/jsmn/LICENSE", "jsmn-LICENSE.txt"),
     ("port/assets/icons/lucide/LICENSE", "lucide-LICENSE.txt"),
@@ -757,7 +759,9 @@ WINDOWS_COMPANION_FILES = (
     ("port/third_party/opus/COPYING", "opus-COPYING.txt"),
     ("port/assets/fonts/Overpass-OFL.txt", "Overpass-OFL.txt"),
     ("port/assets/menus/controllers/Gamepad-Asset-Pack-LICENSE.txt", "Gamepad-Asset-Pack-LICENSE.txt"),
+    ("port/assets/sound/talking_timer/LICENSE", "talking-timer-voice-LICENSE.txt"),
     ("port/third_party/zlib/LICENSE", "zlib-LICENSE.txt"),
+    ("CHANGELOG.md", "CHANGELOG.md"),
     ("README.md", "README.md"),
     ("AUTHORS.md", "AUTHORS.md"),
     ("CREDITS.MD", "CREDITS.MD"),
@@ -773,6 +777,35 @@ def stage_windows_companion_files(target_dir: Path, root: Path = Path(".")) -> N
         if src.is_file():
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
+
+
+def stage_windows_release_faber_data(target_dir: Path, root: Path = Path(".")) -> None:
+    """Stage ONLY clean redistributable Faber_data assets for a release package."""
+    import shutil
+    faber_data = target_dir / "Faber_data"
+    if faber_data.exists():
+        shutil.rmtree(faber_data)
+    faber_data.mkdir(parents=True, exist_ok=True)
+    for sub in ("ui", "cached_tags/markers"):
+        src_sub = root / "port/forge/assets" / sub
+        if src_sub.is_dir():
+            shutil.copytree(src_sub, faber_data / sub, dirs_exist_ok=True)
+    (faber_data / "custom_tags").mkdir(parents=True, exist_ok=True)
+    credits_src = root / "port/forge/assets/credits.md"
+    if credits_src.is_file():
+        shutil.copy2(credits_src, faber_data / "credits.md")
+    np_src = root / "Faber_data/cosmetics/nameplates"
+    if np_src.is_dir():
+        np_dst = faber_data / "cosmetics/nameplates"
+        np_dst.mkdir(parents=True, exist_ok=True)
+        for item in sorted(np_src.glob("np_*.fnp")):
+            if item.is_file():
+                shutil.copy2(item, np_dst / item.name)
+    armor_readme = root / "Faber_data/cosmetics/armor_packs/README.txt"
+    if armor_readme.is_file():
+        armor_dst = faber_data / "cosmetics/armor_packs"
+        armor_dst.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(armor_readme, armor_dst / "README.txt")
 
 
 def stage_windows_package(root: Path = Path(".")) -> None:

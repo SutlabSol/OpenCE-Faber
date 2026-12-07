@@ -23,6 +23,7 @@
 #include "text/unicode.h"
 #include "network_chat.h"
 #include "custom_edition_maps.h"
+#include "faber_social.h"
 #include <xtl.h>
 
 #include <stdio.h>
@@ -3748,6 +3749,8 @@ void network_chat_update(void)
 	g_last_forge_frame_ms = now;
 
 	forge_3d_update(dt);
+	if (!forge_is_main_menu_active() && !ui_widgets_active())
+		faber_social_update();
 }
 
 void main_framerate_render(void)
@@ -3783,6 +3786,8 @@ void network_chat_draw(short local_player_index)
 	else
 	{
 		orig_network_chat_draw(local_player_index);
+		if (!forge_is_main_menu_active() && local_player_index == 0 && !ui_widgets_active())
+			faber_social_draw(FALSE);
 	}
 
 	/* Never draw Forge HUD overlay on the main menu (levels\ui\ui) or outside Forge/Dev modal */
@@ -3817,6 +3822,8 @@ static unsigned long s_forge_esc_cancel_ms = 0;
 boolean network_chat_typing(void)
 {
 	if (orig_network_chat_typing())
+		return TRUE;
+	if (faber_social_is_typing() || faber_social_recently_closed_esc())
 		return TRUE;
 	/* Block native keyboard/Escape input when a Forge or Dev modal is open or while holding a grabbed item in Monitor Mode */
 	if (((g_forge_session_enabled && g_forge.initialized) ||

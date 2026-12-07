@@ -43,7 +43,9 @@ assets/
 original/
 maps/
 custom_maps/
-Faber_data/
+Faber_data/*
+!Faber_data/cosmetics/
+Faber_data/cosmetics/elites/
 saves/
 replays/
 screenshots/

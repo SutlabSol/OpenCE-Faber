@@ -136,17 +136,13 @@ their handlers open opens.
 #include "campaign_score.h"
 #include "bots.h"
 #include "tag_injector.h"
-#include "tag_preview.h"
-#include "tag_editor.h"
-#include "tag_multiplayer.h"
-#include "tag_campaign.h"
 #include "../src/port_tag_profiles.h"
-#include "firing_range.h"
 #include "network_replay.h"
 #include "community.h"
 #include "faber_events.h"
 #include "faber_armor.h"
 #include "faber_social.h"
+#include "menu_chief.h"
 
 #include <ctype.h>
 #include <stdlib.h>
@@ -3038,7 +3034,8 @@ enum
 	PROFILE_STEP_EMBLEM = 2,
 	PROFILE_STEP_COLOR = 3,
 	PROFILE_STEP_NAMEPLATE = 4,
-	PROFILE_STEP_ARMOR = 5
+	PROFILE_STEP_ARMOR = 5,
+	PROFILE_STEP_EMBLEM_GRID = 6
 };
 
 enum
@@ -3084,38 +3081,172 @@ static void wide_to_text(wchar_t const *wide, char *text, short size);
 
 static wchar_t const *const g_emblem_fg_names[FIREFIGHT_EMBLEM_FOREGROUND_COUNT] =
 {
-	L"Mark V Helmet",
-	L"Legendary Skull",
-	L"Energy Swords",
-	L"UNSC Eagle",
-	L"Spartan Valkyrie",
-	L"Sangheili Crest",
-	L"Biohazard",
-	L"Radioactive",
-	L"7th Column",
-	L"Crosshair",
-	L"ODST Drop Pod",
-	L"Dog Tags 117",
-	L"Reclaimer",
-	L"Lone Wolf",
-	L"King Slayer",
-	L"Bulltrue",
-	L"Ninja",
-	L"UNSC Anchor",
-	L"Yin Yang",
-	L"Flaming Skull",
-	L"Laurel Sword",
-	L"Traffic Cone",
-	L"Quantum Atom",
-	L"Spartan Boot",
-	L"Marathon / Security",
-	L"Orbital Star",
-	L"Katana",
-	L"ONI Skull",
-	L"Warthog Wheel",
-	L"MA5B Rifle",
+	/* Halo 3 Unique Classics (0..46) */
+	L"Seventh Column",
+	L"Marathon",
+	L"Gas Mask",
+	L"Bullseye",
+	L"Surge",
+	L"Da Bomb",
+	L"Frown",
+	L"Phoenix",
+	L"Starburst",
+	L"Sergeant",
+	L"Smiley",
+	L"Buzzsaw",
+	L"Asterisk",
+	L"Honeycomb",
+	L"Tri-Junction",
+	L"Demon Mask",
+	L"Vortex",
+	L"Double Chevron",
+	L"Number 0",
+	L"Number 1",
+	L"Number 2",
+	L"Number 3",
+	L"Number 4",
+	L"Number 5",
+	L"Number 6",
+	L"Number 7",
+	L"Number 8",
+	L"Number 9",
+	L"Capsule",
+	L"Inverted Triad",
+	L"Club",
+	L"Diamond",
+	L"Crescent",
+	L"Rebreather",
+	L"Pinwheel",
+	L"Hawk Swords",
+	L"Heart",
+	L"Kiss",
+	L"Mark of Shame",
+	L"Spade",
+	L"Target Ring",
+	L"Trident",
+	L"Anvil",
 	L"Plasma Grenade",
-	L"Grunt Mask"
+	L"Lightning",
+	L"V-Wings",
+	L"Military Star",
+	/* Halo 4 Complete Multi-Layer Foregrounds (47..163) */
+	L"Recruit",
+	L"Tomcat",
+	L"Triad",
+	L"Bear Claw",
+	L"Wasp",
+	L"Campfire",
+	L"Active Rooster",
+	L"Cup of Death",
+	L"Bulltrue",
+	L"Leo",
+	L"Drone",
+	L"Atomic",
+	L"Grunt",
+	L"Dog Tags",
+	L"Yin Yang",
+	L"No Camping",
+	L"Radioactive",
+	L"Crosshairs",
+	L"Anchor",
+	L"Runes",
+	L"Cone'd",
+	L"Flaming Ninja",
+	L"Stuck",
+	L"Halt",
+	L"Black Widow",
+	L"Flaming Horns",
+	L"Wolf",
+	L"Valkyrie",
+	L"Spartan Helmet",
+	L"Pirate",
+	L"Snake",
+	L"Headshot",
+	L"Skull King",
+	L"Spartan Swords",
+	L"Horse",
+	L"Crossed Swords",
+	L"Helmet",
+	L"Jolly Roger",
+	L"Spartan League",
+	L"Rank Up",
+	L"Wetworks",
+	L"Stealth",
+	L"Arrow on Target",
+	L"Killer Bee",
+	L"Operator",
+	L"Winged",
+	L"Anchored",
+	L"Hog Tire",
+	L"Pioneer",
+	L"Arrowhead",
+	L"Compass",
+	L"Missile",
+	L"Pathfinder",
+	L"Lens",
+	L"Grid",
+	L"Recon Bot",
+	L"Engineer",
+	L"Screw",
+	L"Wrench",
+	L"Network",
+	L"Rogue",
+	L"Muzzled",
+	L"Patch",
+	L"Avian",
+	L"Tracker",
+	L"Planetary",
+	L"The Trail",
+	L"Celestial",
+	L"Stalker",
+	L"Foxed",
+	L"Evil Stare",
+	L"The Eye",
+	L"Mastery",
+	L"Projectile",
+	L"Energy",
+	L"Hardlight",
+	L"Splatter",
+	L"Covenant",
+	L"Promethean",
+	L"Vehicular",
+	L"117",
+	L"Ordnance",
+	L"The Slayer",
+	L"Kingslayer",
+	L"Flag",
+	L"Extracted",
+	L"The Hill",
+	L"Baller",
+	L"Infected",
+	L"Dominated",
+	L"On Your Shield",
+	L"Raider",
+	L"Raider Distort",
+	L"Wiseguy",
+	L"1K Club",
+	L"LASO",
+	L"Overachiever",
+	L"ONI",
+	L"Guilty",
+	L"Flying Colors",
+	L"Corbulo",
+	L"Prime",
+	L"Unicorn",
+	L"Falcon",
+	L"Bonebreaker",
+	L"Assassin",
+	L"Bulletproof",
+	L"Spartan",
+	L"Mjolnir",
+	L"Shark",
+	L"Manta Ray",
+	L"Hyena",
+	L"Panther",
+	L"Eagle",
+	L"Rhino",
+	L"Tyrannosaur",
+	L"Viper"
 };
 
 static wchar_t const *const g_emblem_bg_names[FIREFIGHT_EMBLEM_BACKGROUND_COUNT] =
@@ -3141,23 +3272,31 @@ static wchar_t const *const g_emblem_bg_names[FIREFIGHT_EMBLEM_BACKGROUND_COUNT]
 static wchar_t const *const g_halo_color_names[FIREFIGHT_EMBLEM_COLOR_COUNT] =
 {
 	L"White",
-	L"Steel",
+	L"Black",
 	L"Red",
-	L"Orange",
-	L"Gold",
-	L"Olive",
-	L"Green",
-	L"Sage",
-	L"Cyan",
-	L"Teal",
-	L"Cobalt",
 	L"Blue",
-	L"Violet",
-	L"Purple",
+	L"Gray",
+	L"Yellow",
+	L"Green",
 	L"Pink",
-	L"Crimson",
+	L"Purple",
+	L"Cyan",
+	L"Cobalt",
+	L"Orange",
+	L"Teal",
+	L"Sage",
 	L"Brown",
-	L"Tan"
+	L"Tan",
+	L"Maroon",
+	L"Salmon"
+};
+
+/* Matches s_halo_emblem_colors[18] in firefight_hud.c so swatches equal emblem pixels 1:1 */
+static pixel32 const g_emblem_swatch_colors[FIREFIGHT_EMBLEM_COLOR_COUNT] =
+{
+	0xFFECECEC, 0xFF26262A, 0xFFD62B2B, 0xFF245EE0, 0xFF7E848C, 0xFFF0C829,
+	0xFF33A63C, 0xFFF278B0, 0xFF853CC4, 0xFF29D4E6, 0xFF1F42A6, 0xFFF0801F,
+	0xFF1F968C, 0xFF5E8049, 0xFF754E30, 0xFFC7B080, 0xFF821C26, 0xFFF0736B
 };
 
 static wchar_t const *const g_mcc_nameplate_names[FIREFIGHT_NAMEPLATE_COUNT] =
@@ -3223,17 +3362,29 @@ static wchar_t const *const g_mcc_nameplate_names[FIREFIGHT_NAMEPLATE_COUNT] =
 	L"[EVENT] Outbreak Night",
 	L"[EVENT] Halo Anniversary Gold",
 	L"Flag: Australia",
+	L"Flag: New Zealand",
 	L"Flag: United States",
 	L"Flag: United Kingdom",
 	L"Flag: Canada",
-	L"Flag: New Zealand",
+	L"Flag: Japan",
 	L"Flag: Germany",
 	L"Flag: France",
-	L"Flag: Japan",
 	L"Flag: Brazil",
 	L"Flag: Mexico",
 	L"Flag: Sweden",
-	L"Flag: South Korea"
+	L"Flag: South Korea",
+	L"Flag: Ireland",
+	L"Flag: Scotland",
+	L"Flag: Spain",
+	L"Flag: Italy",
+	L"Flag: Netherlands",
+	L"Flag: Poland",
+	L"Flag: Norway",
+	L"Flag: Finland",
+	L"Flag: Argentina",
+	L"Flag: Chile",
+	L"Flag: Philippines",
+	L"Flag: South Africa"
 };
 
 static struct
@@ -3263,6 +3414,13 @@ static struct
 	boolean np_prev_down;
 	boolean np_prev_q;
 	boolean np_prev_e;
+	short em_tab;
+	short em_cursor;
+	short em_scroll;
+	boolean em_prev_up;
+	boolean em_prev_down;
+	boolean em_prev_q;
+	boolean em_prev_e;
 } profile_list;
 
 static void profile_name_edit_done(char const *text)
@@ -3349,6 +3507,44 @@ static void np_grid_ensure_scroll(short count)
 	else if (cur_row >= profile_list.np_scroll + 5)
 		profile_list.np_scroll = (short)(cur_row - 4);
 	profile_list.np_scroll = (short)PIN(profile_list.np_scroll, 0, max_scroll);
+}
+
+static short em_grid_collect(short tab, short out_ids[FIREFIGHT_EMBLEM_FOREGROUND_COUNT])
+{
+	short n = 0;
+	short id;
+
+	if (tab == 1)
+	{
+		for (id = 0; id < FIREFIGHT_EMBLEM_HALO4_START; id++)
+			out_ids[n++] = id;
+	}
+	else if (tab == 2)
+	{
+		for (id = FIREFIGHT_EMBLEM_HALO4_START; id < FIREFIGHT_EMBLEM_FOREGROUND_COUNT; id++)
+			out_ids[n++] = id;
+	}
+	else
+	{
+		for (id = 0; id < FIREFIGHT_EMBLEM_FOREGROUND_COUNT; id++)
+			out_ids[n++] = id;
+	}
+	return n;
+}
+
+static void em_grid_ensure_scroll(short count)
+{
+	short total_rows = (short)((count + 3) / 4);
+	short max_scroll = (short)MAX(0, total_rows - 5);
+	short cur_row;
+
+	profile_list.em_cursor = (short)PIN(profile_list.em_cursor, 0, MAX(0, count - 1));
+	cur_row = (short)(profile_list.em_cursor / 4);
+	if (cur_row < profile_list.em_scroll)
+		profile_list.em_scroll = cur_row;
+	else if (cur_row >= profile_list.em_scroll + 5)
+		profile_list.em_scroll = (short)(cur_row - 4);
+	profile_list.em_scroll = (short)PIN(profile_list.em_scroll, 0, max_scroll);
 }
 
 static void profile_nameplate_setting_cycle(short row, short delta)
@@ -3451,6 +3647,18 @@ static void profile_list_read(boolean always)
 	profile_list.chosen = (short)PIN(profile_list.chosen, 0, profile_list.count);
 }
 
+static short armor_hall_row_count(short species)
+{
+	return (species == _faber_species_elite) ? 10 : 14;
+}
+
+static short armor_hall_logical_row(short species, short visual_row)
+{
+	if (species == _faber_species_elite && visual_row >= 6)
+		return (short)(visual_row + 4);
+	return visual_row;
+}
+
 static void armor_hall_adjust(long pid, short row, short delta)
 {
 	short species = (short)PIN(profile_list.armor.species, 0, FABER_SPECIES_COUNT - 1);
@@ -3460,6 +3668,7 @@ static void armor_hall_adjust(long pid, short row, short delta)
 	{
 		species = (short)((species + delta + FABER_SPECIES_COUNT) % FABER_SPECIES_COUNT);
 		profile_list.armor.species = (byte)species;
+		profile_list.armor_cursor = (short)PIN(profile_list.armor_cursor, 0, armor_hall_row_count(species) - 1);
 		if (species == _faber_species_elite)
 		{
 			faber_armor_ensure_xbox_elites_extracted(FALSE);
@@ -3582,7 +3791,9 @@ static short profile_list_rows(void)
 		return 4;
 	if (profile_list.step == PROFILE_STEP_EMBLEM)
 		return 10;
-	if (profile_list.step == PROFILE_STEP_NAMEPLATE || profile_list.step == PROFILE_STEP_ARMOR)
+	if (profile_list.step == PROFILE_STEP_NAMEPLATE ||
+		profile_list.step == PROFILE_STEP_EMBLEM_GRID ||
+		profile_list.step == PROFILE_STEP_ARMOR)
 		return 1;
 	if (profile_list.step == PROFILE_STEP_COLOR)
 		return COLOR_ROWS;
@@ -3675,7 +3886,7 @@ static void profile_row_text(short row, wchar_t *text)
 		switch (row)
 		{
 		case 0:
-			usnprintf(text, ROW_TEXT_LENGTH - 1, L"Emblem: %s%s",
+			usnprintf(text, ROW_TEXT_LENGTH - 1, L"Emblem: %s%s >",
 				fg_ok ? L"" : L"[LOCKED] ", g_emblem_fg_names[fg]);
 			break;
 		case 1:
@@ -3714,7 +3925,7 @@ static void profile_row_text(short row, wchar_t *text)
 		text[ROW_TEXT_LENGTH - 1] = 0;
 		return;
 	}
-	if (profile_list.step == PROFILE_STEP_NAMEPLATE)
+	if (profile_list.step == PROFILE_STEP_NAMEPLATE || profile_list.step == PROFILE_STEP_EMBLEM_GRID)
 	{
 		text[0] = 0;
 		return;
@@ -3780,6 +3991,13 @@ static void profile_list_update(struct widget_instance *list)
 		boolean left_down = input_key_is_down(_key_left_arrow);
 		boolean right_down = input_key_is_down(_key_right_arrow);
 
+		if (faber_social_is_typing())
+		{
+			profile_list.prev_left = left_down;
+			profile_list.prev_right = right_down;
+			return;
+		}
+
 		if (input_has_gamepad(0))
 		{
 			struct gamepad_state const *gp = input_get_gamepad_state(0);
@@ -3811,6 +4029,17 @@ static void profile_list_update(struct widget_instance *list)
 		boolean down_down = input_key_is_down(_key_down_arrow);
 		boolean q_down = input_key_is_down(_key_q) || input_key_is_down(_key_page_up);
 		boolean e_down = input_key_is_down(_key_e) || input_key_is_down(_key_page_down);
+
+		if (faber_social_is_typing())
+		{
+			profile_list.prev_left = left_down;
+			profile_list.prev_right = right_down;
+			profile_list.np_prev_up = up_down;
+			profile_list.np_prev_down = down_down;
+			profile_list.np_prev_q = q_down;
+			profile_list.np_prev_e = e_down;
+			return;
+		}
 
 		if (input_has_gamepad(0))
 		{
@@ -3882,6 +4111,98 @@ static void profile_list_update(struct widget_instance *list)
 		profile_list.np_prev_q = q_down;
 		profile_list.np_prev_e = e_down;
 	}
+	else if (profile_list.step == PROFILE_STEP_EMBLEM_GRID)
+	{
+		short ids[FIREFIGHT_EMBLEM_FOREGROUND_COUNT];
+		short cnt = em_grid_collect(profile_list.em_tab, ids);
+		boolean left_down = input_key_is_down(_key_left_arrow);
+		boolean right_down = input_key_is_down(_key_right_arrow);
+		boolean up_down = input_key_is_down(_key_up_arrow);
+		boolean down_down = input_key_is_down(_key_down_arrow);
+		boolean q_down = input_key_is_down(_key_q) || input_key_is_down(_key_page_up);
+		boolean e_down = input_key_is_down(_key_e) || input_key_is_down(_key_page_down);
+
+		if (faber_social_is_typing())
+		{
+			profile_list.prev_left = left_down;
+			profile_list.prev_right = right_down;
+			profile_list.em_prev_up = up_down;
+			profile_list.em_prev_down = down_down;
+			profile_list.em_prev_q = q_down;
+			profile_list.em_prev_e = e_down;
+			return;
+		}
+
+		if (input_has_gamepad(0))
+		{
+			struct gamepad_state const *gp = input_get_gamepad_state(0);
+			if (gp)
+			{
+				left_down = left_down || gp->buttons[_gamepad_binary_button_dpad_left] > 0;
+				right_down = right_down || gp->buttons[_gamepad_binary_button_dpad_right] > 0;
+				up_down = up_down || gp->buttons[_gamepad_binary_button_dpad_up] > 0;
+				down_down = down_down || gp->buttons[_gamepad_binary_button_dpad_down] > 0;
+				q_down = q_down || gp->analog_buttons[_gamepad_analog_button_white] > 64 || gp->analog_buttons[_gamepad_analog_button_left_trigger] > 64;
+				e_down = e_down || gp->analog_buttons[_gamepad_analog_button_black] > 64 || gp->analog_buttons[_gamepad_analog_button_right_trigger] > 64;
+			}
+		}
+
+		focus_row(list, 0);
+		if (cnt > 0)
+		{
+			short prev_cur = profile_list.em_cursor;
+			short prev_tab = profile_list.em_tab;
+
+			if (q_down && !profile_list.em_prev_q)
+			{
+				profile_list.em_tab = (short)((profile_list.em_tab + 2) % 3);
+				cnt = em_grid_collect(profile_list.em_tab, ids);
+				profile_list.em_cursor = 0;
+				profile_list.em_scroll = 0;
+			}
+			else if (e_down && !profile_list.em_prev_e)
+			{
+				profile_list.em_tab = (short)((profile_list.em_tab + 1) % 3);
+				cnt = em_grid_collect(profile_list.em_tab, ids);
+				profile_list.em_cursor = 0;
+				profile_list.em_scroll = 0;
+			}
+			else if (left_down && !profile_list.prev_left)
+			{
+				if (profile_list.em_cursor > 0)
+					profile_list.em_cursor--;
+			}
+			else if (right_down && !profile_list.prev_right)
+			{
+				if (profile_list.em_cursor + 1 < cnt)
+					profile_list.em_cursor++;
+			}
+			else if (up_down && !profile_list.em_prev_up)
+			{
+				if (profile_list.em_cursor >= 4)
+					profile_list.em_cursor -= 4;
+			}
+			else if (down_down && !profile_list.em_prev_down)
+			{
+				if (profile_list.em_cursor + 4 < cnt)
+					profile_list.em_cursor += 4;
+				else if (profile_list.em_cursor < cnt - 1)
+					profile_list.em_cursor = (short)(cnt - 1);
+			}
+
+			em_grid_ensure_scroll(cnt);
+			if (profile_list.em_cursor != prev_cur || profile_list.em_tab != prev_tab)
+				ui_play_audio_feedback_sound(SOUND_CURSOR);
+			profile_list.emblem.foreground = ids[profile_list.em_cursor];
+		}
+
+		profile_list.prev_left = left_down;
+		profile_list.prev_right = right_down;
+		profile_list.em_prev_up = up_down;
+		profile_list.em_prev_down = down_down;
+		profile_list.em_prev_q = q_down;
+		profile_list.em_prev_e = e_down;
+	}
 	else if (profile_list.step == PROFILE_STEP_ARMOR)
 	{
 		long pid = (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
@@ -3892,6 +4213,33 @@ static void profile_list_update(struct widget_instance *list)
 		boolean down_down = input_key_is_down(_key_down_arrow);
 		boolean q_down = input_key_is_down(_key_q);
 		boolean e_down = input_key_is_down(_key_e);
+		boolean a_down = input_key_is_down(_key_a);
+		boolean d_down = input_key_is_down(_key_d);
+		boolean r_down = input_key_is_down(_key_r);
+		static boolean s_armor_prev_r = FALSE;
+
+		if (faber_social_is_typing())
+		{
+			profile_list.prev_left = left_down;
+			profile_list.prev_right = right_down;
+			profile_list.np_prev_up = up_down;
+			profile_list.np_prev_down = down_down;
+			profile_list.np_prev_q = q_down;
+			profile_list.np_prev_e = e_down;
+			s_armor_prev_r = r_down;
+			return;
+		}
+
+		if (a_down)
+			menu_chief_rotate_by(-0.07f);
+		if (d_down)
+			menu_chief_rotate_by(0.07f);
+		if (r_down && !s_armor_prev_r)
+		{
+			menu_chief_cycle_weapon(profile_list.armor.species);
+			ui_play_audio_feedback_sound(SOUND_CURSOR);
+		}
+		s_armor_prev_r = r_down;
 
 		if (input_has_gamepad(0))
 		{
@@ -3908,31 +4256,37 @@ static void profile_list_update(struct widget_instance *list)
 		}
 
 		focus_row(list, 0);
-		if (up_down && !profile_list.np_prev_up)
 		{
-			profile_list.armor_cursor = (short)((profile_list.armor_cursor + 13) % 14);
-			ui_play_audio_feedback_sound(SOUND_CURSOR);
-		}
-		else if (down_down && !profile_list.np_prev_down)
-		{
-			profile_list.armor_cursor = (short)((profile_list.armor_cursor + 1) % 14);
-			ui_play_audio_feedback_sound(SOUND_CURSOR);
-		}
-		else if (q_down && !profile_list.np_prev_q)
-		{
-			armor_hall_adjust(pid, 0, -1);
-		}
-		else if (e_down && !profile_list.np_prev_e)
-		{
-			armor_hall_adjust(pid, 0, 1);
-		}
-		else if (left_down && !profile_list.prev_left)
-		{
-			armor_hall_adjust(pid, profile_list.armor_cursor, -1);
-		}
-		else if (right_down && !profile_list.prev_right)
-		{
-			armor_hall_adjust(pid, profile_list.armor_cursor, 1);
+			short row_cnt = armor_hall_row_count(profile_list.armor.species);
+			short logical_row;
+			profile_list.armor_cursor = (short)PIN(profile_list.armor_cursor, 0, row_cnt - 1);
+			logical_row = armor_hall_logical_row(profile_list.armor.species, profile_list.armor_cursor);
+			if (up_down && !profile_list.np_prev_up)
+			{
+				profile_list.armor_cursor = (short)((profile_list.armor_cursor + row_cnt - 1) % row_cnt);
+				ui_play_audio_feedback_sound(SOUND_CURSOR);
+			}
+			else if (down_down && !profile_list.np_prev_down)
+			{
+				profile_list.armor_cursor = (short)((profile_list.armor_cursor + 1) % row_cnt);
+				ui_play_audio_feedback_sound(SOUND_CURSOR);
+			}
+			else if (q_down && !profile_list.np_prev_q)
+			{
+				armor_hall_adjust(pid, 0, -1);
+			}
+			else if (e_down && !profile_list.np_prev_e)
+			{
+				armor_hall_adjust(pid, 0, 1);
+			}
+			else if (left_down && !profile_list.prev_left)
+			{
+				armor_hall_adjust(pid, logical_row, -1);
+			}
+			else if (right_down && !profile_list.prev_right)
+			{
+				armor_hall_adjust(pid, logical_row, 1);
+			}
 		}
 
 		profile_list.prev_left = left_down;
@@ -4144,6 +4498,36 @@ static boolean profile_choose(struct widget_instance *widget, short controller)
 	if (profile_list.step == PROFILE_STEP_EMBLEM)
 	{
 		short row = list ? focused_row(list) : NONE;
+		if (row == 0)
+		{
+			short ids[FIREFIGHT_EMBLEM_FOREGROUND_COUNT];
+			short cnt, i;
+
+			profile_list.em_tab = 0;
+			profile_list.em_cursor = 0;
+			profile_list.em_scroll = 0;
+			cnt = em_grid_collect(0, ids);
+			for (i = 0; i < cnt; i++)
+			{
+				if (ids[i] == profile_list.emblem.foreground)
+				{
+					profile_list.em_cursor = i;
+					break;
+				}
+			}
+			em_grid_ensure_scroll(cnt);
+			profile_list.prev_left = TRUE;
+			profile_list.prev_right = TRUE;
+			profile_list.em_prev_up = TRUE;
+			profile_list.em_prev_down = TRUE;
+			profile_list.em_prev_q = TRUE;
+			profile_list.em_prev_e = TRUE;
+			profile_list.step = PROFILE_STEP_EMBLEM_GRID;
+			if (list)
+				focus_row(list, 0);
+			ui_play_audio_feedback_sound(SOUND_FORWARD);
+			return TRUE;
+		}
 		if (row == 6)
 		{
 			short ids[FIREFIGHT_NAMEPLATE_COUNT];
@@ -4217,6 +4601,37 @@ static boolean profile_choose(struct widget_instance *widget, short controller)
 		profile_list.emblem_row = 6;
 		if (list)
 			focus_row(list, 6);
+		ui_play_audio_feedback_sound(SOUND_FORWARD);
+		return TRUE;
+	}
+
+	if (profile_list.step == PROFILE_STEP_EMBLEM_GRID)
+	{
+		short ids[FIREFIGHT_EMBLEM_FOREGROUND_COUNT];
+		short cnt = em_grid_collect(profile_list.em_tab, ids);
+		long pid = (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
+			? profile_list.indices[profile_list.chosen] : NONE;
+
+		if (cnt > 0)
+		{
+			short fg_id = ids[PIN(profile_list.em_cursor, 0, cnt - 1)];
+			boolean unlocked = (pid == NONE) ||
+				firefight_stats_emblem_fg_unlocked(pid, fg_id, NULL, 0, NULL, NULL);
+
+			if (!unlocked)
+			{
+				ui_play_audio_feedback_sound(SOUND_ERROR);
+				return TRUE;
+			}
+			profile_list.emblem.foreground = fg_id;
+			profile_list.emblem_saved.foreground = fg_id;
+			if (pid != NONE)
+				firefight_stats_set_emblem(pid, &profile_list.emblem_saved);
+		}
+		profile_list.step = PROFILE_STEP_EMBLEM;
+		profile_list.emblem_row = 0;
+		if (list)
+			focus_row(list, 0);
 		ui_play_audio_feedback_sound(SOUND_FORWARD);
 		return TRUE;
 	}
@@ -5212,8 +5627,6 @@ enum
 	_gamemode_firefight = 2,
 	_gamemode_forge = 3,
 	_gamemode_theater = 4,
-	_gamemode_creation_hub = 5,
-	_gamemode_dedi_server = 6,
 };
 
 enum
@@ -5521,136 +5934,6 @@ static char const *profile_text_field_poll(void)
 	return text_field.text;
 }
 
-/* ---------- Creation Hub (Select GAMEMODE -> CREATION HUB):
- * Central tag cache ("creation_hub", no user-facing tag profiles),
- * Direct Map Creation (CREATE / EDIT MAP -> asks for New Map Name, Base Map to
- * Edit, and has a Test Firing Range shortcut),
- * 4-Zone Forerunner Firing Range (TEST FIRING RANGE),
- * Tag Extractor with Live 3D Rotating Preview & Usability Diagnostics,
- * Cached Tags & Settings, and Integrated Mods Manager. */
-
-#define CREATION_HUB_CACHE_NAME "creation_hub"
-#define TAG_ROWS 11
-#define TAG_DETAILS_LENGTH 1024
-#define TAG_DETAILS_LINES 13
-
-enum
-{
-	_tag_details_name,
-	_tag_details_text,
-	_tag_row_name,
-	NUMBER_OF_TAG_TEXT_BOXES
-};
-
-static char const *const tag_text_box_names[NUMBER_OF_TAG_TEXT_BOXES] = {
-	"tag_details_name",
-	"tag_details_text",
-	"tag_name"
-};
-
-enum
-{
-	_tags_list_hub = 0,
-	_tags_list_create_map,
-	_tags_list_kinds,
-	_tags_list_maps,
-	_tags_list_categories,
-	_tags_list_tags,
-	_tags_list_profile_categories,
-	_tags_list_profile,
-	_tags_list_tag,
-};
-
-static struct
-{
-	char const *code;
-	char const *label;
-} const stock_base_maps[] = {
-	{ "bloodgulch", "Blood Gulch (MP)" },
-	{ "sidewinder", "Sidewinder (MP)" },
-	{ "hangemhigh", "Hang 'Em High (MP)" },
-	{ "chillout", "Chill Out (MP)" },
-	{ "damnation", "Damnation (MP)" },
-	{ "battlecreek", "Battle Creek (MP)" },
-	{ "prisoner", "Prisoner (MP)" },
-	{ "ratrace", "Rat Race (MP)" },
-	{ "boardingaction", "Boarding Action (MP)" },
-	{ "carousel", "Derelict (MP)" },
-	{ "longest", "Longest (MP)" },
-	{ "putput", "Chiron TL-34 (MP)" },
-	{ "wizard", "Wizard (MP)" },
-	{ "a10", "Pillar of Autumn (SP)" },
-	{ "a30", "Halo (SP)" },
-	{ "a50", "Truth & Reconciliation (SP)" },
-	{ "b30", "Silent Cartographer (SP)" },
-	{ "b40", "Assault on Control Room (SP)" },
-	{ "c10", "343 Guilty Spark (SP)" },
-	{ "c20", "The Library (SP)" },
-	{ "c40", "Two Betrayals (SP)" },
-	{ "d20", "Keyes (SP)" },
-	{ "d40", "The Maw (SP)" },
-};
-#define STOCK_BASE_MAP_COUNT ((short)NUMBEROF(stock_base_maps))
-
-static struct
-{
-	short list;
-	short first;
-	short chosen;
-	short hub_chosen;
-	short create_chosen;
-	boolean campaign_maps;
-	short map_first;
-	short map_chosen;
-	short map;
-	short category_first;
-	short category_chosen;
-	short category;
-	short tag_first;
-	short tag_chosen;
-	long profile;
-	short profile_category_first;
-	short profile_category_chosen;
-	short profile_category;
-	short profile_tag_first;
-	short profile_tag_chosen;
-	char new_map_name[48];
-	short base_map_index;
-	boolean inject_into_created_map;
-	char create_status[256];
-	char action_note[256];
-	long fonts[NUMBER_OF_TAG_TEXT_BOXES];
-	short widths[NUMBER_OF_TAG_TEXT_BOXES];
-	char shown[256];
-} tags_screen;
-
-static long creation_hub_ensure_cache(void)
-{
-	long prof;
-
-	port_tag_profiles_scan();
-	prof = port_tag_profiles_find(CREATION_HUB_CACHE_NAME);
-	if (prof < 0)
-		prof = port_tag_profiles_create(CREATION_HUB_CACHE_NAME);
-	tags_screen.profile = prof;
-	return prof;
-}
-
-static boolean creation_hub_live_injection_on(void)
-{
-	char const *active = config_string("game.randomizer_tag_profile");
-
-	return active && active[0] != 0;
-}
-
-static void creation_hub_set_live_injection(boolean on)
-{
-	long prof = creation_hub_ensure_cache();
-	char const *folder = prof >= 0 ? port_tag_profiles_folder(prof) : CREATION_HUB_CACHE_NAME;
-
-	config_write("game.randomizer_tag_profile", on && folder ? folder : "");
-}
-
 void tag_injector_profiles_poll(void)
 {
 	static boolean initialized = FALSE;
@@ -5660,7 +5943,6 @@ void tag_injector_profiles_poll(void)
 	{
 		initialized = TRUE;
 		port_tag_profiles_shared_import_all();
-		creation_hub_ensure_cache();
 	}
 	if (tag_injector_profiles_unstored() > 0)
 		tag_injector_profile_store_next(&before, &after);
@@ -5672,1286 +5954,6 @@ void randomizer_profiles_poll(void)
 
 void daily_menu_poll(void)
 {
-}
-
-static struct widget_instance *tag_row(struct widget_instance *widget)
-{
-	for (; widget; widget = widget->parent)
-	{
-		if (!strncmp(widget->name, "op_tag_", 7))
-			return widget;
-	}
-	return NULL;
-}
-
-static char const *tag_short_name(char const *path)
-{
-	char const *slash = strrchr(path, '\\');
-	char const *forward = strrchr(path, '/');
-
-	if (forward && (!slash || forward > slash))
-		slash = forward;
-	return slash ? slash + 1 : path;
-}
-
-static void tags_format_bytes(unsigned long bytes, char *out, size_t size)
-{
-	if (bytes >= 1024UL * 1024UL)
-		snprintf(out, size, "%.1f MB", (double)bytes / (1024.0 * 1024.0));
-	else if (bytes >= 1024UL)
-		snprintf(out, size, "%lu KB", (bytes + 512UL) / 1024UL);
-	else
-		snprintf(out, size, "%lu B", bytes);
-}
-
-static short tags_custom_maps_of_kind_count(boolean campaign)
-{
-	short i, total = tag_injector_map_count(), count = 0;
-
-	for (i = 0; i < total; i++)
-	{
-		if ((tag_injector_map_campaign(i) != FALSE) == (campaign != FALSE))
-			count++;
-	}
-	return count;
-}
-
-static short tags_profile_category_count(long profile, short category)
-{
-	long count = port_tag_profiles_tag_count(profile);
-	long tag;
-	short n = 0;
-
-	for (tag = 0; tag < count; tag++)
-	{
-		if (tag_injector_group_in_category(port_tag_profiles_tag_group(profile, tag), category))
-			n++;
-	}
-	return n;
-}
-
-static long tags_profile_category_tag(long profile, short category, short which)
-{
-	long count = port_tag_profiles_tag_count(profile);
-	long tag;
-
-	for (tag = 0; tag < count; tag++)
-	{
-		if (tag_injector_group_in_category(port_tag_profiles_tag_group(profile, tag), category) && which-- == 0)
-			return tag;
-	}
-	return NONE;
-}
-
-static short creation_hub_base_map_total(void)
-{
-	short custom_cnt = tag_injector_map_count();
-	if (custom_cnt < 0)
-		custom_cnt = 0;
-	return (short)(STOCK_BASE_MAP_COUNT + custom_cnt);
-}
-
-static void creation_hub_base_map_info(
-	short index,
-	char *out_label,
-	size_t label_size,
-	char *out_path,
-	size_t path_size,
-	char *out_code,
-	size_t code_size)
-{
-	short total = creation_hub_base_map_total();
-
-	if (total <= 0)
-		index = 0;
-	else
-		index = (short)((index % total + total) % total);
-
-	if (index < STOCK_BASE_MAP_COUNT)
-	{
-		char const *code = stock_base_maps[index].code;
-		snprintf(out_label, label_size, "%s", stock_base_maps[index].label);
-		snprintf(out_code, code_size, "%s", code);
-		snprintf(out_path, path_size, "maps\\%s.map", code);
-	}
-	else
-	{
-		short c_idx = (short)(index - STOCK_BASE_MAP_COUNT);
-		wchar_t const *wname = tag_injector_map_name(c_idx);
-		char const *folder = tag_injector_map_folder(c_idx);
-		char cname[64];
-
-		if (wname)
-			wide_to_text(wname, cname, sizeof(cname));
-		else
-			snprintf(cname, sizeof(cname), "bloodgulch");
-		snprintf(out_label, label_size, "%s (Custom)", cname);
-		if (folder && folder[0])
-		{
-			snprintf(out_code, code_size, "custom_maps\\%s\\%s", folder, cname);
-			snprintf(out_path, path_size, "custom_maps\\%s\\%s.map", folder, cname);
-		}
-		else
-		{
-			snprintf(out_code, code_size, "custom_maps\\%s", cname);
-			snprintf(out_path, path_size, "custom_maps\\%s.map", cname);
-		}
-	}
-}
-
-static void creation_hub_new_map_name_done(char const *text)
-{
-	short i, out = 0;
-
-	for (i = 0; text && text[i] && out < (short)sizeof(tags_screen.new_map_name) - 1; i++)
-	{
-		char c = text[i];
-		if (c >= 'A' && c <= 'Z')
-			c = (char)(c - 'A' + 'a');
-		else if (c == ' ' || c == '-')
-			c = '_';
-		if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')
-			tags_screen.new_map_name[out++] = c;
-	}
-	tags_screen.new_map_name[out] = 0;
-	if (!tags_screen.new_map_name[0])
-		snprintf(tags_screen.new_map_name, sizeof(tags_screen.new_map_name), "custom_forge_map");
-	tags_screen.shown[0] = 0;
-}
-
-static boolean creation_hub_launch_firing_range_now(struct widget_instance *widget)
-{
-	long prof = creation_hub_ensure_cache();
-	char const *folder = prof >= 0 ? port_tag_profiles_folder(prof) : CREATION_HUB_CACHE_NAME;
-
-	firing_range_request(folder ? folder : CREATION_HUB_CACHE_NAME);
-	campaign_start(firing_range_map_name(), 1, controller_of(widget), FALSE);
-	return TRUE;
-}
-
-static boolean creation_hub_is_reserved_map_name(char const *name)
-{
-	static char const *const reserved[] = {
-		"bitmaps", "sounds", "loc", "ui",
-		"forgeasset", "customforgeasset", "_temp_xbox_decomp",
-		"cache000", "cache001", "cache002", "cache003",
-		"cache004", "cache005", "cache_donor", "cachebeta"
-	};
-	size_t i, len;
-
-	if (!name || !name[0])
-		return TRUE;
-	len = strlen(name);
-	if (len >= 48)
-		return TRUE;
-	if (name[0] == '.' || name[0] == ' ' || name[len - 1] == '.' || name[len - 1] == ' ')
-		return TRUE;
-	if (strstr(name, "..") != NULL)
-		return TRUE;
-	for (i = 0; i < len; i++)
-	{
-		char c = name[i];
-		if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
-			c == '"' || c == '<' || c == '>' || c == '|')
-			return TRUE;
-	}
-	for (i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++)
-	{
-		if (!_stricmp(name, reserved[i]))
-			return TRUE;
-	}
-	return FALSE;
-}
-
-static boolean creation_hub_file_is_faber_owned(char const *dest_map_path, char const *dest_txt_path)
-{
-	FILE *f;
-	unsigned char hdr[0x200];
-	size_t nread;
-	char line[64];
-
-	f = fopen(dest_map_path, "rb");
-	if (!f)
-		return TRUE; /* File does not exist yet: safe to create. */
-	nread = fread(hdr, 1, sizeof(hdr), f);
-	fclose(f);
-	if (nread == sizeof(hdr))
-	{
-		unsigned long sig = (unsigned long)hdr[0x1FC] | ((unsigned long)hdr[0x1FD] << 8) |
-			((unsigned long)hdr[0x1FE] << 16) | ((unsigned long)hdr[0x1FF] << 24);
-		if (sig == 0x464C4731UL) /* 'FLG1' */
-			return TRUE;
-	}
-	if (dest_txt_path && dest_txt_path[0])
-	{
-		f = fopen(dest_txt_path, "rb");
-		if (f)
-		{
-			memset(line, 0, sizeof(line));
-			nread = fread(line, 1, sizeof(line) - 1, f);
-			fclose(f);
-			if (nread > 0 && strncmp(line, "Created in Creation Hub", 23) == 0)
-				return TRUE;
-		}
-	}
-	return FALSE;
-}
-
-static boolean creation_hub_build_and_open_map(struct widget_instance *widget)
-{
-	char base_label[96], base_path[1024], base_code[128];
-	char dest_map_path[1024], dest_tmp_path[1040], dest_txt_path[1024], level_name[128];
-	long prof = creation_hub_ensure_cache();
-	long tag_cnt = prof >= 0 ? port_tag_profiles_tag_count(prof) : 0;
-	FILE *txt_fp;
-
-	if (text_field_editing(NULL))
-		text_field_end(TRUE);
-	if (!tags_screen.new_map_name[0])
-		snprintf(tags_screen.new_map_name, sizeof(tags_screen.new_map_name), "custom_forge_map");
-
-	if (creation_hub_is_reserved_map_name(tags_screen.new_map_name))
-	{
-		snprintf(tags_screen.create_status, sizeof(tags_screen.create_status),
-			"Blocked: '%s' is a reserved Halo map/resource name.", tags_screen.new_map_name);
-		tags_screen.shown[0] = 0;
-		ui_play_audio_feedback_sound(SOUND_BACK);
-		return TRUE;
-	}
-
-	creation_hub_base_map_info(
-		tags_screen.base_map_index,
-		base_label, sizeof(base_label),
-		base_path, sizeof(base_path),
-		base_code, sizeof(base_code));
-
-	CreateDirectoryA("custom_maps", NULL);
-	snprintf(dest_map_path, sizeof(dest_map_path), "custom_maps\\%s.map", tags_screen.new_map_name);
-	snprintf(dest_tmp_path, sizeof(dest_tmp_path), "custom_maps\\%s.map.tmp", tags_screen.new_map_name);
-	snprintf(dest_txt_path, sizeof(dest_txt_path), "custom_maps\\%s.txt", tags_screen.new_map_name);
-
-	if (_stricmp(base_path, dest_map_path) != 0)
-	{
-		boolean copied = FALSE;
-
-		if (!creation_hub_file_is_faber_owned(dest_map_path, dest_txt_path))
-		{
-			snprintf(tags_screen.create_status, sizeof(tags_screen.create_status),
-				"Blocked: 'custom_maps/%s.map' is an existing non-Faber map. Pick another name.",
-				tags_screen.new_map_name);
-			tags_screen.shown[0] = 0;
-			ui_play_audio_feedback_sound(SOUND_BACK);
-			return TRUE;
-		}
-		if (CopyFileA(base_path, dest_tmp_path, FALSE))
-		{
-			if (MoveFileA(dest_tmp_path, dest_map_path))
-			{
-				copied = TRUE;
-			}
-			else
-			{
-				DeleteFileA(dest_map_path);
-				if (MoveFileA(dest_tmp_path, dest_map_path))
-				{
-					copied = TRUE;
-				}
-				else if (CopyFileA(dest_tmp_path, dest_map_path, FALSE))
-				{
-					DeleteFileA(dest_tmp_path);
-					copied = TRUE;
-				}
-				else
-				{
-					DeleteFileA(dest_tmp_path);
-				}
-			}
-		}
-		if (!copied)
-		{
-			snprintf(tags_screen.create_status, sizeof(tags_screen.create_status),
-				"Launching base map '%s' directly.", base_label);
-			snprintf(level_name, sizeof(level_name), "%s", base_code);
-		}
-		else
-		{
-			txt_fp = fopen(dest_txt_path, "wb");
-			if (txt_fp)
-			{
-				fprintf(txt_fp, "Created in Creation Hub\r\nBase: %s\r\nCached Tags: %ld\r\n",
-					base_label, tag_cnt);
-				fclose(txt_fp);
-			}
-			custom_edition_maps_look_again();
-			tag_injector_maps_find();
-			snprintf(level_name, sizeof(level_name), "custom_maps\\%s", tags_screen.new_map_name);
-			snprintf(tags_screen.create_status, sizeof(tags_screen.create_status),
-				"Created '%s' with %ld cached tags!", dest_map_path, tag_cnt);
-		}
-	}
-	else
-	{
-		snprintf(level_name, sizeof(level_name), "custom_maps\\%s", tags_screen.new_map_name);
-	}
-
-	{
-		extern int g_forge_session_enabled;
-
-		g_forge_session_enabled = 1;
-	}
-	creation_hub_set_live_injection(tags_screen.inject_into_created_map);
-	campaign_start(level_name, 1, controller_of(widget), FALSE);
-	return TRUE;
-}
-
-static short tags_list_count(void)
-{
-	switch (tags_screen.list)
-	{
-	case _tags_list_hub:
-		return 6;
-	case _tags_list_create_map:
-		return 6;
-	case _tags_list_kinds:
-		return 2;
-	case _tags_list_maps:
-		return tags_custom_maps_of_kind_count(tags_screen.campaign_maps);
-	case _tags_list_categories:
-		return NUMBER_OF_TAG_INJECTOR_CATEGORIES + 1;
-	case _tags_list_tags:
-		return (short)(tag_injector_category_count(tags_screen.category) + 1);
-	case _tags_list_profile_categories:
-		return NUMBER_OF_TAG_INJECTOR_CATEGORIES + 2;
-	case _tags_list_profile:
-		return (short)(tags_profile_category_count(tags_screen.profile, tags_screen.profile_category) + 1);
-	case _tags_list_tag:
-		return 3;
-	}
-	return 0;
-}
-
-static short tag_row_place(struct widget_instance *row)
-{
-	short place = row ? (short)(tags_screen.first + atoi(row->name + 7) - 1) : NONE;
-
-	return place >= 0 && place < tags_list_count() ? place : NONE;
-}
-
-static void tags_row_show(struct widget_instance *row, char const *name, char const *state)
-{
-	long saved_font = mods_screen.fonts[_mod_row_name];
-	short saved_width = mods_screen.widths[_mod_row_name];
-	char shortened[TAG_DETAILS_LENGTH];
-	wchar_t wide[ROW_TEXT_LENGTH];
-
-	mods_screen.fonts[_mod_row_name] = tags_screen.fonts[_tag_row_name];
-	mods_screen.widths[_mod_row_name] = tags_screen.widths[_tag_row_name];
-	if (mods_text_fits(_mod_row_name, name, strlen(name)))
-		snprintf(shortened, sizeof(shortened), "%s", name);
-	else
-		mods_text_shorten(_mod_row_name, name, strlen(name), shortened, sizeof(shortened));
-	mods_screen.fonts[_mod_row_name] = saved_font;
-	mods_screen.widths[_mod_row_name] = saved_width;
-	mods_wide_text(shortened, wide, ROW_TEXT_LENGTH);
-	text_set(named(row, "tag_name", 0), wide);
-	mods_wide_text(state, wide, ROW_TEXT_LENGTH);
-	text_set(named(row, "tag_state", 0), wide);
-}
-
-static void tags_preview_update(struct widget_instance *details)
-{
-	struct widget_instance *preview = named(details, "tag_preview", 0);
-
-	if (tags_screen.list == _tags_list_tags && tags_screen.chosen > 0 &&
-		tags_screen.chosen - 1 < tag_injector_category_count(tags_screen.category))
-	{
-		tag_preview_map_tag(tags_screen.category, tags_screen.chosen - 1);
-		visible_set(preview, TRUE);
-		return;
-	}
-	if ((tags_screen.list == _tags_list_profile && tags_screen.chosen > 0) ||
-		tags_screen.list == _tags_list_tag)
-	{
-		short place = (tags_screen.list == _tags_list_tag) ?
-			(short)(tags_screen.profile_tag_chosen - 1) : (short)(tags_screen.chosen - 1);
-		long tag = tags_profile_category_tag(tags_screen.profile, tags_screen.profile_category, place);
-		if (tag != NONE)
-		{
-			tag_preview_profile_tag(tags_screen.profile, tag);
-			visible_set(preview, TRUE);
-			return;
-		}
-	}
-	tag_preview_none();
-	visible_set(preview, FALSE);
-}
-
-static void tags_details_show(struct widget_instance *details)
-{
-	long saved_name_font = mods_screen.fonts[_mod_details_name];
-	short saved_name_width = mods_screen.widths[_mod_details_name];
-	long saved_text_font = mods_screen.fonts[_mod_details_text];
-	short saved_text_width = mods_screen.widths[_mod_details_text];
-	char title[TAG_DETAILS_LENGTH];
-	char body[TAG_DETAILS_LENGTH];
-	char text[TAG_DETAILS_LENGTH];
-	wchar_t wide[TAG_DETAILS_LENGTH];
-	struct tag_injector_needs needs;
-	short needs_state = _tag_preview_needs_waiting;
-	long tag_cnt = tags_screen.profile >= 0 ? port_tag_profiles_tag_count(tags_screen.profile) : 0;
-	unsigned long cache_bytes = tags_screen.profile >= 0 ? port_tag_profiles_size(tags_screen.profile) : 0;
-	char size_str[32];
-	char shown[sizeof(tags_screen.shown)];
-
-	if (!details)
-		return;
-
-	tags_preview_update(details);
-	memset(&needs, 0, sizeof(needs));
-	needs_state = tag_preview_needs(&needs);
-
-	snprintf(shown, sizeof(shown), "%d %d %d %d %d %d %ld %lu %d %s %s %s %d %d %ld %d %ld %d",
-		tags_screen.list, tags_screen.chosen, (int)tags_screen.campaign_maps,
-		tags_screen.map, tags_screen.category, tags_screen.profile_category,
-		tag_cnt, cache_bytes, (int)needs_state,
-		tags_screen.new_map_name, tags_screen.create_status, tags_screen.action_note,
-		tags_screen.base_map_index, (int)tags_screen.inject_into_created_map,
-		tags_screen.fonts[_tag_details_name], tags_screen.widths[_tag_details_name],
-		tags_screen.fonts[_tag_details_text], tags_screen.widths[_tag_details_text]);
-	if (!text_field_editing(NULL) && !strcmp(shown, tags_screen.shown))
-		return;
-	strcpy(tags_screen.shown, shown);
-
-	title[0] = 0;
-	body[0] = 0;
-	tags_format_bytes(cache_bytes, size_str, sizeof(size_str));
-
-	if (tags_screen.list == _tags_list_hub)
-	{
-		snprintf(title, sizeof(title), "CREATION HUB");
-		switch (tags_screen.chosen)
-		{
-		case 0:
-			snprintf(body, sizeof(body),
-				"Create or edit a custom map file.\n\nChoose your new map name, pick any stock or custom base map to edit, inject your %ld cached tags (%s) from the Creation Hub cache, or jump straight into the Forerunner Firing Range.",
-				tag_cnt, size_str);
-			break;
-		case 1:
-			snprintf(body, sizeof(body),
-				"Launch the 4-zone Forerunner Firing Range.\n\nIncludes the 35m Gun Range Hall with live DPS & spread tracking, the 40x25x50m Vehicle Track & Flight Zone, the Animation Stage, and the AI Fight Room with C-Uplink computer terminals.\n\nPress ESC -> TAG EDITOR inside the range to edit weapon & HUD values live!\nCached tags ready: %ld (%s)",
-				tag_cnt, size_str);
-			break;
-		case 2:
-			snprintf(body, sizeof(body),
-				"Extract weapons, vehicles, bipeds, actors, sounds, and effects from Custom Edition maps into the Creation Hub's central deduplicated Tag Cache.\n\nIncludes a live 3D rotating preview and tag usability diagnostics.");
-			break;
-		case 3:
-			snprintf(body, sizeof(body),
-				"Browse all %ld tags (%s) stored in the Creation Hub Tag Cache.\n\nInspect 3D previews, configure weapon/biped options, test & edit live tag values in the Firing Range, or remove tags from the cache.",
-				tag_cnt, size_str);
-			break;
-		case 4:
-			snprintf(body, sizeof(body),
-				"Open the Integrated Mods Manager (%ld mods detected).\n\nEnable, disable, and reorder mod packages from the mods folder.",
-				port_mods_count());
-			break;
-		default:
-			snprintf(body, sizeof(body),
-				"Live Tag Injection: %s\n\nWhen ON, all %ld enabled tags (%s) in the Creation Hub Tag Cache are automatically injected into levels as they load.",
-				creation_hub_live_injection_on() ? "ENABLED" : "DISABLED",
-				tag_cnt, size_str);
-			break;
-		}
-	}
-	else if (tags_screen.list == _tags_list_create_map)
-	{
-		char base_label[96], base_path[1024], base_code[128];
-		creation_hub_base_map_info(
-			tags_screen.base_map_index,
-			base_label, sizeof(base_label),
-			base_path, sizeof(base_path),
-			base_code, sizeof(base_code));
-		snprintf(title, sizeof(title), "CREATE / EDIT MAP");
-		snprintf(body, sizeof(body),
-			"New Map File: custom_maps\\%s.map\nBase Map: %s\nInject Cached Tags: %s (%ld tags, %s)\n\n%s",
-			tags_screen.new_map_name[0] ? tags_screen.new_map_name : "custom_forge_map",
-			base_label,
-			tags_screen.inject_into_created_map ? "YES" : "NO",
-			tag_cnt, size_str,
-			tags_screen.create_status[0] ? tags_screen.create_status :
-			"Press A on NEW MAP NAME to type a map name, Left/Right on BASE MAP to select the template map, then select CREATE & OPEN MAP or TEST FIRING RANGE.");
-	}
-	else if (tags_screen.list == _tags_list_kinds)
-	{
-		char reason[256] = "";
-		boolean avail = tag_injector_maps_available(reason, sizeof(reason));
-		boolean camp = tags_screen.chosen == 0;
-		snprintf(title, sizeof(title), camp ? "CAMPAIGN MAPS" : "MULTIPLAYER MAPS");
-		if (!avail)
-			snprintf(body, sizeof(body), "%s", reason[0] ? reason : "Place Custom Edition .map files in custom_maps to extract tags.");
-		else
-			snprintf(body, sizeof(body), "%d %s maps found in custom_maps.\n\nSelect a map to inspect and extract its weapons, vehicles, bipeds, and projectiles into the Creation Hub cache.",
-				tags_custom_maps_of_kind_count(camp), camp ? "campaign" : "multiplayer");
-	}
-	else if (tags_screen.list == _tags_list_maps)
-	{
-		short map = tag_injector_map_of(tags_screen.campaign_maps, tags_screen.chosen);
-		wchar_t const *wname = map != NONE ? tag_injector_map_name(map) : NULL;
-		char mname[64] = "No Maps";
-		if (wname)
-			wide_to_text(wname, mname, sizeof(mname));
-		snprintf(title, sizeof(title), "%s", mname);
-		snprintf(body, sizeof(body), "Press A to open %s and browse its extractable tag categories.", mname);
-	}
-	else if (tags_screen.list == _tags_list_categories)
-	{
-		wchar_t const *wname = tag_injector_map_name(tags_screen.map);
-		char mname[64] = "Map";
-		if (wname)
-			wide_to_text(wname, mname, sizeof(mname));
-		snprintf(title, sizeof(title), "%s", mname);
-		if (tags_screen.chosen == 0)
-		{
-			snprintf(body, sizeof(body),
-				"Extract all compatible weapons, vehicles, and bipeds from %s into the Creation Hub Tag Cache.\n\n%s",
-				mname, tags_screen.action_note);
-		}
-		else
-		{
-			short cat = (short)(tags_screen.chosen - 1);
-			snprintf(body, sizeof(body), "%s in %s: %ld\nCached in Creation Hub: %ld (%s)\n\n%s",
-				tag_injector_category_name(cat), mname,
-				tag_injector_category_count(cat),
-				tag_cnt, size_str, tags_screen.action_note);
-		}
-	}
-	else if (tags_screen.list == _tags_list_tags)
-	{
-		short cat = tags_screen.category;
-		if (tags_screen.chosen == 0)
-		{
-			snprintf(title, sizeof(title), "%s", tag_injector_category_name(cat));
-			snprintf(body, sizeof(body), "Extract all %ld %s from this map into the Creation Hub Tag Cache.\n\n%s",
-				tag_injector_category_count(cat), tag_injector_category_name(cat),
-				tags_screen.action_note);
-		}
-		else
-		{
-			long idx = tags_screen.chosen - 1;
-			char const *path = tag_injector_category_tag(cat, idx);
-			boolean in_cache = tag_injector_tag_in_profile(tags_screen.profile, cat, idx) != NONE;
-			char reason[128] = "";
-			long tsize = tag_injector_tag_size(cat, idx, reason, sizeof(reason));
-			char tsize_str[32] = "";
-
-			if (tsize > 0)
-				tags_format_bytes((unsigned long)tsize, tsize_str, sizeof(tsize_str));
-			snprintf(title, sizeof(title), "%s", path ? tag_short_name(path) : "Tag");
-			snprintf(body, sizeof(body), "%s  %s\n%s\n%s\n%s",
-				in_cache ? "CACHED IN HUB" : "Press A to Extract to Cache",
-				tsize_str,
-				needs_state == _tag_preview_needs_read ?
-					(needs.count > 0 ? "Tag dependencies checked (see 3D preview)" : "Ready in cache") :
-					(reason[0] ? reason : "Inspecting tag..."),
-				path ? path : "",
-				tags_screen.action_note);
-		}
-	}
-	else if (tags_screen.list == _tags_list_profile_categories)
-	{
-		snprintf(title, sizeof(title), "TAG CACHE (%ld)", tag_cnt);
-		if (tags_screen.chosen < NUMBER_OF_TAG_INJECTOR_CATEGORIES)
-		{
-			short cat = tags_screen.chosen;
-			snprintf(body, sizeof(body), "%s in Creation Hub Cache: %d\nTotal Cache Size: %s\n\nSelect to preview in 3D, configure options, test in the Firing Range, or remove.",
-				tag_injector_category_name(cat),
-				tags_profile_category_count(tags_screen.profile, cat),
-				size_str);
-		}
-		else if (tags_screen.chosen == NUMBER_OF_TAG_INJECTOR_CATEGORIES)
-		{
-			snprintf(body, sizeof(body), "Launch the 4-zone Forerunner Firing Range to test and live-edit all %ld cached tags (%s).",
-				tag_cnt, size_str);
-		}
-		else
-		{
-			snprintf(body, sizeof(body), "Clear all %ld extracted tags from the Creation Hub Tag Cache.\n\n%s",
-				tag_cnt, tags_screen.action_note);
-		}
-	}
-	else if (tags_screen.list == _tags_list_profile || tags_screen.list == _tags_list_tag)
-	{
-		short place = (tags_screen.list == _tags_list_tag) ?
-			(short)(tags_screen.profile_tag_chosen - 1) : (short)(tags_screen.chosen - 1);
-		long tag = place >= 0 ? tags_profile_category_tag(tags_screen.profile, tags_screen.profile_category, place) : NONE;
-
-		if (tag == NONE)
-		{
-			snprintf(title, sizeof(title), "TEST FIRING RANGE");
-			snprintf(body, sizeof(body),
-				"Launch the Forerunner Firing Range with your %ld cached tags.\n\nInside the range, equip any weapon and press ESC -> TAG EDITOR to edit damage, fire rate, projectiles, and HUD layout live!",
-				tag_cnt);
-		}
-		else
-		{
-			char disp[96], ctype[64], bsize[32];
-			char const *tpath = port_tag_profiles_tag_name(tags_screen.profile, tag);
-			char const *tmap = port_tag_profiles_tag_map(tags_screen.profile, tag);
-			int enabled = port_tag_profiles_tag_enabled(tags_screen.profile, tag);
-
-			tag_injector_tag_display_name(tags_screen.profile, tag, disp, sizeof(disp));
-			tag_injector_tag_custom_type(tags_screen.profile, tag, ctype, sizeof(ctype));
-			tags_format_bytes(port_tag_profiles_tag_size(tags_screen.profile, tag), bsize, sizeof(bsize));
-			snprintf(title, sizeof(title), "%s", disp[0] ? disp : (tpath ? tag_short_name(tpath) : "Tag"));
-			snprintf(body, sizeof(body), "%s%s%s (%s)\nFrom map: %s | %s\n%s\n%s",
-				tag_injector_category_name(tags_screen.profile_category),
-				ctype[0] ? " - " : "", ctype,
-				bsize,
-				tmap ? tmap : "cache",
-				enabled ? "ENABLED" : "DISABLED",
-				tpath ? tpath : "",
-				tags_screen.action_note);
-		}
-	}
-
-	mods_screen.fonts[_mod_details_name] = tags_screen.fonts[_tag_details_name];
-	mods_screen.widths[_mod_details_name] = tags_screen.widths[_tag_details_name];
-	mods_screen.fonts[_mod_details_text] = tags_screen.fonts[_tag_details_text];
-	mods_screen.widths[_mod_details_text] = tags_screen.widths[_tag_details_text];
-	text[0] = 0;
-	mods_wrap(title, text, sizeof(text), _mod_details_name, 2, 0);
-	mods_wide_text(text, wide, NUMBEROF(wide));
-	text_set_length(named(details, "tag_details_name", 0), wide, NUMBEROF(wide));
-	text[0] = 0;
-	mods_wrap(body, text, sizeof(text), _mod_details_text,
-		named(details, "tag_preview", 0) && named(details, "tag_preview", 0)->visible ?
-			7 : TAG_DETAILS_LINES, 0);
-	mods_wide_text(text, wide, NUMBEROF(wide));
-	text_set_length(named(details, "tag_details_text", 0), wide, NUMBEROF(wide));
-	mods_screen.fonts[_mod_details_name] = saved_name_font;
-	mods_screen.widths[_mod_details_name] = saved_name_width;
-	mods_screen.fonts[_mod_details_text] = saved_text_font;
-	mods_screen.widths[_mod_details_text] = saved_text_width;
-}
-
-static boolean tags_screen_reset(struct widget_instance *list)
-{
-	short index;
-
-	if (text_field_editing(NULL))
-		text_field_end(FALSE);
-	creation_hub_ensure_cache();
-	tag_injector_maps_find();
-	tags_screen.list = _tags_list_hub;
-	tags_screen.first = 0;
-	tags_screen.chosen = 0;
-	tags_screen.shown[0] = 0;
-	tags_screen.action_note[0] = 0;
-	if (!tags_screen.new_map_name[0])
-		snprintf(tags_screen.new_map_name, sizeof(tags_screen.new_map_name), "custom_forge_map");
-	tags_screen.inject_into_created_map = TRUE;
-	tags_screen.create_status[0] = 0;
-	for (index = 0; index < NUMBER_OF_TAG_TEXT_BOXES; index++)
-	{
-		tags_screen.fonts[index] = NONE;
-		tags_screen.widths[index] = 0;
-	}
-	if (list && !strcmp(list->name, "tags_select_list"))
-		focus_row(list, 0);
-	return TRUE;
-}
-
-static boolean tags_screen_close(void)
-{
-	if (text_field_editing(NULL))
-		text_field_end(FALSE);
-	tag_preview_dispose();
-	tag_injector_map_close();
-	return TRUE;
-}
-
-static void tags_open_list(struct widget_instance *list, short which, short chosen)
-{
-	short count;
-
-	if (text_field_editing(NULL))
-		text_field_end(TRUE);
-	tags_screen.list = which;
-	tags_screen.action_note[0] = 0;
-	count = tags_list_count();
-	tags_screen.chosen = count ? (short)PIN(chosen, 0, count - 1) : 0;
-	tags_screen.first = (short)PIN(tags_screen.chosen - TAG_ROWS / 2, 0, MAX(0, count - TAG_ROWS));
-	tags_screen.shown[0] = 0;
-	if (list)
-		focus_row(list, count ? (short)(tags_screen.chosen - tags_screen.first) : NONE);
-}
-
-static void tags_update(struct widget_instance *list)
-{
-	struct widget_instance *row;
-	struct widget_instance *focused = tag_row(list->focused_child);
-	struct widget_instance *new_button = named(list, "tags_button_new", 0);
-	struct widget_instance *profile_button = named(list, "tags_button_profile", 0);
-	short count = tags_list_count();
-	short focused_index = focused ? (short)(atoi(focused->name + 7) - 1) : NONE;
-	long tag_cnt = tags_screen.profile >= 0 ? port_tag_profiles_tag_count(tags_screen.profile) : 0;
-
-	tag_injector_profiles_poll();
-
-	if (focused_index == TAG_ROWS - 1 && tags_screen.first + TAG_ROWS < count && list_scrolls_at_end())
-	{
-		tags_screen.first++;
-		focus_row(list, --focused_index);
-	}
-	else if (focused_index == 0 && tags_screen.first > 0 && list_scrolls_at_end())
-	{
-		tags_screen.first--;
-		focus_row(list, ++focused_index);
-	}
-	if (tags_screen.first > 0 && tags_screen.first + TAG_ROWS > count)
-		tags_screen.first = (short)MAX(0, count - TAG_ROWS);
-	if (focused_index != NONE && tags_screen.first + focused_index < count)
-		tags_screen.chosen = (short)(tags_screen.first + focused_index);
-
-	for (row = list->child; row; row = row->next)
-	{
-		short place;
-
-		if (strncmp(row->name, "op_tag_", 7))
-			continue;
-		row->animation.current_frame_index = row == focused ? 1 : 0;
-		place = tag_row_place(row);
-		row->visible = place != NONE;
-		if (place == NONE)
-		{
-			if (row == focused)
-				focus_row(list, count ? (short)(count - 1 - tags_screen.first) : NONE);
-			continue;
-		}
-		if (tags_screen.list == _tags_list_hub)
-		{
-			char state[32];
-			switch (place)
-			{
-			case 0:
-				tags_row_show(row, "CREATE / EDIT MAP", "BUILDER");
-				break;
-			case 1:
-				tags_row_show(row, "TEST FIRING RANGE", "LAUNCH");
-				break;
-			case 2:
-				tags_row_show(row, "EXTRACT TAGS FROM MAPS", "IMPORT");
-				break;
-			case 3:
-				snprintf(state, sizeof(state), "%ld TAGS", tag_cnt);
-				tags_row_show(row, "CACHED TAGS & TAG EDITOR", state);
-				break;
-			case 4:
-				snprintf(state, sizeof(state), "%ld MODS", port_mods_count());
-				tags_row_show(row, "MODS MANAGER", state);
-				break;
-			default:
-				tags_row_show(row, "LIVE TAG INJECTION", creation_hub_live_injection_on() ? "ON" : "OFF");
-				break;
-			}
-		}
-		else if (tags_screen.list == _tags_list_create_map)
-		{
-			char line[128], state[48];
-			char base_label[96], base_path[1024], base_code[128];
-
-			creation_hub_base_map_info(
-				tags_screen.base_map_index,
-				base_label, sizeof(base_label),
-				base_path, sizeof(base_path),
-				base_code, sizeof(base_code));
-			switch (place)
-			{
-			case 0:
-				if (text_field_editing(row))
-				{
-					char const *typed = profile_text_field_poll();
-					snprintf(line, sizeof(line), "NEW MAP NAME: %s_", typed ? typed : "");
-					tags_row_show(row, line, "TYPING");
-				}
-				else
-				{
-					snprintf(line, sizeof(line), "NEW MAP NAME: %s",
-						tags_screen.new_map_name[0] ? tags_screen.new_map_name : "custom_forge_map");
-					tags_row_show(row, line, "EDIT");
-				}
-				break;
-			case 1:
-				snprintf(line, sizeof(line), "BASE MAP: %s", base_label);
-				tags_row_show(row, line, "< >");
-				break;
-			case 2:
-				snprintf(state, sizeof(state), "%s (%ld)",
-					tags_screen.inject_into_created_map ? "YES" : "NO",
-					tag_cnt);
-				tags_row_show(row, "INJECT CACHED WEAPONS/TAGS", state);
-				break;
-			case 3:
-				tags_row_show(row, "CREATE & OPEN MAP", "GO");
-				break;
-			case 4:
-				tags_row_show(row, "TEST FIRING RANGE", "LAUNCH");
-				break;
-			default:
-				tags_row_show(row, "BACK TO CREATION HUB", "");
-				break;
-			}
-		}
-		else if (tags_screen.list == _tags_list_kinds)
-		{
-			char state[32];
-			boolean camp = place == 0;
-			snprintf(state, sizeof(state), "%d", tags_custom_maps_of_kind_count(camp));
-			tags_row_show(row, camp ? "CAMPAIGN MAPS" : "MULTIPLAYER MAPS", state);
-		}
-		else if (tags_screen.list == _tags_list_maps)
-		{
-			short map = tag_injector_map_of(tags_screen.campaign_maps, place);
-			wchar_t const *wname = map != NONE ? tag_injector_map_name(map) : NULL;
-			char mname[64] = "";
-			if (wname)
-				wide_to_text(wname, mname, sizeof(mname));
-			tags_row_show(row, mname, "");
-		}
-		else if (tags_screen.list == _tags_list_categories)
-		{
-			char state[32];
-			if (place == 0)
-			{
-				tags_row_show(row, "EXTRACT ALL ADDABLE TAGS", "ALL");
-			}
-			else
-			{
-				short cat = (short)(place - 1);
-				snprintf(state, sizeof(state), "%ld", tag_injector_category_count(cat));
-				tags_row_show(row, tag_injector_category_name(cat), state);
-			}
-		}
-		else if (tags_screen.list == _tags_list_tags)
-		{
-			short cat = tags_screen.category;
-			if (place == 0)
-			{
-				char state[32];
-				snprintf(state, sizeof(state), "%ld", tag_injector_category_count(cat));
-				tags_row_show(row, "EXTRACT ALL IN CATEGORY", state);
-			}
-			else
-			{
-				long idx = place - 1;
-				char const *path = tag_injector_category_tag(cat, idx);
-				boolean in_cache = tag_injector_tag_in_profile(tags_screen.profile, cat, idx) != NONE;
-				tags_row_show(row, path ? tag_short_name(path) : "", in_cache ? "CACHED" : "");
-			}
-		}
-		else if (tags_screen.list == _tags_list_profile_categories)
-		{
-			char state[32];
-			if (place < NUMBER_OF_TAG_INJECTOR_CATEGORIES)
-			{
-				snprintf(state, sizeof(state), "%d", tags_profile_category_count(tags_screen.profile, place));
-				tags_row_show(row, tag_injector_category_name(place), state);
-			}
-			else if (place == NUMBER_OF_TAG_INJECTOR_CATEGORIES)
-			{
-				tags_row_show(row, "TEST FIRING RANGE", "LAUNCH");
-			}
-			else
-			{
-				tags_row_show(row, "CLEAR TAG CACHE", "");
-			}
-		}
-		else if (tags_screen.list == _tags_list_profile)
-		{
-			if (place == 0)
-			{
-				tags_row_show(row, "TEST & EDIT IN FIRING RANGE", "LAUNCH");
-			}
-			else
-			{
-				long tag = tags_profile_category_tag(tags_screen.profile, tags_screen.profile_category, (short)(place - 1));
-				char disp[96] = "";
-				if (tag != NONE)
-					tag_injector_tag_display_name(tags_screen.profile, tag, disp, sizeof(disp));
-				tags_row_show(row, disp,
-					tag != NONE && port_tag_profiles_tag_enabled(tags_screen.profile, tag) ? "ON" : "OFF");
-			}
-		}
-		else if (tags_screen.list == _tags_list_tag)
-		{
-			long tag = tags_profile_category_tag(tags_screen.profile, tags_screen.profile_category,
-				(short)(tags_screen.profile_tag_chosen - 1));
-			int en = tag != NONE ? port_tag_profiles_tag_enabled(tags_screen.profile, tag) : 1;
-			if (place == 0)
-				tags_row_show(row, "ENABLED IN CACHE", en ? "ON" : "OFF");
-			else if (place == 1)
-				tags_row_show(row, "TEST & EDIT IN FIRING RANGE", "LAUNCH");
-			else
-				tags_row_show(row, "REMOVE FROM CACHE", "");
-		}
-	}
-
-	if (new_button)
-		text_set(new_button, L"FIRING RANGE");
-	if (profile_button)
-		text_set(profile_button, L"CREATE MAP");
-	tags_details_show(list->parameters.list.extended_description);
-}
-
-static boolean tags_step(struct widget_instance *widget, short delta)
-{
-	struct widget_instance *list = named(screen_of(widget), "tags_select_list", 0);
-
-	if (tags_screen.list == _tags_list_create_map)
-	{
-		if (tags_screen.chosen == 1)
-		{
-			short total = creation_hub_base_map_total();
-			if (total > 0)
-				tags_screen.base_map_index = (short)((tags_screen.base_map_index + delta + total) % total);
-			tags_screen.shown[0] = 0;
-			ui_play_audio_feedback_sound(SOUND_CURSOR);
-			return TRUE;
-		}
-		if (tags_screen.chosen == 2)
-		{
-			tags_screen.inject_into_created_map = !tags_screen.inject_into_created_map;
-			tags_screen.shown[0] = 0;
-			ui_play_audio_feedback_sound(SOUND_CURSOR);
-			return TRUE;
-		}
-	}
-	else if (tags_screen.list == _tags_list_hub && tags_screen.chosen == 5)
-	{
-		creation_hub_set_live_injection(!creation_hub_live_injection_on());
-		tags_screen.shown[0] = 0;
-		ui_play_audio_feedback_sound(SOUND_CURSOR);
-		if (list)
-			tags_update(list);
-		return TRUE;
-	}
-	return TRUE;
-}
-
-static boolean tags_choose(struct widget_instance *widget, boolean *widget_deleted)
-{
-	struct widget_instance *list = named(screen_of(widget), "tags_select_list", 0);
-	struct widget_instance *row = tag_row(widget);
-	short place = row ? tag_row_place(row) : tags_screen.chosen;
-
-	if (place == NONE)
-		return TRUE;
-	tags_screen.chosen = place;
-
-	if (tags_screen.list == _tags_list_hub)
-	{
-		tags_screen.hub_chosen = place;
-		if (place == 0)
-		{
-			tags_open_list(list, _tags_list_create_map, 0);
-			ui_play_audio_feedback_sound(SOUND_FORWARD);
-			return TRUE;
-		}
-		if (place == 1)
-			return creation_hub_launch_firing_range_now(widget);
-		if (place == 2)
-		{
-			tag_injector_maps_find();
-			tags_open_list(list, _tags_list_kinds, 0);
-			ui_play_audio_feedback_sound(SOUND_FORWARD);
-			return TRUE;
-		}
-		if (place == 3)
-		{
-			creation_hub_ensure_cache();
-			tags_open_list(list, _tags_list_profile_categories, 0);
-			ui_play_audio_feedback_sound(SOUND_FORWARD);
-			return TRUE;
-		}
-		if (place == 4)
-			return ui_widget_port_open(widget, "pc\\main_menu\\mods\\mods_screen", widget_deleted);
-		if (place == 5)
-			return tags_step(widget, 1);
-		return TRUE;
-	}
-
-	if (tags_screen.list == _tags_list_create_map)
-	{
-		tags_screen.create_chosen = place;
-		if (place == 0)
-		{
-			if (text_field_editing(row))
-				text_field_end(TRUE);
-			else
-				text_field_begin(row ? row : widget, tags_screen.new_map_name,
-					sizeof(tags_screen.new_map_name) - 1, creation_hub_new_map_name_done);
-			ui_play_audio_feedback_sound(SOUND_FORWARD);
-			return TRUE;
-		}
-		if (place == 1 || place == 2)
-			return tags_step(widget, 1);
-		if (place == 3)
-			return creation_hub_build_and_open_map(widget);
-		if (place == 4)
-			return creation_hub_launch_firing_range_now(widget);
-		tags_open_list(list, _tags_list_hub, 0);
-		ui_play_audio_feedback_sound(SOUND_BACK);
-		return TRUE;
-	}
-
-	if (tags_screen.list == _tags_list_kinds)
-	{
-		tags_screen.campaign_maps = (place == 0);
-		if (tags_custom_maps_of_kind_count(tags_screen.campaign_maps) <= 0)
-			return campaign_fail();
-		tags_open_list(list, _tags_list_maps, 0);
-		ui_play_audio_feedback_sound(SOUND_FORWARD);
-		return TRUE;
-	}
-
-	if (tags_screen.list == _tags_list_maps)
-	{
-		short map = tag_injector_map_of(tags_screen.campaign_maps, place);
-		if (map == NONE || !tag_injector_map_open(map))
-			return campaign_fail();
-		tags_screen.map_first = tags_screen.first;
-		tags_screen.map_chosen = place;
-		tags_screen.map = map;
-		tags_open_list(list, _tags_list_categories, 0);
-		ui_play_audio_feedback_sound(SOUND_FORWARD);
-		return TRUE;
-	}
-
-	if (tags_screen.list == _tags_list_categories)
-	{
-		if (place == 0)
-		{
-			short cat;
-			long idx, added = 0, carried = 0;
-			char reason[128] = "";
-
-			creation_hub_ensure_cache();
-			for (cat = 0; cat < NUMBER_OF_TAG_INJECTOR_CATEGORIES; cat++)
-			{
-				long cnt;
-				if (!tag_injector_category_addable(cat))
-					continue;
-				cnt = tag_injector_category_count(cat);
-				for (idx = 0; idx < cnt; idx++)
-				{
-					if (tag_injector_tag_in_profile(tags_screen.profile, cat, idx) == NONE &&
-						tag_injector_tag_add(tags_screen.profile, cat, idx, &carried, reason, sizeof(reason)))
-					{
-						added++;
-					}
-				}
-			}
-			snprintf(tags_screen.action_note, sizeof(tags_screen.action_note),
-				"Extracted %ld new tags into Creation Hub Cache.", added);
-			tags_screen.shown[0] = 0;
-			ui_play_audio_feedback_sound(SOUND_FORWARD);
-			return TRUE;
-		}
-		tags_screen.category_first = tags_screen.first;
-		tags_screen.category_chosen = place;
-		tags_screen.category = (short)(place - 1);
-		if (tag_injector_category_count(tags_screen.category) <= 0)
-			return campaign_fail();
-		tags_open_list(list, _tags_list_tags, 0);
-		ui_play_audio_feedback_sound(SOUND_FORWARD);
-		return TRUE;
-	}
-
-	if (tags_screen.list == _tags_list_tags)
-	{
-		short cat = tags_screen.category;
-		long carried = 0;
-		char reason[128] = "";
-
-		creation_hub_ensure_cache();
-		if (place == 0)
-		{
-			long idx, cnt = tag_injector_category_count(cat), added = 0;
-			for (idx = 0; idx < cnt; idx++)
-			{
-				if (tag_injector_tag_in_profile(tags_screen.profile, cat, idx) == NONE &&
-					tag_injector_tag_add(tags_screen.profile, cat, idx, &carried, reason, sizeof(reason)))
-				{
-					added++;
-				}
-			}
-			snprintf(tags_screen.action_note, sizeof(tags_screen.action_note),
-				"Extracted %ld tags from %s.", added, tag_injector_category_name(cat));
-		}
-		else
-		{
-			long idx = place - 1;
-			long existing = tag_injector_tag_in_profile(tags_screen.profile, cat, idx);
-			if (existing != NONE)
-			{
-				if (!tag_injector_tag_stock(tags_screen.profile, existing))
-					port_tag_profiles_tag_remove(tags_screen.profile, existing);
-				snprintf(tags_screen.action_note, sizeof(tags_screen.action_note), "Removed tag from Cache.");
-			}
-			else if (tag_injector_tag_add(tags_screen.profile, cat, idx, &carried, reason, sizeof(reason)))
-			{
-				snprintf(tags_screen.action_note, sizeof(tags_screen.action_note),
-					"Added to Cache (+%ld sub-tags).", carried);
-			}
-			else
-			{
-				snprintf(tags_screen.action_note, sizeof(tags_screen.action_note),
-					"%s", reason[0] ? reason : "Could not extract tag.");
-				tags_screen.shown[0] = 0;
-				return campaign_fail();
-			}
-		}
-		tags_screen.shown[0] = 0;
-		ui_play_audio_feedback_sound(SOUND_FORWARD);
-		return TRUE;
-	}
-
-	if (tags_screen.list == _tags_list_profile_categories)
-	{
-		if (place == NUMBER_OF_TAG_INJECTOR_CATEGORIES)
-			return creation_hub_launch_firing_range_now(widget);
-		if (place == NUMBER_OF_TAG_INJECTOR_CATEGORIES + 1)
-		{
-			long count = port_tag_profiles_tag_count(tags_screen.profile);
-			long t;
-			for (t = count - 1; t >= 0; t--)
-			{
-				if (!tag_injector_tag_stock(tags_screen.profile, t))
-					port_tag_profiles_tag_remove(tags_screen.profile, t);
-			}
-			snprintf(tags_screen.action_note, sizeof(tags_screen.action_note), "Cleared extracted tags from Cache.");
-			tags_screen.shown[0] = 0;
-			ui_play_audio_feedback_sound(SOUND_BACK);
-			return TRUE;
-		}
-		tags_screen.profile_category_first = tags_screen.first;
-		tags_screen.profile_category_chosen = place;
-		tags_screen.profile_category = place;
-		tags_open_list(list, _tags_list_profile, 0);
-		ui_play_audio_feedback_sound(SOUND_FORWARD);
-		return TRUE;
-	}
-
-	if (tags_screen.list == _tags_list_profile)
-	{
-		if (place == 0)
-			return creation_hub_launch_firing_range_now(widget);
-		tags_screen.profile_tag_first = tags_screen.first;
-		tags_screen.profile_tag_chosen = place;
-		tags_open_list(list, _tags_list_tag, 0);
-		ui_play_audio_feedback_sound(SOUND_FORWARD);
-		return TRUE;
-	}
-
-	if (tags_screen.list == _tags_list_tag)
-	{
-		long tag = tags_profile_category_tag(tags_screen.profile, tags_screen.profile_category,
-			(short)(tags_screen.profile_tag_chosen - 1));
-		if (tag == NONE)
-			return campaign_fail();
-		if (place == 0)
-		{
-			int en = port_tag_profiles_tag_enabled(tags_screen.profile, tag);
-			port_tag_profiles_tag_set_enabled(tags_screen.profile, tag, !en);
-			tags_screen.shown[0] = 0;
-			ui_play_audio_feedback_sound(SOUND_CURSOR);
-			return TRUE;
-		}
-		if (place == 1)
-			return creation_hub_launch_firing_range_now(widget);
-		if (!tag_injector_tag_stock(tags_screen.profile, tag) &&
-			port_tag_profiles_tag_remove(tags_screen.profile, tag))
-		{
-			tags_open_list(list, _tags_list_profile,
-				(short)MIN(tags_screen.profile_tag_chosen,
-					tags_profile_category_count(tags_screen.profile, tags_screen.profile_category)));
-			ui_play_audio_feedback_sound(SOUND_BACK);
-			return TRUE;
-		}
-		return campaign_fail();
-	}
-
-	return TRUE;
-}
-
-static boolean tags_new_profile(struct widget_instance *widget)
-{
-	return creation_hub_launch_firing_range_now(widget);
-}
-
-static boolean tags_profile_button(struct widget_instance *widget)
-{
-	struct widget_instance *list = named(screen_of(widget), "tags_select_list", 0);
-
-	tags_open_list(list, _tags_list_create_map, 0);
-	ui_play_audio_feedback_sound(SOUND_FORWARD);
-	return TRUE;
-}
-
-static boolean tags_back(struct widget_instance *widget, boolean *widget_deleted)
-{
-	struct widget_instance *list = named(screen_of(widget), "tags_select_list", 0);
-
-	if (text_field_editing(NULL))
-	{
-		text_field_end(FALSE);
-		ui_play_audio_feedback_sound(SOUND_BACK);
-		return TRUE;
-	}
-	tag_preview_none();
-	if (tags_screen.list == _tags_list_tag)
-	{
-		tags_open_list(list, _tags_list_profile, tags_screen.profile_tag_chosen);
-		ui_play_audio_feedback_sound(SOUND_BACK);
-		return TRUE;
-	}
-	if (tags_screen.list == _tags_list_profile)
-	{
-		tags_open_list(list, _tags_list_profile_categories, tags_screen.profile_category_chosen);
-		ui_play_audio_feedback_sound(SOUND_BACK);
-		return TRUE;
-	}
-	if (tags_screen.list == _tags_list_tags)
-	{
-		tags_open_list(list, _tags_list_categories, tags_screen.category_chosen);
-		ui_play_audio_feedback_sound(SOUND_BACK);
-		return TRUE;
-	}
-	if (tags_screen.list == _tags_list_categories)
-	{
-		tag_injector_map_close();
-		tags_open_list(list, _tags_list_maps, tags_screen.map_chosen);
-		ui_play_audio_feedback_sound(SOUND_BACK);
-		return TRUE;
-	}
-	if (tags_screen.list == _tags_list_maps)
-	{
-		tags_open_list(list, _tags_list_kinds, tags_screen.campaign_maps ? 0 : 1);
-		ui_play_audio_feedback_sound(SOUND_BACK);
-		return TRUE;
-	}
-	if (tags_screen.list == _tags_list_kinds ||
-		tags_screen.list == _tags_list_create_map ||
-		tags_screen.list == _tags_list_profile_categories)
-	{
-		tags_open_list(list, _tags_list_hub, tags_screen.hub_chosen);
-		ui_play_audio_feedback_sound(SOUND_BACK);
-		return TRUE;
-	}
-	ui_play_audio_feedback_sound(SOUND_BACK);
-	ui_widget_port_go_back(widget);
-	*widget_deleted = TRUE;
-	return TRUE;
 }
 
 /* ---------- Theater Mode (Select GAMEMODE -> THEATER):
@@ -7244,321 +6246,6 @@ static boolean theater_export(void)
 	theater.shown[0] = 0;
 	ui_play_audio_feedback_sound(SOUND_FORWARD);
 	return TRUE;
-}
-
-/* ---------- Dedicated Server Director Screen (Select GAMEMODE -> DEDICATED SERVER):
- * Configure Dedicated / Listen Server name, rotation preset (including Firefight),
- * max players, public listing, AI bots, map sharing, copy CLI command or launch
- * the Web Admin Panel / Listen Server directly from the Halo CE UI. */
-
-#define DEDI_ROWS 8
-
-static char const *const dedi_presets[] = {
-	"FIREFIGHT ROTATION",
-	"SLAYER & CTF MIX",
-	"CLASSIC ALL MODES",
-	"CUSTOM EDITION MIX"
-};
-#define DEDI_PRESET_COUNT ((short)NUMBEROF(dedi_presets))
-
-static char const *const dedi_skills[] = {
-	"easy", "normal", "heroic", "legendary"
-};
-
-static struct
-{
-	short chosen;
-	char server_name[32];
-	short preset_idx;
-	short max_players_idx;
-	boolean public_lobby;
-	short bots_count;
-	short bots_skill_idx;
-	boolean map_share;
-	char status_msg[256];
-} dedi_screen = {
-	0, "OpenCE Dedicated", 0, 4, TRUE, 4, 1, TRUE, ""
-};
-
-static struct widget_instance *dedi_row(struct widget_instance *widget)
-{
-	for (; widget; widget = widget->parent)
-	{
-		if (!strncmp(widget->name, "op_dedi_", 8))
-			return widget;
-	}
-	return NULL;
-}
-
-static boolean multiplayer_player(short controller);
-static void game_name_done(char const *text);
-
-static void dedi_name_done(char const *text)
-{
-	snprintf(dedi_screen.server_name, sizeof(dedi_screen.server_name), "%s",
-		(text && text[0]) ? text : "OpenCE Dedicated");
-	game_name_done(dedi_screen.server_name);
-}
-
-static boolean dedi_server_init(struct widget_instance *list)
-{
-	char const *sk = config_string("bots.skill");
-	short i;
-
-	if (text_field_editing(NULL))
-		text_field_end(FALSE);
-	if (multiplayer.game_name[0])
-		wide_to_text(multiplayer.game_name, dedi_screen.server_name, sizeof(dedi_screen.server_name));
-	if (!dedi_screen.server_name[0])
-		snprintf(dedi_screen.server_name, sizeof(dedi_screen.server_name), "OpenCE Dedicated");
-	dedi_screen.public_lobby = config_boolean("network.host_public") != 0;
-	dedi_screen.map_share = config_boolean("network.map_share") != 0;
-	dedi_screen.bots_count = (short)PIN(config_integer("bots.count"), 0, 15);
-	dedi_screen.bots_skill_idx = 1;
-	for (i = 0; i < 4; i++)
-	{
-		if (sk && !_stricmp(sk, dedi_skills[i]))
-			dedi_screen.bots_skill_idx = i;
-	}
-	dedi_screen.chosen = 0;
-	dedi_screen.status_msg[0] = 0;
-	if (list && !strcmp(list->name, "dedi_select_list"))
-		focus_row(list, 0);
-	return TRUE;
-}
-
-static boolean dedi_server_save(struct widget_instance *widget)
-{
-	char num_buf[16];
-
-	(void)widget;
-	if (text_field_editing(NULL))
-		text_field_end(TRUE);
-	game_name_done(dedi_screen.server_name);
-	multiplayer.maximum_players_index = (short)PIN(dedi_screen.max_players_idx, 0, NUMBEROF(maximum_players) - 1);
-	config_write("network.host_public", dedi_screen.public_lobby ? "true" : "false");
-	config_write("network.map_share", dedi_screen.map_share ? "true" : "false");
-	snprintf(num_buf, sizeof(num_buf), "%d", (int)dedi_screen.bots_count);
-	config_write("bots.count", num_buf);
-	config_write("bots.skill", dedi_skills[PIN(dedi_screen.bots_skill_idx, 0, 3)]);
-	snprintf(dedi_screen.status_msg, sizeof(dedi_screen.status_msg),
-		"Saved Dedicated Server settings to config.toml!");
-	ui_play_audio_feedback_sound(SOUND_FORWARD);
-	return TRUE;
-}
-
-static boolean dedi_server_open_web(struct widget_instance *widget)
-{
-	char cmd[256];
-
-	(void)widget;
-	snprintf(cmd, sizeof(cmd),
-		"opence_server --name \"%s\" --max-players %d %s",
-		dedi_screen.server_name,
-		(int)maximum_players[PIN(dedi_screen.max_players_idx, 0, NUMBEROF(maximum_players) - 1)],
-		dedi_screen.preset_idx == 0 ? "--gametype firefight" : "");
-	platform_clipboard_set(cmd);
-	snprintf(dedi_screen.status_msg, sizeof(dedi_screen.status_msg),
-		"Copied CLI launch command to clipboard:\n%s\nWeb Admin Panel: http://127.0.0.1:8080",
-		cmd);
-	ui_play_audio_feedback_sound(SOUND_FORWARD);
-	return TRUE;
-}
-
-static boolean dedi_server_step(struct widget_instance *widget, short delta)
-{
-	short place = dedi_screen.chosen;
-
-	(void)widget;
-	if (place == 1)
-	{
-		dedi_screen.preset_idx = (short)((dedi_screen.preset_idx + delta + DEDI_PRESET_COUNT) % DEDI_PRESET_COUNT);
-		ui_play_audio_feedback_sound(SOUND_CURSOR);
-	}
-	else if (place == 2)
-	{
-		short cnt = NUMBEROF(maximum_players);
-		dedi_screen.max_players_idx = (short)((dedi_screen.max_players_idx + delta + cnt) % cnt);
-		ui_play_audio_feedback_sound(SOUND_CURSOR);
-	}
-	else if (place == 3)
-	{
-		dedi_screen.public_lobby = !dedi_screen.public_lobby;
-		ui_play_audio_feedback_sound(SOUND_CURSOR);
-	}
-	else if (place == 4)
-	{
-		dedi_screen.bots_count = (short)((dedi_screen.bots_count + delta + 16) % 16);
-		ui_play_audio_feedback_sound(SOUND_CURSOR);
-	}
-	else if (place == 5)
-	{
-		dedi_screen.bots_skill_idx = (short)((dedi_screen.bots_skill_idx + delta + 4) % 4);
-		ui_play_audio_feedback_sound(SOUND_CURSOR);
-	}
-	else if (place == 6)
-	{
-		dedi_screen.map_share = !dedi_screen.map_share;
-		ui_play_audio_feedback_sound(SOUND_CURSOR);
-	}
-	return TRUE;
-}
-
-static boolean dedi_server_choose(struct widget_instance *widget, struct event_record *event, boolean *widget_deleted)
-{
-	struct widget_instance *row = dedi_row(widget);
-	short place = row ? (short)(atoi(row->name + 8) - 1) : dedi_screen.chosen;
-
-	if (place < 0 || place >= DEDI_ROWS)
-		return TRUE;
-	dedi_screen.chosen = place;
-	if (place == 0)
-	{
-		if (text_field_editing(row))
-			text_field_end(TRUE);
-		else
-			text_field_begin(row ? row : widget, dedi_screen.server_name,
-				sizeof(dedi_screen.server_name) - 1, dedi_name_done);
-		ui_play_audio_feedback_sound(SOUND_FORWARD);
-		return TRUE;
-	}
-	if (place >= 1 && place <= 6)
-		return dedi_server_step(widget, 1);
-	if (place == 7)
-	{
-		short controller = event_controller(widget, event);
-		dedi_server_save(widget);
-		multiplayer.gamemode = (dedi_screen.preset_idx == 0) ? _gamemode_firefight : _gamemode_standard;
-		multiplayer.firefight_mode = (dedi_screen.preset_idx == 0);
-		multiplayer.mode = _multiplayer_mode_host_internet;
-		if (!multiplayer_player(controller))
-			return FALSE;
-		p2p_set_hosting_allowed(TRUE);
-		multiplayer.game_private = !dedi_screen.public_lobby;
-		p2p_set_hosting_public(dedi_screen.public_lobby);
-		if (!ui_widget_port_host(widget, event, widget_deleted))
-			return campaign_fail();
-		return ui_widget_port_open(widget,
-			"pc\\main_menu\\multiplayer_type_select\\mp_map_select\\mp_map_select_screen",
-			widget_deleted);
-	}
-	return TRUE;
-}
-
-static void dedi_server_update(struct widget_instance *list)
-{
-	struct widget_instance *row;
-	struct widget_instance *focused = dedi_row(list->focused_child);
-	struct widget_instance *details = list->parameters.list.extended_description;
-	short focused_index = focused ? (short)(atoi(focused->name + 8) - 1) : NONE;
-
-	if (focused_index != NONE && focused_index >= 0 && focused_index < DEDI_ROWS)
-		dedi_screen.chosen = focused_index;
-
-	for (row = list->child; row; row = row->next)
-	{
-		short place;
-		char label[64], val[64];
-		wchar_t wlabel[ROW_TEXT_LENGTH], wval[ROW_TEXT_LENGTH];
-
-		if (strncmp(row->name, "op_dedi_", 8))
-			continue;
-		row->animation.current_frame_index = row == focused ? 1 : 0;
-		place = (short)(atoi(row->name + 8) - 1);
-		row->visible = place >= 0 && place < DEDI_ROWS;
-		if (!row->visible)
-			continue;
-		label[0] = 0;
-		val[0] = 0;
-		switch (place)
-		{
-		case 0:
-			snprintf(label, sizeof(label), "SERVER NAME");
-			if (text_field_editing(row))
-			{
-				char const *typed = profile_text_field_poll();
-				snprintf(val, sizeof(val), "%s_", typed ? typed : "");
-			}
-			else
-			{
-				snprintf(val, sizeof(val), "%s", dedi_screen.server_name);
-			}
-			break;
-		case 1:
-			snprintf(label, sizeof(label), "ROTATION PRESET");
-			snprintf(val, sizeof(val), "%s", dedi_presets[PIN(dedi_screen.preset_idx, 0, DEDI_PRESET_COUNT - 1)]);
-			break;
-		case 2:
-			snprintf(label, sizeof(label), "MAX PLAYERS");
-			snprintf(val, sizeof(val), "%d",
-				(int)maximum_players[PIN(dedi_screen.max_players_idx, 0, NUMBEROF(maximum_players) - 1)]);
-			break;
-		case 3:
-			snprintf(label, sizeof(label), "SERVER LISTING");
-			snprintf(val, sizeof(val), "%s", dedi_screen.public_lobby ? "PUBLIC" : "PRIVATE");
-			break;
-		case 4:
-			snprintf(label, sizeof(label), "AI BOTS");
-			snprintf(val, sizeof(val), "%d", (int)dedi_screen.bots_count);
-			break;
-		case 5:
-			snprintf(label, sizeof(label), "BOT SKILL");
-			snprintf(val, sizeof(val), "%s",
-				dedi_screen.bots_skill_idx == 0 ? "EASY" :
-				dedi_screen.bots_skill_idx == 1 ? "NORMAL" :
-				dedi_screen.bots_skill_idx == 2 ? "HEROIC" : "LEGENDARY");
-			break;
-		case 6:
-			snprintf(label, sizeof(label), "MAP SHARING");
-			snprintf(val, sizeof(val), "%s", dedi_screen.map_share ? "ON" : "OFF");
-			break;
-		default:
-			snprintf(label, sizeof(label), "START LISTEN SERVER");
-			snprintf(val, sizeof(val), "HOST NOW");
-			break;
-		}
-		mods_wide_text(label, wlabel, ROW_TEXT_LENGTH);
-		mods_wide_text(val, wval, ROW_TEXT_LENGTH);
-		text_set(named(row, "dedi_name", 0), wlabel);
-		text_set(named(row, "dedi_state", 0), wval);
-	}
-
-	if (details)
-	{
-		long saved_name_font = mods_screen.fonts[_mod_details_name];
-		short saved_name_width = mods_screen.widths[_mod_details_name];
-		long saved_text_font = mods_screen.fonts[_mod_details_text];
-		short saved_text_width = mods_screen.widths[_mod_details_text];
-		char body[512], wrapped[512];
-		wchar_t wtitle[64], wbody[512];
-
-		mods_screen.fonts[_mod_details_name] = NONE;
-		mods_screen.widths[_mod_details_name] = 0;
-		mods_screen.fonts[_mod_details_text] = NONE;
-		mods_screen.widths[_mod_details_text] = 0;
-		wrapped[0] = 0;
-		mods_wrap("DEDICATED SERVER", wrapped, sizeof(wrapped), _mod_details_name, 2, 0);
-		mods_wide_text(wrapped, wtitle, NUMBEROF(wtitle));
-		text_set_length(named(details, "dedi_details_name", 0), wtitle, NUMBEROF(wtitle));
-		snprintf(body, sizeof(body),
-			"Server: %s\nPreset: %s\nCapacity: %d Players (%d Bots)\nListing: %s | Map Share: %s\n\n%s",
-			dedi_screen.server_name,
-			dedi_presets[PIN(dedi_screen.preset_idx, 0, DEDI_PRESET_COUNT - 1)],
-			(int)maximum_players[PIN(dedi_screen.max_players_idx, 0, NUMBEROF(maximum_players) - 1)],
-			(int)dedi_screen.bots_count,
-			dedi_screen.public_lobby ? "Public" : "Private",
-			dedi_screen.map_share ? "On" : "Off",
-			dedi_screen.status_msg[0] ? dedi_screen.status_msg :
-			"Configure your Dedicated or Listen Server.\n\nSelect START LISTEN SERVER to host immediately in-game, or COPY CLI CMD to copy the headless opence_server launch command (with Web Admin Dashboard on port 8080).");
-		wrapped[0] = 0;
-		mods_wrap(body, wrapped, sizeof(wrapped), _mod_details_text, 13, 0);
-		mods_wide_text(wrapped, wbody, NUMBEROF(wbody));
-		text_set_length(named(details, "dedi_details_text", 0), wbody, NUMBEROF(wbody));
-		mods_screen.fonts[_mod_details_name] = saved_name_font;
-		mods_screen.widths[_mod_details_name] = saved_name_width;
-		mods_screen.fonts[_mod_details_text] = saved_text_font;
-		mods_screen.widths[_mod_details_text] = saved_text_width;
-	}
 }
 
 /* ---- the menu */
@@ -8113,6 +6800,11 @@ unsigned char menu_port_back(void *screen)
 		ui_play_audio_feedback_sound(SOUND_BACK);
 		return 1;
 	}
+	if (faber_social_handle_back())
+	{
+		ui_play_audio_feedback_sound(SOUND_BACK);
+		return 1;
+	}
 	if (list && map_kind_mcc(map_list.kind))
 	{
 		if (mcc_host_list.step == MAP_STEP_DIFFICULTIES)
@@ -8163,6 +6855,15 @@ unsigned char menu_port_back(void *screen)
 			profile_list.step = PROFILE_STEP_EMBLEM;
 			profile_list.emblem_row = 6;
 			focus_row(prof_list, 6);
+			ui_play_audio_feedback_sound(SOUND_BACK);
+			return 1;
+		}
+		if (profile_list.step == PROFILE_STEP_EMBLEM_GRID)
+		{
+			profile_list.emblem.foreground = profile_list.emblem_saved.foreground;
+			profile_list.step = PROFILE_STEP_EMBLEM;
+			profile_list.emblem_row = 0;
+			focus_row(prof_list, 0);
 			ui_play_audio_feedback_sound(SOUND_BACK);
 			return 1;
 		}
@@ -12912,15 +11613,6 @@ void menu_functions_text_box_drawn(struct widget_instance *widget, rectangle2d c
 			return;
 		}
 	}
-	for (row = 0; widget->name && row < NUMBER_OF_TAG_TEXT_BOXES; row++)
-	{
-		if (!strcmp(widget->name, tag_text_box_names[row]))
-		{
-			tags_screen.fonts[row] = draw_string_get_font();
-			tags_screen.widths[row] = (short)(bounds->x1 - bounds->x0);
-			return;
-		}
-	}
 	for (row = 0; widget->name && row < NUMBER_OF_THEATER_TEXT_BOXES; row++)
 	{
 		if (!strcmp(widget->name, theater_text_box_names[row]))
@@ -14751,12 +13443,6 @@ static boolean gamemode_menu_init(struct widget_instance *list)
 			list->focused_child = named(list, "forge_item_inject_tags", 0);
 		return TRUE;
 	}
-	if (list->name && !strcmp(list->name, "creation_hub_select_list"))
-	{
-		if (named(list, "chub_item_create_map", 0))
-			list->focused_child = named(list, "chub_item_create_map", 0);
-		return TRUE;
-	}
 
 	gamemode_apply_disabled_rows(list);
 	if (multiplayer.gamemode == _gamemode_firefight && named(list, "gm_firefight_item", 0))
@@ -14765,10 +13451,6 @@ static boolean gamemode_menu_init(struct widget_instance *list)
 		list->focused_child = named(list, "gm_forge_item", 0);
 	else if (multiplayer.gamemode == _gamemode_theater && named(list, "gm_theater_item", 0))
 		list->focused_child = named(list, "gm_theater_item", 0);
-	else if (multiplayer.gamemode == _gamemode_creation_hub && named(list, "gm_creation_hub_item", 0))
-		list->focused_child = named(list, "gm_creation_hub_item", 0);
-	else if (multiplayer.gamemode == _gamemode_dedi_server && named(list, "gm_dedi_server_item", 0))
-		list->focused_child = named(list, "gm_dedi_server_item", 0);
 	else if (named(list, "gm_standard_item", 0))
 		list->focused_child = named(list, "gm_standard_item", 0);
 	return TRUE;
@@ -14814,22 +13496,6 @@ static boolean gamemode_select_theater(void)
 	return TRUE;
 }
 
-static boolean gamemode_select_creation_hub(void)
-{
-	multiplayer.gamemode = _gamemode_creation_hub;
-	multiplayer.firefight_mode = FALSE;
-	gametype_edit.stale = TRUE;
-	return TRUE;
-}
-
-static boolean gamemode_select_dedi_server(void)
-{
-	multiplayer.gamemode = _gamemode_dedi_server;
-	multiplayer.firefight_mode = FALSE;
-	gametype_edit.stale = TRUE;
-	return TRUE;
-}
-
 static void gamemode_menu_update(struct widget_instance *list)
 {
 	struct widget_instance *desc = list ? list->parameters.list.extended_description : NULL;
@@ -14837,36 +13503,6 @@ static void gamemode_menu_update(struct widget_instance *list)
 
 	if (!list)
 		return;
-
-	if (list->name && !strcmp(list->name, "creation_hub_select_list"))
-	{
-		if (desc)
-		{
-			struct widget_instance *pic = named(desc, "gamemode_options_pic", 0);
-			struct widget_instance *txt = named(desc, "gamemode_options_txt", 0);
-			char const *fc = (list->focused_child && list->focused_child->name) ? list->focused_child->name : "";
-
-			if (pic)
-				pic->animation.current_frame_index = _gamemode_creation_hub;
-			if (txt)
-			{
-				text_set_length(
-					txt,
-					!strcmp(fc, "chub_item_create_map") ?
-						L"CREATE / EDIT MAP\r\nCHOOSE MAP NAME &\r\nBASE MAP, INJECT TAGS" :
-					!strcmp(fc, "chub_item_tag_editor") ?
-						L"TAG CACHE & EDITOR\r\nEXTRACT CUSTOM TAGS,\r\n3D PREVIEW & EDIT" :
-					!strcmp(fc, "chub_item_firing_range") ?
-						L"FORERUNNER TEST RANGE\r\nGUN RANGE, VEHICLES,\r\nANIMATIONS & AI ARENA" :
-					!strcmp(fc, "chub_item_mods_manager") ?
-						L"MODS MANAGER\r\nENABLE, DISABLE &\r\nREORDER MOD PACKAGES" :
-						L"CREATION HUB\r\nMODDING, TAG INJECTION,\r\nMAP CREATION & RANGE",
-					160);
-			}
-			profile_name_show(desc);
-		}
-		return;
-	}
 
 	if (list->name &&
 		(!strcmp(list->name, "forge_menu_select_list") ||
@@ -14940,10 +13576,6 @@ static void gamemode_menu_update(struct widget_instance *list)
 			focused_mode = _gamemode_forge;
 		else if (!strcmp(list->focused_child->name, "gm_theater_item"))
 			focused_mode = _gamemode_theater;
-		else if (!strcmp(list->focused_child->name, "gm_creation_hub_item"))
-			focused_mode = _gamemode_creation_hub;
-		else if (!strcmp(list->focused_child->name, "gm_dedi_server_item"))
-			focused_mode = _gamemode_dedi_server;
 	}
 
 	if (desc)
@@ -14965,10 +13597,6 @@ static void gamemode_menu_update(struct widget_instance *list)
 					L"MAP & SANDBOX EDITOR\r\nBUILD, SPAWN TAGS &\r\nEDIT MAPS SOLO OR\r\nTOGETHER" :
 				focused_mode == _gamemode_theater ?
 					L"THEATER REPLAY STUDIO\r\nWATCH SAVED FILMS\r\nWITH FREE-CAM &\r\nSPEED CONTROLS" :
-				focused_mode == _gamemode_creation_hub ?
-					L"CREATION HUB\r\nTAG CACHE, TAG EDITOR,\r\nMAP CREATOR & RANGE" :
-				focused_mode == _gamemode_dedi_server ?
-					L"DEDICATED SERVER\r\nCONFIGURE & LAUNCH\r\nSERVER ROTATION &\r\nWEB PANEL" :
 					L"STANDARD MULTIPLAYER\r\nSLAYER, CTF, KING,\r\nODDBALL & RACE",
 				160);
 		}
@@ -16849,46 +15477,6 @@ boolean pc_menu_event_function_invoke(
 		{
 			return gamemode_select_theater();
 		}
-		else if (!strcmp(name, "gamemode select creation hub"))
-		{
-			return gamemode_select_creation_hub();
-		}
-		else if (!strcmp(name, "gamemode select dedi server"))
-		{
-			return gamemode_select_dedi_server();
-		}
-		else if (!strcmp(name, "port tags init"))
-		{
-			return tags_screen_reset(widget);
-		}
-		else if (!strcmp(name, "port tags close"))
-		{
-			return tags_screen_close();
-		}
-		else if (!strcmp(name, "port tags choose") || !strcmp(name, "port tags select"))
-		{
-			return tags_choose(widget, widget_deleted);
-		}
-		else if (!strcmp(name, "port tags left"))
-		{
-			return tags_step(widget, -1);
-		}
-		else if (!strcmp(name, "port tags right"))
-		{
-			return tags_step(widget, 1);
-		}
-		else if (!strcmp(name, "port tags back"))
-		{
-			return tags_back(widget, widget_deleted);
-		}
-		else if (!strcmp(name, "port tags new profile") || !strcmp(name, "port tags test"))
-		{
-			return tags_new_profile(widget);
-		}
-		else if (!strcmp(name, "port tags profile button"))
-		{
-			return tags_profile_button(widget);
-		}
 		else if (!strcmp(name, "port theater init") || !strcmp(name, "theater screen init"))
 		{
 			return theater_refresh(widget);
@@ -16908,30 +15496,6 @@ boolean pc_menu_event_function_invoke(
 		else if (!strcmp(name, "port theater export"))
 		{
 			return theater_export();
-		}
-		else if (!strcmp(name, "dedi server init"))
-		{
-			return dedi_server_init(widget);
-		}
-		else if (!strcmp(name, "dedi server choose") || !strcmp(name, "dedi server select"))
-		{
-			return dedi_server_choose(widget, event, widget_deleted);
-		}
-		else if (!strcmp(name, "dedi server left"))
-		{
-			return dedi_server_step(widget, -1);
-		}
-		else if (!strcmp(name, "dedi server right"))
-		{
-			return dedi_server_step(widget, 1);
-		}
-		else if (!strcmp(name, "dedi server save"))
-		{
-			return dedi_server_save(widget);
-		}
-		else if (!strcmp(name, "dedi server copy"))
-		{
-			return dedi_server_open_web(widget);
 		}
 		else if (!strcmp(name, "service record init"))
 		{
@@ -17105,12 +15669,8 @@ void pc_menu_game_data_function_invoke(
 		mp_type_screen_update(widget);
 	else if (!strcmp(name, "service record update"))
 		service_record_update(widget);
-	else if (!strcmp(name, "port tags update"))
-		tags_update(widget);
 	else if (!strcmp(name, "port theater update") || !strcmp(name, "theater screen update"))
 		theater_update(widget);
-	else if (!strcmp(name, "dedi server update"))
-		dedi_server_update(widget);
 }
 
 extern void draw_quad(rectangle2d const *rect, pixel32 color);
@@ -17369,7 +15929,9 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			named(screen, "header_skulls", 0) || named(screen, "skull_anger", 0) ||
 			named(screen, "header_service_record", 0) || named(screen, "sr_tab_0", 0) ||
 			(named(screen, "profile_manager_select_list_2", 0) &&
-			 (profile_list.step == PROFILE_STEP_NAMEPLATE || profile_list.step == PROFILE_STEP_ARMOR)) ||
+			 (profile_list.step == PROFILE_STEP_NAMEPLATE ||
+			  profile_list.step == PROFILE_STEP_EMBLEM_GRID ||
+			  profile_list.step == PROFILE_STEP_ARMOR)) ||
 			(rp_hdr && (rp_hdr->loaded || rp_hdr->loading));
 		if (at_main_menu && !fullscreen_glass)
 	{
@@ -17430,7 +15992,9 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				cached_stats_time = now_ms;
 			}
 			rank_info = cached_rank_info;
-			if ((profile_list.step == PROFILE_STEP_EMBLEM || profile_list.step == PROFILE_STEP_NAMEPLATE) &&
+			if ((profile_list.step == PROFILE_STEP_EMBLEM ||
+				 profile_list.step == PROFILE_STEP_EMBLEM_GRID ||
+				 profile_list.step == PROFILE_STEP_NAMEPLATE) &&
 				profile_list.chosen >= 0 && profile_list.chosen < profile_list.count &&
 				profile_list.indices[profile_list.chosen] == cached_index)
 			{
@@ -17608,6 +16172,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			real_argb_color hdr_col = { 1.0f, 0.16f, 0.59f, 1.0f };
 			wchar_t const *hdr_text =
 				(profile_list.step == PROFILE_STEP_NAMEPLATE) ? L"SELECT NAMEPLATE" :
+				(profile_list.step == PROFILE_STEP_EMBLEM_GRID) ? L"SELECT EMBLEM" :
 				(profile_list.step == PROFILE_STEP_ARMOR) ? L"ARMOR HALL" :
 				(profile_list.step == PROFILE_STEP_EMBLEM) ? L"CUSTOMISE EMBLEM" :
 				(profile_list.step == PROFILE_STEP_COLOR) ? L"CHANGE COLOUR" :
@@ -17639,7 +16204,9 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				}
 			}
 			sel_rank = sel_cached_rank;
-			if (profile_list.step == PROFILE_STEP_EMBLEM || profile_list.step == PROFILE_STEP_NAMEPLATE)
+			if (profile_list.step == PROFILE_STEP_EMBLEM ||
+				profile_list.step == PROFILE_STEP_EMBLEM_GRID ||
+				profile_list.step == PROFILE_STEP_NAMEPLATE)
 			{
 				sel_emblem = profile_list.emblem;
 			}
@@ -17666,13 +16233,37 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				long pid = (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
 					? profile_list.indices[profile_list.chosen] : NONE;
 
-				/* Large Live Emblem Preview Box */
-				menu_draw_quad_rect(456, 114, 562, 220, 0xCC050E1A);
-				menu_draw_quad_rect(456, 114, 562, 116, 0xFF2896FF);
-				menu_draw_quad_rect(456, 218, 562, 220, 0xFF2896FF);
-				menu_draw_quad_rect(456, 114, 458, 220, 0xFF2896FF);
-				menu_draw_quad_rect(560, 114, 562, 220, 0xFF2896FF);
-				firefight_draw_player_emblem(463, 121, 92, &profile_list.emblem, 1.0f);
+				/* Large Live Emblem Preview Box + Primary/Secondary/BG Color Swatches */
+				menu_draw_quad_rect(438, 114, 544, 220, 0xCC050E1A);
+				menu_draw_quad_rect(438, 114, 544, 116, 0xFF2896FF);
+				menu_draw_quad_rect(438, 218, 544, 220, 0xFF2896FF);
+				menu_draw_quad_rect(438, 114, 440, 220, 0xFF2896FF);
+				menu_draw_quad_rect(542, 114, 544, 220, 0xFF2896FF);
+				firefight_draw_player_emblem(445, 121, 92, &profile_list.emblem, 1.0f);
+
+				{
+					static wchar_t const *const s_sw_lbl[3] = { L"P", L"S", L"B" };
+					short sw_idx[3];
+					short si;
+					sw_idx[0] = (short)PIN(profile_list.emblem.primary_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+					sw_idx[1] = (short)PIN(profile_list.emblem.secondary_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+					sw_idx[2] = (short)PIN(profile_list.emblem.background_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+					for (si = 0; si < 3; si++)
+					{
+						short sy0 = (short)(122 + si * 32);
+						short sy1 = (short)(sy0 + 20);
+						boolean row_foc = (erow == (3 + si));
+						pixel32 bord = row_foc ? 0xFF72E2FFUL : 0xAA2896FFUL;
+						menu_draw_quad_rect(552, sy0, 584, sy1, 0xCC06101EUL);
+						menu_draw_quad_rect(552, sy0, 584, (short)(sy0 + 1), bord);
+						menu_draw_quad_rect(552, (short)(sy1 - 1), 584, sy1, bord);
+						menu_draw_quad_rect(552, sy0, 553, sy1, bord);
+						menu_draw_quad_rect(583, sy0, 584, sy1, bord);
+						menu_draw_quad_rect(555, (short)(sy0 + 3), 569, (short)(sy1 - 3), g_emblem_swatch_colors[sw_idx[si]]);
+						menu_draw_unicode_text_scaled_vcentered(571, 582, (real)sy0 + 10.0f, small_font, 0.62f,
+							row_foc ? &white_col : &lbl_col, s_sw_lbl[si]);
+					}
+				}
 
 				menu_draw_unicode_text(414, 226, 604, 246, small_font, 2, &lbl_col, L"LIVE EMBLEM PREVIEW");
 
@@ -17721,7 +16312,12 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 					boolean anim = (erow == 6) && firefight_stats_nameplate_is_animated(profile_list.emblem.nameplate);
 					menu_draw_unicode_text_scaled_vcentered(438, 580, 314.0f, small_font, 0.80f, &unlock_col,
 						anim ? L"UNLOCKED [ANIMATED 60FPS]" : L"UNLOCKED & EQUIPPED");
-					if (erow == 7)
+					if (erow == 0)
+					{
+						menu_draw_unicode_text_scaled_vcentered(438, 580, 336.0f, small_font, 0.78f, &lbl_col,
+							L"ENTER / CLICK TO BROWSE 164 EMBLEMS");
+					}
+					else if (erow == 7)
 					{
 						menu_draw_unicode_text_scaled_vcentered(438, 580, 336.0f, small_font, 0.80f, &lbl_col,
 							L"SHOW OR HIDE MAIN MENU NAMEPLATE");
@@ -17752,7 +16348,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			{
 				static wchar_t const *const s_np_tabs[6] =
 				{
-					L"ALL (72)", L"CORE (10)", L"PRESTIGE (6)", L"EVENTS (4)", L"FLAGS (12)", L"WEAPONS (40)"
+					L"ALL (84)", L"CORE (10)", L"PRESTIGE (6)", L"EVENTS (4)", L"FLAGS (24)", L"WEAPONS (40)"
 				};
 				static short const s_tab_x0[6] = { 36, 102, 176, 268, 352, 432 };
 				static short const s_tab_x1[6] = { 98, 172, 264, 348, 428, 516 };
@@ -17975,6 +16571,169 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				menu_draw_quad_rect(492, 389, 590, 390, 0xAA2896FFUL);
 				menu_draw_unicode_text_scaled_vcentered(496, 586, 377.0f, small_font, 0.78f, &white_col, L"BACK");
 			}
+			else if (profile_list.step == PROFILE_STEP_EMBLEM_GRID)
+			{
+				static wchar_t const *const s_em_tabs[3] =
+				{
+					L"ALL (164)", L"HALO 3 (47)", L"HALO 4 (117)"
+				};
+				static short const s_tab_x0[3] = { 36, 128, 228 };
+				static short const s_tab_x1[3] = { 122, 222, 334 };
+				static short const s_col_x[4] = { 46, 122, 198, 274 };
+				short ids[FIREFIGHT_EMBLEM_FOREGROUND_COUNT];
+				short cnt = em_grid_collect(profile_list.em_tab, ids);
+				short total_rows = (short)((cnt + 3) / 4);
+				short sel_fg = (cnt > 0) ? ids[PIN(profile_list.em_cursor, 0, cnt - 1)] : 0;
+				short c1 = (short)PIN(profile_list.emblem.primary_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+				short c2 = (short)PIN(profile_list.emblem.secondary_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+				short c3 = (short)PIN(profile_list.emblem.background_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+				real_rgb_color sp_rgb = player_profile_get_rgb_color(
+					PIN(profile_list.profiles[profile_list.chosen].primary_color_index, 0, COLOR_COUNT - 1));
+				pixel32 sp_accent = (0xFFU << 24) |
+					((unsigned long)(PIN((long)(sp_rgb.red * 255.0f + 0.5f), 0L, 255L)) << 16) |
+					((unsigned long)(PIN((long)(sp_rgb.green * 255.0f + 0.5f), 0L, 255L)) << 8) |
+					(unsigned long)(PIN((long)(sp_rgb.blue * 255.0f + 0.5f), 0L, 255L));
+				real_argb_color lbl_col = { 1.0f, 0.45f, 0.78f, 1.0f };
+				real_argb_color white_col = { 1.0f, 0.96f, 0.98f, 1.0f };
+				real_argb_color gold_col = { 1.0f, 1.0f, 0.80f, 0.28f };
+				real_argb_color green_col = { 1.0f, 0.35f, 0.92f, 0.55f };
+				real_argb_color muted_col = { 1.0f, 0.68f, 0.78f, 0.90f };
+				short i, r, c;
+				wchar_t cnt_w[40];
+				boolean sel_equipped = (sel_fg == profile_list.emblem_saved.foreground);
+				boolean sel_h3 = (sel_fg < FIREFIGHT_EMBLEM_HALO4_START);
+
+				/* Full clean Forge glass panel backdrop */
+				menu_draw_quad_rect(32, 50, 608, 412, 0xEB050C18UL);
+				menu_draw_quad_rect(32, 50, 608, 51, 0xCC2896FFUL);
+				menu_draw_quad_rect(32, 411, 608, 412, 0xCC2896FFUL);
+				menu_draw_quad_rect(32, 50, 33, 412, 0xCC2896FFUL);
+				menu_draw_quad_rect(607, 50, 608, 412, 0xCC2896FFUL);
+
+				/* 3 Collection Filter Tabs */
+				for (i = 0; i < 3; i++)
+				{
+					boolean active = (profile_list.em_tab == i);
+					menu_draw_quad_rect(s_tab_x0[i], 56, s_tab_x1[i], 76, active ? 0xD814426EUL : 0xB0091828UL);
+					menu_draw_quad_rect(s_tab_x0[i], 56, s_tab_x1[i], 57, active ? 0xFF56D4FFUL : 0x882896FFUL);
+					menu_draw_quad_rect(s_tab_x0[i], 75, s_tab_x1[i], 76, active ? 0xFF56D4FFUL : 0x882896FFUL);
+					menu_draw_unicode_text_scaled_vcentered((short)(s_tab_x0[i] + 4), (short)(s_tab_x1[i] - 4),
+						66.0f, small_font, 0.68f, active ? &white_col : &lbl_col, s_em_tabs[i]);
+				}
+				usnprintf(cnt_w, NUMBEROF(cnt_w) - 1, L"%d / %d",
+					(int)(sel_fg + 1), (int)FIREFIGHT_EMBLEM_FOREGROUND_COUNT);
+				menu_draw_unicode_text(520, 58, 602, 76, small_font, 1, &gold_col, cnt_w);
+
+				/* Left Scrollable 4x5 Emblem Grid */
+				menu_draw_quad_rect(38, 84, 366, 400, 0xAA040A14UL);
+				for (r = 0; r < 5; r++)
+				{
+					for (c = 0; c < 4; c++)
+					{
+						short idx = (short)((profile_list.em_scroll + r) * 4 + c);
+						short tx0, ty0, tx1, ty1;
+						short fg_id;
+						boolean equipped, focused;
+						struct firefight_emblem_info tile_em;
+
+						if (idx >= cnt)
+							continue;
+						fg_id = ids[idx];
+						tx0 = s_col_x[c];
+						tx1 = (short)(tx0 + 68);
+						ty0 = (short)(88 + r * 60);
+						ty1 = (short)(ty0 + 46);
+						equipped = (fg_id == profile_list.emblem_saved.foreground);
+						focused = (idx == profile_list.em_cursor);
+
+						menu_draw_quad_rect(tx0, ty0, tx1, ty1, focused ? 0xCC112A48UL : 0x99081322UL);
+						tile_em = profile_list.emblem;
+						tile_em.foreground = fg_id;
+						firefight_draw_player_emblem((short)(tx0 + 13), (short)(ty0 + 2), 42, &tile_em, 1.0f);
+
+						if (equipped)
+						{
+							menu_draw_quad_rect((short)(tx0 + 1), (short)(ty0 + 1), (short)(tx0 + 20), (short)(ty0 + 11), 0xD80A3018UL);
+							menu_draw_unicode_text_scaled_vcentered((short)(tx0 + 2), (short)(tx0 + 19),
+								(real)ty0 + 6.0f, small_font, 0.50f, &green_col, L"EQ");
+						}
+						if (focused)
+						{
+							menu_draw_quad_rect((short)(tx0 - 2), (short)(ty0 - 2), (short)(tx1 + 2), ty0, 0xFF72E2FFUL);
+							menu_draw_quad_rect((short)(tx0 - 2), ty1, (short)(tx1 + 2), (short)(ty1 + 2), 0xFF72E2FFUL);
+							menu_draw_quad_rect((short)(tx0 - 2), ty0, tx0, ty1, 0xFF72E2FFUL);
+							menu_draw_quad_rect(tx1, ty0, (short)(tx1 + 2), ty1, 0xFF72E2FFUL);
+						}
+						menu_draw_unicode_text_scaled_vcentered(tx0, tx1, (real)ty1 + 7.0f,
+							small_font, 0.56f, focused ? &white_col : &muted_col, g_emblem_fg_names[fg_id]);
+					}
+				}
+				if (total_rows > 5)
+				{
+					short max_scroll = (short)(total_rows - 5);
+					short trk_h = 286;
+					short th_h = (short)MAX(24, (trk_h * 5) / total_rows);
+					short th_y = (short)(88 + ((trk_h - th_h) * profile_list.em_scroll) / MAX(1, max_scroll));
+					menu_draw_quad_rect(358, 88, 363, 374, 0x88102030UL);
+					menu_draw_quad_rect(358, th_y, 363, (short)(th_y + th_h), 0xFF38A8FFUL);
+				}
+
+				/* Right Spacious Live Emblem Preview & Details Card */
+				menu_draw_quad_rect(374, 84, 600, 400, 0xD8071324UL);
+				menu_draw_quad_rect(374, 84, 600, 85, 0xCC2896FFUL);
+				menu_draw_quad_rect(374, 399, 600, 400, 0xCC2896FFUL);
+				menu_draw_quad_rect(374, 84, 375, 400, 0xCC2896FFUL);
+				menu_draw_quad_rect(599, 84, 600, 400, 0xCC2896FFUL);
+
+				menu_draw_unicode_text_scaled_vcentered(384, 590, 97.0f, small_font, 0.72f, &lbl_col, L"LIVE EMBLEM PREVIEW");
+
+				/* Mini Live Nameplate Context Strip */
+				firefight_draw_mcc_nameplate(384, 107, 590, 149, profile_list.emblem.nameplate, sp_accent, 1.0f);
+				menu_draw_quad_rect(386, 109, 588, 147, 0x58050D1AUL);
+				firefight_draw_player_emblem(390, 114, 28, &profile_list.emblem, 1.0f);
+				firefight_draw_mcc_rank_icon(422, 114, 28, t_num, r_in_tour, 1.0f);
+				menu_draw_unicode_text_scaled_vcentered(456, 584, 128.0f, large_font, 0.76f, &white_col,
+					profile_list.profiles[profile_list.chosen].player_name);
+
+				/* Large Centered Multi-Layer Emblem Showcase (84x84) + Live Color Swatches */
+				menu_draw_quad_rect(384, 155, 590, 251, 0xB8040B16UL);
+				menu_draw_quad_rect(384, 155, 590, 156, 0x992896FFUL);
+				firefight_draw_player_emblem(468, 161, 84, &profile_list.emblem, 1.0f);
+
+				/* Active Layer Swatch Indicators (P / S / BG) */
+				menu_draw_unicode_text_scaled_vcentered(392, 412, 174.0f, small_font, 0.62f, &muted_col, L"P");
+				menu_draw_quad_rect(412, 168, 428, 180, g_emblem_swatch_colors[c1]);
+				menu_draw_unicode_text_scaled_vcentered(392, 412, 194.0f, small_font, 0.62f, &muted_col, L"S");
+				menu_draw_quad_rect(412, 188, 428, 200, g_emblem_swatch_colors[c2]);
+				menu_draw_unicode_text_scaled_vcentered(392, 412, 214.0f, small_font, 0.62f, &muted_col, L"BG");
+				menu_draw_quad_rect(412, 208, 428, 220, g_emblem_swatch_colors[c3]);
+
+				/* Collection Pill + Title + Status */
+				menu_draw_quad_rect(384, 258, 502, 274, sel_h3 ? 0xCC12304C : 0xCC1C2648);
+				menu_draw_unicode_text_scaled_vcentered(388, 498, 266.0f, small_font, 0.66f, &lbl_col,
+					sel_h3 ? L"HALO 3 CLASSIC" : L"HALO 4 CLASSIC");
+				menu_draw_quad_rect(508, 258, 590, 274, 0xCC0D281CUL);
+				menu_draw_unicode_text_scaled_vcentered(512, 586, 266.0f, small_font, 0.64f, &gold_col, L"MULTI-LAYER");
+
+				menu_draw_unicode_text_scaled_vcentered(384, 590, 290.0f, large_font, 0.82f, &white_col,
+					g_emblem_fg_names[sel_fg]);
+				menu_draw_unicode_text_scaled_vcentered(384, 590, 310.0f, small_font, 0.72f,
+					sel_equipped ? &green_col : &lbl_col,
+					sel_equipped ? L"UNLOCKED & EQUIPPED" : L"UNLOCKED - CLICK TO EQUIP");
+				menu_draw_unicode_text_scaled_vcentered(384, 590, 336.0f, small_font, 0.64f, &muted_col,
+					L"ARROWS/WHEEL TO BROWSE | Q/E FILTER");
+
+				/* Bottom EQUIP & BACK buttons */
+				menu_draw_quad_rect(384, 364, 482, 390, 0xD8144674UL);
+				menu_draw_quad_rect(384, 364, 482, 365, 0xFF56D4FFUL);
+				menu_draw_quad_rect(384, 389, 482, 390, 0xFF56D4FFUL);
+				menu_draw_unicode_text_scaled_vcentered(388, 478, 377.0f, small_font, 0.78f, &white_col, L"EQUIP");
+
+				menu_draw_quad_rect(492, 364, 590, 390, 0xC00B1C30UL);
+				menu_draw_quad_rect(492, 364, 590, 365, 0xAA2896FFUL);
+				menu_draw_quad_rect(492, 389, 590, 390, 0xAA2896FFUL);
+				menu_draw_unicode_text_scaled_vcentered(496, 586, 377.0f, small_font, 0.78f, &white_col, L"BACK");
+			}
 			else if (profile_list.step == PROFILE_STEP_ARMOR)
 			{
 				static char const *const s_sp_presets[FABER_SPARTAN_PRESET_COUNT] =
@@ -18020,91 +16779,95 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				menu_draw_unicode_text_scaled_vcentered(46, 360, 83.0f, small_font, 0.60f, &green_col,
 					L"100% OPENCE CROSS-PLAY COMPATIBLE (CLIENT RENDER)");
 
-				/* 14 Interactive Rows */
-				for (r = 0; r < 14; r++)
+				/* Interactive Armor Rows (14 for Spartan-II, 10 for Sangheili Elite) */
 				{
-					short ry0 = (short)(94 + r * 19);
-					short ry1 = (short)(ry0 + 18);
-					boolean foc = (profile_list.armor_cursor == r);
-					wchar_t left_w[32];
-					wchar_t right_w[48];
-					short swatch_color_idx = -1;
+					short row_cnt = armor_hall_row_count(species);
+					for (r = 0; r < row_cnt; r++)
+					{
+						short lr = armor_hall_logical_row(species, r);
+						short ry0 = (short)(94 + r * 19);
+						short ry1 = (short)(ry0 + 18);
+						boolean foc = (profile_list.armor_cursor == r);
+						wchar_t left_w[32];
+						wchar_t right_w[48];
+						short swatch_color_idx = -1;
 
-					menu_draw_quad_rect(42, ry0, 364, ry1, foc ? 0xD8143F68UL : ((r & 1) ? 0x90071222UL : 0x70050E1CUL));
-					if (foc)
-					{
-						menu_draw_quad_rect(42, ry0, 364, (short)(ry0 + 1), 0xFF72E2FFUL);
-						menu_draw_quad_rect(42, (short)(ry1 - 1), 364, ry1, 0xFF72E2FFUL);
-					}
+						menu_draw_quad_rect(42, ry0, 364, ry1, foc ? 0xD8143F68UL : ((r & 1) ? 0x90071222UL : 0x70050E1CUL));
+						if (foc)
+						{
+							menu_draw_quad_rect(42, ry0, 364, (short)(ry0 + 1), 0xFF72E2FFUL);
+							menu_draw_quad_rect(42, (short)(ry1 - 1), 364, ry1, 0xFF72E2FFUL);
+						}
 
-					left_w[0] = 0;
-					right_w[0] = 0;
-					if (r == 0)
-					{
-						ustrncpy(left_w, L"SPECIES", NUMBEROF(left_w) - 1);
-						ustrncpy(right_w, (species == _faber_species_elite) ? L"< SANGHEILI ELITE >" : L"< SPARTAN-II >", NUMBEROF(right_w) - 1);
-					}
-					else if (r == 1)
-					{
-						char const *pname = (species == _faber_species_elite)
-							? faber_armor_elite_preset_name(profile_list.armor.elite_preset)
-							: s_sp_presets[PIN(profile_list.armor.spartan_preset, 0, FABER_SPARTAN_PRESET_COUNT - 1)];
-						char tmp[48];
-						ustrncpy(left_w, L"PRESET", NUMBEROF(left_w) - 1);
-						snprintf(tmp, sizeof(tmp), "< %s >", pname ? pname : "Standard");
-						text_widen(right_w, NUMBEROF(right_w), tmp);
-					}
-					else if (r >= 2 && r <= 9)
-					{
-						short slot = (short)(r - 2);
-						char const *sname = faber_armor_slot_name(species, slot);
-						char const *pname = faber_armor_perm_name(species, slot, profile_list.armor.region_perms[slot]);
-						char tmp[48];
-						text_widen(left_w, NUMBEROF(left_w), sname ? sname : "SLOT");
-						snprintf(tmp, sizeof(tmp), "< %s >", pname ? pname : "Standard");
-						text_widen(right_w, NUMBEROF(right_w), tmp);
-					}
-					else if (r == 10)
-					{
-						swatch_color_idx = (short)PIN(profile_list.armor.primary_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
-						ustrncpy(left_w, L"PRIMARY COLOR", NUMBEROF(left_w) - 1);
-						usnprintf(right_w, NUMBEROF(right_w) - 1, L"< %s >", g_halo_color_names[swatch_color_idx]);
-					}
-					else if (r == 11)
-					{
-						swatch_color_idx = (short)PIN(profile_list.armor.secondary_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
-						ustrncpy(left_w, L"SECONDARY COLOR", NUMBEROF(left_w) - 1);
-						usnprintf(right_w, NUMBEROF(right_w) - 1, L"< %s >", g_halo_color_names[swatch_color_idx]);
-					}
-					else if (r == 12)
-					{
-						swatch_color_idx = (short)PIN(profile_list.armor.visor_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
-						ustrncpy(left_w, (species == _faber_species_elite) ? L"PLASMA GLOW" : L"VISOR TINT", NUMBEROF(left_w) - 1);
-						usnprintf(right_w, NUMBEROF(right_w) - 1, L"< %s >", g_halo_color_names[swatch_color_idx]);
-					}
-					else
-					{
-						short c_idx = firefight_stats_get_country_code_idx(sel_index);
-						char tmp[48];
-						ustrncpy(left_w, L"NATIONALITY", NUMBEROF(left_w) - 1);
-						snprintf(tmp, sizeof(tmp), "< %s [%s] >",
-							firefight_stats_country_name_str(c_idx), firefight_stats_country_code_str(c_idx));
-						text_widen(right_w, NUMBEROF(right_w), tmp);
-					}
+						left_w[0] = 0;
+						right_w[0] = 0;
+						if (lr == 0)
+						{
+							ustrncpy(left_w, L"SPECIES", NUMBEROF(left_w) - 1);
+							ustrncpy(right_w, (species == _faber_species_elite) ? L"< SANGHEILI ELITE >" : L"< SPARTAN-II >", NUMBEROF(right_w) - 1);
+						}
+						else if (lr == 1)
+						{
+							char const *pname = (species == _faber_species_elite)
+								? faber_armor_elite_preset_name(profile_list.armor.elite_preset)
+								: s_sp_presets[PIN(profile_list.armor.spartan_preset, 0, FABER_SPARTAN_PRESET_COUNT - 1)];
+							char tmp[48];
+							ustrncpy(left_w, L"PRESET", NUMBEROF(left_w) - 1);
+							snprintf(tmp, sizeof(tmp), "< %s >", pname ? pname : "Standard");
+							text_widen(right_w, NUMBEROF(right_w), tmp);
+						}
+						else if (lr >= 2 && lr <= 9)
+						{
+							short slot = (short)(lr - 2);
+							char const *sname = faber_armor_slot_name(species, slot);
+							char const *pname = faber_armor_perm_name(species, slot, profile_list.armor.region_perms[slot]);
+							char tmp[48];
+							text_widen(left_w, NUMBEROF(left_w), sname ? sname : "SLOT");
+							snprintf(tmp, sizeof(tmp), "< %s >", pname ? pname : "Standard");
+							text_widen(right_w, NUMBEROF(right_w), tmp);
+						}
+						else if (lr == 10)
+						{
+							swatch_color_idx = (short)PIN(profile_list.armor.primary_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+							ustrncpy(left_w, L"PRIMARY COLOR", NUMBEROF(left_w) - 1);
+							usnprintf(right_w, NUMBEROF(right_w) - 1, L"< %s >", g_halo_color_names[swatch_color_idx]);
+						}
+						else if (lr == 11)
+						{
+							swatch_color_idx = (short)PIN(profile_list.armor.secondary_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+							ustrncpy(left_w, L"SECONDARY COLOR", NUMBEROF(left_w) - 1);
+							usnprintf(right_w, NUMBEROF(right_w) - 1, L"< %s >", g_halo_color_names[swatch_color_idx]);
+						}
+						else if (lr == 12)
+						{
+							swatch_color_idx = (short)PIN(profile_list.armor.visor_color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+							ustrncpy(left_w, (species == _faber_species_elite) ? L"PLASMA GLOW" : L"VISOR TINT", NUMBEROF(left_w) - 1);
+							usnprintf(right_w, NUMBEROF(right_w) - 1, L"< %s >", g_halo_color_names[swatch_color_idx]);
+						}
+						else
+						{
+							short c_idx = firefight_stats_get_country_code_idx(sel_index);
+							char tmp[48];
+							ustrncpy(left_w, L"NATIONALITY", NUMBEROF(left_w) - 1);
+							snprintf(tmp, sizeof(tmp), "< %s [%s] >",
+								firefight_stats_country_name_str(c_idx), firefight_stats_country_code_str(c_idx));
+							text_widen(right_w, NUMBEROF(right_w), tmp);
+						}
 
-					menu_draw_unicode_text_scaled_vcentered(48, 178, (real)ry0 + 9.0f, small_font, 0.68f,
-						foc ? &white_col : &lbl_col, left_w);
-					if (swatch_color_idx >= 0)
-					{
-						real_rgb_color sw_rgb = player_profile_get_rgb_color(PIN(swatch_color_idx, 0, COLOR_COUNT - 1));
-						pixel32 sw_argb = (0xFFU << 24) |
-							((unsigned long)(PIN((long)(sw_rgb.red * 255.0f + 0.5f), 0L, 255L)) << 16) |
-							((unsigned long)(PIN((long)(sw_rgb.green * 255.0f + 0.5f), 0L, 255L)) << 8) |
-							(unsigned long)(PIN((long)(sw_rgb.blue * 255.0f + 0.5f), 0L, 255L));
-						menu_draw_quad_rect(180, (short)(ry0 + 3), 194, (short)(ry1 - 3), sw_argb);
+						menu_draw_unicode_text_scaled_vcentered(48, 178, (real)ry0 + 9.0f, small_font, 0.68f,
+							foc ? &white_col : &lbl_col, left_w);
+						if (swatch_color_idx >= 0)
+						{
+							real_rgb_color sw_rgb = player_profile_get_rgb_color(PIN(swatch_color_idx, 0, COLOR_COUNT - 1));
+							pixel32 sw_argb = (0xFFU << 24) |
+								((unsigned long)(PIN((long)(sw_rgb.red * 255.0f + 0.5f), 0L, 255L)) << 16) |
+								((unsigned long)(PIN((long)(sw_rgb.green * 255.0f + 0.5f), 0L, 255L)) << 8) |
+								(unsigned long)(PIN((long)(sw_rgb.blue * 255.0f + 0.5f), 0L, 255L));
+							menu_draw_quad_rect(180, (short)(ry0 + 3), 194, (short)(ry1 - 3), sw_argb);
+						}
+						menu_draw_unicode_text_scaled_vcentered(198, 360, (real)ry0 + 9.0f, small_font, 0.68f,
+							foc ? &white_col : &muted_col, right_w);
 					}
-					menu_draw_unicode_text_scaled_vcentered(198, 360, (real)ry0 + 9.0f, small_font, 0.68f,
-						foc ? &white_col : &muted_col, right_w);
 				}
 
 				/* Xbox Elite Auto-Extraction Bar + Re-scan Button */
@@ -18122,12 +16885,32 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				/* Right Armor Showcase Preview */
 				menu_draw_quad_rect(376, 54, 602, 404, 0xD8071324UL);
 				menu_draw_quad_rect(376, 54, 602, 55, 0xCC2896FFUL);
-				firefight_draw_hd_spartan_colored(398, 66, 580, 300,
-					profile_list.armor.primary_color,
-					profile_list.armor.secondary_color,
-					species, 1.0f);
+				if (!menu_chief_draw_loadout(380, 58, 598, 280, &profile_list.armor, TRUE))
+				{
+					menu_draw_unicode_text_scaled_vcentered(388, 590, 169.0f, small_font, 0.68f, &lbl_col,
+						L"LOADING 3D MODEL...");
+				}
 				firefight_draw_player_emblem(384, 64, 28, &sel_emblem, 1.0f);
 				firefight_draw_mcc_rank_icon(566, 64, 28, t_num, r_in_tour, 1.0f);
+
+				/* 3D Showcase Interactive Controls: < TURN | WEAPON [R] | TURN > */
+				{
+					char const *wname = menu_chief_current_weapon_name(species);
+					wchar_t wlabel[32];
+					text_widen(wlabel, NUMBEROF(wlabel), wname ? wname : "WEAPON [R]");
+
+					menu_draw_quad_rect(384, 282, 438, 300, 0xC00B1E34UL);
+					menu_draw_quad_rect(384, 282, 438, 283, 0x993CB4FFUL);
+					menu_draw_unicode_text_scaled_vcentered(386, 436, 291.0f, small_font, 0.56f, &lbl_col, L"< TURN");
+
+					menu_draw_quad_rect(442, 282, 536, 300, 0xC8102A48UL);
+					menu_draw_quad_rect(442, 282, 536, 283, 0xCC56D4FFUL);
+					menu_draw_unicode_text_scaled_vcentered(444, 534, 291.0f, small_font, 0.54f, &white_col, wlabel);
+
+					menu_draw_quad_rect(540, 282, 594, 300, 0xC00B1E34UL);
+					menu_draw_quad_rect(540, 282, 594, 283, 0x993CB4FFUL);
+					menu_draw_unicode_text_scaled_vcentered(542, 592, 291.0f, small_font, 0.56f, &lbl_col, L"TURN >");
+				}
 
 				/* Unlock & Status Card */
 				menu_draw_quad_rect(384, 306, 594, 364, 0xB8040B16UL);
@@ -18135,10 +16918,12 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				if (loadout_ok)
 				{
 					menu_draw_unicode_text_scaled_vcentered(392, 586, 320.0f, small_font, 0.74f, &green_col, L"UNLOCKED & READY TO EQUIP");
-					menu_draw_unicode_text_scaled_vcentered(392, 586, 342.0f, small_font, 0.66f, &muted_col,
-						(species == _faber_species_elite)
-							? L"Uses Xbox Sangheili tags when loaded"
-							: L"All 8 armor permutation slots active");
+					menu_draw_unicode_text_scaled_vcentered(392, 586, 342.0f, small_font, 0.62f, &muted_col,
+						menu_chief_species_ready(species)
+							? L"3D live preview ready (A/D turn, R weapon)"
+							: ((species == _faber_species_elite)
+								? L"Loading Sangheili 3D donor model..."
+								: L"Loading 3D donor model..."));
 				}
 				else
 				{
@@ -18164,9 +16949,25 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				sp_color = (short)PIN(sp_color, 0, COLOR_COUNT - 1);
 				faber_armor_get_loadout(sel_index, &sel_ar);
 				if (profile_list.step == PROFILE_STEP_SELECT)
-					firefight_draw_hd_spartan_colored(454, 108, 566, 240, sp_color, sel_ar.secondary_color, sel_ar.species, 1.0f);
+				{
+					sel_ar.primary_color = (byte)sp_color;
+					if (!menu_chief_draw_loadout(454, 108, 566, 240, &sel_ar, FALSE))
+					{
+						real_argb_color load_col = { 1.0f, 0.45f, 0.78f, 1.0f };
+						menu_draw_unicode_text_scaled_vcentered(456, 564, 174.0f, small_font, 0.60f, &load_col,
+							L"LOADING 3D MODEL...");
+					}
+				}
 				else
-					firefight_draw_hd_spartan_colored(436, 108, 586, 396, sp_color, sel_ar.secondary_color, sel_ar.species, 1.0f);
+				{
+					sel_ar.primary_color = (byte)sp_color;
+					if (!menu_chief_draw_loadout(436, 108, 586, 396, &sel_ar, TRUE))
+					{
+						real_argb_color load_col = { 1.0f, 0.45f, 0.78f, 1.0f };
+						menu_draw_unicode_text_scaled_vcentered(438, 584, 252.0f, small_font, 0.64f, &load_col,
+							L"LOADING 3D MODEL...");
+					}
+				}
 				/* Draw Custom Emblem & MCC Rank Icon in the top corners of the Spartan preview box */
 				firefight_draw_player_emblem(435, 108, 28, &sel_emblem, 1.0f);
 				firefight_draw_mcc_rank_icon(553, 108, 28, t_num, r_in_tour, 1.0f);
@@ -18175,7 +16976,13 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 	}
 	else if (named(screen, "color_select_list_2", 0) || named(screen, "color_select_list", 0))
 	{
-		firefight_draw_hd_spartan(436, 108, 586, 396, (short)PIN(color_list.color, 0, COLOR_COUNT - 1), 1.0f);
+		short ci = (short)PIN(color_list.color, 0, COLOR_COUNT - 1);
+		if (!menu_chief_draw(436, 108, 586, 396, ci, TRUE))
+		{
+			real_argb_color load_col = { 1.0f, 0.45f, 0.78f, 1.0f };
+			menu_draw_unicode_text_scaled_vcentered(438, 584, 252.0f, small_font, 0.64f, &load_col,
+				L"LOADING 3D MODEL...");
+		}
 	}
 
 	/* 3. Bot & Scoring Options Screen: Live Campaign / Firefight Score Multiplier Display */
@@ -18635,7 +17442,8 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 
 			/* Top Left: Character & Armor Summary */
 			menu_draw_quad_rect(34, 84, 210, 304, 0xAA071324UL);
-			firefight_draw_hd_spartan_colored(48, 92, 196, 248, ar.primary_color, ar.secondary_color, ar.species, 1.0f);
+			if (!menu_chief_draw_loadout(44, 88, 200, 248, &ar, FALSE))
+				menu_draw_unicode_text_scaled_vcentered(48, 196, 168.0f, small_font, 0.58f, &lbl_col, L"LOADING 3D MODEL...");
 			snprintf(line, sizeof(line), "%s (%s)",
 				(ar.species == _faber_species_elite) ? "SANGHEILI" : "SPARTAN-II",
 				(ar.species == _faber_species_elite) ? faber_armor_elite_preset_name(ar.elite_preset) : "Custom");
@@ -19012,7 +17820,8 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 
 				/* Armor showcase */
 				menu_draw_quad_rect(70, 96, 214, 344, 0xAA081424UL);
-				firefight_draw_hd_spartan_colored(82, 106, 202, 296, rp->armor.primary_color, rp->armor.secondary_color, rp->armor.species, 1.0f);
+				if (!menu_chief_draw_loadout(76, 102, 208, 298, &rp->armor, FALSE))
+					menu_draw_unicode_text_scaled_vcentered(78, 206, 200.0f, small_font, 0.58f, &lbl_col, L"LOADING 3D MODEL...");
 				snprintf(buf, sizeof(buf), "%s", (rp->armor.species == _faber_species_elite) ? "SANGHEILI ELITE" : "SPARTAN-II");
 				text_widen(wb, NUMBEROF(wb), buf);
 				menu_draw_unicode_text_scaled_vcentered(74, 210, 320.0f, small_font, 0.64f, &lbl_col, wb);
@@ -19357,7 +18166,11 @@ boolean menu_functions_handle_pointer(struct halo_ui_pointer const *pointer)
 
 		if (pointer->wheel_steps != 0)
 		{
-			armor_hall_adjust(pid, profile_list.armor_cursor, (pointer->wheel_steps > 0) ? 1 : -1);
+			if (pointer->x >= 376 && pointer->x <= 602 && pointer->y >= 54 && pointer->y <= 304)
+				menu_chief_rotate_by((real)pointer->wheel_steps * 0.35f);
+			else
+				armor_hall_adjust(pid, armor_hall_logical_row(profile_list.armor.species, profile_list.armor_cursor),
+					(pointer->wheel_steps > 0) ? 1 : -1);
 			return TRUE;
 		}
 		if (pointer->right_clicks > 0)
@@ -19373,7 +18186,8 @@ boolean menu_functions_handle_pointer(struct halo_ui_pointer const *pointer)
 		if (pointer->moved && pointer->x >= 42 && pointer->x <= 364)
 		{
 			short r;
-			for (r = 0; r < 14; r++)
+			short row_cnt = armor_hall_row_count(profile_list.armor.species);
+			for (r = 0; r < row_cnt; r++)
 			{
 				short ry0 = (short)(94 + r * 19);
 				if (pointer->y >= ry0 && pointer->y < ry0 + 18)
@@ -19388,6 +18202,7 @@ boolean menu_functions_handle_pointer(struct halo_ui_pointer const *pointer)
 			short cx = pointer->click_x;
 			short cy = pointer->click_y;
 			short r;
+			short row_cnt = armor_hall_row_count(profile_list.armor.species);
 			if (cy >= 56 && cy <= 74)
 			{
 				if (cx >= 42 && cx <= 198 && profile_list.armor.species != _faber_species_spartan)
@@ -19396,15 +18211,33 @@ boolean menu_functions_handle_pointer(struct halo_ui_pointer const *pointer)
 					armor_hall_adjust(pid, 0, 1);
 				return TRUE;
 			}
-			for (r = 0; r < 14; r++)
+			for (r = 0; r < row_cnt; r++)
 			{
 				short ry0 = (short)(94 + r * 19);
 				if (cx >= 42 && cx <= 364 && cy >= ry0 && cy < ry0 + 18)
 				{
 					profile_list.armor_cursor = r;
-					armor_hall_adjust(pid, r, (cx < 200) ? -1 : 1);
+					armor_hall_adjust(pid, armor_hall_logical_row(profile_list.armor.species, r), (cx < 200) ? -1 : 1);
 					return TRUE;
 				}
+			}
+			if (cy >= 282 && cy <= 300 && cx >= 384 && cx <= 594)
+			{
+				if (cx <= 438)
+					menu_chief_rotate_by(-0.45f);
+				else if (cx >= 442 && cx <= 536)
+				{
+					menu_chief_cycle_weapon(profile_list.armor.species);
+					ui_play_audio_feedback_sound(SOUND_CURSOR);
+				}
+				else if (cx >= 540)
+					menu_chief_rotate_by(0.45f);
+				return TRUE;
+			}
+			if (cx >= 376 && cx <= 602 && cy >= 54 && cy <= 281)
+			{
+				menu_chief_rotate_by(0.55f);
+				return TRUE;
 			}
 			if (cy >= 372 && cy <= 398)
 			{
@@ -19592,6 +18425,172 @@ boolean menu_functions_handle_pointer(struct halo_ui_pointer const *pointer)
 				profile_list.emblem_row = 6;
 				if (prof_list)
 					focus_row(prof_list, 6);
+				ui_play_audio_feedback_sound(SOUND_BACK);
+				return TRUE;
+			}
+		}
+
+		return TRUE;
+	}
+
+	if (named(screen, "profile_manager_select_list_2", 0) &&
+		profile_list.step == PROFILE_STEP_EMBLEM_GRID)
+	{
+		static short const s_tab_x0[3] = { 36, 128, 228 };
+		static short const s_tab_x1[3] = { 122, 222, 334 };
+		static short const s_col_x[4] = { 46, 122, 198, 274 };
+		short ids[FIREFIGHT_EMBLEM_FOREGROUND_COUNT];
+		short cnt = em_grid_collect(profile_list.em_tab, ids);
+		short total_rows = (short)((cnt + 3) / 4);
+		short max_scroll = (short)MAX(0, total_rows - 5);
+		struct widget_instance *prof_list = named(screen, "profile_manager_select_list_2", 0);
+		long pid = (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
+			? profile_list.indices[profile_list.chosen] : NONE;
+
+		if (pointer->wheel_steps != 0)
+		{
+			profile_list.em_scroll = (short)PIN(profile_list.em_scroll - pointer->wheel_steps, 0, max_scroll);
+			ui_play_audio_feedback_sound(SOUND_CURSOR);
+		}
+
+		if (pointer->right_clicks > 0)
+		{
+			profile_list.emblem.foreground = profile_list.emblem_saved.foreground;
+			profile_list.step = PROFILE_STEP_EMBLEM;
+			profile_list.emblem_row = 0;
+			if (prof_list)
+				focus_row(prof_list, 0);
+			ui_play_audio_feedback_sound(SOUND_BACK);
+			return TRUE;
+		}
+
+		if (pointer->moved && cnt > 0)
+		{
+			short r, c;
+			for (r = 0; r < 5; r++)
+			{
+				short ty0 = (short)(88 + r * 60);
+				short ty1 = (short)(ty0 + 52);
+				if (pointer->y < ty0 || pointer->y > ty1)
+					continue;
+				for (c = 0; c < 4; c++)
+				{
+					short tx0 = s_col_x[c];
+					short tx1 = (short)(tx0 + 68);
+					short idx = (short)((profile_list.em_scroll + r) * 4 + c);
+					if (idx < cnt && pointer->x >= tx0 && pointer->x <= tx1)
+					{
+						if (profile_list.em_cursor != idx)
+						{
+							profile_list.em_cursor = idx;
+							profile_list.emblem.foreground = ids[idx];
+						}
+						break;
+					}
+				}
+			}
+		}
+
+		if (pointer->left_clicks > 0)
+		{
+			short cx = pointer->click_x;
+			short cy = pointer->click_y;
+			short i, r, c;
+
+			if (cy >= 54 && cy <= 78)
+			{
+				for (i = 0; i < 3; i++)
+				{
+					if (cx >= s_tab_x0[i] && cx <= s_tab_x1[i])
+					{
+						profile_list.em_tab = i;
+						cnt = em_grid_collect(profile_list.em_tab, ids);
+						profile_list.em_cursor = 0;
+						profile_list.em_scroll = 0;
+						if (cnt > 0)
+							profile_list.emblem.foreground = ids[0];
+						ui_play_audio_feedback_sound(SOUND_CURSOR);
+						return TRUE;
+					}
+				}
+			}
+
+			for (r = 0; r < 5; r++)
+			{
+				short ty0 = (short)(88 + r * 60);
+				short ty1 = (short)(ty0 + 54);
+				if (cy < ty0 || cy > ty1)
+					continue;
+				for (c = 0; c < 4; c++)
+				{
+					short tx0 = s_col_x[c];
+					short tx1 = (short)(tx0 + 68);
+					short idx = (short)((profile_list.em_scroll + r) * 4 + c);
+					if (idx < cnt && cx >= tx0 && cx <= tx1)
+					{
+						short fg_id = ids[idx];
+						boolean unlocked = (pid == NONE) ||
+							firefight_stats_emblem_fg_unlocked(pid, fg_id, NULL, 0, NULL, NULL);
+						profile_list.em_cursor = idx;
+						profile_list.emblem.foreground = fg_id;
+						if (!unlocked)
+						{
+							ui_play_audio_feedback_sound(SOUND_ERROR);
+						}
+						else if (profile_list.emblem_saved.foreground == fg_id)
+						{
+							profile_list.step = PROFILE_STEP_EMBLEM;
+							profile_list.emblem_row = 0;
+							if (prof_list)
+								focus_row(prof_list, 0);
+							ui_play_audio_feedback_sound(SOUND_FORWARD);
+						}
+						else
+						{
+							profile_list.emblem_saved.foreground = fg_id;
+							if (pid != NONE)
+								firefight_stats_set_emblem(pid, &profile_list.emblem_saved);
+							ui_play_audio_feedback_sound(SOUND_FORWARD);
+						}
+						return TRUE;
+					}
+				}
+			}
+
+			if ((cx >= 384 && cx <= 482 && cy >= 364 && cy <= 390) ||
+				(cx >= 370 && cx <= 480 && cy >= 412 && cy <= 448))
+			{
+				if (cnt > 0)
+				{
+					short fg_id = ids[PIN(profile_list.em_cursor, 0, cnt - 1)];
+					boolean unlocked = (pid == NONE) ||
+						firefight_stats_emblem_fg_unlocked(pid, fg_id, NULL, 0, NULL, NULL);
+					if (!unlocked)
+					{
+						ui_play_audio_feedback_sound(SOUND_ERROR);
+						return TRUE;
+					}
+					profile_list.emblem.foreground = fg_id;
+					profile_list.emblem_saved.foreground = fg_id;
+					if (pid != NONE)
+						firefight_stats_set_emblem(pid, &profile_list.emblem_saved);
+				}
+				profile_list.step = PROFILE_STEP_EMBLEM;
+				profile_list.emblem_row = 0;
+				if (prof_list)
+					focus_row(prof_list, 0);
+				ui_play_audio_feedback_sound(SOUND_FORWARD);
+				return TRUE;
+			}
+
+			if ((cx >= 492 && cx <= 590 && cy >= 364 && cy <= 390) ||
+				(cx >= 490 && cx <= 605 && cy >= 412 && cy <= 448))
+			{
+				profile_list.emblem.foreground = profile_list.emblem_saved.foreground;
+				profile_list.step = PROFILE_STEP_EMBLEM;
+				profile_list.emblem_row = 0;
+				if (prof_list)
+					focus_row(prof_list, 0);
 				ui_play_audio_feedback_sound(SOUND_BACK);
 				return TRUE;
 			}

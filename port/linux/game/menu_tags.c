@@ -415,7 +415,7 @@ static char const *const port_function_names[] =
 	/* (the gametype editor's OPENCE OPTIONS: OpenCE's gametypes, game_modes.c) */
 	"mp profile init opence options", "mp profile set opence options",
 	"gamemode menu init", "gamemode select standard", "gamemode select ranked", "gamemode select firefight",
-	"gamemode select forge", "gamemode select theater", "gamemode select creation hub", "gamemode select dedi server",
+	"gamemode select forge", "gamemode select theater",
 	"service record init", "service record select tab", "service record check leaderboards",
 	"service record export json", "service record copy id", "service record link account",
 	"service record medals prev", "service record medals next",
@@ -436,14 +436,8 @@ static char const *const port_function_names[] =
 	/* (the main menu's Mods: menu_functions.c) */
 	"port mods init", "port mods close", "port mods toggle", "port mods move up", "port mods move down",
 	"port mods save", "port mods accept",
-	/* (the Creation Hub / Tag Injector: menu_functions.c) */
-	"port tags init", "port tags close", "port tags choose", "port tags left", "port tags right", "port tags back",
-	"port tags new profile", "port tags profile button",
 	/* (the Theater: menu_functions.c) */
 	"port theater init", "port theater watch", "port theater record", "port theater delete", "port theater export",
-	/* (Dedicated Server Director UI: menu_functions.c) */
-	"dedi server init", "dedi server choose", "dedi server left", "dedi server right",
-	"dedi server open web", "dedi server copy", "dedi server save",
 	/* (Server Setup's SKULLS row, a co-op game's) */
 	"ss skulls", "ss invite qr back",
 	"ss tag profile change", "mp tag profiles init", "mp tag profile choose",
@@ -501,8 +495,8 @@ static char const *const port_game_data_input_names[] =
 	"port renderer textbox",
 	/* (the skulls screen's ticks and help; Gameplay's ALL SKULLS shown) */
 	"skulls screen update", "gameplay screen update",
-	/* (the main menu's Mods and Creation Hub / Tag Injector and Theater) */
-	"port mods update", "port tags update", "port theater update", "dedi server update",
+	/* (the main menu's Mods and Theater) */
+	"port mods update", "port theater update",
 	"mp tag profiles update",
 	"port mcc share update", "port mcc share text",
 	"port mcc downloads update", "port mcc downloads text",

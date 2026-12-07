@@ -1546,13 +1546,15 @@ static const struct config_setting config_settings[] =
 		"halostats.cc." },
 
 	{ "social.global_chat", _config_boolean, "true", "HALO_SOCIAL_GLOBAL_CHAT", _environment_value, _platform_all,
-		"Enable built-in halostats.cc Global & Friend Chat panel ([T]) and\n"
+		"Enable built-in halostats.cc Global & Friend Chat panel ([T] / [U]) and\n"
 		"live Social Roster drawer ([F10])." },
 	{ "social.profanity_filter", _config_boolean, "true", "HALO_SOCIAL_PROFANITY_FILTER", _environment_value, _platform_all,
 		"Filter profanity in Global and Direct social chat messages." },
 	{ "social.show_presence", _config_boolean, "true", "HALO_SOCIAL_SHOW_PRESENCE", _environment_value, _platform_all,
 		"Broadcast your current menu, map, and joinable lobby status to\n"
 		"friends on halostats.cc." },
+	{ "social.status", _config_string, "\"online\"", "HALO_SOCIAL_STATUS", _environment_value, _platform_all,
+		"Social presence status on halostats.cc: \"online\", \"away\", or \"offline\" (Appear Offline)." },
 
 	{ "update.auto", _config_boolean, "true", "HALO_UPDATE_AUTO", _environment_value, _platform_all,
 		"Look for a new version when the game starts, and offer to update to it;\n"

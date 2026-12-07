@@ -22,11 +22,12 @@
 
 ## Expanding on OpenCE & Continued Compatibility
 
-**OpenCE : Faber** builds directly on the native C decompilation and cross-platform architecture of **OpenCE** (`build-435`, based on Xbox build `01.01.14.2342`), transforming Halo: Combat Evolved into a complete creation and replayable sandbox platform while preserving **100% compatibility** with standard OpenCE installations:
+**OpenCE : Faber (`FaberCE v2.22.0`)** builds directly on the native C decompilation and cross-platform architecture of **OpenCE** (`build-486` / `cda675c8`, based on Xbox build `01.01.14.2342`), transforming Halo: Combat Evolved into a connected Firefight, Forge, Theater, and Competitive Sandbox suite while preserving **100% compatibility** with standard OpenCE installations:
 
-- **Shared Root & Zero Conflicts:** OpenCE : Faber reads your existing `maps/`, `custom_maps/`, `mcc_maps/`, `saves/`, `config.toml`, `brokers.txt`, and `masters.txt` directly. All Faber-exclusive tag caches, custom UI panels, marker bundles, and creator attributions live cleanly inside `Faber_data/`.
+- **Shared Root & Zero Conflicts:** OpenCE : Faber reads your existing `maps/`, `custom_maps/`, `mcc_maps/`, `saves/`, `config.toml`, `brokers.txt`, and `masters.txt` directly. All Faber-exclusive tag caches, custom UI panels, marker bundles, cosmetics, and creator attributions live cleanly inside `Faber_data/`.
 - **Network Cross-Play & Forge Isolation:** Standard Multiplayer supports OpenCE protocol version `44` with `43–44` cross-play compatibility, while live Forge Multiplayer sessions isolate into `FORGE_NETWORK_VERSION` (`0x4631`) so stock lobbies are never disrupted.
-- **Standalone, Drop-In & Self-Updating:** Download **`FaberCE-windows-release.zip`** (a complete standalone replacement for OpenCE shipping `FaberCE.exe`, `SDL3.dll`, `brokers.txt`, `masters.txt`, `init.txt.example`, `gametypes/`, licenses, and `Faber_data/`), drop `FaberCE.exe` + `Faber_data/` into an existing OpenCE directory if desired, and stay current via isolated self-update checks against `SutlabSol/OpenCE-Faber` (`update.faber_repository`) that never interfere with stock OpenCE (`halo.exe`).
+- **Standalone & Self-Updating:** Download **`FaberCE-windows-release.zip`** (a complete standalone release shipping `FaberCE.exe`, `SDL3.dll`, `talking-timer.bin`, `brokers.txt`, `masters.txt`, `init.txt.example`, `gametypes/`, licenses, `README.md`, `CHANGELOG.md`, and `Faber_data/`) and stay current via isolated self-update checks against `SutlabSol/OpenCE-Faber` (`update.faber_repository`) that never interfere with stock OpenCE (`halo.exe`).
+- **HaloStats.cc & Social Comms (`https://halostats.cc`):** Sync your Service Record, Firefight/Social/Ranked stats, 96 daily & weekly Challenges, 1,000G Achievements, Global Online Players board, and live multi-channel `[F10]` / `[T]` Social & Chat network using zero-account offline **Ed25519 profile keys**.
 - **Cross-Compatible Custom Maps & Saves:** Maps forged or modified in **OpenCE : Faber** export as standard Halo Custom Edition `.map` files in `custom_maps/` within vanilla OpenCE's memory layout (`22 MB` Xbox / `23 MB` Custom Edition tag cache, `0x81A00000` game-state base), complete with baked tags and AI encounters, so maps and mid-mission campaign checkpoint saves stay interchangeable with standard OpenCE and OpenForge installations.
 - **Original Campaign & Upgrades Intact:** All upstream OpenCE features—including 128-player P2P/LAN netcode, 4-player split-screen, Campaign Co-Op, MCC Workshop map support, the Enemy & Weapon Randomizer, 40 Skulls, Daily Challenges, and High-Res HUD/Text—remain fully intact.
 
@@ -38,14 +39,14 @@
 ## Features
 
 ### 1. Unified Select Gamemode Hub
-Opening **Multiplayer** presents the Halo Custom Edition-styled **Select Gamemode** hub with seven dedicated modes:
+Opening **Multiplayer** presents the Halo Custom Edition-styled **Select Gamemode** hub with five dedicated modes:
 - **STANDARD:** Classic Halo CE Multiplayer & Co-Op Campaign over Split-Screen, System Link (LAN), or Internet Play (up to 128 players).
 - **RANKED:** Competitive skill-ranked playlists featuring persistent Halo 3-style **1–50 Skill Ranks** alongside Career XP progression.
 - **FIREFIGHT:** Wave-based survival on **any** Campaign or Multiplayer map with dynamic dropships, Pelicans, skulls, and generator defense.
 - **FORGE:** Real-time 3D In-Engine World Editor & Multiplayer Co-Op Sandbox with cross-map `.ftag` runtime cloning.
 - **THEATER:** Automatic match film recording (`.ocreplay`) and in-engine replay playback with free-roam camera director controls.
-- **CREATION HUB:** Map creation wizard, live in-game Tag Editor, custom tag cache manager, and the **4-Zone Forerunner Firing Range**.
-- **DEDICATED SERVER:** In-game Dedicated / Listen Server Director, map rotation builder, one-click CLI generator, and live Web Admin Panel.
+
+*(Headless dedicated servers continue to work via OpenCE's `--server` CLI; see [`docs/dedicated_server.md`](docs/dedicated_server.md).)*
 
 ---
 
@@ -77,16 +78,11 @@ Edit any map in real time, solo or in online Co-Op Forge sessions:
 
 ---
 
-### 4. Creation Hub, In-Game Tag Editor & 4-Zone Forerunner Firing Range
-
-The **Creation Hub** streamlines map authoring, weapon/character tuning, and live combat testing without leaving the game:
-- **Create / Edit a Map & Cross-Format Tag Injection (`MCC ↔ CE ↔ Xbox`):** Choose your new map's name, pick any base map to build from, and inject weapons, vehicles, and AI actors bidirectionally between **Halo 1 MCC**, **Halo Custom Edition**, and **Xbox** maps via portable `FABB` v2 tag bundles—complete with 3D model/texture previews, live tag injection toggles (`game.randomizer_tag_profile`), and native-scale MCC HUD preservation.
-- **Live In-Game Tag Editor:** Tune weapon and actor tag parameters in real time—including fire rate, rounds per second, damage min/max, spread cones, recoil, projectile velocity, magazine capacity, reserve ammo, and AI shield/body vitality—and commit edits back to your tag cache or target map.
-- **4-Zone Forerunner Firing Range:** A purpose-built Forerunner testing facility featuring distant `a30`-style Forerunner beam emitter structures and **5 interactive `c_uplink` computer terminals** (walk up to any terminal and press **`E`** to open its Halo CE configuration menu):
-  1. **35m Gun Range Corridor (`35m × 2m`):** Features a central weapon spawn table flanked by the **Weapon Dispenser** terminal on the left and the **Target Settings** terminal on the right. Configure target type, shields/health, and range (`5m–30m`) while tracking live HUD ballistics telemetry: **DPS**, **TTK (Time-to-Kill)**, **Spread Circle Diameter (m)**, and **Accuracy %**.
-  2. **Vehicle & Flight Test Arena (`40m × 25m × 50m` Open-Roof Skybox):** Includes a **Vehicle Spawner** terminal & spawn pad alongside a **Track AI Settings** terminal to spawn AI targets inside the track. Exiting the arena automatically cleans up active track AI and optionally despawns unattended vehicles.
-  3. **Animation & Model Inspection Zone:** Equipped with an **Animation Inspector** terminal and live mirror view to inspect 1st/3rd-person weapon and biped animation states.
-  4. **Enclosed AI Fight Room:** Features a **Fight Room AI** terminal outside the doorway to spawn active combat AI bipeds that move, strafe, and shoot back inside the arena (and automatically despawn when the player exits the room).
+### 4. In-Game Social Drawer, Global Online Board & Live Chat (`[F10]` / `[T]`)
+Stay connected across main menus, lobbies, custom UI maps, and [`https://halostats.cc`](https://halostats.cc):
+- **Right-Edge Vertical `S O C I A L` Tab (`[F10]`):** Smooth slide-out Forge-styled drawer with **`FRIENDS`**, **`ONLINE`** (global active players directory with one-click `+ADD`), **`LOBBY`**, and **`REQ`** tabs plus persistent friend codes (`FBR-XXXX`).
+- **Online / Away / Appear Offline Presence (`social.status`):** Click the drawer status pill (or run `/status online|away|offline` in chat) to switch your live presence state across both in-game drawers and the **HaloStats.cc** directory.
+- **Multi-Channel `[T]` / `[U]` Chat Popup:** Send real-time Ed25519/HMAC-authenticated messages across **Global**, **Clan**, **Friends**, and **DM** channels synced directly with HaloStats.cc Comms.
 
 ---
 
@@ -98,11 +94,8 @@ Relive and analyze your best Campaign, Firefight, and Multiplayer matches:
 
 ---
 
-### 6. Dedicated Server Director & Web Admin Dashboard
-Host and manage servers directly from the game UI or headlessly via CLI:
-- **In-Game Server Setup Screen:** Scrollable setup screen for Server Name, UDP Port, Max Players, Public/Private listing, Password, Map & Gametype Rotation Presets, AI Bot fill count/difficulty, Firefight scaling, and Web Admin Port.
-- **Instant Listen Server or Headless CLI:** Start hosting immediately in-game, or click **Copy CLI Command** to copy the exact `--server` command line for a headless Windows/Linux dedicated server.
-- **Embedded Web Admin Panel (`http://127.0.0.1:8080`):** Includes a built-in dark-themed Web Admin Dashboard accessible from any browser for live player/scoreboard monitoring, advancing the map rotation, kicking/banning players, and executing RCON console commands.
+### 6. Dedicated Server CLI
+Run headless Windows or Linux dedicated servers via `--server` (`--port`, `--name`, `init.txt`, `gametypes/` templates, and the embedded web status interface); see [`docs/dedicated_server.md`](docs/dedicated_server.md) for CLI flags and deployment examples.
 
 ---
 
@@ -118,14 +111,15 @@ Host and manage servers directly from the game UI or headlessly via CLI:
 
 ---
 
-### 9. Service Record, Career Ranks & Spartan Customization
+### 9. Service Record, Armor Hall, Challenges & HaloStats.cc Sync
 - **Halo 3 / MCC-Style Progression:** Earn persistent Career XP and climb through military ranks and **1–50 Competitive Skill Ranks**, rendered live on the top-right Main Menu nameplate and in-game scoreboard.
-- **Service Record & Medal Chest:** View lifetime Kills, Deaths, K/D Ratio, Campaign & Firefight high scores, and a visual **Medal Chest** tracking every earned spree and multikill medal.
-- **2-Layer Emblem & Armor Customization:** Customize your Spartan's armor color (18 colors) and build a personalized 2-layer emblem from 50 foreground icons, 32 background shapes, primary/secondary/tertiary colors, and foreground layer toggle.
+- **3D Armor Hall (Spartan-II & Sangheili Elite):** Inspect and customize your live rotating 3D Spartan-II and Sangheili Elite models directly inside Main Menus—including custom UI maps—with armor presets, primary/secondary/glow colors, weapon swaps (`[R]`), and rotation controls.
+- **164 Halo 3 & Halo 4 Emblems + 84 Nameplates:** Customize a 2-layer emblem from **164 deduplicated Halo 3 & Halo 4 foregrounds** × **16 beveled backgrounds** with 32-bit color palette accuracy, plus **84 high-res nameplates** (including 24 country flags & seasonal live-event rewards).
+- **96-Challenge Rotation, 1,000G Achievements & HaloStats.cc:** Track Daily/Weekly Challenges and 1,000G Achievements in-game and sync automatically to [`https://halostats.cc`](https://halostats.cc) via local **Ed25519 profile keys** (with private Firefight / Social / Ranked K/D split, visibility controls, and 6-digit web pairing).
 
 ---
 
-### 10. Online Co-Op, Gameplay & Engine Enhancements (OpenCE `build-435`)
+### 10. Online Co-Op, Gameplay & Engine Enhancements (OpenCE `build-486`)
 Recent engine synchronization and Faber stability passes also include:
 - **Online Co-Op & Custom Scene Fixes:** Prioritizes scripted/cutscene cameras over spectating, fixes collision-safe horizontal host-follow camera positioning, queues BSP volume trigger crossings until co-op synchronization completes (with scripted BSP switch hold and stranded player rescue), and validates player placement with safe-location retries and checkpoint rewind.
 - **Custom Edition Menus & Controls:** Adds in-game **Choose Team** support and map-authored pause/settings widgets on Custom Edition maps, full **Controller Remapping**, and expanded Server Setup options.
@@ -143,8 +137,8 @@ You need your own copy of **Halo: Combat Evolved** map files (no `.map` files ar
 
 ---
 
-### Option A: Full Standalone Release (Recommended)
-Use `FaberCE-windows-release.zip` from [Releases](https://github.com/SutlabSol/OpenCE-Faber/releases/latest) if you want a complete, ready-to-run replacement for stock OpenCE:
+### Full Standalone Release
+Use `FaberCE-windows-release.zip` from [Releases](https://github.com/SutlabSol/OpenCE-Faber/releases/latest) — a complete, self-contained installation:
 1. Download **`FaberCE-windows-release.zip`** from the [Releases](https://github.com/SutlabSol/OpenCE-Faber/releases/latest) page and extract it to a new folder (e.g. `C:\Games\FaberCE\`).
 2. Copy your `maps/` folder (or Halo Xbox `.iso` / `.xiso`) and optional `custom_maps/` / `mcc_maps/` folders into that directory.
 3. Launch **`FaberCE.exe`**.
@@ -163,13 +157,6 @@ FaberCE/
 ├── custom_maps/            # (User-provided) Halo Custom Edition .map files & resource maps
 └── mcc_maps/               # (Optional) Local Halo 1 MCC packages
 ```
-
----
-
-### Option B: Drop-In Beside an Existing OpenCE Folder
-If you already have an OpenCE folder with your maps, saves, and `config.toml`:
-1. Extract **`FaberCE.exe`** and the **`Faber_data/`** folder (plus updated `SDL3.dll` if newer) into your existing OpenCE folder.
-2. Launch **`FaberCE.exe`**. It reads your existing `maps/`, `custom_maps/`, `saves/`, and `config.toml`, and keeps its own self-updater (`update.faber_repository`) isolated from stock `halo.exe`.
 
 ---
 

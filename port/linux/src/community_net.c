@@ -42,7 +42,7 @@ struct community_net_slot
 	int ticket;
 	int status;
 	char url[COMMUNITY_NET_URL_MAXIMUM];
-	char headers[160];
+	char headers[1024];
 	char *body;
 	char *answer;
 	int answer_size;

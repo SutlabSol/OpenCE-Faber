@@ -19,25 +19,35 @@ extern "C" {
 #endif
 
 #define FABER_SOCIAL_MAX_FRIENDS 48
+#define FABER_SOCIAL_MAX_ONLINE 48
 #define FABER_SOCIAL_MAX_REQUESTS 16
 #define FABER_SOCIAL_MAX_MESSAGES 48
 #define FABER_SOCIAL_MAX_CHAT_LEN 180
 
+enum faber_social_status
+{
+	_social_status_offline = 0,
+	_social_status_online = 1,
+	_social_status_away = 2
+};
+
 enum faber_social_drawer_tab
 {
 	_social_tab_friends = 0,
-	_social_tab_lobby = 1,
-	_social_tab_recent = 2,
+	_social_tab_online = 1,
+	_social_tab_lobby = 2,
 	_social_tab_requests = 3,
 	FABER_SOCIAL_TAB_COUNT = 4
 };
 
 enum faber_social_chat_channel
 {
-	_chat_channel_global = 0,
-	_chat_channel_party = 1,
-	_chat_channel_dm = 2,
-	FABER_CHAT_CHANNEL_COUNT = 3
+	_faber_chat_global = 0,
+	_faber_chat_clan = 1,
+	_faber_chat_friends = 2,
+	_faber_chat_ingame = 3,
+	_faber_chat_team = 4,
+	FABER_CHAT_CHANNEL_COUNT = 5
 };
 
 struct faber_social_friend
@@ -49,6 +59,8 @@ struct faber_social_friend
 	short players_cur;
 	short players_max;
 	char join_address[64];
+	char clan_tag[8];
+	short status_code;
 	boolean online;
 	boolean joinable;
 	short country_idx;
@@ -74,8 +86,10 @@ struct faber_social_message
 	char target_id[24];
 	char body[FABER_SOCIAL_MAX_CHAT_LEN];
 	char join_code[64];
+	char clan_tag[8];
 	long timestamp_sec;
 	short country_idx;
+	boolean is_dm;
 };
 
 struct faber_social_invite
@@ -122,11 +136,16 @@ struct faber_remote_profile
 void faber_social_initialize(void);
 void faber_social_update(void);
 void faber_social_draw(boolean in_main_menu);
+void faber_social_on_ingame_chat(char const *sender_name, char const *text, boolean is_team);
 boolean faber_social_handle_pointer(struct halo_ui_pointer const *pointer);
 boolean faber_social_is_drawer_open(void);
 boolean faber_social_is_chat_open(void);
 boolean faber_social_is_typing(void);
+boolean faber_social_recently_closed_esc(void);
+boolean faber_social_handle_back(void);
 void faber_social_toggle_drawer(void);
+short faber_social_get_status(void);
+void faber_social_cycle_status(void);
 void faber_social_open_dm(char const *player_id, char const *gamertag);
 void faber_social_send_invite(char const *player_id);
 void faber_social_request_friend(char const *code_or_name);

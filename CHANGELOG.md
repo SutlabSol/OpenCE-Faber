@@ -1,5 +1,73 @@
 # Changelog
 
+## FaberCE v2.22.0
+- Fixed custom UI main menu maps breaking the 3D animated Spartan-II & Sangheili Elite showcase (`menu_chief.c` now checks `cache_files_loaded_scenario_type()` and loads after `mods_tags_loaded()` in `cache_files.c`).
+- Deleted legacy 2D Spartan sprite fallback (`hd_spartan_data.h`, `bake_hd_spartan_asset.py`, `hd_spartan_mk5_source.jpg`, `firefight_draw_hd_spartan*`) and fixed the 5x duplicate `04. CHEST / TORSO` row bug on the Armor Hall Sangheili Elite tab (`menu_functions.c`).
+- Fixed signed Chat & Heartbeat HTTP `401` errors caused by `headers[160]` truncation in `community_net.c` (expanded to `headers[1024]`), and added HTTP response status logging, error toasts, and immediate poll refresh in `faber_social.c`.
+- Added Global `ONLINE` Players board (`online_players[]` in `halostats-web` + `ONLINE` tab in-game with `+ADD`) and persistent `ONLINE` / `AWAY` / `OFFLINE` presence status (`social.status` config, clickable status pill in the Social drawer, `/status` chat command, and live sync on `https://halostats.cc`).
+
+## FaberCE v2.21.2
+
+- **9-Slice / 3-Slice / Icon Atlas UV Fix (`firefight_hud.c`)**:
+  - Replaced `draw_bitmap_in_rect()` (which ignored `bitmap_rect->x0/y0` and stamped top-left border pixels across interior slices) with direct UV-sliced `ff_draw_bitmap_uv()` (`rasterizer_psuedo_dynamic_screen_quad_draw`) in `ff_draw_9slice()`, `ff_draw_3slice()`, `ff_draw_3slice_v()`, and `firefight_draw_social_icon()`, eliminating the 3x3 blue cross-lines and doubled button caps.
+- **Vertical Right-Edge `S O C I A L` Tab, Flush-Right Slide-Out Drawer & Widescreen Chat Text Fix (`bake_social_ui_assets.py`, `firefight_hud.c`, `faber_social.c`)**:
+  - Baked left-rounded, flush-right Forge UI textures (`social_forge_drawer_right.png`, `social_forge_side_tab_normal.png`, `social_forge_side_tab_focus.png`) directly from the Halo CE Forge menu bitmaps.
+  - Replaced the bottom-left Social button with an animated vertical center-justified `S O C I A L` slide-out handle and flush-right Social Roster drawer, while keeping `[T] CHAT` / `[U] CHAT` docked cleanly in the bottom-left corner.
+  - Switched `faber_social_draw()` and `faber_social_handle_pointer()` to full-screen `[0 .. halo_screen_width()]` coordinates with explicit `clip_rect` bounds in `soc_draw_text()`, fixing the 16:9 negative-X text clipping that hid `[T] CHAT`.
+
+## FaberCE v2.21.1
+
+- **Forge Mode Menu Images & Fonts for Chat / Social UI (`tools/bake_social_ui_assets.py`, `firefight_hud.c`, `faber_social.c`)**:
+  - Generated Chat & Social UI panels, channel tabs, pill inputs, and action buttons directly from the exact Halo CE / Forge Mode source PNGs (`objectives_left/center/right`, `pausebox_left/center/right`, `option_bkds_sm`, `text_button_background`) as crisp 9-slice and 3-slice `D3DFMT_A8R8G8B8` textures (`social_forge_*.png` & `faber_social_ui_data.h`).
+  - Rebuilt [T]/[U] Chat and [F10] Social Roster rendering in `faber_social.c` to use `ui_theme_font(TRUE/FALSE)` (`ui\large_ui` / `ui\small_ui`) and `ui_theme_accent_color()` (`#2896FF`), preserving the compact panel footprint and updated pointer hitboxes.
+- **Emblem Placement, Glow Removal & HD Quality Upgrade (`tools/bake_emblem_nameplate_assets.py`, `menu_functions.c`)**:
+  - Switched Halo 3 emblem extraction to per-row blob seam splitting + 6x Lanczos UnsharpMask + crisp sigmoid AA, and upgraded Halo 4 extraction with per-row local background subtraction, neon chart-glow elimination, and optical centroid centering + inscribed radial scaling so all 164 multi-layer emblems sit cleanly inside beveled backgrounds.
+  - Fixed `PROFILE_STEP_EMBLEM_GRID` header (`SELECT EMBLEM`), `fullscreen_glass` overlap suppression, live preview state sync, and right-card 84x84 showcase centering in `menu_functions.c`, synced 1:1 to `halostats.cc`.
+
+## FaberCE v2.21.0
+
+- **164 Multi-Layer Halo 3 & Halo 4 Emblems + Scrollable Emblem Picker (`tools/bake_emblem_nameplate_assets.py`, `halo_firefight.h`, `firefight_hud.c`, `firefight_stats.c`, `menu_functions.c`, `halostats-web/`)**:
+  - Replaced the 32 hand-coded foreground emblems with **164 deduplicated multi-layer Halo 3 (47 unique classics) & Halo 4 (all 117 foregrounds)** extracted directly from the official Halo 3 and Halo 4 emblem sheets with primary, secondary (toggleable detail), and background alpha layers (`mcc_emblem_fg[164]` + `16x11` `1024x704` `emblems_fg_atlas.png`).
+  - Expanded the in-game hardware emblem icon texture cache (`s_hw_icon_cache[128]`), unlocked all 164 Halo 3 & Halo 4 foreground emblems cleanly by default, and added a scrollable 4x5 **Visual Emblem Picker Grid** (`PROFILE_STEP_EMBLEM_GRID`) with `ALL (164)`, `HALO 3 (47)`, and `HALO 4 (117)` filter tabs plus live color/toggle previews accessible directly from Row 0 (`Emblem: <Name> >`).
+  - Synchronized `halostats.cc` 1:1 with `164` emblems (`emblems_fg_atlas.png?v=2.21.0`) across the Directory, Service Records, and Header badge.
+
+## FaberCE v2.20.2
+
+- **Social & Multi-Channel Chat Fixes + Forge-Glass UI Redesign (`port/linux/game/faber_social.c`, `port/linux/src/port_config.c`)**:
+  - Added `faber_social_is_main_menu()` (`_scenario_type_main_menu` & `cache_file_loaded_map_name()`) because Halo keeps `game_in_progress()` true on `ui.map`, fixing broken `[T]` hotkey opening, unresponsive bottom-left chat button, accidental map-browse chat triggers, and misplaced in-game tabs on the Main Menu.
+  - Replaced the `F11` Global Chat conflict (SDL fullscreen toggle) with unbound **`[U]`** (`_key_u`) across menus and matches, while keeping `[T]` on menus.
+  - Fixed the 16:9 107px pointer hitbox offset in `faber_social_handle_pointer()`, added single-press `Esc` / `[X]` / outside-click dismissal, and drained opening hotkeys so typing never starts with a stray `'t'`/`'u'`.
+  - Redesigned the bottom-left buttons (`[T] CHAT` + `[F10] SOCIAL (N)`), open multi-channel chat panel, and Social Roster drawer using clean Forge UI translucent navy-cyan glass without double-boxed headers or bitmap icons.
+- **Emblem Editor & Armor Hall Color Accuracy (`port/linux/game/menu_functions.c`)**:
+  - Fixed `g_halo_color_names[18]` to match the canonical Halo CE 18-color table (`White`, `Black`, `Red`, `Blue`, `Gray`, `Yellow`, `Green`, `Pink`, `Purple`, `Cyan`, `Cobalt`, `Orange`, `Teal`, `Sage`, `Brown`, `Tan`, `Maroon`, `Salmon`) 1:1 with the renderer and `halostats.cc`, added live P/S/B color swatches in the Emblem Editor, and guarded Emblem arrow keys while typing in Social Chat.
+- **GAMEMODE Menu Cleanup (`tools/port_settings.py`, `main_menu.multiplayer_type_select.xml`, `menu_tags.c`, `menu_functions.c`)**:
+  - Removed `CREATION HUB` and `DEDICATED SERVER` entries, screens, assets (`header_creation_hub`, `header_dedi_server`, logos), and associated C handlers from the GAMEMODE menu while preserving `--server` CLI hosting and Forge Tag Options.
+
+## FaberCE v2.20.1
+
+- **Armor Hall 3D Showcase Polish (`port/linux/game/menu_chief.c`)**:
+  - Fixed 16:9 / widescreen 3D preview viewport centering by shifting the render panel by `halo_screen_ui_offset_current()` and restoring the exact prior offset state.
+  - Corrected SpecOps Elite donor model path (`characters\elite\elite_special\elite_special`) and calibrated full-body Sangheili camera framing.
+  - Guarded `pose_blend_begin` with `pose_valid` so early rotation/weapon inputs never interpolate from uninitialized zero quaternions.
+- **In-Game Social & Input Guard Sweep (`port/linux/game/faber_social.c`, `faber_social.h`, `port/forge/src/forge_hooks.c`, `port/linux/game/menu_functions.c`)**:
+  - Wired `faber_social_update()` and `faber_social_draw(FALSE)` during active gameplay and fell back to `hud_get_font_index()` on multiplayer/campaign maps so `[F11]` multi-channel chat (`GLOBAL`/`CLAN`/`FRIENDS`/`IN-GAME`/`TEAM`) and `[F10]` roster render cleanly in matches.
+  - Fixed the `network_chat_typing()` self-deadlock while typing in Social Chat, widened the 5-tab chat header bar to prevent tab/pill overlap, split the bottom-left status chip into Roster vs Chat click zones, and added `faber_social_handle_back()` + `faber_social_recently_closed_esc()` + typing guards so Escape and hotkeys never bleed into underlying menus or pause screens.
+
+## FaberCE v2.20.0
+
+- **3D Animated Armor Hall — Spartan & Sangheili Elite (`port/linux/game/menu_chief.c`, `menu_functions.c`)**:
+  - Added real-time animated 3D model showcase rendering (`_render_model_menu_bit`) for both **Spartan-II** (`characters\cyborg\cyborg`) and **Sangheili Elite** (`characters\elite\elite` & `characters\elite\elite special`) with live region permutations (Minor, Major, Zealot/Commander, SpecOps, Custom), primary/secondary/visor/plasma tinting, interactive mouse-drag & right-stick rotation, held UNSC/Covenant weapons (including Energy Sword), and `[R]` / button weapon cycling.
+- **Halo 3-Style Multi-Layer Emblems & 24 Synchronized Country Flags (`tools/bake_emblem_nameplate_assets.py`, `firefight_hud.c`, `firefight_stats.c`, `menu_functions.c`, `halostats-web/`)**:
+  - Redesigned all 32 emblem foregrounds and 16 backgrounds with authentic Halo 3-style beveled silhouettes and a true toggleable Secondary layer, synchronized 1:1 with `halostats.cc`.
+  - Fixed country flag name/image misalignment across in-game menus and `halostats.cc` and expanded country flag nameplates from 12 to **24 countries** (`np_60..np_83`).
+- **Social Roster & Multi-Channel Chat Overhaul (`port/linux/game/faber_social.c`, `firefight_hud.c`, `network_chat.c`, `halostats-web/functions/api/social.js`)**:
+  - Replaced legacy chrome with a sleek Halo CE / Forge translucent navy-cyan UI, fixed the `real_argb_color` red-text initializer bug, and positioned the Roster drawer cleanly below the `FABER` logo and nameplate.
+  - Added filterable multi-channel chat (`GLOBAL`, `CLAN`, `FRIENDS`, plus `IN-GAME` and `TEAM` when in a match) accessible both on menus (`[T]`) and in-game (`[F11]`) with a non-intrusive fading feed preview and clan-tag room support.
+- **Tag Cache 3D Preview Fixes (`port/forge/src/forge_runtime_tags.c`, `port/linux/game/tag_injector.c`)**:
+  - Removed the double rest-pose bone transformation causing floating Pelican parts and misaligned Scorpion/vehicle/weapon/door sub-meshes, fixed `model_node` parent-index offset reading (`+36`), supported triangle lists & stripped-part filtering, and appended mounted `unit.weapons[]` models at their host markers so turrets and attached cannons preview intact.
+- **Standalone Release Packaging (`README.md`)**:
+  - Retired legacy Drop-In packaging documentation in favor of the standalone `FaberCE-windows-release.zip` distribution.
+
 ## FaberCE v2.19.0
 
 - **HaloStats.cc v2.19.0 Positive-Progression Redesign & Zero-Account Ed25519 Auth (`halostats-web/`)**:

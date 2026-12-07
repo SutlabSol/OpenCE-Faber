@@ -57,7 +57,6 @@ Halo 1 CE-styled Firefight HUD module:
 #include "../../third_party/zlib/zlib_prefixed.h"
 #include "mcc_rank_icons_data.h"
 #include "mcc_emblem_nameplate_data.h"
-#include "hd_spartan_data.h"
 #include "faber_social_ui_data.h"
 #include "faber_events.h"
 #include "faber_social.h"
@@ -1995,20 +1994,16 @@ struct ff_hw_icon_entry
 	struct bitmap_data bitmap;
 };
 
-static struct ff_hw_icon_entry s_hw_icon_cache[64];
+static struct ff_hw_icon_entry s_hw_icon_cache[128];
 static int s_hw_icon_next = 0;
 
 #define FF_NP_W 512
 #define FF_NP_H 128
 #define FF_NP_MIPS 4
 #define FF_NP_HW_CACHE_SLOTS 32
-#define FF_SPARTAN_HW_CACHE_SLOTS 4
-#define FF_SPARTAN_MIPS 4
 
 static struct ff_hw_icon_entry s_hw_nameplate_cache[FF_NP_HW_CACHE_SLOTS];
 static int s_hw_nameplate_next = 0;
-static struct ff_hw_icon_entry s_hw_spartan_cache[FF_SPARTAN_HW_CACHE_SLOTS];
-static int s_hw_spartan_next = 0;
 static IDirect3DDevice8 *s_hw_cache_device = NULL;
 
 static void ff_hw_validate_device(void)
@@ -2017,7 +2012,7 @@ static void ff_hw_validate_device(void)
 	if (s_hw_cache_device == global_d3d_device)
 		return;
 	s_hw_cache_device = global_d3d_device;
-	for (i = 0; i < 64; i++)
+	for (i = 0; i < 128; i++)
 	{
 		s_hw_icon_cache[i].valid = FALSE;
 		s_hw_icon_cache[i].bitmap.hardware_format = NULL;
@@ -2026,11 +2021,6 @@ static void ff_hw_validate_device(void)
 	{
 		s_hw_nameplate_cache[i].valid = FALSE;
 		s_hw_nameplate_cache[i].bitmap.hardware_format = NULL;
-	}
-	for (i = 0; i < FF_SPARTAN_HW_CACHE_SLOTS; i++)
-	{
-		s_hw_spartan_cache[i].valid = FALSE;
-		s_hw_spartan_cache[i].bitmap.hardware_format = NULL;
 	}
 }
 
@@ -2580,7 +2570,7 @@ static boolean ff_draw_hw_icon_pixels(
 		return FALSE;
 	ff_hw_validate_device();
 
-	for (i = 0; i < 64; i++)
+	for (i = 0; i < 128; i++)
 	{
 		if (s_hw_icon_cache[i].valid &&
 			s_hw_icon_cache[i].key == key &&
@@ -2601,7 +2591,7 @@ static boolean ff_draw_hw_icon_pixels(
 		short mip;
 
 		entry = &s_hw_icon_cache[s_hw_icon_next];
-		s_hw_icon_next = (s_hw_icon_next + 1) & 63;
+		s_hw_icon_next = (s_hw_icon_next + 1) & 127;
 
 		if (!entry->bitmap.hardware_format)
 		{
@@ -3287,13 +3277,14 @@ void firefight_draw_player_emblem(
 					}
 				}
 
-				/* 2. Crisp 2px drop shadow behind foreground icon */
+				/* 2. Crisp 2px drop shadow behind visible foreground layers */
 				if (px >= 2 && py >= 3)
 				{
 					int sidx = (py - 3) * FF_ICON_HI_DIM + (px - 2);
 					unsigned char sb0 = s_fg_mask[sidx * 2];
+					unsigned char scls = (unsigned char)(sb0 >> 6);
 					unsigned char sa6 = sb0 & 63;
-					if ((sb0 >> 6) != 0 && sa6 > 0)
+					if (scls != 0 && (sec || scls != 2) && sa6 > 0)
 					{
 						real sh_a = ((real)sa6 / 63.0f) * 0.55f;
 						out_r *= (1.0f - sh_a);
@@ -3307,12 +3298,12 @@ void firefight_draw_player_emblem(
 					}
 				}
 
-				/* 3. AAA Pure-Halo foreground layer (Primary, Secondary, Dark Outline) */
+				/* 3. Halo 3 Multi-Layer foreground (Primary, Toggleable Secondary, Crisp Dark Outline) */
 				b0 = s_fg_mask[idx * 2];
 				lum = s_fg_mask[idx * 2 + 1];
 				cls = (unsigned char)(b0 >> 6);
 				a6 = (unsigned char)(b0 & 63);
-				if (cls != 0 && a6 > 0)
+				if (cls != 0 && (sec || cls != 2) && a6 > 0)
 				{
 					real fa = (real)a6 / 63.0f;
 					real fr, fg_c, fb;
@@ -3320,7 +3311,7 @@ void firefight_draw_player_emblem(
 
 					if (cls == 3)
 					{
-						fr = 10.0f; fg_c = 15.0f; fb = 24.0f;
+						fr = 8.0f; fg_c = 12.0f; fb = 20.0f;
 					}
 					else if (cls == 2)
 					{
@@ -3426,7 +3417,7 @@ static pixel32 const s_mcc_core_np_borders[16] =
 	0xFF8CEEFF  /* 15: [ANIM] Inheritor */
 };
 
-static pixel32 const s_mcc_extra_np_borders[16] =
+static pixel32 const s_mcc_extra_np_borders[28] =
 {
 	0xFF7CE8FF, /* 56: Winter Contingency */
 	0xFFFFC838, /* 57: The Yappening */
@@ -3443,7 +3434,19 @@ static pixel32 const s_mcc_extra_np_borders[16] =
 	0xFF3CE07A, /* 68: BR */
 	0xFF38D46A, /* 69: MX */
 	0xFF3498FF, /* 70: SE */
-	0xFF4C90FF  /* 71: KR */
+	0xFF4C90FF, /* 71: KR */
+	0xFF2ED870, /* 72: IE */
+	0xFF3498FF, /* 73: SC */
+	0xFFFFB828, /* 74: ES */
+	0xFF38D46A, /* 75: IT */
+	0xFF4088FF, /* 76: NL */
+	0xFFFF4858, /* 77: PL */
+	0xFFFF4454, /* 78: NO */
+	0xFF4494FF, /* 79: FI */
+	0xFF72C8FF, /* 80: AR */
+	0xFF4888FF, /* 81: CL */
+	0xFF4C94FF, /* 82: PH */
+	0xFF38D47A  /* 83: ZA */
 };
 
 static boolean ff_load_external_fnp(short id, pixel32 *out_pixels)
@@ -3532,7 +3535,7 @@ void firefight_draw_mcc_nameplate(
 	if (id < 16)
 		border_col = (id == 0 && (armor_accent & 0x00FFFFFFUL) != 0) ? armor_accent : s_mcc_core_np_borders[id];
 	else if (id >= FIREFIGHT_NAMEPLATE_EVENT_START)
-		border_col = s_mcc_extra_np_borders[PIN(id - FIREFIGHT_NAMEPLATE_EVENT_START, 0, 15)];
+		border_col = s_mcc_extra_np_borders[PIN(id - FIREFIGHT_NAMEPLATE_EVENT_START, 0, 27)];
 	else
 	{
 		static pixel32 const s_tier_borders[4] = { 0xFFD68A4A, 0xFFB8C8D8, 0xFFF0BE38, 0xFF8CEEFF };
@@ -3554,7 +3557,7 @@ void firefight_draw_mcc_nameplate(
 					static unsigned char s_raw565[FF_NP_W * FF_NP_H * 2];
 					struct mcc_compressed_blob const *blob = (id < 16)
 						? &mcc_nameplate_art[id]
-						: &mcc_extra_nameplate_art[PIN(id - FIREFIGHT_NAMEPLATE_EVENT_START, 0, 15)];
+						: &mcc_extra_nameplate_art[PIN(id - FIREFIGHT_NAMEPLATE_EVENT_START, 0, 27)];
 					if (ff_zlib_decompress(blob, s_raw565, sizeof(s_raw565)))
 					{
 						int i;
@@ -3798,270 +3801,6 @@ void firefight_draw_mcc_nameplate(
 	}
 }
 
-static boolean ff_draw_hw_spartan_pixels(
-	unsigned long long cache_key,
-	pixel32 const *pixels,
-	short x0,
-	short y0,
-	short x1,
-	short y1,
-	real alpha)
-{
-	unsigned long long key = 0x700000000000ULL | (cache_key & 0x0FFFFFFFFFFFULL);
-	struct ff_hw_icon_entry *entry = NULL;
-	int i;
-
-	if (!global_d3d_device || x1 <= x0 || y1 <= y0)
-		return FALSE;
-	ff_hw_validate_device();
-
-	for (i = 0; i < FF_SPARTAN_HW_CACHE_SLOTS; i++)
-	{
-		if (s_hw_spartan_cache[i].valid &&
-			s_hw_spartan_cache[i].key == key &&
-			s_hw_spartan_cache[i].bitmap.hardware_format != NULL)
-		{
-			entry = &s_hw_spartan_cache[i];
-			break;
-		}
-	}
-
-	if (!entry && pixels)
-	{
-		static pixel32 s_sp_mip1[(HD_SPARTAN_W / 2) * (HD_SPARTAN_H / 2)];
-		static pixel32 s_sp_mip2[(HD_SPARTAN_W / 4) * (HD_SPARTAN_H / 4)];
-		static pixel32 s_sp_mip3[(HD_SPARTAN_W / 8) * (HD_SPARTAN_H / 8)];
-		pixel32 const *mip_ptrs[FF_SPARTAN_MIPS];
-		short mip_w[FF_SPARTAN_MIPS] = { HD_SPARTAN_W, HD_SPARTAN_W / 2, HD_SPARTAN_W / 4, HD_SPARTAN_W / 8 };
-		short mip_h[FF_SPARTAN_MIPS] = { HD_SPARTAN_H, HD_SPARTAN_H / 2, HD_SPARTAN_H / 4, HD_SPARTAN_H / 8 };
-		short mip;
-
-		entry = &s_hw_spartan_cache[s_hw_spartan_next];
-		s_hw_spartan_next = (s_hw_spartan_next + 1) & (FF_SPARTAN_HW_CACHE_SLOTS - 1);
-
-		if (!entry->bitmap.hardware_format)
-		{
-			csmemset(&entry->bitmap, 0, sizeof(entry->bitmap));
-			entry->bitmap.signature = 'bitm';
-			entry->bitmap.width = HD_SPARTAN_W;
-			entry->bitmap.height = HD_SPARTAN_H;
-			entry->bitmap.depth = 1;
-			entry->bitmap.type = 0; /* _bitmap_type_2d */
-			entry->bitmap.format = 11; /* _bitmap_format_a8r8g8b8 */
-			entry->bitmap.flags = 1; /* _bitmap_has_power_of_two_dimensions_bit */
-			entry->bitmap.mipmap_count = FF_SPARTAN_MIPS - 1;
-			entry->bitmap.pixels_offset = 0;
-			entry->bitmap.pixels_size = HD_SPARTAN_W * HD_SPARTAN_H * 4;
-			entry->bitmap.tag_index = NONE;
-			entry->bitmap.cache_block_index = NONE;
-			if (IDirect3DDevice8_CreateTexture(
-					global_d3d_device,
-					HD_SPARTAN_W,
-					HD_SPARTAN_H,
-					FF_SPARTAN_MIPS,
-					0,
-					D3DFMT_A8R8G8B8,
-					D3DPOOL_MANAGED,
-					(IDirect3DTexture8 **)&entry->bitmap.hardware_format) < 0)
-			{
-				entry->bitmap.hardware_format = NULL;
-				return FALSE;
-			}
-		}
-
-		ff_downsample_2x_rect(pixels, HD_SPARTAN_W, HD_SPARTAN_H, s_sp_mip1);
-		ff_downsample_2x_rect(s_sp_mip1, HD_SPARTAN_W / 2, HD_SPARTAN_H / 2, s_sp_mip2);
-		ff_downsample_2x_rect(s_sp_mip2, HD_SPARTAN_W / 4, HD_SPARTAN_H / 4, s_sp_mip3);
-		mip_ptrs[0] = pixels;
-		mip_ptrs[1] = s_sp_mip1;
-		mip_ptrs[2] = s_sp_mip2;
-		mip_ptrs[3] = s_sp_mip3;
-
-		for (mip = 0; mip < FF_SPARTAN_MIPS; mip++)
-		{
-			D3DLOCKED_RECT locked_rect;
-			csmemset(&locked_rect, 0, sizeof(locked_rect));
-			if (IDirect3DTexture8_LockRect(
-					(IDirect3DTexture8 *)entry->bitmap.hardware_format,
-					(UINT)mip,
-					&locked_rect,
-					NULL,
-					D3DLOCK_NOOVERWRITE) >= 0 && locked_rect.pBits)
-			{
-				rasterizer_xbox_bitmap_swizzle2d_long(
-					locked_rect.pBits,
-					mip_ptrs[mip],
-					mip_w[mip],
-					mip_h[mip]);
-				IDirect3DTexture8_UnlockRect(
-					(IDirect3DTexture8 *)entry->bitmap.hardware_format,
-					(UINT)mip);
-			}
-			else
-			{
-				return FALSE;
-			}
-		}
-
-		entry->valid = TRUE;
-		entry->key = key;
-	}
-
-	if (entry && entry->bitmap.hardware_format)
-	{
-		rectangle2d dst, src;
-		pixel32 argb = ff_apply_alpha(0xFFFFFFFFUL, PIN(alpha, 0.0f, 1.0f));
-		real box_w = (real)(x1 - x0);
-		real box_h = (real)(y1 - y0);
-		real aspect = (real)HD_SPARTAN_W / (real)HD_SPARTAN_H;
-		real draw_h = box_h;
-		real draw_w = draw_h * aspect;
-		real cx = 0.5f * (real)(x0 + x1);
-		real cy = 0.5f * (real)(y0 + y1);
-
-		if (draw_w > box_w)
-		{
-			draw_w = box_w;
-			draw_h = draw_w / aspect;
-		}
-		dst.x0 = (short)(cx - 0.5f * draw_w + 0.5f);
-		dst.x1 = (short)(cx + 0.5f * draw_w + 0.5f);
-		dst.y0 = (short)(cy - 0.5f * draw_h + 0.5f);
-		dst.y1 = (short)(cy + 0.5f * draw_h + 0.5f);
-		src.x0 = 0;
-		src.y0 = 0;
-		src.x1 = HD_SPARTAN_W;
-		src.y1 = HD_SPARTAN_H;
-		draw_bitmap_in_rect(&entry->bitmap, &dst, &src, NULL, argb, NULL, TRUE);
-		return TRUE;
-	}
-
-	return FALSE;
-}
-
-void firefight_draw_hd_spartan_colored(
-	short x0,
-	short y0,
-	short x1,
-	short y1,
-	short primary_color,
-	short secondary_color,
-	short species,
-	real alpha)
-{
-	static unsigned char s_sp_base[HD_SPARTAN_W * HD_SPARTAN_H * 4];
-	static unsigned char s_sp_armor[HD_SPARTAN_W * HD_SPARTAN_H * 2];
-	static pixel32 s_sp_pixels[HD_SPARTAN_W * HD_SPARTAN_H];
-	static boolean s_sp_decoded = FALSE;
-	static boolean s_sp_valid = FALSE;
-	short c_pri = (short)PIN(primary_color, 0, 17);
-	short c_sec = (short)PIN(secondary_color, 0, 17);
-	short sp = (short)PIN(species, 0, 1);
-	unsigned long long cache_tag = ((unsigned long long)sp << 16) | ((unsigned long long)c_sec << 8) | (unsigned long long)c_pri;
-	real_rgb_color rgb_pri, rgb_sec;
-	real pri_r, pri_g, pri_b, sec_r, sec_g, sec_b;
-	int i, total_px;
-
-	if (!global_d3d_device || x1 <= x0 || y1 <= y0)
-		return;
-
-	if (ff_draw_hw_spartan_pixels(cache_tag, NULL, x0, y0, x1, y1, alpha))
-		goto draw_species_badge;
-
-	if (!s_sp_decoded)
-	{
-		s_sp_decoded = TRUE;
-		s_sp_valid =
-			ff_zlib_decompress(&hd_spartan_base_blob, s_sp_base, sizeof(s_sp_base)) &&
-			ff_zlib_decompress(&hd_spartan_armor_blob, s_sp_armor, sizeof(s_sp_armor));
-	}
-	if (!s_sp_valid)
-		return;
-
-	rgb_pri = player_profile_get_rgb_color(c_pri);
-	rgb_sec = player_profile_get_rgb_color(c_sec);
-	pri_r = (0.14f + PIN(rgb_pri.red, 0.0f, 1.0f) * 0.86f) * 255.0f;
-	pri_g = (0.14f + PIN(rgb_pri.green, 0.0f, 1.0f) * 0.86f) * 255.0f;
-	pri_b = (0.14f + PIN(rgb_pri.blue, 0.0f, 1.0f) * 0.86f) * 255.0f;
-	sec_r = (0.14f + PIN(rgb_sec.red, 0.0f, 1.0f) * 0.86f) * 255.0f;
-	sec_g = (0.14f + PIN(rgb_sec.green, 0.0f, 1.0f) * 0.86f) * 255.0f;
-	sec_b = (0.14f + PIN(rgb_sec.blue, 0.0f, 1.0f) * 0.86f) * 255.0f;
-	total_px = HD_SPARTAN_W * HD_SPARTAN_H;
-
-	for (i = 0; i < total_px; i++)
-	{
-		unsigned char br = s_sp_base[i * 4 + 0];
-		unsigned char bg = s_sp_base[i * 4 + 1];
-		unsigned char bb = s_sp_base[i * 4 + 2];
-		unsigned char ba = s_sp_base[i * 4 + 3];
-
-		if (ba == 0)
-		{
-			s_sp_pixels[i] = 0;
-			continue;
-		}
-		{
-			real aa = (real)s_sp_armor[i * 2 + 0] / 255.0f;
-			real lum = (real)s_sp_armor[i * 2 + 1] / 255.0f;
-			real shade = 0.22f + 0.92f * lum;
-			real spec = (lum > 0.70f) ? powf((lum - 0.70f) / 0.30f, 1.4f) * 120.0f : 0.0f;
-			/* Blend subtle secondary armor accent trim along bright armor ridge edges */
-			real trim = (c_sec != c_pri && lum > 0.62f) ? PIN((lum - 0.62f) * 2.1f, 0.0f, 0.72f) : 0.0f;
-			real d_r = pri_r * (1.0f - trim) + sec_r * trim;
-			real d_g = pri_g * (1.0f - trim) + sec_g * trim;
-			real d_b = pri_b * (1.0f - trim) + sec_b * trim;
-			real tr = MIN(255.0f, d_r * shade + spec);
-			real tg = MIN(255.0f, d_g * shade + spec);
-			real tb = MIN(255.0f, d_b * shade + spec);
-			unsigned long out_r = (unsigned long)PIN((long)((real)br * (1.0f - aa) + tr * aa + 0.5f), 0L, 255L);
-			unsigned long out_g = (unsigned long)PIN((long)((real)bg * (1.0f - aa) + tg * aa + 0.5f), 0L, 255L);
-			unsigned long out_b = (unsigned long)PIN((long)((real)bb * (1.0f - aa) + tb * aa + 0.5f), 0L, 255L);
-
-			if (sp == 1 && aa > 0.25f)
-			{
-				/* Covenant iridescent sheen hint on Sangheili armor curves */
-				out_r = (unsigned long)MIN(255L, (long)out_r + (long)(spec * 0.14f));
-				out_b = (unsigned long)MIN(255L, (long)out_b + (long)(spec * 0.22f));
-			}
-			s_sp_pixels[i] = (pixel32)(((unsigned long)ba << 24) | (out_r << 16) | (out_g << 8) | out_b);
-		}
-	}
-
-	ff_draw_hw_spartan_pixels(cache_tag, s_sp_pixels, x0, y0, x1, y1, alpha);
-
-draw_species_badge:
-	if (sp == 1)
-	{
-		draw_screen_quad((short)(x0 + 8), (short)(y1 - 16), (short)(x1 - 8), (short)(y1 - 4), ff_apply_alpha(0xCC220B38UL, alpha));
-		draw_screen_quad((short)(x0 + 8), (short)(y1 - 16), (short)(x1 - 8), (short)(y1 - 15), ff_apply_alpha(0xFFC462FFUL, alpha));
-		draw_screen_quad((short)(x0 + 8), (short)(y1 - 5), (short)(x1 - 8), (short)(y1 - 4), ff_apply_alpha(0xFFC462FFUL, alpha));
-		{
-			long fidx = tag_loaded('font', "ui\\small_ui");
-			struct font_header *fh;
-			short lh;
-			real_argb_color violet = { alpha, 0.88f, 0.62f, 1.0f };
-			if (fidx == NONE) fidx = hud_get_font_index();
-			fh = (fidx != NONE) ? font_definition_get(fidx) : NULL;
-			lh = fh ? (short)(fh->ascending_height + fh->descending_height) : 12;
-			if (fidx != NONE && lh > 0)
-				ff_draw_text(fidx, lh, 0.0f, 0.0f, 1.0f, "SANGHEILI ELITE", (real)(x0 + 10), (real)(x1 - 10), (real)(y1 - 14), 0.56f, _ff_text_center, &violet);
-		}
-	}
-}
-
-void firefight_draw_hd_spartan(
-	short x0,
-	short y0,
-	short x1,
-	short y1,
-	short color_index,
-	real alpha)
-{
-	struct faber_armor_loadout lo;
-	faber_armor_get_loadout(NONE, &lo);
-	firefight_draw_hd_spartan_colored(x0, y0, x1, y1, color_index, lo.secondary_color, lo.species, alpha);
-}
-
 void firefight_hud_draw_pgcr_extras(
 	long mvp_player_index,
 	short mvp_row)
@@ -4271,12 +4010,18 @@ void firefight_hud_draw_pgcr_extras(
 	}
 }
 
-/* ---------- Baked Social Menu & Service Record Texture Renderers (v2.19.0) */
+/* ---------- Baked Social Menu & Service Record Forge UI Texture Renderers */
 
 enum {
-	_social_tex_panel = 0,
-	_social_tex_banner_gold,
-	_social_tex_banner_cyan,
+	_social_tex_panel_header = 0,
+	_social_tex_panel_plain,
+	_social_tex_drawer_right,
+	_social_tex_side_tab_normal,
+	_social_tex_side_tab_focus,
+	_social_tex_pill_normal,
+	_social_tex_pill_active,
+	_social_tex_btn_normal,
+	_social_tex_btn_focus,
 	_social_tex_icons,
 	_social_tex_count
 };
@@ -4318,26 +4063,68 @@ static struct bitmap_data *ff_get_social_ui_bitmap(int tex_idx)
 
 	switch (tex_idx)
 	{
-		case _social_tex_panel:
-			w = SOCIAL_PANEL_CHROME_W;
-			h = SOCIAL_PANEL_CHROME_H;
-			blob.data = g_social_panel_chrome_z;
-			blob.comp_size = G_SOCIAL_PANEL_CHROME_Z_SIZE;
-			blob.raw_size = G_SOCIAL_PANEL_CHROME_RAW_SIZE;
+		case _social_tex_panel_header:
+			w = SOCIAL_PANEL_W;
+			h = SOCIAL_PANEL_H;
+			blob.data = g_social_panel_header_z;
+			blob.comp_size = G_SOCIAL_PANEL_HEADER_Z_SIZE;
+			blob.raw_size = G_SOCIAL_PANEL_HEADER_RAW_SIZE;
 			break;
-		case _social_tex_banner_gold:
-			w = SOCIAL_BANNER_W;
-			h = SOCIAL_BANNER_H;
-			blob.data = g_social_banner_gold_z;
-			blob.comp_size = G_SOCIAL_BANNER_GOLD_Z_SIZE;
-			blob.raw_size = G_SOCIAL_BANNER_GOLD_RAW_SIZE;
+		case _social_tex_panel_plain:
+			w = SOCIAL_PANEL_W;
+			h = SOCIAL_PANEL_H;
+			blob.data = g_social_panel_plain_z;
+			blob.comp_size = G_SOCIAL_PANEL_PLAIN_Z_SIZE;
+			blob.raw_size = G_SOCIAL_PANEL_PLAIN_RAW_SIZE;
 			break;
-		case _social_tex_banner_cyan:
-			w = SOCIAL_BANNER_W;
-			h = SOCIAL_BANNER_H;
-			blob.data = g_social_banner_cyan_z;
-			blob.comp_size = G_SOCIAL_BANNER_CYAN_Z_SIZE;
-			blob.raw_size = G_SOCIAL_BANNER_CYAN_RAW_SIZE;
+		case _social_tex_drawer_right:
+			w = SOCIAL_PANEL_W;
+			h = SOCIAL_PANEL_H;
+			blob.data = g_social_drawer_right_z;
+			blob.comp_size = G_SOCIAL_DRAWER_RIGHT_Z_SIZE;
+			blob.raw_size = G_SOCIAL_DRAWER_RIGHT_RAW_SIZE;
+			break;
+		case _social_tex_side_tab_normal:
+			w = SOCIAL_SIDE_TAB_W;
+			h = SOCIAL_SIDE_TAB_H;
+			blob.data = g_social_side_tab_normal_z;
+			blob.comp_size = G_SOCIAL_SIDE_TAB_NORMAL_Z_SIZE;
+			blob.raw_size = G_SOCIAL_SIDE_TAB_NORMAL_RAW_SIZE;
+			break;
+		case _social_tex_side_tab_focus:
+			w = SOCIAL_SIDE_TAB_W;
+			h = SOCIAL_SIDE_TAB_H;
+			blob.data = g_social_side_tab_focus_z;
+			blob.comp_size = G_SOCIAL_SIDE_TAB_FOCUS_Z_SIZE;
+			blob.raw_size = G_SOCIAL_SIDE_TAB_FOCUS_RAW_SIZE;
+			break;
+		case _social_tex_pill_normal:
+			w = SOCIAL_BAR_W;
+			h = SOCIAL_BAR_H;
+			blob.data = g_social_pill_normal_z;
+			blob.comp_size = G_SOCIAL_PILL_NORMAL_Z_SIZE;
+			blob.raw_size = G_SOCIAL_PILL_NORMAL_RAW_SIZE;
+			break;
+		case _social_tex_pill_active:
+			w = SOCIAL_BAR_W;
+			h = SOCIAL_BAR_H;
+			blob.data = g_social_pill_active_z;
+			blob.comp_size = G_SOCIAL_PILL_ACTIVE_Z_SIZE;
+			blob.raw_size = G_SOCIAL_PILL_ACTIVE_RAW_SIZE;
+			break;
+		case _social_tex_btn_normal:
+			w = SOCIAL_BAR_W;
+			h = SOCIAL_BAR_H;
+			blob.data = g_social_btn_normal_z;
+			blob.comp_size = G_SOCIAL_BTN_NORMAL_Z_SIZE;
+			blob.raw_size = G_SOCIAL_BTN_NORMAL_RAW_SIZE;
+			break;
+		case _social_tex_btn_focus:
+			w = SOCIAL_BAR_W;
+			h = SOCIAL_BAR_H;
+			blob.data = g_social_btn_focus_z;
+			blob.comp_size = G_SOCIAL_BTN_FOCUS_Z_SIZE;
+			blob.raw_size = G_SOCIAL_BTN_FOCUS_RAW_SIZE;
 			break;
 		case _social_tex_icons:
 		default:
@@ -4405,108 +4192,319 @@ static struct bitmap_data *ff_get_social_ui_bitmap(int tex_idx)
 	return &s_social_ui_bitmaps[tex_idx];
 }
 
-void firefight_draw_social_panel(short x, short y, short w, short h, real alpha)
+static void ff_draw_9slice(
+	struct bitmap_data *bmp,
+	short x, short y, short w, short h,
+	short src_l, short src_r, short src_t, short src_b,
+	short dst_l, short dst_r, short dst_t, short dst_b,
+	pixel32 tint)
 {
-	struct bitmap_data *bmp;
-	pixel32 argb;
-	short db, row, col;
-	short dx[4], dy[4], sx[4], sy[4];
+	short sx[4], sy[4], dx[4], dy[4];
+	int r, c;
 
-	if (w <= 4 || h <= 4 || alpha <= 0.01f)
+	if (!bmp || !bmp->hardware_format || bmp->width <= 0 || bmp->height <= 0 || w <= 2 || h <= 2)
 		return;
 
-	bmp = ff_get_social_ui_bitmap(_social_tex_panel);
-	if (!bmp)
-	{
-		firefight_draw_ce_rounded_box(
-			x, y, (short)(x + w), (short)(y + h),
-			20, 1.0f, 0xFFFFFFFFUL,
-			ff_apply_alpha(0xEB0A1426UL, alpha),
-			ff_apply_alpha(0xFF389EFFUL, alpha));
-		return;
-	}
+	sx[0] = 0; sx[1] = src_l; sx[2] = (short)(bmp->width - src_r); sx[3] = bmp->width;
+	sy[0] = 0; sy[1] = src_t; sy[2] = (short)(bmp->height - src_b); sy[3] = bmp->height;
+	dx[0] = x; dx[1] = (short)(x + dst_l); dx[2] = (short)(x + w - dst_r); dx[3] = (short)(x + w);
+	dy[0] = y; dy[1] = (short)(y + dst_t); dy[2] = (short)(y + h - dst_b); dy[3] = (short)(y + h);
 
-	argb = ff_apply_alpha(0xFFFFFFFFUL, PIN(alpha, 0.0f, 1.0f));
-	db = (short)MIN(22L, MIN((long)(w / 3), (long)(h / 3)));
-	dx[0] = x; dx[1] = (short)(x + db); dx[2] = (short)(x + w - db); dx[3] = (short)(x + w);
-	dy[0] = y; dy[1] = (short)(y + db); dy[2] = (short)(y + h - db); dy[3] = (short)(y + h);
-	sx[0] = 0; sx[1] = 36; sx[2] = SOCIAL_PANEL_CHROME_W - 36; sx[3] = SOCIAL_PANEL_CHROME_W;
-	sy[0] = 0; sy[1] = 36; sy[2] = SOCIAL_PANEL_CHROME_H - 36; sy[3] = SOCIAL_PANEL_CHROME_H;
-
-	for (row = 0; row < 3; row++)
+	for (r = 0; r < 3; r++)
 	{
-		for (col = 0; col < 3; col++)
+		real v0, v1;
+		if (dy[r + 1] <= dy[r] || sy[r + 1] <= sy[r])
+			continue;
+		v0 = (real)sy[r] / (real)bmp->height;
+		v1 = (real)sy[r + 1] / (real)bmp->height;
+		for (c = 0; c < 3; c++)
 		{
-			rectangle2d dst, src;
-			if (dx[col + 1] <= dx[col] || dy[row + 1] <= dy[row])
+			real u0, u1;
+			if (dx[c + 1] <= dx[c] || sx[c + 1] <= sx[c])
 				continue;
-			dst.x0 = dx[col]; dst.y0 = dy[row]; dst.x1 = dx[col + 1]; dst.y1 = dy[row + 1];
-			src.x0 = sx[col]; src.y0 = sy[row]; src.x1 = sx[col + 1]; src.y1 = sy[row + 1];
-			draw_bitmap_in_rect(bmp, &dst, &src, NULL, argb, NULL, TRUE);
+			u0 = (real)sx[c] / (real)bmp->width;
+			u1 = (real)sx[c + 1] / (real)bmp->width;
+			ff_draw_bitmap_uv(bmp, dx[c], dy[r], dx[c + 1], dy[r + 1], u0, v0, u1, v1, tint);
 		}
 	}
 }
 
-void firefight_draw_social_header(short x, short y, short w, short h, boolean gold_accent, real alpha)
+static void ff_draw_3slice(
+	struct bitmap_data *bmp,
+	short x, short y, short w, short h,
+	short src_cap, short dst_cap,
+	pixel32 tint)
+{
+	short sx[4], dx[4];
+	int c;
+
+	if (!bmp || !bmp->hardware_format || bmp->width <= 0 || bmp->height <= 0 || w <= 2 || h <= 2)
+		return;
+
+	sx[0] = 0; sx[1] = src_cap; sx[2] = (short)(bmp->width - src_cap); sx[3] = bmp->width;
+	dx[0] = x; dx[1] = (short)(x + dst_cap); dx[2] = (short)(x + w - dst_cap); dx[3] = (short)(x + w);
+
+	for (c = 0; c < 3; c++)
+	{
+		real u0, u1;
+		if (dx[c + 1] <= dx[c] || sx[c + 1] <= sx[c])
+			continue;
+		u0 = (real)sx[c] / (real)bmp->width;
+		u1 = (real)sx[c + 1] / (real)bmp->width;
+		ff_draw_bitmap_uv(bmp, dx[c], y, dx[c + 1], (short)(y + h), u0, 0.0f, u1, 1.0f, tint);
+	}
+}
+
+static void ff_draw_3slice_v(
+	struct bitmap_data *bmp,
+	short x, short y, short w, short h,
+	short src_cap, short dst_cap,
+	pixel32 tint)
+{
+	short sy[4], dy[4];
+	int r;
+
+	if (!bmp || !bmp->hardware_format || bmp->width <= 0 || bmp->height <= 0 || w <= 2 || h <= 2)
+		return;
+
+	sy[0] = 0; sy[1] = src_cap; sy[2] = (short)(bmp->height - src_cap); sy[3] = bmp->height;
+	dy[0] = y; dy[1] = (short)(y + dst_cap); dy[2] = (short)(y + h - dst_cap); dy[3] = (short)(y + h);
+
+	for (r = 0; r < 3; r++)
+	{
+		real v0, v1;
+		if (dy[r + 1] <= dy[r] || sy[r + 1] <= sy[r])
+			continue;
+		v0 = (real)sy[r] / (real)bmp->height;
+		v1 = (real)sy[r + 1] / (real)bmp->height;
+		ff_draw_bitmap_uv(bmp, x, dy[r], (short)(x + w), dy[r + 1], 0.0f, v0, 1.0f, v1, tint);
+	}
+}
+
+void firefight_draw_social_box(short x, short y, short w, short h, boolean with_header, real alpha)
 {
 	struct bitmap_data *bmp;
-	pixel32 argb;
-	short cap, col;
-	short dx[4], sx[4];
+	real clamped_a = PIN(alpha, 0.0f, 1.0f);
+	pixel32 tint;
+
+	if (w <= 4 || h <= 4 || clamped_a <= 0.01f)
+		return;
+
+	tint = ff_apply_alpha(0xFFFFFFFFUL, clamped_a);
+	bmp = ff_get_social_ui_bitmap(with_header ? _social_tex_panel_header : _social_tex_panel_plain);
+	if (bmp)
+	{
+		if (with_header)
+		{
+			short dl = (short)MIN(16L, (long)(w / 3));
+			short dr = dl;
+			short dt = (short)MIN(30L, (long)(h / 2));
+			short db = (short)MIN(14L, (long)((h - dt) / 2));
+			ff_draw_9slice(bmp, x, y, w, h, 32, 32, 60, 28, dl, dr, dt, db, tint);
+		}
+		else
+		{
+			short dl = (short)MIN(14L, (long)(w / 3));
+			short dr = dl;
+			short dt = (short)MIN(14L, (long)(h / 3));
+			short db = dt;
+			ff_draw_9slice(bmp, x, y, w, h, 32, 32, 28, 28, dl, dr, dt, db, tint);
+		}
+		return;
+	}
+
+	/* Software / headless fallback matching Halo CE Objectives / Pause Box palette */
+	{
+		pixel32 fill = ff_apply_alpha(0xC00A2649UL, clamped_a);
+		pixel32 border = ff_apply_alpha(0xFF2896FFUL, clamped_a);
+		draw_screen_quad(x, y, (short)(x + w), (short)(y + h), fill);
+		if (with_header && h > 30)
+		{
+			draw_screen_quad((short)(x + 1), (short)(y + 1), (short)(x + w - 1), (short)(y + 28),
+				ff_apply_alpha(0xEE000000UL, clamped_a));
+			draw_screen_quad(x, (short)(y + 28), (short)(x + w), (short)(y + 30), border);
+		}
+		draw_screen_quad(x, y, (short)(x + w), (short)(y + 1), border);
+		draw_screen_quad(x, (short)(y + h - 1), (short)(x + w), (short)(y + h), border);
+		draw_screen_quad(x, y, (short)(x + 1), (short)(y + h), border);
+		draw_screen_quad((short)(x + w - 1), y, (short)(x + w), (short)(y + h), border);
+	}
+}
+
+void firefight_draw_social_drawer_right(short x, short y, short w, short h, real alpha)
+{
+	struct bitmap_data *bmp;
+	real clamped_a = PIN(alpha, 0.0f, 1.0f);
+	pixel32 tint;
+
+	if (w <= 4 || h <= 4 || clamped_a <= 0.01f)
+		return;
+
+	tint = ff_apply_alpha(0xFFFFFFFFUL, clamped_a);
+	bmp = ff_get_social_ui_bitmap(_social_tex_drawer_right);
+	if (bmp)
+	{
+		short dl = (short)MIN(16L, (long)(w / 3));
+		short dt = (short)MIN(30L, (long)(h / 2));
+		short db = (short)MIN(14L, (long)((h - dt) / 2));
+		ff_draw_9slice(bmp, x, y, w, h, 32, 4, 60, 28, dl, 2, dt, db, tint);
+		return;
+	}
+
+	{
+		pixel32 fill = ff_apply_alpha(0xC00A2649UL, clamped_a);
+		pixel32 border = ff_apply_alpha(0xFF2896FFUL, clamped_a);
+		draw_screen_quad(x, y, (short)(x + w), (short)(y + h), fill);
+		if (h > 30)
+		{
+			draw_screen_quad((short)(x + 1), (short)(y + 1), (short)(x + w), (short)(y + 28),
+				ff_apply_alpha(0xEE000000UL, clamped_a));
+			draw_screen_quad(x, (short)(y + 28), (short)(x + w), (short)(y + 30), border);
+		}
+		draw_screen_quad(x, y, (short)(x + w), (short)(y + 1), border);
+		draw_screen_quad(x, (short)(y + h - 1), (short)(x + w), (short)(y + h), border);
+		draw_screen_quad(x, y, (short)(x + 1), (short)(y + h), border);
+	}
+}
+
+void firefight_draw_social_side_tab(short x, short y, short w, short h, boolean active, real alpha)
+{
+	struct bitmap_data *bmp;
+	real clamped_a = PIN(alpha, 0.0f, 1.0f);
+	pixel32 tint;
+
+	if (w <= 2 || h <= 4 || clamped_a <= 0.01f)
+		return;
+
+	tint = ff_apply_alpha(0xFFFFFFFFUL, clamped_a);
+	bmp = ff_get_social_ui_bitmap(active ? _social_tex_side_tab_focus : _social_tex_side_tab_normal);
+	if (bmp)
+	{
+		short cap = (short)MIN(16L, (long)(h / 3));
+		ff_draw_3slice_v(bmp, x, y, w, h, 32, cap, tint);
+		return;
+	}
+
+	{
+		pixel32 fill = ff_apply_alpha(active ? 0xE81C4775UL : 0xDF041E3AUL, clamped_a);
+		pixel32 border = ff_apply_alpha(active ? 0xFF56C0FFUL : 0xFF2896FFUL, clamped_a);
+		draw_screen_quad(x, y, (short)(x + w), (short)(y + h), fill);
+		draw_screen_quad(x, y, (short)(x + w), (short)(y + 1), border);
+		draw_screen_quad(x, (short)(y + h - 1), (short)(x + w), (short)(y + h), border);
+		draw_screen_quad(x, y, (short)(x + 1), (short)(y + h), border);
+	}
+}
+
+void firefight_draw_social_pill(short x, short y, short w, short h, boolean active, real alpha)
+{
+	struct bitmap_data *bmp;
+	real clamped_a = PIN(alpha, 0.0f, 1.0f);
+	pixel32 tint;
+
+	if (w <= 4 || h <= 2 || clamped_a <= 0.01f)
+		return;
+
+	tint = ff_apply_alpha(0xFFFFFFFFUL, clamped_a);
+	bmp = ff_get_social_ui_bitmap(active ? _social_tex_pill_active : _social_tex_pill_normal);
+	if (bmp)
+	{
+		short cap = (short)MIN(10L, (long)(w / 3));
+		ff_draw_3slice(bmp, x, y, w, h, 18, cap, tint);
+		return;
+	}
+
+	{
+		pixel32 fill = ff_apply_alpha(active ? 0xE8041A36UL : 0xCC4A5868UL, clamped_a);
+		pixel32 border = ff_apply_alpha(active ? 0xFF2896FFUL : 0x883A5268UL, clamped_a);
+		draw_screen_quad(x, y, (short)(x + w), (short)(y + h), fill);
+		draw_screen_quad(x, y, (short)(x + w), (short)(y + 1), border);
+		draw_screen_quad(x, (short)(y + h - 1), (short)(x + w), (short)(y + h), border);
+		draw_screen_quad(x, y, (short)(x + 1), (short)(y + h), border);
+		draw_screen_quad((short)(x + w - 1), y, (short)(x + w), (short)(y + h), border);
+	}
+}
+
+void firefight_draw_social_button(short x, short y, short w, short h, boolean focused, real alpha)
+{
+	struct bitmap_data *bmp;
+	real clamped_a = PIN(alpha, 0.0f, 1.0f);
+	pixel32 tint;
+
+	if (w <= 4 || h <= 2 || clamped_a <= 0.01f)
+		return;
+
+	tint = ff_apply_alpha(0xFFFFFFFFUL, clamped_a);
+	bmp = ff_get_social_ui_bitmap(focused ? _social_tex_btn_focus : _social_tex_btn_normal);
+	if (bmp)
+	{
+		short cap = (short)MIN(12L, (long)(w / 3));
+		ff_draw_3slice(bmp, x, y, w, h, 26, cap, tint);
+		return;
+	}
+
+	{
+		pixel32 fill = ff_apply_alpha(focused ? 0xD8507AA0UL : 0xDF041E3AUL, clamped_a);
+		pixel32 border = ff_apply_alpha(focused ? 0xFF56C0FFUL : 0xFF2896FFUL, clamped_a);
+		draw_screen_quad(x, y, (short)(x + w), (short)(y + h), fill);
+		draw_screen_quad(x, y, (short)(x + w), (short)(y + 1), border);
+		draw_screen_quad(x, (short)(y + h - 1), (short)(x + w), (short)(y + h), border);
+		draw_screen_quad(x, y, (short)(x + 1), (short)(y + h), border);
+		draw_screen_quad((short)(x + w - 1), y, (short)(x + w), (short)(y + h), border);
+	}
+}
+
+void firefight_draw_social_divider(short x0, short y0, short x1, short height, real alpha)
+{
+	real clamped_a = PIN(alpha, 0.0f, 1.0f);
+	pixel32 col;
+	short h = (height > 0) ? height : 1;
+
+	if (x1 <= x0 || clamped_a <= 0.01f)
+		return;
+	col = ff_apply_alpha(0xFF2896FFUL, clamped_a);
+	draw_screen_quad(x0, y0, x1, (short)(y0 + h), col);
+}
+
+void firefight_draw_social_panel(short x, short y, short w, short h, real alpha)
+{
+	firefight_draw_social_box(x, y, w, h, FALSE, alpha);
+}
+
+void firefight_draw_social_header(short x, short y, short w, short h, boolean gold_accent, real alpha)
+{
+	pixel32 fill = ff_apply_alpha(gold_accent ? 0xEA183B66UL : 0xE60B2038UL, alpha);
+	pixel32 border = ff_apply_alpha(gold_accent ? 0xFF56D4FFUL : 0xFF2896FFUL, alpha);
+	pixel32 accent_rule = ff_apply_alpha(gold_accent ? 0xFFFFD040UL : 0xFF2896FFUL, alpha);
 
 	if (w <= 4 || h <= 2 || alpha <= 0.01f)
 		return;
 
-	bmp = ff_get_social_ui_bitmap(gold_accent ? _social_tex_banner_gold : _social_tex_banner_cyan);
-	if (!bmp)
-	{
-		firefight_draw_ce_rounded_box(
-			x, y, (short)(x + w), (short)(y + h),
-			(short)h, 1.0f, 0xFFFFFFFFUL,
-			ff_apply_alpha(gold_accent ? 0xD83A280AUL : 0xD80D2444UL, alpha),
-			ff_apply_alpha(gold_accent ? 0xFFFFD040UL : 0xFF4EB4FFUL, alpha));
-		return;
-	}
-
-	argb = ff_apply_alpha(0xFFFFFFFFUL, PIN(alpha, 0.0f, 1.0f));
-	cap = (short)MIN(20L, (long)(w / 4));
-	dx[0] = x; dx[1] = (short)(x + cap); dx[2] = (short)(x + w - cap); dx[3] = (short)(x + w);
-	sx[0] = 0; sx[1] = 28; sx[2] = SOCIAL_BANNER_W - 28; sx[3] = SOCIAL_BANNER_W;
-
-	for (col = 0; col < 3; col++)
-	{
-		rectangle2d dst, src;
-		if (dx[col + 1] <= dx[col])
-			continue;
-		dst.x0 = dx[col]; dst.y0 = y; dst.x1 = dx[col + 1]; dst.y1 = (short)(y + h);
-		src.x0 = sx[col]; src.y0 = 0; src.x1 = sx[col + 1]; src.y1 = SOCIAL_BANNER_H;
-		draw_bitmap_in_rect(bmp, &dst, &src, NULL, argb, NULL, TRUE);
-	}
+	draw_screen_quad(x, y, (short)(x + w), (short)(y + h), fill);
+	draw_screen_quad(x, y, (short)(x + w), (short)(y + 1), border);
+	draw_screen_quad(x, y, (short)(x + 1), (short)(y + h), border);
+	draw_screen_quad((short)(x + w - 1), y, (short)(x + w), (short)(y + h), border);
+	draw_screen_quad(x, (short)(y + h - 2), (short)(x + w), (short)(y + h), accent_rule);
 }
 
 void firefight_draw_social_icon(short icon_index, short x, short y, short size, pixel32 tint_argb)
 {
 	struct bitmap_data *bmp;
-	rectangle2d dst, src;
+	real u0, v0, u1, v1;
 	short col, row;
 
 	if (icon_index < 0 || icon_index >= (SOCIAL_ICON_COLS * SOCIAL_ICON_ROWS) || size <= 1)
 		return;
 	bmp = ff_get_social_ui_bitmap(_social_tex_icons);
-	if (!bmp)
+	if (!bmp || !bmp->hardware_format || bmp->width <= 0 || bmp->height <= 0)
 		return;
 
 	col = icon_index % SOCIAL_ICON_COLS;
 	row = icon_index / SOCIAL_ICON_COLS;
-	src.x0 = (short)(col * SOCIAL_ICON_CELL_SIZE);
-	src.y0 = (short)(row * SOCIAL_ICON_CELL_SIZE);
-	src.x1 = (short)(src.x0 + SOCIAL_ICON_CELL_SIZE);
-	src.y1 = (short)(src.y0 + SOCIAL_ICON_CELL_SIZE);
-	dst.x0 = x;
-	dst.y0 = y;
-	dst.x1 = (short)(x + size);
-	dst.y1 = (short)(y + size);
-	draw_bitmap_in_rect(bmp, &dst, &src, NULL, tint_argb, NULL, TRUE);
+	u0 = (real)(col * SOCIAL_ICON_CELL_SIZE) / (real)bmp->width;
+	v0 = (real)(row * SOCIAL_ICON_CELL_SIZE) / (real)bmp->height;
+	u1 = (real)((col + 1) * SOCIAL_ICON_CELL_SIZE) / (real)bmp->width;
+	v1 = (real)((row + 1) * SOCIAL_ICON_CELL_SIZE) / (real)bmp->height;
+	ff_draw_bitmap_uv(bmp, x, y, (short)(x + size), (short)(y + size), u0, v0, u1, v1, tint_argb);
 }
 
 

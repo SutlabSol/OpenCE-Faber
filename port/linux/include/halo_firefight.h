@@ -913,14 +913,16 @@ struct firefight_h3_ranked_info
 	long draws;
 };
 
-#define FIREFIGHT_EMBLEM_FOREGROUND_COUNT 32
+#define FIREFIGHT_EMBLEM_FOREGROUND_COUNT 164
+#define FIREFIGHT_EMBLEM_HALO3_COUNT 47
+#define FIREFIGHT_EMBLEM_HALO4_START 47
 #define FIREFIGHT_EMBLEM_BACKGROUND_COUNT 16
 #define FIREFIGHT_EMBLEM_COLOR_COUNT 18
-#define FIREFIGHT_NAMEPLATE_COUNT 72
+#define FIREFIGHT_NAMEPLATE_COUNT 84
 #define FIREFIGHT_NAMEPLATE_EVENT_START 56
 #define FIREFIGHT_NAMEPLATE_EVENT_COUNT 4
 #define FIREFIGHT_NAMEPLATE_FLAG_START 60
-#define FIREFIGHT_NAMEPLATE_FLAG_COUNT 12
+#define FIREFIGHT_NAMEPLATE_FLAG_COUNT 24
 #define FIREFIGHT_MASTERY_WEAPON_COUNT 10
 #define FIREFIGHT_RECENT_MATCH_MAX 12
 #define FIREFIGHT_CAMPAIGN_MISSION_COUNT 10
@@ -1158,8 +1160,6 @@ void firefight_draw_mcc_rank_icon(short x0, short y0, short size, short tour_num
 void firefight_draw_h3_ranked_icon(short x0, short y0, short size, short ranked_index, real alpha);
 void firefight_draw_player_emblem(short x0, short y0, short size, struct firefight_emblem_info const *emblem, real alpha);
 void firefight_draw_mcc_nameplate(short x0, short y0, short x1, short y1, short nameplate_id, pixel32 armor_accent, real alpha);
-void firefight_draw_hd_spartan(short x0, short y0, short x1, short y1, short color_index, real alpha);
-void firefight_draw_hd_spartan_colored(short x0, short y0, short x1, short y1, short primary_color, short secondary_color, short species, real alpha);
 void firefight_hud_draw_pgcr_extras(long mvp_player_index, short mvp_row);
 void firefight_draw_ce_rounded_box(
 	short px0,
@@ -1300,6 +1300,8 @@ void firefight_stats_get_pinned_achievements(long profile_index, short out_ids[4
 void firefight_stats_toggle_pinned_achievement(long profile_index, short ach_id);
 short firefight_stats_get_country_code_idx(long profile_index);
 void firefight_stats_set_country_code_idx(long profile_index, short country_idx);
+void firefight_stats_get_clan_tag(long profile_index, char *out_tag, size_t tag_sz);
+void firefight_stats_set_clan_tag(long profile_index, char const *tag);
 char const *firefight_stats_country_code_str(short country_idx);
 char const *firefight_stats_country_name_str(short country_idx);
 void firefight_stats_force_save(long profile_index);
@@ -1334,6 +1336,12 @@ boolean firefight_stats_copy_key_to_clipboard(long profile_index);
 #define FIREFIGHT_SOCIAL_ICON_CLOSE     15
 
 void firefight_draw_social_panel(short x, short y, short w, short h, real alpha);
+void firefight_draw_social_box(short x, short y, short w, short h, boolean with_header, real alpha);
+void firefight_draw_social_drawer_right(short x, short y, short w, short h, real alpha);
+void firefight_draw_social_side_tab(short x, short y, short w, short h, boolean active, real alpha);
+void firefight_draw_social_pill(short x, short y, short w, short h, boolean active, real alpha);
+void firefight_draw_social_button(short x, short y, short w, short h, boolean focused, real alpha);
+void firefight_draw_social_divider(short x0, short y0, short x1, short height, real alpha);
 void firefight_draw_social_header(short x, short y, short w, short h, boolean gold_accent, real alpha);
 void firefight_draw_social_icon(short icon_index, short x, short y, short size, pixel32 tint_argb);
 

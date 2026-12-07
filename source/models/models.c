@@ -123,6 +123,7 @@ enum
 	_render_model_shadow_bit,
 	_render_model_no_planar_fog_bit,
 	_render_model_first_person_bit,
+	_render_model_menu_bit,
 	NUMBER_OF_RENDER_MODEL_FLAGS
 };
 
@@ -1255,6 +1256,12 @@ void render_model(
 		model_parameters.geometry_flags = 0;
 		model_parameters.base_map_scale = model->base_map_scale;
 
+		if (TEST_FLAG(flags, _render_model_menu_bit))
+		{
+			model_parameters.geometry_flags = FLAG(_rasterizer_geometry_no_sort_bit) |
+				FLAG(_rasterizer_geometry_no_fog_bit) |
+				FLAG(_rasterizer_geometry_sky_bit);
+		}
 		if (TEST_FLAG(flags, _render_model_immediate_bit))
 		{
 			model_parameters.geometry_flags = FLAG(_rasterizer_geometry_no_sort_bit) |

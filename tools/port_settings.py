@@ -3476,15 +3476,13 @@ def firefight_emblem_svg(for_card: bool = False) -> str:
 
 def _gamemode_screen() -> list:
     """GAMEMODE selection screen opened when clicking Multiplayer on the Main Menu:
-    Standard, Ranked, Firefight, Forge, Theater, Creation Hub, Dedicated Server."""
+    Standard, Ranked, Firefight, Forge, Theater."""
     base = f"{MT}/gamemode"
     lines = _header(f"{MT}/header_standard", f"{MT}/header_standard")
     lines += _header(f"{MT}/header_ranked", f"{MT}/header_ranked")
     lines += _header(f"{MT}/header_firefight", f"{MT}/header_firefight")
     lines += _header(f"{MT}/header_forge", f"{MT}/header_forge")
     lines += _header(f"{MT}/header_theater", f"{MT}/header_theater")
-    lines += _header(f"{MT}/header_creation_hub", f"{MT}/header_creation_hub")
-    lines += _header(f"{MT}/header_dedi_server", f"{MT}/header_dedi_server")
     lines += _header(f"{base}/header_gamemode", f"{base}/header_gamemode")
     lines += _widget(f"{base}/gamemode_options_pic",
                      [("controller", 1), ("left", 307), ("top", 90), ("width", 256), ("height", 250),
@@ -3532,20 +3530,6 @@ def _gamemode_screen() -> list:
                      [f'<on event="a" run="gamemode select theater" open="{MT}/theater/theater_screen"/>',
                       f'<on event="start" run="gamemode select theater" open="{MT}/theater/theater_screen"/>',
                       '<on event="left_mouse" run="mouse emit accept event"/>'])
-    lines += _widget(f"{base}/gm_creation_hub_item",
-                     [("type", "text"), ("left", 51), ("width", 232), ("height", 32),
-                      ("bitmap", "bitmaps/list_item_bkd"), ("text", "CREATION HUB"), ("font", "ui\\large_ui"),
-                      ("color", "#FF2896FF"), ("text_x", 13), ("text_y", 5)],
-                     [f'<on event="a" run="gamemode select creation hub" open="{MT}/creation_hub/creation_hub_screen"/>',
-                      f'<on event="start" run="gamemode select creation hub" open="{MT}/creation_hub/creation_hub_screen"/>',
-                      '<on event="left_mouse" run="mouse emit accept event"/>'])
-    lines += _widget(f"{base}/gm_dedi_server_item",
-                     [("type", "text"), ("left", 51), ("width", 232), ("height", 32),
-                      ("bitmap", "bitmaps/list_item_bkd"), ("text", "DEDICATED SERVER"), ("font", "ui\\large_ui"),
-                      ("color", "#FF2896FF"), ("text_x", 13), ("text_y", 5)],
-                     [f'<on event="a" run="gamemode select dedi server" open="{MT}/dedi_server/dedi_server_screen"/>',
-                      f'<on event="start" run="gamemode select dedi server" open="{MT}/dedi_server/dedi_server_screen"/>',
-                      '<on event="left_mouse" run="mouse emit accept event"/>'])
     lines += _widget(f"{base}/gamemode_button_bar",
                      [("type", "column_list"), ("width", 640), ("height", 28),
                       ("flags", "pass_unhandled_to_focused_child left_right_tabs_items")],
@@ -3563,8 +3547,6 @@ def _gamemode_screen() -> list:
                       f'<child widget="{base}/gm_firefight_item" y="144"/>',
                       f'<child widget="{base}/gm_forge_item" y="177"/>',
                       f'<child widget="{base}/gm_theater_item" y="210"/>',
-                      f'<child widget="{base}/gm_creation_hub_item" y="243"/>',
-                      f'<child widget="{base}/gm_dedi_server_item" y="276"/>',
                       f'<child widget="{base}/gamemode_button_bar" y="414"/>'])
     lines += _widget(f"{base}/gamemode_select_screen",
                      [("width", 640), ("height", 480), ("flags", "pass_unhandled_to_focused_child"),
@@ -3667,163 +3649,6 @@ def _theater_screen() -> list:
                       '<child widget="main_menu/new_select/sel_list_desc_bkd"/>',
                       f'<child widget="{MT}/header_theater"/>',
                       f'<child widget="{base}/theater_select_list"/>'])
-    return lines
-
-
-def _creation_hub_screen() -> list:
-    """Creation Hub screen (main_menu/multiplayer_type_select/creation_hub/creation_hub_screen)."""
-    base = f"{MT}/creation_hub"
-    lines = []
-    for row in range(1, 12):
-        lines += _widget(f"{base}/op_tag_{row}",
-                         [("width", 390), ("height", 28), ("flags", "pass_unhandled_to_focused_child"),
-                          ("bitmap", "bitmaps/sel_list_item_bkd_top" if row == 1 else "bitmaps/sel_list_item_bkd"),
-                          ("color", "#FF2896FF")],
-                         ['<on event="a" run="port tags choose"/>',
-                          '<on event="start" run="port tags choose"/>',
-                          '<on event="left" run="port tags left"/>',
-                          '<on event="right" run="port tags right"/>',
-                          '<on event="left_mouse" run="mouse emit accept event"/>',
-                          f'<child widget="{base}/tag_name" x="10"/>',
-                          f'<child widget="{base}/tag_state" x="280"/>'])
-    lines += _widget(f"{base}/tag_name",
-                     [("type", "text"), ("controller", 1), ("width", 266), ("height", 22), ("font", "ui\\large_ui"),
-                      ("color", "#FF2896FF"), ("text_y", 4)], [])
-    lines += _widget(f"{base}/tag_state",
-                     [("type", "text"), ("controller", 1), ("width", 100), ("height", 22), ("font", "ui\\small_ui"),
-                      ("color", "#FF70B7FF"), ("align", "right"), ("text_y", 6)], [])
-    lines += _widget(f"{base}/tag_details_name",
-                     [("type", "text"), ("controller", 1), ("left", 412), ("top", 84), ("width", 200), ("height", 44),
-                      ("font", "ui\\large_ui"), ("color", "#FFFFFFFF")], [])
-    lines += _widget(f"{base}/tag_preview",
-                     [("controller", 1), ("left", 440), ("top", 280), ("width", 144), ("height", 102)], [])
-    lines += _widget(f"{base}/tag_details_text",
-                     [("type", "text"), ("controller", 1), ("left", 412), ("top", 130), ("width", 200), ("height", 272),
-                      ("font", "ui\\small_ui"), ("color", "#FF2896FF")], [])
-    lines += _widget(f"{base}/tag_details",
-                     [("width", 640), ("height", 480)],
-                     [f'<child widget="{base}/tag_details_name"/>',
-                      f'<child widget="{base}/tag_preview"/>',
-                      f'<child widget="{base}/tag_details_text"/>'])
-    lines += _widget(f"{base}/tags_button_new",
-                     [("type", "text"), ("width", 128), ("height", 24),
-                      ("bitmap", "bitmaps/text_button_background"), ("text", "FIRING RANGE"),
-                      ("font", "ui\\small_ui"), ("color", "#FFFFFFFF"), ("align", "center"), ("text_y", 2)],
-                     ['<on event="a" run="port tags new profile"/>',
-                      '<on event="start" run="port tags new profile"/>',
-                      '<on event="left_mouse" run="mouse emit accept event"/>'])
-    lines += _widget(f"{base}/tags_button_profile",
-                     [("type", "text"), ("width", 128), ("height", 24),
-                      ("bitmap", "bitmaps/text_button_background"), ("text", "CREATE MAP"),
-                      ("font", "ui\\small_ui"), ("color", "#FFFFFFFF"), ("align", "center"), ("text_y", 2)],
-                     ['<on event="a" run="port tags profile button"/>',
-                      '<on event="start" run="port tags profile button"/>',
-                      '<on event="left_mouse" run="mouse emit accept event"/>'])
-    lines += _widget(f"{base}/tags_button_back",
-                     [("type", "text"), ("width", 128), ("height", 24),
-                      ("bitmap", "bitmaps/text_button_background"), ("text", "BACK"),
-                      ("font", "ui\\small_ui"), ("color", "#FFFFFFFF"), ("align", "center"), ("text_y", 2)],
-                     ['<on event="a" run="port tags back"/>',
-                      '<on event="start" run="port tags back"/>',
-                      '<on event="left_mouse" run="mouse emit accept event"/>'])
-    lines += _widget(f"{base}/tags_button_bar",
-                     [("type", "column_list"), ("width", 640), ("height", 28),
-                      ("flags", "pass_unhandled_to_focused_child left_right_tabs_items")],
-                     ['<data input="common button bar update"/>',
-                      f'<child widget="{base}/tags_button_new" x="2" y="1"/>',
-                      f'<child widget="{base}/tags_button_profile" x="129" y="1"/>',
-                      f'<child widget="{base}/tags_button_back" x="510" y="1"/>'])
-    lines += _widget(f"{base}/tags_select_list",
-                     [("type", "column_list"), ("width", 640), ("height", 480),
-                      ("flags", "pass_unhandled_to_focused_child up_down_tabs_children"),
-                      ("description", f"{base}/tag_details")],
-                     ['<data input="port tags update"/>',
-                      '<on event="created" run="port tags init"/>',
-                      '<on event="deleted" run="port tags close"/>',
-                      *[f'<child widget="{base}/op_tag_{row}" x="20" y="{73 + 30 * (row - 1)}"/>'
-                        for row in range(1, 12)],
-                      f'<child widget="{base}/tags_button_bar" y="414"/>'])
-    lines += _widget(f"{base}/creation_hub_screen",
-                     [("width", 640), ("height", 480), ("flags", "pass_unhandled_to_focused_child"),
-                      ("bitmap", "bitmaps/gradient")],
-                     ['<on event="b" run="port tags back"/>',
-                      '<on event="back" run="port tags back"/>',
-                      '<child widget="main_menu/new_select/sel_list_desc_bkd"/>',
-                      f'<child widget="{MT}/header_creation_hub"/>',
-                      f'<child widget="{base}/tags_select_list"/>'])
-    return lines
-
-
-def _dedi_server_screen() -> list:
-    """Dedicated Server Director screen (main_menu/multiplayer_type_select/dedi_server/dedi_server_screen)."""
-    base = f"{MT}/dedi_server"
-    lines = []
-    for row in range(1, 9):
-        lines += _widget(f"{base}/op_dedi_{row}",
-                         [("width", 390), ("height", 28), ("flags", "pass_unhandled_to_focused_child"),
-                          ("bitmap", "bitmaps/sel_list_item_bkd_top" if row == 1 else "bitmaps/sel_list_item_bkd"),
-                          ("color", "#FF2896FF")],
-                         ['<on event="a" run="dedi server choose"/>',
-                          '<on event="start" run="dedi server choose"/>',
-                          '<on event="left" run="dedi server left"/>',
-                          '<on event="right" run="dedi server right"/>',
-                          '<on event="left_mouse" run="mouse emit accept event"/>',
-                          f'<child widget="{base}/dedi_name" x="10"/>',
-                          f'<child widget="{base}/dedi_state" x="230"/>'])
-    lines += _widget(f"{base}/dedi_name",
-                     [("type", "text"), ("controller", 1), ("width", 216), ("height", 22), ("font", "ui\\large_ui"),
-                      ("color", "#FF2896FF"), ("text_y", 4)], [])
-    lines += _widget(f"{base}/dedi_state",
-                     [("type", "text"), ("controller", 1), ("width", 150), ("height", 22), ("font", "ui\\small_ui"),
-                      ("color", "#FF70B7FF"), ("align", "right"), ("text_y", 6)], [])
-    lines += _widget(f"{base}/dedi_details_name",
-                     [("type", "text"), ("controller", 1), ("left", 412), ("top", 84), ("width", 200), ("height", 44),
-                      ("font", "ui\\large_ui"), ("color", "#FFFFFFFF")], [])
-    lines += _widget(f"{base}/dedi_details_text",
-                     [("type", "text"), ("controller", 1), ("left", 412), ("top", 130), ("width", 200), ("height", 272),
-                      ("font", "ui\\small_ui"), ("color", "#FF2896FF")], [])
-    lines += _widget(f"{base}/dedi_details",
-                     [("width", 640), ("height", 480)],
-                     [f'<child widget="{base}/dedi_details_name"/>',
-                      f'<child widget="{base}/dedi_details_text"/>'])
-    lines += _widget(f"{base}/dedi_button_save",
-                     [("type", "text"), ("width", 128), ("height", 24),
-                      ("bitmap", "bitmaps/text_button_background"), ("text", "SAVE CONFIG"),
-                      ("font", "ui\\small_ui"), ("color", "#FFFFFFFF"), ("align", "center"), ("text_y", 2)],
-                     ['<on event="a" run="dedi server save"/>',
-                      '<on event="start" run="dedi server save"/>',
-                      '<on event="left_mouse" run="mouse emit accept event"/>'])
-    lines += _widget(f"{base}/dedi_button_copy",
-                     [("type", "text"), ("width", 128), ("height", 24),
-                      ("bitmap", "bitmaps/text_button_background"), ("text", "COPY CLI CMD"),
-                      ("font", "ui\\small_ui"), ("color", "#FFFFFFFF"), ("align", "center"), ("text_y", 2)],
-                     ['<on event="a" run="dedi server copy"/>',
-                      '<on event="start" run="dedi server copy"/>',
-                      '<on event="left_mouse" run="mouse emit accept event"/>'])
-    lines += _widget(f"{base}/dedi_button_bar",
-                     [("type", "column_list"), ("width", 640), ("height", 28),
-                      ("flags", "pass_unhandled_to_focused_child left_right_tabs_items")],
-                     ['<data input="common button bar update"/>',
-                      f'<child widget="{base}/dedi_button_save" x="2" y="1"/>',
-                      f'<child widget="{base}/dedi_button_copy" x="129" y="1"/>',
-                      '<child widget="common_button_back" x="510" y="1"/>'])
-    lines += _widget(f"{base}/dedi_select_list",
-                     [("type", "column_list"), ("width", 640), ("height", 480),
-                      ("flags", "pass_unhandled_to_focused_child up_down_tabs_children"),
-                      ("description", f"{base}/dedi_details")],
-                     ['<data input="dedi server update"/>',
-                      '<on event="created" run="dedi server init"/>',
-                      *[f'<child widget="{base}/op_dedi_{row}" x="20" y="{73 + 30 * (row - 1)}"/>'
-                        for row in range(1, 9)],
-                      f'<child widget="{base}/dedi_button_bar" y="414"/>'])
-    lines += _widget(f"{base}/dedi_server_screen",
-                     [("width", 640), ("height", 480), ("flags", "pass_unhandled_to_focused_child"),
-                      ("bitmap", "bitmaps/gradient")],
-                     ['<on event="b" back="true"/>',
-                      '<on event="back" back="true"/>',
-                      '<child widget="main_menu/new_select/sel_list_desc_bkd"/>',
-                      f'<child widget="{MT}/header_dedi_server"/>',
-                      f'<child widget="{base}/dedi_select_list"/>'])
     return lines
 
 
@@ -4668,26 +4493,6 @@ def _render_locked_mode_emblem_pil(kind: str, scale: int = 4):
             for sy in (-16, 16):
                 sprocket = [pt(sx - 2, sy - 2), pt(sx + 2, sy - 2), pt(sx + 2, sy + 2), pt(sx - 2, sy + 2)]
                 draw.polygon(sprocket, fill=(40, 150, 255, 220))
-    elif kind == "creation_hub":
-        # Forerunner Creation Hub prism / cube + inner core
-        top_face = [pt(0, -28), pt(24, -14), pt(0, 0), pt(-24, -14)]
-        left_face = [pt(-24, -14), pt(0, 0), pt(0, 28), pt(-24, 14)]
-        right_face = [pt(0, 0), pt(24, -14), pt(24, 14), pt(0, 28)]
-        for face in (top_face, left_face, right_face):
-            draw.polygon(face, fill=(0, 0, 0, 245))
-            draw.line(face + [face[0]], fill=(40, 150, 255, 255), width=w_mid, joint="curve")
-        core = [pt(0, -10), pt(9, 0), pt(0, 10), pt(-9, 0)]
-        draw.polygon(core, fill=(40, 150, 255, 235))
-    elif kind == "dedi_server":
-        # Dedicated Server 3-blade rack with status LEDs
-        for ry in (-20, -2, 16):
-            blade = [pt(-26, ry - 6), pt(26, ry - 6), pt(26, ry + 6), pt(-26, ry + 6)]
-            draw.polygon(blade, fill=(0, 0, 0, 255))
-            draw.line(blade + [blade[0]], fill=(40, 150, 255, 255), width=w_mid, joint="curve")
-            led = [pt(-20, ry - 2), pt(-14, ry - 2), pt(-14, ry + 2), pt(-20, ry + 2)]
-            draw.polygon(led, fill=(40, 150, 255, 255))
-            slot = [pt(4, ry), pt(20, ry)]
-            draw.line(slot, fill=(40, 150, 255, 200), width=w_mid)
     else:
         # Forge anvil + hammer silhouette
         anvil = [pt(-28, 12), pt(28, 12), pt(20, 22), pt(12, 22), pt(16, 34), pt(-16, 34), pt(-12, 22), pt(-20, 22)]
@@ -4746,7 +4551,7 @@ def generate_firefight_menu_assets() -> None:
     ce_dir = menus_dir / "ce"
     font_path = root / "port/assets/fonts/OpenCE-Regular.ttf"
 
-    # 1. Render header_gamemode.png, header_service_record.png, header_bots_options.png, and the 7 gamemode headers
+    # 1. Render header_gamemode.png, header_service_record.png, header_bots_options.png, and the 5 gamemode headers
     _render_title_png(f"{MT}/server_settings/bots_options/header_bots_options", "BOTS", menus_dir, font_path)
     _render_title_png(f"{MT}/gamemode/header_gamemode", "GAMEMODE", menus_dir, font_path)
     _render_title_png(f"{MT}/service_record/header_service_record", "SERVICE RECORD", menus_dir, font_path)
@@ -4755,8 +4560,6 @@ def generate_firefight_menu_assets() -> None:
     _render_title_png(f"{MT}/header_firefight", "FIREFIGHT", menus_dir, font_path)
     _render_title_png(f"{MT}/header_forge", "FORGE", menus_dir, font_path)
     _render_title_png(f"{MT}/header_theater", "THEATER", menus_dir, font_path)
-    _render_title_png(f"{MT}/header_creation_hub", "CREATION HUB", menus_dir, font_path)
-    _render_title_png(f"{MT}/header_dedi_server", "DEDICATED SERVER", menus_dir, font_path)
 
     # 2. Write Firefight emblem SVGs and render 4x PNGs
     ff_svg_256 = menus_dir / "port_svg/gamemode/firefight_logo__0.svg"
@@ -4783,12 +4586,6 @@ def generate_firefight_menu_assets() -> None:
 
     theater_png = ce_dir / "port/gamemode/theater_logo__0.png"
     _render_locked_mode_emblem_pil("theater", scale=4).save(theater_png, optimize=True)
-
-    creation_hub_png = ce_dir / "port/gamemode/creation_hub_logo__0.png"
-    _render_locked_mode_emblem_pil("creation_hub", scale=4).save(creation_hub_png, optimize=True)
-
-    dedi_server_png = ce_dir / "port/gamemode/dedi_server_logo__0.png"
-    _render_locked_mode_emblem_pil("dedi_server", scale=4).save(dedi_server_png, optimize=True)
 
     # Render 184x28 rounded input box bitmaps for forge_name_tag_input_btn
     from PIL import Image, ImageDraw
@@ -4849,12 +4646,6 @@ def generate_firefight_menu_assets() -> None:
         f'\t<bitmap name="{MT}/header_theater">',
         f'\t\t<frame png="ce/port/{MT}/header_theater.png" width="512" height="64"/>',
         "\t</bitmap>",
-        f'\t<bitmap name="{MT}/header_creation_hub">',
-        f'\t\t<frame png="ce/port/{MT}/header_creation_hub.png" width="512" height="64"/>',
-        "\t</bitmap>",
-        f'\t<bitmap name="{MT}/header_dedi_server">',
-        f'\t\t<frame png="ce/port/{MT}/header_dedi_server.png" width="512" height="64"/>',
-        "\t</bitmap>",
         f'\t<bitmap name="{MT}/gamemode/header_gamemode">',
         f'\t\t<frame png="ce/port/{MT}/gamemode/header_gamemode.png" width="512" height="64"/>',
         "\t</bitmap>",
@@ -4864,8 +4655,6 @@ def generate_firefight_menu_assets() -> None:
         '\t\t<frame png="ce/port/gamemode/firefight_logo__0.png" width="256" height="256"/>',
         '\t\t<frame png="ce/port/gamemode/forge_logo__0.png" width="256" height="256"/>',
         '\t\t<frame png="ce/port/gamemode/theater_logo__0.png" width="256" height="256"/>',
-        '\t\t<frame png="ce/port/gamemode/creation_hub_logo__0.png" width="256" height="256"/>',
-        '\t\t<frame png="ce/port/gamemode/dedi_server_logo__0.png" width="256" height="256"/>',
         "\t</bitmap>",
         f'\t<bitmap name="{MT}/service_record/header_service_record">',
         f'\t\t<frame png="ce/port/{MT}/service_record/header_service_record.png" width="512" height="64"/>',
@@ -4971,8 +4760,6 @@ def generate_firefight_menu_assets() -> None:
         + _gamemode_screen()
         + _forge_screens()
         + _theater_screen()
-        + _creation_hub_screen()
-        + _dedi_server_screen()
         + _service_record_screen()
         + ["</menus>", ""]
     )
@@ -5019,6 +4806,13 @@ def generate_firefight_menu_assets() -> None:
         manifest = json.loads(menus_json_path.read_text(encoding="utf-8"))
         manifest.pop("pngs", None)
         files_set = set(manifest.get("files", []))
+        for dead_entry in (
+            "ce/port/gamemode/creation_hub_logo__0.png",
+            "ce/port/gamemode/dedi_server_logo__0.png",
+            f"ce/port/{MT}/header_creation_hub.png",
+            f"ce/port/{MT}/header_dedi_server.png",
+        ):
+            files_set.discard(dead_entry)
         for new_entry in (
             "ce/main_menu.multiplayer_type_select.local.xml",
             "ce/main_menu.settings_select.multiplayer_setup.opence_options_edit.port.xml",
@@ -5027,8 +4821,6 @@ def generate_firefight_menu_assets() -> None:
             "ce/port/gamemode/ranked_logo__0.png",
             "ce/port/gamemode/forge_logo__0.png",
             "ce/port/gamemode/theater_logo__0.png",
-            "ce/port/gamemode/creation_hub_logo__0.png",
-            "ce/port/gamemode/dedi_server_logo__0.png",
             "ce/port/gamemode/name_input_box__0.png",
             "ce/port/gamemode/name_input_box__1.png",
             f"ce/port/{MT}/server_settings/bots_options/header_bots_options.png",
@@ -5037,8 +4829,6 @@ def generate_firefight_menu_assets() -> None:
             f"ce/port/{MT}/header_firefight.png",
             f"ce/port/{MT}/header_forge.png",
             f"ce/port/{MT}/header_theater.png",
-            f"ce/port/{MT}/header_creation_hub.png",
-            f"ce/port/{MT}/header_dedi_server.png",
             f"ce/port/{MT}/gamemode/header_gamemode.png",
             f"ce/port/{MT}/service_record/header_service_record.png",
         ):

@@ -172,8 +172,8 @@ enum
 	/* a preview's mesh (tag_injector_mesh): the most of it read, as
 	object_mesh.c's, a part's strip at most, the regions read, and the
 	models' detail levels (models.c's NUMBER_OF_DETAIL_LEVELS_PER_MODEL) */
-	PREVIEW_MAXIMUM_VERTICES = 16384,
-	PREVIEW_MAXIMUM_TRIANGLES = 24576,
+	PREVIEW_MAXIMUM_VERTICES = 32768,
+	PREVIEW_MAXIMUM_TRIANGLES = 49152,
 	PREVIEW_MAXIMUM_STRIP_TRIANGLES = 0x10000,
 	PREVIEW_MAXIMUM_REGIONS = 32,
 	PREVIEW_DETAIL_LEVELS = 5,
@@ -3485,7 +3485,8 @@ static void preview_mesh_part(
 	long index;
 
 	memcpy(&shader_index, part + GBXMODEL_PART_SHADER_INDEX_OFFSET, sizeof(shader_index));
-	if ((opaque_only && !preview_shader_opaque(build->source, model, shader_index)) ||
+	if ((read_unsigned_long(part) & 1u) != 0 ||
+		(opaque_only && !preview_shader_opaque(build->source, model, shader_index)) ||
 		vertex_count <= 0 || vertex_count > PREVIEW_MAXIMUM_VERTICES - mesh->vertex_count ||
 		strip_triangle_count <= 0 || strip_triangle_count > PREVIEW_MAXIMUM_STRIP_TRIANGLES)
 	{

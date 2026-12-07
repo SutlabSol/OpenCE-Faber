@@ -227,6 +227,7 @@ static short g_pinned_achievements[4] =
 	_ach_camp_legendary, _ach_ff_first_set, _ach_skull_elite_hunter, _ach_skull_collector
 };
 static short g_country_code_idx = 0;
+static char g_clan_tag[8] = "";
 
 static char const *const s_mp_gametype_keys[FIREFIGHT_MP_GAMETYPE_COUNT] =
 {
@@ -235,13 +236,18 @@ static char const *const s_mp_gametype_keys[FIREFIGHT_MP_GAMETYPE_COUNT] =
 
 static char const *const s_country_codes[FIREFIGHT_NAMEPLATE_FLAG_COUNT] =
 {
-	"AU", "NZ", "US", "UK", "CA", "JP", "DE", "FR", "BR", "MX", "SE", "KR"
+	"AU", "NZ", "US", "UK", "CA", "JP", "DE", "FR", "BR", "MX", "SE", "KR",
+	"IE", "SC", "ES", "IT", "NL", "PL", "NO", "FI", "AR", "CL", "PH", "ZA"
 };
 
 static char const *const s_country_names[FIREFIGHT_NAMEPLATE_FLAG_COUNT] =
 {
 	"Australia", "New Zealand", "United States", "United Kingdom",
-	"Canada", "Japan", "Germany", "France", "Brazil", "Mexico", "Sweden", "South Korea"
+	"Canada", "Japan", "Germany", "France",
+	"Brazil", "Mexico", "Sweden", "South Korea",
+	"Ireland", "Scotland", "Spain", "Italy",
+	"Netherlands", "Poland", "Norway", "Finland",
+	"Argentina", "Chile", "Philippines", "South Africa"
 };
 
 static void reset_extended_profile_state(void)
@@ -262,6 +268,7 @@ static void reset_extended_profile_state(void)
 	g_pinned_achievements[2] = _ach_skull_elite_hunter;
 	g_pinned_achievements[3] = _ach_skull_collector;
 	g_country_code_idx = 0;
+	g_clan_tag[0] = '\0';
 	faber_events_reset_profile_state();
 	faber_armor_reset_profile_state();
 }
@@ -1819,6 +1826,12 @@ static void load_profile_records(long profile_index)
 				if (sscanf(line + 8, "%d", &cidx) == 1)
 					g_country_code_idx = (short)PIN(cidx, 0, FIREFIGHT_NAMEPLATE_FLAG_COUNT - 1);
 			}
+			else if (strncmp(line, "CLAN:", 5) == 0)
+			{
+				char raw_tag[16] = "";
+				if (sscanf(line + 5, "%7[^\r\n]", raw_tag) == 1)
+					firefight_stats_set_clan_tag(NONE, raw_tag);
+			}
 			else if (strncmp(line, "PINNED:", 7) == 0)
 			{
 				int p0 = 16, p1 = 17, p2 = 38, p3 = 39;
@@ -2413,6 +2426,8 @@ static void save_profile_records(long profile_index)
 	}
 
 	pos += (size_t)snprintf(buf + pos, cap - pos, "COUNTRY:%d\n", (int)g_country_code_idx);
+	if (g_clan_tag[0])
+		pos += (size_t)snprintf(buf + pos, cap - pos, "CLAN:%s\n", g_clan_tag);
 	pos += (size_t)snprintf(buf + pos, cap - pos, "PINNED:%d:%d:%d:%d\n",
 		(int)g_pinned_achievements[0], (int)g_pinned_achievements[1],
 		(int)g_pinned_achievements[2], (int)g_pinned_achievements[3]);
@@ -2663,7 +2678,7 @@ static char *serialize_telemetry_json_payload(
 			"{\n"
 			"  \"game\": \"FaberCE\",\n"
 			"  \"schema_version\": 4,\n"
-			"  \"client_version\": \"2.19.0\",\n"
+			"  \"client_version\": \"2.22.0\",\n"
 			"  \"category\": \"%s\",\n"
 			"  \"player_id\": \"%s\",\n"
 			"  \"device_id\": \"%s\",\n"
@@ -3495,83 +3510,27 @@ boolean firefight_stats_emblem_fg_unlocked(
 	long *out_cur,
 	long *out_target)
 {
-	static long const s_fg_levels[12] = { 5, 10, 15, 20, 25, 30, 40, 50, 65, 80, 100, 150 };
-	long lvl;
 	boolean ok = TRUE;
 	long cur = 1, tgt = 1;
-	char req[64] = "STARTER";
+	char req[64] = "HALO 3 CLASSIC";
 
-	load_profile_records(profile_index);
-	lvl = firefight_stats_get_career_level(profile_index);
+	(void)profile_index;
 
 	if (fg_id < 0 || fg_id >= FIREFIGHT_EMBLEM_FOREGROUND_COUNT)
 	{
 		ok = FALSE;
+		cur = 0;
 		snprintf(req, sizeof(req), "UNKNOWN");
 	}
-	else if (fg_id < 12)
+	else if (fg_id < FIREFIGHT_EMBLEM_HALO4_START)
 	{
 		ok = TRUE;
-		snprintf(req, sizeof(req), "STARTER");
-	}
-	else if (fg_id < 24)
-	{
-		tgt = s_fg_levels[fg_id - 12];
-		cur = MIN(lvl, tgt);
-		ok = (lvl >= tgt);
-		snprintf(req, sizeof(req), "CAREER LEVEL %ld", tgt);
-	}
-	else if (fg_id == 24)
-	{
-		ok = is_ach_bit_set(_ach_ff_first_set);
-		cur = ok ? 1 : 0; tgt = 1;
-		snprintf(req, sizeof(req), "ACH: FF 1ST SET");
-	}
-	else if (fg_id == 25)
-	{
-		ok = is_ach_bit_set(_ach_camp_c10);
-		cur = ok ? 1 : 0; tgt = 1;
-		snprintf(req, sizeof(req), "ACH: 343 GUILTY SPARK");
-	}
-	else if (fg_id == 26)
-	{
-		ok = is_ach_bit_set(_ach_camp_complete);
-		cur = ok ? 1 : 0; tgt = 1;
-		snprintf(req, sizeof(req), "ACH: FINISH CAMPAIGN");
-	}
-	else if (fg_id == 27)
-	{
-		ok = is_ach_bit_set(_ach_camp_c20);
-		cur = ok ? 1 : 0; tgt = 1;
-		snprintf(req, sizeof(req), "ACH: THE LIBRARY");
-	}
-	else if (fg_id == 28)
-	{
-		ok = is_ach_bit_set(_ach_skull_elite_hunter);
-		cur = ok ? 1 : 0; tgt = 1;
-		snprintf(req, sizeof(req), "ACH: SKULL ELITE DROP");
-	}
-	else if (fg_id == 29)
-	{
-		ok = is_ach_bit_set(_ach_lvl_legendary);
-		cur = ok ? 1 : 0; tgt = 1;
-		snprintf(req, sizeof(req), "ACH: ANY LVL LEGENDARY");
-	}
-	else if (fg_id == 30)
-	{
-		short sc = count_unlocked_skull_achievements();
-		cur = MIN((long)sc, 5L); tgt = 5;
-		ok = (sc >= 5);
-		snprintf(req, sizeof(req), "ACH: %d/5 MAP SKULLS", (int)cur);
+		snprintf(req, sizeof(req), "HALO 3 CLASSIC");
 	}
 	else
 	{
-		short ach_cnt = 0;
-		compute_unlocked_achievement_score(&ach_cnt);
-		ok = (all_achievements_unlocked() || lvl >= 301L);
-		cur = ok ? HALO_ACHIEVEMENT_COUNT : (long)ach_cnt;
-		tgt = HALO_ACHIEVEMENT_COUNT;
-		snprintf(req, sizeof(req), "100%% ACH OR TOUR 11");
+		ok = TRUE;
+		snprintf(req, sizeof(req), "HALO 4 CLASSIC");
 	}
 
 	if (out_req && req_sz > 0) snprintf(out_req, req_sz, "%s", req);
@@ -5675,6 +5634,36 @@ char const *firefight_stats_country_code_str(short country_idx)
 char const *firefight_stats_country_name_str(short country_idx)
 {
 	return s_country_names[PIN(country_idx, 0, FIREFIGHT_NAMEPLATE_FLAG_COUNT - 1)];
+}
+
+void firefight_stats_get_clan_tag(long profile_index, char *out_tag, size_t tag_sz)
+{
+	if (!out_tag || tag_sz == 0)
+		return;
+	load_profile_records(profile_index);
+	snprintf(out_tag, tag_sz, "%s", g_clan_tag);
+}
+
+void firefight_stats_set_clan_tag(long profile_index, char const *tag)
+{
+	char clean[8];
+	size_t n = 0;
+	load_profile_records(profile_index);
+	if (tag)
+	{
+		size_t i;
+		for (i = 0; tag[i] && n < 6; i++)
+		{
+			unsigned char ch = (unsigned char)tag[i];
+			if ((ch >= 'a' && ch <= 'z'))
+				ch = (unsigned char)(ch - 'a' + 'A');
+			if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-')
+				clean[n++] = (char)ch;
+		}
+	}
+	clean[n] = '\0';
+	snprintf(g_clan_tag, sizeof(g_clan_tag), "%s", clean);
+	save_profile_records(profile_index);
 }
 
 void firefight_stats_force_save(long profile_index)

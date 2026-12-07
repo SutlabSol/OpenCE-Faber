@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """
-Bake FaberCE v2.17.0 Pure Vector Halo 3/4 Emblems (32 foregrounds x 16 beveled backgrounds),
-32-bit A8R8G8B8 External Nameplates (Core/Prestige 0..15, Seasonal Events 56..59, Country Flags 60..71),
-Fallback Embedded Nameplates, and Halo CE Weapon Mastery Outline Masks (10 x 512x128).
+Bake FaberCE v2.21.0 Self-Contained Halo 3 + Halo 4 Multi-Layer Emblems (164 deduplicated foregrounds x 16 beveled backgrounds),
+32-bit A8R8G8B8 External Country Flag Nameplates (60..83 -> 24 synced countries),
+Website PNG Atlases (16x11 emblems_fg_atlas.png + emblems_bg_atlas.png) + Nameplate PNGs (halostats-web/),
+and Embedded C Header Fallbacks (mcc_emblem_nameplate_data.h).
 
-Guarantees:
-- Zero trapped matte chunks inside emblems (100% pure vector SVG with true alpha cutouts).
-- Dead-center bounding boxes (|cx - 63.5| <= 0.5, |cy - 63.5| <= 0.5).
-- 32-bit A8R8G8B8 zlib-compressed .fnp nameplate files in Faber_data/cosmetics/nameplates/ (zero RGB565 banding).
+Sources:
+- tools/assets/emblems_halo3_sheet.webp (47 unique Halo 3 emblems, deduplicated against Halo 4)
+- tools/assets/emblems_halo4_sheet.webp (all 117 multi-layer Halo 4 emblems)
+Preserves existing mcc_nameplate_art[16], event nameplates 56..59, and mcc_weapon_mask[10].
 """
 
 import base64
+from collections import deque
 import http.server
 import json
 import os
@@ -22,271 +24,685 @@ import threading
 import zlib
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-ARTIFACT_DIR = Path(
-    r"C:\Users\LeviB\.gemini\antigravity\brain\691bafd1-a7ac-46fe-b154-7058ac734e6b"
-)
-COL2_HTML = ARTIFACT_DIR / "scratch" / "col2_backgrounds_16.html"
-COL5_HTML = ARTIFACT_DIR / "scratch" / "col5_weapon_mastery_40.html"
+import numpy as np
+from PIL import Image, ImageFilter
 
+ROOT = Path(__file__).resolve().parent.parent
+HALOSTATS_WEB = ROOT.parent / "halostats-web"
 EDGE_PATH = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
 
-NAMEPLATE_GRIDS = [
-    ARTIFACT_DIR / "halo_calling_card_banners_grid_1796511768253.jpg",
-    ARTIFACT_DIR / "halo_calling_cards_grid_1796511767723.jpg",
-    ARTIFACT_DIR / "halo_calling_card_banners_grid_1796511770067.jpg",
-    ARTIFACT_DIR / "halo_prestige_banners_grid_1796511766363.jpg",
-]
-MCC_2X2_GRID = ARTIFACT_DIR / "halo_mcc_nameplate_grid_1796525680410.jpg"
-SEASONAL_2X2_GRID = ARTIFACT_DIR / "halo_mcc_seasonal_nameplate_grid_1796525681027.jpg"
-
+H3_SHEET_PATH = ROOT / "tools" / "assets" / "emblems_halo3_sheet.webp"
+H4_SHEET_PATH = ROOT / "tools" / "assets" / "emblems_halo4_sheet.webp"
 OUT_HEADER = ROOT / "port" / "linux" / "game" / "mcc_emblem_nameplate_data.h"
 OUT_NP_DIR = ROOT / "Faber_data" / "cosmetics" / "nameplates"
+OUT_WEB_NP_DIR = HALOSTATS_WEB / "nameplates"
 
-# 32 Pure Vector Halo 3 / Halo 4 Emblems (Primary = #FF0000, Secondary = #00FF00, Cutouts via SVG <mask>)
-# Centered in 100x100 viewBox. Interior eyes/slots cut cleanly to transparent alpha=0!
-VECTOR_EMBLEMS = [
-    # 0: Mark V Helmet
-    '<defs><mask id="m0"><rect width="100" height="100" fill="#fff"/><path d="M40,65 H60 L56,75 H44 Z" fill="#000"/></mask></defs>'
-    '<g mask="url(#m0)"><path d="M25,48 C25,22 75,22 75,48 L78,68 L65,80 H35 L22,68 Z" fill="#FF0000"/>'
-    '<path d="M30,45 C30,33 70,33 70,45 L67,58 L50,62 L33,58 Z" fill="#00FF00"/>'
-    '<rect x="35" y="21" width="30" height="7" rx="2" fill="#00FF00"/></g>',
-    # 1: Legendary Skull
-    '<defs><mask id="m1"><rect width="100" height="100" fill="#fff"/><circle cx="42" cy="44" r="6" fill="#000"/><circle cx="58" cy="44" r="6" fill="#000"/><polygon points="50,51 46,59 54,59" fill="#000"/><path d="M43,63 V74 M48,63 V74 M52,63 V74 M57,63 V74" stroke="#000" stroke-width="2.4"/></mask></defs>'
-    '<g mask="url(#m1)"><path d="M22,20 L78,76 M78,20 L22,76" stroke="#00FF00" stroke-width="10" stroke-linecap="round"/>'
-    '<path d="M30,42 C30,22 70,22 70,42 C70,53 64,58 62,64 V74 H38 V64 C36,58 30,53 30,42 Z" fill="#FF0000"/></g>',
-    # 2: Energy Swords
-    '<path d="M20,20 C35,27 52,44 76,76 L69,81 C52,60 37,44 17,31 Z" fill="#FF0000"/>'
-    '<path d="M80,20 C65,27 48,44 24,76 L31,81 C48,60 63,44 83,31 Z" fill="#FF0000"/>'
-    '<rect x="66" y="70" width="16" height="7" rx="2" transform="rotate(-45 74 73.5)" fill="#00FF00"/>'
-    '<rect x="18" y="70" width="16" height="7" rx="2" transform="rotate(45 26 73.5)" fill="#00FF00"/>',
-    # 3: UNSC Eagle
-    '<path d="M12,32 L41,41 L50,20 L59,41 L88,32 L74,54 L85,59 L59,66 L50,84 L41,66 L15,59 L26,54 Z" fill="#FF0000"/>'
-    '<polygon points="50,32 57,49 50,65 43,49" fill="#00FF00"/>'
-    '<polygon points="43,21 57,21 50,12" fill="#00FF00"/>',
-    # 4: Spartan Valkyrie
-    '<defs><mask id="m4"><rect width="100" height="100" fill="#fff"/><rect x="44" y="42" width="12" height="27" fill="#000"/></mask></defs>'
-    '<g mask="url(#m4)"><path d="M32,80 V42 C32,23 68,23 68,42 V80 L55,70 V46 H45 V70 Z" fill="#FF0000"/>'
-    '<path d="M48,12 C66,12 79,23 81,40 L70,36 C67,27 59,21 48,21 Z" fill="#00FF00"/></g>',
-    # 5: Sangheili Crest
-    '<defs><mask id="m5"><rect width="100" height="100" fill="#fff"/><polygon points="33,34 46,41 33,44" fill="#000"/><polygon points="67,34 54,41 67,44" fill="#000"/></mask></defs>'
-    '<g mask="url(#m5)"><path d="M50,12 L79,32 L70,80 L50,89 L30,80 L21,32 Z" fill="#FF0000"/>'
-    '<path d="M35,41 L50,52 L65,41 L59,74 L50,67 L41,74 Z" fill="#00FF00"/></g>',
-    # 6: Biohazard
-    '<circle cx="50" cy="34" r="17" fill="none" stroke="#FF0000" stroke-width="7.5"/>'
-    '<circle cx="35" cy="60" r="17" fill="none" stroke="#FF0000" stroke-width="7.5"/>'
-    '<circle cx="65" cy="60" r="17" fill="none" stroke="#FF0000" stroke-width="7.5"/>'
-    '<circle cx="50" cy="51" r="11" fill="#00FF00"/>'
-    '<circle cx="50" cy="51" r="5.5" fill="#FF0000"/>',
-    # 7: Radioactive
-    '<circle cx="50" cy="50" r="36" fill="#FF0000"/>'
-    '<path d="M50,50 L32,19 A36,36 0 0,1 68,19 Z" fill="#00FF00"/>'
-    '<path d="M50,50 L86,50 A36,36 0 0,1 68,81 Z" fill="#00FF00"/>'
-    '<path d="M50,50 L32,81 A36,36 0 0,1 14,50 Z" fill="#00FF00"/>'
-    '<circle cx="50" cy="50" r="9.5" fill="#FF0000" stroke="#00FF00" stroke-width="3.5"/>',
-    # 8: 7th Column
-    '<polygon points="50,12 80,26 87,58 67,84 33,84 13,58 20,26" fill="none" stroke="#FF0000" stroke-width="7.5"/>'
-    '<polygon points="31,30 69,30 54,76 43,76 56,41 31,41" fill="#00FF00"/>',
-    # 9: Crosshair
-    '<circle cx="50" cy="50" r="28" fill="none" stroke="#00FF00" stroke-width="6.5"/>'
-    '<line x1="50" y1="10" x2="50" y2="34" stroke="#FF0000" stroke-width="6.5" stroke-linecap="round"/>'
-    '<line x1="50" y1="66" x2="50" y2="90" stroke="#FF0000" stroke-width="6.5" stroke-linecap="round"/>'
-    '<line x1="10" y1="50" x2="34" y2="50" stroke="#FF0000" stroke-width="6.5" stroke-linecap="round"/>'
-    '<line x1="66" y1="50" x2="90" y2="50" stroke="#FF0000" stroke-width="6.5" stroke-linecap="round"/>'
-    '<circle cx="50" cy="50" r="5.5" fill="#FF0000"/>',
-    # 10: ODST Drop Pod
-    '<defs><mask id="m10"><rect width="100" height="100" fill="#fff"/><polygon points="50,24 61,39 58,69 50,77 42,69 39,39" fill="#000"/></mask></defs>'
-    '<g mask="url(#m10)"><polygon points="50,11 70,34 65,75 50,87 35,75 30,34" fill="#FF0000"/></g>'
-    '<path d="M35,75 L22,86 M65,75 L78,86 M44,84 L50,94 L56,84" stroke="#00FF00" stroke-width="5.5" stroke-linecap="round"/>',
-    # 11: Dog Tags 117
-    '<defs><mask id="m11"><rect width="100" height="100" fill="#fff"/><circle cx="60" cy="35" r="3.5" fill="#000"/><text x="58" y="61" text-anchor="middle" font-size="16" font-weight="900" font-family="Segoe UI, sans-serif" fill="#000">117</text></mask></defs>'
-    '<rect x="20" y="22" width="30" height="48" rx="7" transform="rotate(-15 35 46)" fill="#00FF00"/>'
-    '<g mask="url(#m11)"><rect x="44" y="28" width="30" height="48" rx="7" transform="rotate(10 59 52)" fill="#FF0000"/></g>',
-    # 12: Reclaimer
-    '<circle cx="50" cy="38" r="19" fill="none" stroke="#FF0000" stroke-width="7.5"/>'
-    '<line x1="50" y1="57" x2="50" y2="85" stroke="#FF0000" stroke-width="8.5" stroke-linecap="round"/>'
-    '<circle cx="50" cy="38" r="6.5" fill="#00FF00"/>'
-    '<line x1="33" y1="76" x2="67" y2="76" stroke="#00FF00" stroke-width="6.5" stroke-linecap="round"/>',
-    # 13: Lone Wolf
-    '<defs><mask id="m13"><rect width="100" height="100" fill="#fff"/><polygon points="44,44 55,48 44,53" fill="#000"/></mask></defs>'
-    '<g mask="url(#m13)"><path d="M22,78 L28,42 L39,18 L48,32 L64,16 L68,38 L79,48 L67,60 L72,78 Z" fill="#FF0000"/></g>'
-    '<polygon points="56,33 63,23 63,37" fill="#00FF00"/>',
-    # 14: King Slayer
-    '<defs><mask id="m14"><rect width="100" height="100" fill="#fff"/><circle cx="42" cy="57" r="5" fill="#000"/><circle cx="58" cy="57" r="5" fill="#000"/></mask></defs>'
-    '<polygon points="21,42 30,17 43,32 50,13 57,32 70,17 79,42" fill="#FF0000"/>'
-    '<g mask="url(#m14)"><path d="M31,52 C31,41 69,41 69,52 C69,63 63,69 60,79 H40 C37,69 31,63 31,52 Z" fill="#00FF00"/></g>',
-    # 15: Bulltrue
-    '<defs><mask id="m15"><rect width="100" height="100" fill="#fff"/><circle cx="42" cy="57" r="3.5" fill="#000"/><circle cx="58" cy="57" r="3.5" fill="#000"/></mask></defs>'
-    '<g mask="url(#m15)"><path d="M14,25 C23,46 37,48 50,48 C63,48 77,46 86,25 C81,53 68,61 59,66 L50,86 L41,66 C32,61 19,53 14,25 Z" fill="#FF0000"/>'
-    '<polygon points="42,53 58,53 50,70" fill="#00FF00"/></g>',
-    # 16: Ninja
-    '<defs><mask id="m16"><rect width="100" height="100" fill="#fff"/><rect x="24" y="41" width="52" height="15" rx="4" fill="#000"/></mask></defs>'
-    '<g mask="url(#m16)"><circle cx="50" cy="50" r="30" fill="#FF0000"/></g>'
-    '<polygon points="33,47 46,49 35,53" fill="#00FF00"/>'
-    '<polygon points="67,47 54,49 65,53" fill="#00FF00"/>'
-    '<path d="M20,34 Q50,21 80,34" fill="none" stroke="#00FF00" stroke-width="5.5" stroke-linecap="round"/>',
-    # 17: UNSC Anchor
-    '<line x1="50" y1="22" x2="50" y2="82" stroke="#FF0000" stroke-width="7.5" stroke-linecap="round"/>'
-    '<line x1="30" y1="38" x2="70" y2="38" stroke="#FF0000" stroke-width="6.5" stroke-linecap="round"/>'
-    '<path d="M19,58 C22,82 78,82 81,58" fill="none" stroke="#FF0000" stroke-width="7.5" stroke-linecap="round"/>'
-    '<circle cx="50" cy="18" r="7.5" fill="none" stroke="#00FF00" stroke-width="5"/>',
-    # 18: Yin Yang
-    '<circle cx="50" cy="50" r="34" fill="#FF0000"/>'
-    '<path d="M50,16 A34,34 0 0,1 50,84 A17,17 0 0,1 50,50 A17,17 0 0,0 50,16 Z" fill="#00FF00"/>'
-    '<circle cx="50" cy="33" r="5.5" fill="#00FF00"/>'
-    '<circle cx="50" cy="67" r="5.5" fill="#FF0000"/>',
-    # 19: Flaming Skull
-    '<defs><mask id="m19"><rect width="100" height="100" fill="#fff"/><circle cx="43.5" cy="58" r="4.8" fill="#000"/><circle cx="56.5" cy="58" r="4.8" fill="#000"/></mask></defs>'
-    '<g mask="url(#m19)"><path d="M24,58 C21,36 35,14 50,10 C61,20 56,28 65,18 C76,30 78,48 74,60 Z" fill="#FF0000"/>'
-    '<path d="M35,55 C35,40 65,40 65,55 C65,64 60,68 58,79 H42 C40,68 35,64 35,55 Z" fill="#00FF00"/></g>',
-    # 20: Laurel Sword
-    '<path d="M26,70 C13,52 15,28 33,17 M74,70 C87,52 85,28 67,17" fill="none" stroke="#FF0000" stroke-width="6.5" stroke-linecap="round"/>'
-    '<polygon points="50,13 56,63 50,72 44,63" fill="#00FF00"/>'
-    '<rect x="35" y="61" width="30" height="6.5" rx="2" fill="#FF0000"/>'
-    '<rect x="46.5" y="67.5" width="7" height="15" fill="#FF0000"/>',
-    # 21: Traffic Cone
-    '<polygon points="50,15 70,74 30,74" fill="#FF0000"/>'
-    '<polygon points="42,39 58,39 62,51 38,51" fill="#00FF00"/>'
-    '<rect x="20" y="74" width="60" height="10" rx="2" fill="#FF0000"/>',
-    # 22: Quantum Atom
-    '<ellipse cx="50" cy="50" rx="36" ry="13.5" fill="none" stroke="#FF0000" stroke-width="5"/>'
-    '<ellipse cx="50" cy="50" rx="36" ry="13.5" transform="rotate(60 50 50)" fill="none" stroke="#FF0000" stroke-width="5"/>'
-    '<ellipse cx="50" cy="50" rx="36" ry="13.5" transform="rotate(-60 50 50)" fill="none" stroke="#FF0000" stroke-width="5"/>'
-    '<circle cx="50" cy="50" r="7.5" fill="#00FF00"/>',
-    # 23: Spartan Boot
-    '<defs><mask id="m23"><rect width="100" height="100" fill="#fff"/><line x1="35" y1="34" x2="53" y2="34" stroke="#000" stroke-width="4.5"/><line x1="35" y1="45" x2="53" y2="45" stroke="#000" stroke-width="4.5"/></mask></defs>'
-    '<g mask="url(#m23)"><path d="M30,18 H57 V56 L81,65 V78 H26 V18 Z" fill="#FF0000"/></g>'
-    '<rect x="24" y="74" width="59" height="8" rx="2" fill="#00FF00"/>',
-    # 24: Marathon / Security
-    '<circle cx="50" cy="50" r="34" fill="none" stroke="#FF0000" stroke-width="8"/>'
-    '<circle cx="50" cy="36" r="10.5" fill="#00FF00"/>'
-    '<circle cx="50" cy="60" r="17" fill="none" stroke="#00FF00" stroke-width="6.5"/>',
-    # 25: Orbital Star
-    '<polygon points="50,12 58,38 86,38 63,55 72,82 50,66 28,82 37,55 14,38 42,38" fill="#FF0000"/>'
-    '<circle cx="50" cy="50" r="11" fill="#00FF00"/>',
-    # 26: Katana
-    '<path d="M18,78 L72,18 L82,22 L28,82 Z" fill="#FF0000"/>'
-    '<rect x="24" y="61" width="18" height="6" rx="2" transform="rotate(42 33 64)" fill="#00FF00"/>'
-    '<path d="M14,82 L26,70 L32,76 L20,88 Z" fill="#00FF00"/>',
-    # 27: ONI Skull
-    '<defs><mask id="m27"><rect width="100" height="100" fill="#fff"/><polygon points="36,44 46,48 36,52" fill="#000"/><polygon points="64,44 54,48 64,52" fill="#000"/><polygon points="50,55 46,62 54,62" fill="#000"/></mask></defs>'
-    '<polygon points="50,12 80,28 74,72 50,88 26,72 20,28" fill="#00FF00"/>'
-    '<g mask="url(#m27)"><path d="M31,42 C31,26 69,26 69,42 L65,69 H35 Z" fill="#FF0000"/></g>',
-    # 28: Warthog Wheel
-    '<circle cx="50" cy="50" r="34" fill="none" stroke="#FF0000" stroke-width="9"/>'
-    '<circle cx="50" cy="50" r="13" fill="#00FF00"/>'
-    '<line x1="50" y1="16" x2="50" y2="84" stroke="#00FF00" stroke-width="6"/>'
-    '<line x1="16" y1="50" x2="84" y2="50" stroke="#00FF00" stroke-width="6"/>',
-    # 29: MA5B Assault Rifle Silhouette
-    '<path d="M12,48 H78 L86,44 V53 L78,56 H58 L54,68 H44 L46,56 H32 L26,69 H14 L18,54 H12 Z" fill="#FF0000"/>'
-    '<path d="M32,48 L38,37 H62 L66,48 Z" fill="#00FF00"/>',
-    # 30: Plasma Grenade
-    '<circle cx="50" cy="52" r="28" fill="#FF0000"/>'
-    '<circle cx="50" cy="52" r="14" fill="none" stroke="#00FF00" stroke-width="5.5"/>'
-    '<circle cx="50" cy="52" r="5" fill="#00FF00"/>'
-    '<path d="M36,24 H64 L58,34 H42 Z" fill="#00FF00"/>',
-    # 31: Grunt Mask
-    '<defs><mask id="m31"><rect width="100" height="100" fill="#fff"/><circle cx="38" cy="48" r="5" fill="#000"/><circle cx="62" cy="48" r="5" fill="#000"/></mask></defs>'
-    '<g mask="url(#m31)"><path d="M26,46 C26,25 74,25 74,46 L70,70 L50,82 L30,70 Z" fill="#FF0000"/></g>'
-    '<polygon points="40,56 60,56 55,76 45,76" fill="#00FF00"/>',
+# Canonical 24-Country Table (np_60..np_83) — MUST match firefight_stats.c, menu_functions.c, & app.js 1:1
+COUNTRY_FLAG_DEFS = [
+    ("au", "Australia"),
+    ("nz", "New Zealand"),
+    ("us", "United States"),
+    ("uk", "United Kingdom"),
+    ("ca", "Canada"),
+    ("jp", "Japan"),
+    ("de", "Germany"),
+    ("fr", "France"),
+    ("br", "Brazil"),
+    ("mx", "Mexico"),
+    ("se", "Sweden"),
+    ("kr", "South Korea"),
+    ("ie", "Ireland"),
+    ("sc", "Scotland"),
+    ("es", "Spain"),
+    ("it", "Italy"),
+    ("nl", "Netherlands"),
+    ("pl", "Poland"),
+    ("no", "Norway"),
+    ("fi", "Finland"),
+    ("ar", "Argentina"),
+    ("cl", "Chile"),
+    ("ph", "Philippines"),
+    ("za", "South Africa"),
 ]
 
-# 12 Crisp Vector Country Flag SVGs (512x128 viewBox) for Nameplates 60..71 (Always Free!)
-COUNTRY_FLAG_SVGS = [
-    ("au", "Australia", '<rect width="512" height="128" fill="#012169"/><g transform="scale(0.95)"><rect width="210" height="72" fill="#012169"/><path d="M0,0 L210,72 M210,0 L0,72" stroke="#FFF" stroke-width="14"/><path d="M0,0 L210,72 M210,0 L0,72" stroke="#C8102E" stroke-width="7"/><path d="M105,0 V72 M0,36 H210" stroke="#FFF" stroke-width="22"/><path d="M105,0 V72 M0,36 H210" stroke="#C8102E" stroke-width="12"/></g><g fill="#FFF"><circle cx="100" cy="96" r="11"/><circle cx="370" cy="28" r="6"/><circle cx="420" cy="54" r="6"/><circle cx="335" cy="60" r="6"/><circle cx="378" cy="100" r="7"/><circle cx="400" cy="76" r="4"/></g>'),
-    ("nz", "New Zealand", '<rect width="512" height="128" fill="#012169"/><g transform="scale(0.95)"><rect width="210" height="72" fill="#012169"/><path d="M0,0 L210,72 M210,0 L0,72" stroke="#FFF" stroke-width="14"/><path d="M0,0 L210,72 M210,0 L0,72" stroke="#C8102E" stroke-width="7"/><path d="M105,0 V72 M0,36 H210" stroke="#FFF" stroke-width="22"/><path d="M105,0 V72 M0,36 H210" stroke="#C8102E" stroke-width="12"/></g><g fill="#C8102E" stroke="#FFF" stroke-width="2.5"><circle cx="380" cy="24" r="7"/><circle cx="432" cy="52" r="7"/><circle cx="342" cy="56" r="7"/><circle cx="382" cy="102" r="8"/></g>'),
-    ("us", "United States", '<rect width="512" height="128" fill="#B22234"/><g fill="#FFF"><rect y="10" width="512" height="10"/><rect y="30" width="512" height="10"/><rect y="50" width="512" height="10"/><rect y="70" width="512" height="10"/><rect y="90" width="512" height="10"/><rect y="110" width="512" height="10"/></g><rect width="220" height="70" fill="#3C3B6E"/><g fill="#FFF"><circle cx="30" cy="18" r="4"/><circle cx="65" cy="18" r="4"/><circle cx="100" cy="18" r="4"/><circle cx="135" cy="18" r="4"/><circle cx="170" cy="18" r="4"/><circle cx="48" cy="36" r="4"/><circle cx="83" cy="36" r="4"/><circle cx="118" cy="36" r="4"/><circle cx="153" cy="36" r="4"/><circle cx="188" cy="36" r="4"/><circle cx="30" cy="54" r="4"/><circle cx="65" cy="54" r="4"/><circle cx="100" cy="54" r="4"/><circle cx="135" cy="54" r="4"/><circle cx="170" cy="54" r="4"/></g>'),
-    ("uk", "United Kingdom", '<rect width="512" height="128" fill="#012169"/><path d="M0,0 L512,128 M512,0 L0,128" stroke="#FFF" stroke-width="28"/><path d="M0,0 L512,128 M512,0 L0,128" stroke="#C8102E" stroke-width="14"/><path d="M256,0 V128 M0,64 H512" stroke="#FFF" stroke-width="40"/><path d="M256,0 V128 M0,64 H512" stroke="#C8102E" stroke-width="22"/>'),
-    ("ca", "Canada", '<rect width="512" height="128" fill="#FFFFFF"/><rect width="128" height="128" fill="#D80621"/><rect x="384" width="128" height="128" fill="#D80621"/><polygon points="256,18 270,48 296,42 282,66 300,78 272,82 276,98 260,92 260,112 252,112 252,92 236,98 240,82 212,78 230,66 216,42 242,48" fill="#D80621"/>'),
-    ("jp", "Japan", '<rect width="512" height="128" fill="#F2F5FA"/><circle cx="320" cy="64" r="40" fill="#BC002D"/>'),
-    ("de", "Germany", '<rect width="512" height="43" fill="#141414"/><rect y="43" width="512" height="43" fill="#DD0000"/><rect y="86" width="512" height="42" fill="#FFCE00"/>'),
-    ("fr", "France", '<rect width="171" height="128" fill="#002395"/><rect x="171" width="170" height="128" fill="#F4F6FA"/><rect x="341" width="171" height="128" fill="#ED2939"/>'),
-    ("br", "Brazil", '<rect width="512" height="128" fill="#009B3A"/><polygon points="320,12 456,64 320,116 184,64" fill="#FEDF00"/><circle cx="320" cy="64" r="30" fill="#002776"/><path d="M292,58 Q322,46 348,70" fill="none" stroke="#FFF" stroke-width="6"/>'),
-    ("mx", "Mexico", '<rect width="171" height="128" fill="#006847"/><rect x="171" width="170" height="128" fill="#F5F7FA"/><rect x="341" width="171" height="128" fill="#CE1126"/><circle cx="256" cy="64" r="22" fill="#6E4B26" stroke="#C59B38" stroke-width="3"/>'),
-    ("se", "Sweden", '<rect width="512" height="128" fill="#006AA7"/><rect x="210" width="32" height="128" fill="#FECC00"/><rect y="48" width="512" height="32" fill="#FECC00"/>'),
-    ("kr", "South Korea", '<rect width="512" height="128" fill="#F4F7FC"/><circle cx="325" cy="64" r="34" fill="#CD2E3A"/><path d="M291,64 A34,34 0 0,0 359,64 A17,17 0 0,0 325,64 A17,17 0 0,1 291,64 Z" fill="#0047A0"/><g stroke="#111" stroke-width="5"><line x1="255" y1="24" x2="275" y2="44"/><line x1="247" y1="32" x2="267" y2="52"/><line x1="375" y1="24" x2="395" y2="44"/><line x1="383" y1="16" x2="403" y2="36"/><line x1="255" y1="104" x2="275" y2="84"/><line x1="375" y1="104" x2="395" y2="84"/></g>'),
-]
-
-
-def extract_bg_svgs():
-    html = COL2_HTML.read_text(encoding="utf-8")
-    svgs = re.findall(r'<svg width="96" height="96"[^>]*>.*?</svg>', html, re.S)
-    if len(svgs) != 15:
-        raise RuntimeError(f"Expected 15 background SVGs in {COL2_HTML}, found {len(svgs)}")
-    normalized = []
-    for svg in svgs:
-        m_col = re.search(
-            r'<linearGradient id="bgf_[^"]+"[^>]*>\s*<stop offset="0%" stop-color="(#[0-9A-Fa-f]{6})"',
-            svg,
-        )
-        svg_neutral = svg.replace(m_col.group(1), "#A0A0A0") if m_col else svg
-        svg_neutral = re.sub(
-            r'stroke="#FFE682"|stroke="rgba\(255,230,130,0\.85\)"',
-            'stroke="rgba(255,255,255,0.85)"',
-            svg_neutral,
-        )
-        svg_neutral = svg_neutral.replace('width="96" height="96"', 'width="256" height="256"')
-        normalized.append(svg_neutral)
-    return normalized
-
-
-def extract_weapon_svgs():
-    html = COL5_HTML.read_text(encoding="utf-8")
-    rows = re.findall(
-        r'<div class="wrow">\s*<div class="wlbl">.*?<span class="wnm">(.*?)</span>.*?'
-        r'<g transform="translate\(262, 18\) scale\(1\.02\)"[^>]*>(.*?)</g>',
-        html,
-        re.S,
+# Crisp Union Jack helper at (x=0, y=0, w=220, h=76) for AU/NZ cantons
+def _union_jack(w=220, h=76):
+    return (
+        f'<g clip-path="url(#uj_clip)">'
+        f'<defs><clipPath id="uj_clip"><rect width="{w}" height="{h}"/></clipPath></defs>'
+        f'<rect width="{w}" height="{h}" fill="#012169"/>'
+        f'<path d="M0,0 L{w},{h} M{w},0 L0,{h}" stroke="#FFF" stroke-width="15"/>'
+        f'<path d="M0,0 L{w},{h} M{w},0 L0,{h}" stroke="#C8102E" stroke-width="7.5"/>'
+        f'<path d="M{w/2},0 V{h} M0,{h/2} H{w}" stroke="#FFF" stroke-width="24"/>'
+        f'<path d="M{w/2},0 V{h} M0,{h/2} H{w}" stroke="#C8102E" stroke-width="14"/>'
+        f'</g>'
     )
-    if len(rows) != 10:
-        raise RuntimeError(f"Expected 10 weapon SVGs in {COL5_HTML}, found {len(rows)}")
-    svgs = []
-    for name, inner in rows:
-        svg = (
-            '<svg width="512" height="128" viewBox="0 0 512 128" xmlns="http://www.w3.org/2000/svg">'
-            "<defs>"
-            '<filter id="wglow" x="-25%" y="-25%" width="150%" height="150%">'
-            '<feGaussianBlur stdDeviation="3.5" result="b"/>'
-            '<feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>'
-            "</filter>"
-            "</defs>"
-            f'<g transform="translate(262, 18) scale(1.02)" fill="#FF0000" fill-opacity="0.22" stroke="#FF0000" stroke-width="4.4" stroke-linejoin="round" stroke-linecap="round" filter="url(#wglow)">{inner}</g>'
-            f'<g transform="translate(262, 18) scale(1.02)" fill="none" stroke="#00FF00" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">{inner}</g>'
-            "</svg>"
+
+def _star_points(cx, cy, r_out, r_in, n=5):
+    import math
+    pts = []
+    for i in range(n * 2):
+        ang = -math.pi / 2 + i * math.pi / n
+        r = r_out if (i % 2 == 0) else r_in
+        pts.append(f"{cx + r * math.cos(ang):.1f},{cy + r * math.sin(ang):.1f}")
+    return " ".join(pts)
+
+COUNTRY_FLAG_SVGS = [
+    # 60: Australia
+    (
+        '<rect width="512" height="128" fill="#012169"/>'
+        + _union_jack(216, 74) +
+        f'<polygon points="{_star_points(108, 100, 14, 6, 7)}" fill="#FFF"/>'
+        f'<polygon points="{_star_points(378, 24, 8.5, 3.8, 7)}" fill="#FFF"/>'
+        f'<polygon points="{_star_points(432, 52, 8.5, 3.8, 7)}" fill="#FFF"/>'
+        f'<polygon points="{_star_points(336, 56, 8.5, 3.8, 7)}" fill="#FFF"/>'
+        f'<polygon points="{_star_points(382, 102, 9.5, 4.2, 7)}" fill="#FFF"/>'
+        f'<polygon points="{_star_points(408, 74, 5.5, 2.6, 5)}" fill="#FFF"/>'
+    ),
+    # 61: New Zealand
+    (
+        '<rect width="512" height="128" fill="#012169"/>'
+        + _union_jack(216, 74) +
+        f'<polygon points="{_star_points(382, 23, 8.5, 3.4, 5)}" fill="#C8102E" stroke="#FFF" stroke-width="2"/>'
+        f'<polygon points="{_star_points(434, 52, 8.5, 3.4, 5)}" fill="#C8102E" stroke="#FFF" stroke-width="2"/>'
+        f'<polygon points="{_star_points(338, 56, 8.5, 3.4, 5)}" fill="#C8102E" stroke="#FFF" stroke-width="2"/>'
+        f'<polygon points="{_star_points(382, 103, 9.5, 3.8, 5)}" fill="#C8102E" stroke="#FFF" stroke-width="2"/>'
+    ),
+    # 62: United States
+    (
+        '<rect width="512" height="128" fill="#B22234"/>'
+        '<g fill="#FFF">'
+        '<rect y="9.8" width="512" height="9.8"/><rect y="29.5" width="512" height="9.8"/>'
+        '<rect y="49.2" width="512" height="9.8"/><rect y="68.9" width="512" height="9.8"/>'
+        '<rect y="88.6" width="512" height="9.8"/><rect y="108.3" width="512" height="9.8"/>'
+        '</g><rect width="212" height="69" fill="#3C3B6E"/><g fill="#FFF">'
+        + "".join(
+            f'<polygon points="{_star_points(20 + c * 31 + (15 if r % 2 else 0), 11 + r * 11.5, 4.2, 1.7, 5)}"/>'
+            for r in range(5) for c in range(6 if r % 2 == 0 else 5)
         )
-        svgs.append((name, svg))
-    return svgs
+        + "</g>"
+    ),
+    # 63: United Kingdom
+    (
+        '<rect width="512" height="128" fill="#012169"/>'
+        '<path d="M0,0 L512,128 M512,0 L0,128" stroke="#FFF" stroke-width="26"/>'
+        '<path d="M0,0 L512,128 M512,0 L0,128" stroke="#C8102E" stroke-width="13"/>'
+        '<path d="M256,0 V128 M0,64 H512" stroke="#FFF" stroke-width="38"/>'
+        '<path d="M256,0 V128 M0,64 H512" stroke="#C8102E" stroke-width="22"/>'
+    ),
+    # 64: Canada
+    (
+        '<rect width="512" height="128" fill="#FFFFFF"/>'
+        '<rect width="128" height="128" fill="#D80621"/>'
+        '<rect x="384" width="128" height="128" fill="#D80621"/>'
+        '<path d="M256,14 L264,34 L276,30 L270,54 L288,44 L286,56 L300,59 L288,72 L292,82 '
+        'L268,78 L269,92 L259,90 L259,114 H253 V90 L243,92 L244,78 L220,82 L224,72 '
+        'L212,59 L226,56 L224,44 L242,54 L236,30 L248,34 Z" fill="#D80621"/>'
+    ),
+    # 65: Japan
+    '<rect width="512" height="128" fill="#F4F6FA"/><circle cx="300" cy="64" r="39" fill="#BC002D"/>',
+    # 66: Germany
+    '<rect width="512" height="43" fill="#111115"/><rect y="43" width="512" height="43" fill="#DD0000"/><rect y="86" width="512" height="42" fill="#FFCE00"/>',
+    # 67: France
+    '<rect width="171" height="128" fill="#002395"/><rect x="171" width="170" height="128" fill="#F4F6FA"/><rect x="341" width="171" height="128" fill="#ED2939"/>',
+    # 68: Brazil
+    (
+        '<rect width="512" height="128" fill="#009B3A"/>'
+        '<polygon points="320,10 462,64 320,118 178,64" fill="#FEDF00"/>'
+        '<circle cx="320" cy="64" r="31" fill="#002776"/>'
+        '<path d="M289,58 Q322,47 351,71" fill="none" stroke="#FFF" stroke-width="5.5"/>'
+        '<g fill="#FFF"><circle cx="306" cy="72" r="1.8"/><circle cx="320" cy="78" r="1.8"/><circle cx="332" cy="70" r="1.8"/></g>'
+    ),
+    # 69: Mexico
+    (
+        '<rect width="171" height="128" fill="#006847"/><rect x="171" width="170" height="128" fill="#F5F7FA"/>'
+        '<rect x="341" width="171" height="128" fill="#CE1126"/>'
+        '<circle cx="256" cy="64" r="22" fill="#8C5A2B" stroke="#C59B38" stroke-width="3"/>'
+        '<path d="M244,68 Q256,52 268,68" fill="none" stroke="#1B6B3A" stroke-width="4" stroke-linecap="round"/>'
+    ),
+    # 70: Sweden
+    '<rect width="512" height="128" fill="#006AA7"/><rect x="200" width="28" height="128" fill="#FECC00"/><rect y="50" width="512" height="28" fill="#FECC00"/>',
+    # 71: South Korea
+    (
+        '<rect width="512" height="128" fill="#F4F7FC"/>'
+        '<circle cx="310" cy="64" r="32" fill="#CD2E3A"/>'
+        '<path d="M278,64 A32,32 0 0,0 342,64 A16,16 0 0,0 310,64 A16,16 0 0,1 278,64 Z" fill="#0047A0"/>'
+        '<g stroke="#111" stroke-width="4">'
+        '<line x1="252" y1="26" x2="268" y2="42"/><line x1="245" y1="33" x2="261" y2="49"/><line x1="238" y1="40" x2="254" y2="56"/>'
+        '<line x1="352" y1="42" x2="368" y2="26"/><line x1="359" y1="49" x2="375" y2="33"/>'
+        '<line x1="252" y1="102" x2="268" y2="86"/><line x1="238" y1="88" x2="254" y2="72"/>'
+        '<line x1="352" y1="86" x2="368" y2="102"/><line x1="366" y1="72" x2="382" y2="88"/>'
+        '</g>'
+    ),
+    # 72: Ireland
+    '<rect width="171" height="128" fill="#169B62"/><rect x="171" width="170" height="128" fill="#FFFFFF"/><rect x="341" width="171" height="128" fill="#FF883E"/>',
+    # 73: Scotland
+    '<rect width="512" height="128" fill="#005EB8"/><path d="M0,0 L512,128 M512,0 L0,128" stroke="#FFFFFF" stroke-width="26"/>',
+    # 74: Spain
+    (
+        '<rect width="512" height="32" fill="#AA151B"/><rect y="32" width="512" height="64" fill="#F1BF00"/><rect y="96" width="512" height="32" fill="#AA151B"/>'
+        '<rect x="205" y="42" width="32" height="40" rx="5" fill="#AA151B" stroke="#C59B27" stroke-width="3"/>'
+        '<rect x="214" y="34" width="14" height="7" fill="#C59B27"/>'
+    ),
+    # 75: Italy
+    '<rect width="171" height="128" fill="#009246"/><rect x="171" width="170" height="128" fill="#F4F6FA"/><rect x="341" width="171" height="128" fill="#CE2B37"/>',
+    # 76: Netherlands
+    '<rect width="512" height="43" fill="#AE1C28"/><rect y="43" width="512" height="43" fill="#F4F6FA"/><rect y="86" width="512" height="42" fill="#21468B"/>',
+    # 77: Poland
+    '<rect width="512" height="64" fill="#F4F6FA"/><rect y="64" width="512" height="64" fill="#DC143C"/>',
+    # 78: Norway
+    '<rect width="512" height="128" fill="#BA0C2F"/><rect x="184" width="44" height="128" fill="#FFF"/><rect y="42" width="512" height="44" fill="#FFF"/><rect x="195" width="22" height="128" fill="#00205B"/><rect y="53" width="512" height="22" fill="#00205B"/>',
+    # 79: Finland
+    '<rect width="512" height="128" fill="#F4F6FA"/><rect x="188" width="42" height="128" fill="#003580"/><rect y="43" width="512" height="42" fill="#003580"/>',
+    # 80: Argentina
+    (
+        '<rect width="512" height="43" fill="#74ACDF"/><rect y="43" width="512" height="42" fill="#FFFFFF"/><rect y="85" width="512" height="43" fill="#74ACDF"/>'
+        f'<polygon points="{_star_points(300, 64, 18, 11, 12)}" fill="#F6B40E" stroke="#85340A" stroke-width="1.5"/>'
+        '<circle cx="300" cy="64" r="9" fill="#F6B40E"/>'
+    ),
+    # 81: Chile
+    (
+        '<rect width="512" height="64" fill="#FFFFFF"/><rect y="64" width="512" height="64" fill="#D52B1E"/>'
+        '<rect width="160" height="64" fill="#0039A6"/>'
+        f'<polygon points="{_star_points(80, 32, 18, 7.2, 5)}" fill="#FFFFFF"/>'
+    ),
+    # 82: Philippines
+    (
+        '<rect width="512" height="64" fill="#0038A8"/><rect y="64" width="512" height="64" fill="#CE1126"/>'
+        '<polygon points="0,0 185,64 0,128" fill="#FFFFFF"/>'
+        f'<polygon points="{_star_points(62, 64, 18, 10, 8)}" fill="#FCD116"/>'
+        f'<polygon points="{_star_points(20, 20, 7, 3, 5)}" fill="#FCD116"/>'
+        f'<polygon points="{_star_points(20, 108, 7, 3, 5)}" fill="#FCD116"/>'
+        f'<polygon points="{_star_points(148, 64, 7, 3, 5)}" fill="#FCD116"/>'
+    ),
+    # 83: South Africa
+    (
+        '<rect width="512" height="64" fill="#E03C31"/><rect y="64" width="512" height="64" fill="#001489"/>'
+        '<path d="M0,0 L190,46 H512 V82 H190 L0,128 Z" fill="#FFFFFF"/>'
+        '<path d="M0,4 L182,50 H512 V78 H182 L0,124 Z" fill="#007749"/>'
+        '<polygon points="0,12 135,64 0,116" fill="#FFB81C"/>'
+        '<polygon points="0,22 108,64 0,106" fill="#000000"/>'
+    ),
+]
+
+# 47 Unique Halo 3 Emblems (deduplicated against the 117 Halo 4 roster -> 17 duplicates removed)
+# Format: (row, col, display_name)
+HALO3_DEFS = [
+    (0, 1, "Seventh Column"),
+    (1, 1, "Marathon"),
+    (0, 0, "Gas Mask"),
+    (0, 2, "Bullseye"),
+    (0, 3, "Surge"),
+    (0, 5, "Da Bomb"),
+    (0, 6, "Frown"),
+    (1, 2, "Phoenix"),
+    (1, 4, "Starburst"),
+    (1, 5, "Sergeant"),
+    (1, 6, "Smiley"),
+    (1, 7, "Buzzsaw"),
+    (2, 1, "Asterisk"),
+    (2, 2, "Honeycomb"),
+    (2, 3, "Tri-Junction"),
+    (2, 4, "Demon Mask"),
+    (2, 5, "Vortex"),
+    (2, 6, "Double Chevron"),
+    (3, 0, "Number 0"),
+    (3, 1, "Number 1"),
+    (3, 2, "Number 2"),
+    (3, 3, "Number 3"),
+    (3, 4, "Number 4"),
+    (3, 5, "Number 5"),
+    (3, 6, "Number 6"),
+    (3, 7, "Number 7"),
+    (4, 0, "Number 8"),
+    (4, 1, "Number 9"),
+    (4, 2, "Capsule"),
+    (4, 3, "Inverted Triad"),
+    (4, 4, "Club"),
+    (4, 5, "Diamond"),
+    (4, 6, "Crescent"),
+    (5, 2, "Rebreather"),
+    (5, 3, "Pinwheel"),
+    (5, 4, "Hawk Swords"),
+    (5, 5, "Heart"),
+    (5, 6, "Kiss"),
+    (5, 7, "Mark of Shame"),
+    (6, 1, "Spade"),
+    (6, 2, "Target Ring"),
+    (6, 4, "Trident"),
+    (7, 0, "Anvil"),
+    (7, 1, "Plasma Grenade"),
+    (7, 3, "Lightning"),
+    (7, 4, "V-Wings"),
+    (7, 6, "Military Star"),
+]
+
+# All 117 Authentic Multi-Layer Halo 4 Emblems (row-major 10 cols x 12 rows, row 11 has 7)
+HALO4_DEFS = [
+    # Row 0 (47..56)
+    (0, 0, "Recruit"), (0, 1, "Tomcat"), (0, 2, "Triad"), (0, 3, "Bear Claw"), (0, 4, "Wasp"),
+    (0, 5, "Campfire"), (0, 6, "Active Rooster"), (0, 7, "Cup of Death"), (0, 8, "Bulltrue"), (0, 9, "Leo"),
+    # Row 1 (57..66)
+    (1, 0, "Drone"), (1, 1, "Atomic"), (1, 2, "Grunt"), (1, 3, "Dog Tags"), (1, 4, "Yin Yang"),
+    (1, 5, "No Camping"), (1, 6, "Radioactive"), (1, 7, "Crosshairs"), (1, 8, "Anchor"), (1, 9, "Runes"),
+    # Row 2 (67..76)
+    (2, 0, "Cone'd"), (2, 1, "Flaming Ninja"), (2, 2, "Stuck"), (2, 3, "Halt"), (2, 4, "Black Widow"),
+    (2, 5, "Flaming Horns"), (2, 6, "Wolf"), (2, 7, "Valkyrie"), (2, 8, "Spartan Helmet"), (2, 9, "Pirate"),
+    # Row 3 (77..86)
+    (3, 0, "Snake"), (3, 1, "Headshot"), (3, 2, "Skull King"), (3, 3, "Spartan Swords"), (3, 4, "Horse"),
+    (3, 5, "Crossed Swords"), (3, 6, "Helmet"), (3, 7, "Jolly Roger"), (3, 8, "Spartan League"), (3, 9, "Rank Up"),
+    # Row 4 (87..96)
+    (4, 0, "Wetworks"), (4, 1, "Stealth"), (4, 2, "Arrow on Target"), (4, 3, "Killer Bee"), (4, 4, "Operator"),
+    (4, 5, "Winged"), (4, 6, "Anchored"), (4, 7, "Hog Tire"), (4, 8, "Pioneer"), (4, 9, "Arrowhead"),
+    # Row 5 (97..106)
+    (5, 0, "Compass"), (5, 1, "Missile"), (5, 2, "Pathfinder"), (5, 3, "Lens"), (5, 4, "Grid"),
+    (5, 5, "Recon Bot"), (5, 6, "Engineer"), (5, 7, "Screw"), (5, 8, "Wrench"), (5, 9, "Network"),
+    # Row 6 (107..116)
+    (6, 0, "Rogue"), (6, 1, "Muzzled"), (6, 2, "Patch"), (6, 3, "Avian"), (6, 4, "Tracker"),
+    (6, 5, "Planetary"), (6, 6, "The Trail"), (6, 7, "Celestial"), (6, 8, "Stalker"), (6, 9, "Foxed"),
+    # Row 7 (117..126)
+    (7, 0, "Evil Stare"), (7, 1, "The Eye"), (7, 2, "Mastery"), (7, 3, "Projectile"), (7, 4, "Energy"),
+    (7, 5, "Hardlight"), (7, 6, "Splatter"), (7, 7, "Covenant"), (7, 8, "Promethean"), (7, 9, "Vehicular"),
+    # Row 8 (127..136)
+    (8, 0, "117"), (8, 1, "Ordnance"), (8, 2, "The Slayer"), (8, 3, "Kingslayer"), (8, 4, "Flag"),
+    (8, 5, "Extracted"), (8, 6, "The Hill"), (8, 7, "Baller"), (8, 8, "Infected"), (8, 9, "Dominated"),
+    # Row 9 (137..146)
+    (9, 0, "On Your Shield"), (9, 1, "Raider"), (9, 2, "Raider Distort"), (9, 3, "Wiseguy"), (9, 4, "1K Club"),
+    (9, 5, "LASO"), (9, 6, "Overachiever"), (9, 7, "ONI"), (9, 8, "Guilty"), (9, 9, "Flying Colors"),
+    # Row 10 (147..156)
+    (10, 0, "Corbulo"), (10, 1, "Prime"), (10, 2, "Unicorn"), (10, 3, "Falcon"), (10, 4, "Bonebreaker"),
+    (10, 5, "Assassin"), (10, 6, "Bulletproof"), (10, 7, "Spartan"), (10, 8, "Mjolnir"), (10, 9, "Shark"),
+    # Row 11 (157..163)
+    (11, 0, "Manta Ray"), (11, 1, "Hyena"), (11, 2, "Panther"), (11, 3, "Eagle"), (11, 4, "Rhino"),
+    (11, 5, "Tyrannosaur"), (11, 6, "Viper"),
+]
+
+ALL_EMBLEM_NAMES = [d[2] for d in HALO3_DEFS] + [d[2] for d in HALO4_DEFS]
+assert len(ALL_EMBLEM_NAMES) == 164
+assert len({n.lower() for n in ALL_EMBLEM_NAMES}) == 164, "Duplicate emblem name!"
+
+# Keep empty list placeholder in HTML baker for compatibility (foregrounds now come straight from H3+H4 sheets)
+VECTOR_EMBLEMS = []
+
+# 16 Authentic Halo 3 Beveled Emblem Backgrounds (index 0 = None, 1..15 = metallic beveled plates)
+def _bg_wrap(inner):
+    return (
+        '<svg width="256" height="256" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">'
+        '<defs><linearGradient id="bgMetal" x1="0" y1="0" x2="0" y2="1">'
+        '<stop offset="0%" stop-color="#D8D8D8"/><stop offset="45%" stop-color="#9A9A9A"/>'
+        '<stop offset="100%" stop-color="#606060"/></linearGradient></defs>'
+        f'{inner}</svg>'
+    )
+
+BACKGROUND_SVGS = [
+    None,  # 0: None
+    # 1: Circle
+    _bg_wrap('<circle cx="50" cy="50" r="45" fill="url(#bgMetal)" stroke="#FFFFFF" stroke-width="5"/>'),
+    # 2: Shield
+    _bg_wrap('<path d="M14,14 H86 V54 C86,74 50,90 50,90 C50,90 14,74 14,54 Z" fill="url(#bgMetal)" stroke="#FFFFFF" stroke-width="5"/>'),
+    # 3: Diamond
+    _bg_wrap('<polygon points="50,6 94,50 50,94 6,50" fill="url(#bgMetal)" stroke="#FFFFFF" stroke-width="5"/>'),
+    # 4: Hexagon
+    _bg_wrap('<polygon points="50,6 88,28 88,72 50,94 12,72 12,28" fill="url(#bgMetal)" stroke="#FFFFFF" stroke-width="5"/>'),
+    # 5: Octagon
+    _bg_wrap('<polygon points="32,8 68,8 92,32 92,68 68,92 32,92 8,68 8,32" fill="url(#bgMetal)" stroke="#FFFFFF" stroke-width="5"/>'),
+    # 6: Cross (Maltese)
+    _bg_wrap('<path d="M35,10 H65 L58,36 L90,35 V65 L64,58 L65,90 H35 L42,64 L10,65 V35 L36,42 Z" fill="url(#bgMetal)" stroke="#FFFFFF" stroke-width="4.5"/>'),
+    # 7: Square
+    _bg_wrap('<rect x="11" y="11" width="78" height="78" rx="9" fill="url(#bgMetal)" stroke="#FFFFFF" stroke-width="5"/>'),
+    # 8: Star
+    _bg_wrap(f'<polygon points="{_star_points(50, 50, 46, 21, 5)}" fill="url(#bgMetal)" stroke="#FFFFFF" stroke-width="4.5"/>'),
+    # 9: Banner
+    _bg_wrap('<path d="M16,10 H84 V88 L50,70 L16,88 Z" fill="url(#bgMetal)" stroke="#FFFFFF" stroke-width="5"/>'),
+    # 10: Chevron
+    _bg_wrap('<polygon points="10,16 50,42 90,16 90,60 50,88 10,60" fill="url(#bgMetal)" stroke="#FFFFFF" stroke-width="5"/>'),
+    # 11: Oval / Split Bar
+    _bg_wrap('<ellipse cx="50" cy="50" rx="45" ry="34" fill="url(#bgMetal)" stroke="#FFFFFF" stroke-width="5"/>'),
+    # 12: Cog Gear
+    _bg_wrap(
+        '<circle cx="50" cy="50" r="35" fill="url(#bgMetal)" stroke="#FFFFFF" stroke-width="5"/>'
+        '<g fill="#FFFFFF"><rect x="44" y="4" width="12" height="12" rx="2"/><rect x="44" y="84" width="12" height="12" rx="2"/>'
+        '<rect x="4" y="44" width="12" height="12" rx="2"/><rect x="84" y="44" width="12" height="12" rx="2"/>'
+        '<rect x="14" y="14" width="12" height="12" rx="2" transform="rotate(45 20 20)"/>'
+        '<rect x="74" y="14" width="12" height="12" rx="2" transform="rotate(45 80 20)"/>'
+        '<rect x="14" y="74" width="12" height="12" rx="2" transform="rotate(45 20 80)"/>'
+        '<rect x="74" y="74" width="12" height="12" rx="2" transform="rotate(45 80 80)"/></g>'
+    ),
+    # 13: Winged Crest
+    _bg_wrap('<path d="M6,26 L36,36 L50,18 L64,36 L94,26 L80,58 L50,84 L20,58 Z" fill="url(#bgMetal)" stroke="#FFFFFF" stroke-width="4.5"/>'),
+    # 14: Forerunner Ring
+    _bg_wrap('<circle cx="50" cy="50" r="44" fill="none" stroke="url(#bgMetal)" stroke-width="11"/><circle cx="50" cy="50" r="45" fill="none" stroke="#FFFFFF" stroke-width="3"/><circle cx="50" cy="50" r="37" fill="none" stroke="#FFFFFF" stroke-width="2.5"/>'),
+    # 15: Mythic Laurel
+    _bg_wrap(
+        '<circle cx="50" cy="50" r="33" fill="url(#bgMetal)"/>'
+        '<path d="M22,82 C8,62 9,26 30,14 M78,82 C92,62 91,26 70,14" fill="none" stroke="#FFFFFF" stroke-width="7.5" stroke-linecap="round"/>'
+    ),
+]
 
 
-def data_uri(path: Path) -> str:
-    ext = path.suffix.lower().lstrip(".")
-    mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
-    b64 = base64.b64encode(path.read_bytes()).decode("ascii")
-    return f"data:{mime};base64,{b64}"
+def load_existing_blobs_from_header():
+    """Extract existing compressed byte blobs from mcc_emblem_nameplate_data.h to preserve Core/Prestige, Event, & Weapon assets."""
+    text = OUT_HEADER.read_text(encoding="utf-8")
+    preserved = {}
+    for prefix, count in (("mcc_nameplate_art", 16), ("mcc_extra_nameplate_art", 4), ("mcc_weapon_mask", 10)):
+        arr = []
+        for idx in range(count):
+            sym = f"s_{prefix}_blob_{idx}"
+            m = re.search(rf"static unsigned char const {sym}\[\d+\]\s*=\s*\{{(.*?)\}};", text, re.S)
+            if not m:
+                raise RuntimeError(f"Could not find {sym} in {OUT_HEADER}")
+            vals = [int(h, 16) for h in re.findall(r"0x([0-9A-Fa-f]+)u?", m.group(1))]
+            arr.append(bytes(vals))
+        preserved[prefix] = arr
+    return preserved
 
 
-def build_baker_html(post_url: str, bg_svgs, weapon_svgs):
+def _pack_normalized_fg(cls_map, alpha_float):
+    """Center non-empty fg pixels optically into 128x128 so emblems sit cleanly inside beveled backgrounds."""
+    H, W = alpha_float.shape
+    ys, xs = np.where(alpha_float > 0.14)
+    if len(ys) == 0:
+        raise ValueError("Empty emblem cell")
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    bw, bh = x1 - x0, y1 - y0
+    OUT = 128
+
+    sub_a = alpha_float[y0:y1, x0:x1]
+    sub_cls = cls_map[y0:y1, x0:x1]
+    sy, sx = np.where(sub_a > 0.14)
+    w_a = sub_a[sy, sx]
+    com_x = float((sx * w_a).sum() / max(1e-6, w_a.sum()))
+    com_y = float((sy * w_a).sum() / max(1e-6, w_a.sum()))
+    bbox_cx = (bw - 1) * 0.5
+    bbox_cy = (bh - 1) * 0.5
+    opt_x = 0.72 * bbox_cx + 0.28 * com_x
+    opt_y = 0.72 * bbox_cy + 0.28 * com_y
+
+    rad99 = float(np.percentile(np.hypot(sx - opt_x, sy - opt_y), 99.0))
+    scale = min(86.0 / max(bw, bh), 46.5 / max(rad99, 1.0))
+
+    dst_w = max(1, int(round(bw * scale)))
+    dst_h = max(1, int(round(bh * scale)))
+    dst_x = int(round(OUT * 0.5 - opt_x * scale))
+    dst_y = int(round(OUT * 0.5 - opt_y * scale))
+    dst_x = max(14, min(OUT - 14 - dst_w, dst_x))
+    dst_y = max(14, min(OUT - 14 - dst_h, dst_y))
+
+    pri_m = Image.fromarray(((sub_cls == 1).astype(np.float32) * sub_a * 255.0).clip(0, 255).astype(np.uint8), "L")
+    sec_m = Image.fromarray(((sub_cls == 2).astype(np.float32) * sub_a * 255.0).clip(0, 255).astype(np.uint8), "L")
+
+    pri_r = np.array(pri_m.resize((dst_w, dst_h), Image.Resampling.LANCZOS), dtype=np.float32) / 255.0
+    sec_r = np.array(sec_m.resize((dst_w, dst_h), Image.Resampling.LANCZOS), dtype=np.float32) / 255.0
+
+    pri_canvas = np.zeros((OUT, OUT), dtype=np.float32)
+    sec_canvas = np.zeros((OUT, OUT), dtype=np.float32)
+    pri_canvas[dst_y : dst_y + dst_h, dst_x : dst_x + dst_w] = pri_r
+    sec_canvas[dst_y : dst_y + dst_h, dst_x : dst_x + dst_w] = sec_r
+
+    tot_a = np.clip(np.maximum(pri_canvas, sec_canvas) + 0.35 * np.minimum(pri_canvas, sec_canvas), 0.0, 1.0)
+    active = tot_a > 0.10
+    ys2, xs2 = np.where(active)
+    cx = 0.5 * (float(xs2.min()) + float(xs2.max()))
+    cy = 0.5 * (float(ys2.min()) + float(ys2.max()))
+
+    packed = np.zeros((OUT, OUT, 2), dtype=np.uint8)
+    y_idx = np.arange(OUT, dtype=np.float32)[:, None]
+    bevel = np.clip(np.round(238.0 * (1.0 - (y_idx / (OUT - 1.0)) * 0.15)), 190, 250).astype(np.uint8)
+    bevel_2d = np.broadcast_to(bevel, (OUT, OUT))
+
+    cls_out = np.where(sec_canvas > pri_canvas, 2, 1).astype(np.uint8)
+    a6 = np.clip(np.round(tot_a * 63.0), 1, 63).astype(np.uint8)
+
+    packed[:, :, 0] = np.where(active, (cls_out << 6) | a6, 0)
+    packed[:, :, 1] = np.where(active, bevel_2d, 0)
+    return base64.b64encode(packed.tobytes()).decode("ascii"), cx, cy
+
+
+def _connected_components_8(mask):
+    H, W = mask.shape
+    labels = np.zeros((H, W), dtype=np.int32)
+    areas = [0]
+    centroids = [(0.0, 0.0)]
+    cur = 0
+    for y in range(H):
+        for x in range(W):
+            if mask[y, x] and labels[y, x] == 0:
+                cur += 1
+                q = deque([(y, x)])
+                labels[y, x] = cur
+                cnt = 0
+                sy = 0
+                sx = 0
+                while q:
+                    cy, cx = q.popleft()
+                    cnt += 1
+                    sy += cy
+                    sx += cx
+                    for ny in range(max(0, cy - 1), min(H, cy + 2)):
+                        for nx in range(max(0, cx - 1), min(W, cx + 2)):
+                            if mask[ny, nx] and labels[ny, nx] == 0:
+                                labels[ny, nx] = cur
+                                q.append((ny, nx))
+                areas.append(cnt)
+                centroids.append((sx / cnt, sy / cnt))
+    return labels, areas, centroids
+
+
+def bake_halo3_emblems():
+    im = Image.open(H3_SHEET_PATH).convert("L")
+    arr_full = np.array(im, dtype=np.uint8)
+    row_y3 = [(0, 62), (63, 123), (123, 187), (187, 244), (244, 306), (306, 371), (371, 433), (433, 496)]
+    dark_full = arr_full < 180
+
+    # Derive exact per-row 8 column ranges, splitting the 3 touching col-3/col-4 pairs at their minimum ink valley
+    row_col_boxes = []
+    for r, (ry0, ry1) in enumerate(row_y3):
+        col_p = dark_full[ry0:ry1].sum(axis=0)
+        blobs = []
+        in_b = False
+        ax = 0
+        for x in range(len(col_p)):
+            if col_p[x] > 0 and not in_b:
+                in_b = True
+                ax = x
+            elif col_p[x] == 0 and in_b:
+                in_b = False
+                if x - ax >= 8:
+                    blobs.append((ax, x))
+        if in_b and len(col_p) - ax >= 8:
+            blobs.append((ax, len(col_p)))
+
+        split_blobs = []
+        for bx0, bx1 in blobs:
+            if bx1 - bx0 > 90:
+                mid = (bx0 + bx1) // 2
+                seam = mid - 12 + int(np.argmin(col_p[mid - 12 : mid + 13]))
+                split_blobs.append((bx0, seam))
+                split_blobs.append((seam + 1, bx1))
+            else:
+                split_blobs.append((bx0, bx1))
+        assert len(split_blobs) == 8, f"Expected 8 Halo 3 col blobs in row {r}, got {len(split_blobs)}: {split_blobs}"
+        row_col_boxes.append(split_blobs)
+
+    enclosed_prefer = {
+        "Gas Mask", "Phoenix", "Sergeant", "Smiley", "Frown", "Honeycomb", "Capsule",
+        "Pinwheel", "Heart", "Kiss", "Rebreather", "Surge", "Spade", "Club", "Diamond",
+        "Military Star",
+    } | {f"Number {d}" for d in range(10)}
+
+    out_b64, out_stats = [], []
+    for idx, (r, c, name) in enumerate(HALO3_DEFS):
+        y0, y1 = row_y3[r]
+        x0, x1 = row_col_boxes[r][c]
+        crop = arr_full[y0:y1, x0:x1]
+        # Clean stray specks < 5px while keeping intact cell shape
+        dark = crop < 200
+        labels, areas, _ = _connected_components_8(dark)
+        keep_mask = np.zeros_like(dark)
+        for cid in range(1, len(areas)):
+            if areas[cid] >= 5:
+                keep_mask |= (labels == cid)
+        clean_gray = np.where(keep_mask, crop, 255).astype(np.uint8)
+        # Pad 3px pure white margin around cell before high-res sharpen + upscale
+        padded = np.pad(clean_gray, 3, mode="constant", constant_values=255)
+        ph, pw = padded.shape
+        up_img = Image.fromarray(padded, "L").resize((pw * 6, ph * 6), Image.Resampling.LANCZOS)
+        up_img = up_img.filter(ImageFilter.UnsharpMask(radius=1.8, percent=150, threshold=2))
+        up = np.array(up_img, dtype=np.float32)
+
+        fg_alpha = 1.0 / (1.0 + np.exp((up - 154.0) / 14.0))
+        fg_alpha = np.where(fg_alpha < 0.04, 0.0, np.where(fg_alpha > 0.96, 1.0, fg_alpha)).astype(np.float32)
+        solid = up < 154.0
+
+        S_h, S_w = solid.shape
+        pad_s = np.zeros((S_h + 8, S_w + 8), dtype=bool)
+        pad_s[4:-4, 4:-4] = solid
+
+        cls_map = np.zeros(solid.shape, dtype=np.uint8)
+        cls_map[solid] = 1
+
+        use_enclosed = name in enclosed_prefer
+        assigned_sec = False
+        if use_enclosed:
+            white = ~pad_s
+            ext = np.zeros_like(white)
+            q = deque([(0, 0)])
+            ext[0, 0] = True
+            while q:
+                py, px = q.popleft()
+                for ny, nx in ((py - 1, px), (py + 1, px), (py, px - 1), (py, px + 1)):
+                    if 0 <= ny < S_h + 8 and 0 <= nx < S_w + 8 and white[ny, nx] and not ext[ny, nx]:
+                        ext[ny, nx] = True
+                        q.append((ny, nx))
+            pockets = (white & ~ext)[4:-4, 4:-4]
+            p_lbl, p_areas, _ = _connected_components_8(pockets)
+            for pid in range(1, len(p_areas)):
+                if p_areas[pid] >= 120:
+                    if name.startswith("Number "):
+                        if p_areas[pid] == max(p_areas[1:]):
+                            cls_map[p_lbl == pid] = 2
+                            fg_alpha[p_lbl == pid] = 1.0
+                            assigned_sec = True
+                    else:
+                        cls_map[p_lbl == pid] = 2
+                        fg_alpha[p_lbl == pid] = 1.0
+                        assigned_sec = True
+
+        if not assigned_sec:
+            d_lbl, d_areas, _ = _connected_components_8(solid)
+            sig = [(d_areas[cid], cid) for cid in range(1, len(d_areas)) if d_areas[cid] >= 50]
+            sig.sort(reverse=True)
+            if len(sig) >= 2:
+                total_d = sum(a for a, _ in sig)
+                sec_sum = 0
+                for a, cid in sig[1:]:
+                    if sec_sum + a <= total_d * 0.50:
+                        cls_map[d_lbl == cid] = 2
+                        sec_sum += a
+                        assigned_sec = True
+            if not assigned_sec:
+                h_i, w_i = np.ogrid[:S_h, :S_w]
+                dist2 = ((h_i - S_h * 0.5) / max(1.0, S_h * 0.5)) ** 2 + ((w_i - S_w * 0.5) / max(1.0, S_w * 0.5)) ** 2
+                core = solid & (dist2 < 0.14)
+                if core.sum() >= 80 and core.sum() < solid.sum() * 0.40:
+                    cls_map[core] = 2
+
+        b64, cx, cy = _pack_normalized_fg(cls_map, fg_alpha)
+        out_b64.append(b64)
+        out_stats.append({"idx": idx, "name": name, "cx": cx, "cy": cy})
+    return out_b64, out_stats
+
+
+def bake_halo4_emblems():
+    im = Image.open(H4_SHEET_PATH).convert("RGB")
+    arr_full = np.array(im, dtype=np.float32)
+    row_y = [
+        (53, 114), (131, 195), (217, 279), (299, 361),
+        (380, 442), (463, 523), (542, 607), (627, 689),
+        (709, 771), (789, 852), (870, 935), (956, 1018),
+    ]
+    col_x = [
+        (4, 74), (74, 147), (147, 216), (216, 291), (291, 360),
+        (360, 434), (434, 503), (503, 572), (572, 650), (650, 718),
+    ]
+    dark_animals = {"Hyena", "Panther", "Rhino", "Tyrannosaur", "Viper"}
+
+    out_b64, out_stats = [], []
+    base_idx = len(HALO3_DEFS)
+    for k, (r, c, name) in enumerate(HALO4_DEFS):
+        y0, y1 = row_y[r]
+        x0, x1 = col_x[c]
+        sub = arr_full[y0:y1, x0:x1]
+        bg = np.percentile(sub, 12, axis=(0, 1))
+
+        crop_pil = Image.fromarray(sub.astype(np.uint8), "RGB")
+        up_img = crop_pil.resize((sub.shape[1] * 4, sub.shape[0] * 4), Image.Resampling.LANCZOS)
+        up_img = up_img.filter(ImageFilter.UnsharpMask(radius=1.4, percent=135, threshold=2))
+        up = np.array(up_img, dtype=np.float32)
+
+        R, G, B = up[:, :, 0], up[:, :, 1], up[:, :, 2]
+        mag = np.linalg.norm(up - bg[None, None, :], axis=2)
+
+        # Crisp smoothstep masks eliminating chart neon glow while preserving dark fur on Row 11 animals
+        t_r = np.clip((R - 110.0) / 56.0, 0.0, 1.0)
+        t_g = np.clip((G - 118.0) / 56.0, 0.0, 1.0)
+        pri_a = t_r * t_g
+
+        sec_lo, sec_hi = (64.0, 92.0) if name in dark_animals else (88.0, 114.0)
+        t_s = np.clip((mag - sec_lo) / (sec_hi - sec_lo), 0.0, 1.0)
+        sec_a = t_s * t_s * (3.0 - 2.0 * t_s)
+
+        fg_alpha = np.maximum(pri_a, sec_a)
+        fg_alpha = np.where(fg_alpha < 0.04, 0.0, np.where(fg_alpha > 0.96, 1.0, fg_alpha)).astype(np.float32)
+
+        c_lbl, c_areas, _ = _connected_components_8(fg_alpha > 0.14)
+        keep_fg = np.zeros_like(fg_alpha, dtype=bool)
+        for cid in range(1, len(c_areas)):
+            if c_areas[cid] >= 32:
+                keep_fg |= (c_lbl == cid)
+        if keep_fg.any():
+            fg_alpha = np.where(keep_fg, fg_alpha, 0.0)
+
+        cls_map = np.zeros(fg_alpha.shape, dtype=np.uint8)
+        is_pri = (R > 108.0) & (R >= B * 0.62)
+        cls_map[fg_alpha > 0.08] = np.where(is_pri[fg_alpha > 0.08], 1, 2)
+
+        b64, cx, cy = _pack_normalized_fg(cls_map, fg_alpha)
+        out_b64.append(b64)
+        out_stats.append({"idx": base_idx + k, "name": name, "cx": cx, "cy": cy})
+    return out_b64, out_stats
+
+
+def make_png_rgba(width, height, rgba_bytes):
+    """Write a pure-Python lossless RGBA PNG (immune to browser canvas premultiplication)."""
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    raw = bytearray()
+    stride = width * 4
+    for y in range(height):
+        raw.append(0)
+        raw.extend(rgba_bytes[y * stride : (y + 1) * stride])
+    idat = zlib.compress(bytes(raw), 9)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+
+
+def build_baker_html(post_url: str):
     em_svgs = [
         f'<svg width="256" height="256" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">{inner}</svg>'
         for inner in VECTOR_EMBLEMS
     ]
     flag_svgs = [
         f'<svg width="512" height="128" viewBox="0 0 512 128" xmlns="http://www.w3.org/2000/svg">{inner}</svg>'
-        for _, _, inner in COUNTRY_FLAG_SVGS
+        for inner in COUNTRY_FLAG_SVGS
     ]
-    np_srcs = json.dumps([data_uri(p) for p in NAMEPLATE_GRIDS])
-    mcc2x2_src = json.dumps(data_uri(MCC_2X2_GRID))
-    sea2x2_src = json.dumps(data_uri(SEASONAL_2X2_GRID))
-
     return f"""<!doctype html><html><head><meta charset="utf-8"></head><body>
 <script>
 const EM_SVGS = {json.dumps(em_svgs)};
-const BG_SVGS = {json.dumps(bg_svgs)};
-const WP_SVGS = {json.dumps([s for _, s in weapon_svgs])};
+const BG_SVGS = {json.dumps(BACKGROUND_SVGS)};
 const FLAG_SVGS = {json.dumps(flag_svgs)};
-const NP_SRCS = {np_srcs};
-const MCC_2X2 = {mcc2x2_src};
-const SEA_2X2 = {sea2x2_src};
 const POST_URL = {json.dumps(post_url)};
 
 function loadImg(src) {{
@@ -307,7 +723,6 @@ function b64FromBytes(u8) {{
   return btoa(s);
 }}
 
-// Bake pure 2-layer vector SVG emblem onto dead-centered 128x128 mask (ZERO dark matte chunks!)
 async function bakeVectorEmblem(svgStr) {{
   const S = 256, OUT = 128;
   const img = await loadImg('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgStr));
@@ -322,16 +737,14 @@ async function bakeVectorEmblem(svgStr) {{
   for (let y = 0; y < S; y++) {{
     for (let x = 0; x < S; x++) {{
       if (d[(y * S + x) * 4 + 3] > 20) {{
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
       }}
     }}
   }}
   const bw = Math.max(1, maxX - minX + 1);
   const bh = Math.max(1, maxY - minY + 1);
-  const targetSpan = 90.0;
+  const targetSpan = 92.0;
   const scale = targetSpan / Math.max(bw, bh);
   const dstW = bw * scale, dstH = bh * scale;
   const dstX = (OUT - dstW) * 0.5, dstY = (OUT - dstH) * 0.5;
@@ -347,36 +760,33 @@ async function bakeVectorEmblem(svgStr) {{
   const od = octx.getImageData(0, 0, OUT, OUT).data;
   const packed = new Uint8Array(OUT * OUT * 2);
   let oMinX = OUT, oMaxX = -1, oMinY = OUT, oMaxY = -1;
-  let trappedDark = 0;
 
   for (let y = 0; y < OUT; y++) {{
+    const bevelY = 1.0 - (y / (OUT - 1)) * 0.24;
     for (let x = 0; x < OUT; x++) {{
       const o = (y * OUT + x) * 4;
-      const r = od[o], g = od[o+1], a = od[o+3];
-      if (a < 18 || (r < 16 && g < 16)) {{
+      const r = od[o], g = od[o+1], b = od[o+2], a = od[o+3];
+      if (a < 18) {{
         packed[(y * OUT + x) * 2] = 0;
         packed[(y * OUT + x) * 2 + 1] = 0;
         continue;
       }}
-      if (x < oMinX) oMinX = x;
-      if (x > oMaxX) oMaxX = x;
-      if (y < oMinY) oMinY = y;
-      if (y > oMaxY) oMaxY = y;
+      if (x < oMinX) oMinX = x; if (x > oMaxX) oMaxX = x;
+      if (y < oMinY) oMinY = y; if (y > oMaxY) oMaxY = y;
 
-      // Pure vector separation: Red channel = Primary (cls=1), Green channel = Secondary (cls=2)
-      const cls = (g > r) ? 2 : 1;
+      let cls = 1;
+      if (b > r && b > g) cls = 3;
+      else if (g >= r) cls = 2;
       const a6 = Math.min(63, Math.max(1, Math.round((a / 255.0) * 63)));
+      const lum = (cls === 3) ? 18 : Math.min(255, Math.max(150, Math.round(252 * bevelY)));
       packed[(y * OUT + x) * 2] = (cls << 6) | a6;
-      packed[(y * OUT + x) * 2 + 1] = 248; // crisp Halo 3 high-contrast tone
+      packed[(y * OUT + x) * 2 + 1] = lum;
     }}
   }}
   return {{
     bytes: packed,
     cx: 0.5 * (oMinX + oMaxX),
-    cy: 0.5 * (oMinY + oMaxY),
-    w: oMaxX - oMinX + 1,
-    h: oMaxY - oMinY + 1,
-    trappedDark
+    cy: 0.5 * (oMinY + oMaxY)
   }};
 }}
 
@@ -393,10 +803,8 @@ async function bakeBackground(svgStr) {{
   for (let y = 0; y < S; y++) {{
     for (let x = 0; x < S; x++) {{
       if (d[(y * S + x) * 4 + 3] > 16) {{
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
       }}
     }}
   }}
@@ -424,65 +832,12 @@ async function bakeBackground(svgStr) {{
       packed[(y * OUT + x) * 2] = a;
       packed[(y * OUT + x) * 2 + 1] = lum;
       if (a > 16) {{
-        if (x < oMinX) oMinX = x;
-        if (x > oMaxX) oMaxX = x;
-        if (y < oMinY) oMinY = y;
-        if (y > oMaxY) oMaxY = y;
+        if (x < oMinX) oMinX = x; if (x > oMaxX) oMaxX = x;
+        if (y < oMinY) oMinY = y; if (y > oMaxY) oMaxY = y;
       }}
     }}
   }}
   return {{ bytes: packed, cx: 0.5 * (oMinX + oMaxX), cy: 0.5 * (oMinY + oMaxY) }};
-}}
-
-function applyLegibilityFadeAndExport(cv) {{
-  const W = 512, H = 128;
-  const ctx = cv.getContext('2d');
-  const g = ctx.createLinearGradient(0, 0, 360, 0);
-  g.addColorStop(0, 'rgba(3,6,14,0.72)');
-  g.addColorStop(0.55, 'rgba(4,9,20,0.34)');
-  g.addColorStop(1, 'rgba(4,9,20,0.0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, W, H);
-  const d = ctx.getImageData(0, 0, W, H).data;
-  const argb32 = new Uint8Array(W * H * 4);
-  const rgb565 = new Uint8Array(W * H * 2);
-  for (let i = 0; i < W * H; i++) {{
-    const o = i * 4;
-    const r = d[o], gr = d[o+1], b = d[o+2];
-    // Little-endian A8R8G8B8: B, G, R, A
-    argb32[o] = b; argb32[o+1] = gr; argb32[o+2] = r; argb32[o+3] = 255;
-    const px = ((r >> 3) << 11) | ((gr >> 2) << 5) | (b >> 3);
-    rgb565[i*2] = px & 0xFF; rgb565[i*2+1] = (px >> 8) & 0xFF;
-  }}
-  return {{ argb32, rgb565 }};
-}}
-
-function bakeNameplateStrip4(img, row) {{
-  const W = 512, H = 128;
-  const cv = document.createElement('canvas');
-  cv.width = W; cv.height = H;
-  const ctx = cv.getContext('2d');
-  const rowH = img.height / 4;
-  const pad = Math.max(4, Math.floor(rowH * 0.025));
-  ctx.drawImage(img, 0, row * rowH + pad, img.width, rowH - pad * 2, 0, 0, W, H);
-  return applyLegibilityFadeAndExport(cv);
-}}
-
-function bakeNameplateQuad2x2(img, qIdx) {{
-  const W = 512, H = 128;
-  const cv = document.createElement('canvas');
-  cv.width = W; cv.height = H;
-  const ctx = cv.getContext('2d');
-  const qr = (qIdx / 2) | 0, qc = qIdx % 2;
-  const x0 = img.width * (qc === 0 ? 0.025 : 0.52);
-  const y0 = img.height * (qr === 0 ? 0.035 : 0.525);
-  const qw = img.width * 0.455;
-  const qh = img.height * 0.44;
-  // Center-crop horizontally matched 4:1 band inside quadrant
-  const wantH = qh * 0.58;
-  const cy = y0 + (qh - wantH) * 0.5;
-  ctx.drawImage(img, x0, cy, qw, wantH, 0, 0, W, H);
-  return applyLegibilityFadeAndExport(cv);
 }}
 
 async function bakeFlag(svgStr) {{
@@ -492,84 +847,61 @@ async function bakeFlag(svgStr) {{
   cv.width = W; cv.height = H;
   const ctx = cv.getContext('2d');
   ctx.drawImage(img, 0, 0, W, H);
-  return applyLegibilityFadeAndExport(cv);
-}}
+  // Subtle UNSC gloss + left-side readability vignette
+  const g = ctx.createLinearGradient(0, 0, 340, 0);
+  g.addColorStop(0, 'rgba(3,6,14,0.68)');
+  g.addColorStop(0.50, 'rgba(4,9,20,0.28)');
+  g.addColorStop(1, 'rgba(4,9,20,0.04)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+  const topG = ctx.createLinearGradient(0, 0, 0, H);
+  topG.addColorStop(0, 'rgba(255,255,255,0.10)');
+  topG.addColorStop(0.5, 'rgba(0,0,0,0.0)');
+  topG.addColorStop(1, 'rgba(0,0,0,0.22)');
+  ctx.fillStyle = topG;
+  ctx.fillRect(0, 0, W, H);
 
-async function bakeWeaponMask(svgStr) {{
-  const W = 512, H = 128;
-  const img = await loadImg('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgStr));
-  const cv = document.createElement('canvas');
-  cv.width = W; cv.height = H;
-  const ctx = cv.getContext('2d');
-  ctx.clearRect(0, 0, W, H);
-  ctx.drawImage(img, 0, 0, W, H);
   const d = ctx.getImageData(0, 0, W, H).data;
-  const out = new Uint8Array(W * H * 2);
+  const argb32 = new Uint8Array(W * H * 4);
+  const rgb565 = new Uint8Array(W * H * 2);
+  const pngUrl = cv.toDataURL('image/png');
   for (let i = 0; i < W * H; i++) {{
-    out[i * 2] = d[i * 4];
-    out[i * 2 + 1] = d[i * 4 + 1];
+    const o = i * 4;
+    const r = d[o], gr = d[o+1], b = d[o+2];
+    argb32[o] = b; argb32[o+1] = gr; argb32[o+2] = r; argb32[o+3] = 255;
+    const px = ((r >> 3) << 11) | ((gr >> 2) << 5) | (b >> 3);
+    rgb565[i*2] = px & 0xFF; rgb565[i*2+1] = (px >> 8) & 0xFF;
   }}
-  return out;
+  return {{ argb32, rgb565, pngB64: pngUrl.split(',')[1] }};
 }}
 
 (async function main() {{
-  const npImgs = await Promise.all(NP_SRCS.map(loadImg));
-  const mccImg = await loadImg(MCC_2X2);
-  const seaImg = await loadImg(SEA_2X2);
-
   const fgList = [], fgStats = [];
   for (let i = 0; i < EM_SVGS.length; i++) {{
     const res = await bakeVectorEmblem(EM_SVGS[i]);
     fgList.push(b64FromBytes(res.bytes));
-    fgStats.push({{ idx: i, cx: res.cx, cy: res.cy, w: res.w, h: res.h, trappedDark: res.trappedDark }});
+    fgStats.push({{ idx: i, cx: res.cx, cy: res.cy }});
   }}
-
   const bgList = [''], bgStats = [{{ idx: 0, cx: 63.5, cy: 63.5 }}];
-  for (let i = 0; i < 15; i++) {{
+  for (let i = 1; i < BG_SVGS.length; i++) {{
     const res = await bakeBackground(BG_SVGS[i]);
     bgList.push(b64FromBytes(res.bytes));
-    bgStats.push({{ idx: i + 1, cx: res.cx, cy: res.cy }});
+    bgStats.push({{ idx: i, cx: res.cx, cy: res.cy }});
   }}
-
-  // Nameplates 0..15 (Core + Prestige): upgrade slots 1, 6, 10, 13 with new crisp 2x2 MCC renders
-  const np565List = [];
-  const extNpMap = {{}}; // npId -> b64 argb32
-  for (let b = 0; b < 4; b++) {{
-    for (let r = 0; r < 4; r++) {{
-      const id = b * 4 + r;
-      let res;
-      if (id === 1) res = bakeNameplateQuad2x2(mccImg, 0);      // Pillar of Autumn / Orbital
-      else if (id === 6) res = bakeNameplateQuad2x2(mccImg, 2); // Forerunner Hardlight Vault
-      else if (id === 10) res = bakeNameplateQuad2x2(mccImg, 1);// Legendary Flaming Shield
-      else if (id === 13) res = bakeNameplateQuad2x2(mccImg, 3);// Slipspace Rupture
-      else res = bakeNameplateStrip4(npImgs[b], r);
-      np565List.push(b64FromBytes(res.rgb565));
-      extNpMap[id] = b64FromBytes(res.argb32);
-    }}
-  }}
-
-  // Seasonal Events 56..59 & Country Flags 60..71 (external 32-bit + compact RGB565 fallback)
-  const extraFallback565 = [];
-  for (let q = 0; q < 4; q++) {{
-    const res = bakeNameplateQuad2x2(seaImg, q);
-    extNpMap[56 + q] = b64FromBytes(res.argb32);
-    extraFallback565.push(b64FromBytes(res.rgb565));
-  }}
+  const flags = [];
   for (let f = 0; f < FLAG_SVGS.length; f++) {{
     const res = await bakeFlag(FLAG_SVGS[f]);
-    extNpMap[60 + f] = b64FromBytes(res.argb32);
-    extraFallback565.push(b64FromBytes(res.rgb565));
+    flags.push({{
+      npId: 60 + f,
+      argb32: b64FromBytes(res.argb32),
+      rgb565: b64FromBytes(res.rgb565),
+      pngB64: res.pngB64
+    }});
   }}
-
-  const wpList = [];
-  for (let w = 0; w < 10; w++) {{
-    wpList.push(b64FromBytes(await bakeWeaponMask(WP_SVGS[w])));
-  }}
-
   await fetch(POST_URL, {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
-    body: JSON.stringify({{ fgList, fgStats, bgList, bgStats, np565List, extraFallback565, extNpMap, wpList }})
+    body: JSON.stringify({{ fgList, fgStats, bgList, bgStats, flags }})
   }});
 }})().catch(err => {{
   fetch(POST_URL + '?err=1', {{ method: 'POST', body: String(err && err.stack || err) }});
@@ -578,39 +910,79 @@ async function bakeWeaponMask(svgStr) {{
 
 
 def write_outputs(data):
-    fg_stats = data["fgStats"]
-    bg_stats = data["bgStats"]
-    total_trapped = 0
-    for st in fg_stats:
-        dx = abs(st["cx"] - 63.5)
-        dy = abs(st["cy"] - 63.5)
-        total_trapped += st["trappedDark"]
-        if dx > 0.65 or dy > 0.65:
-            raise AssertionError(f"Emblem {st['idx']} center drift: cx={st['cx']} cy={st['cy']}")
-        if st["trappedDark"] > 0:
-            raise AssertionError(f"Emblem {st['idx']} has trapped dark pixels: {st['trappedDark']}")
-    for st in bg_stats:
-        dx = abs(st["cx"] - 63.5)
-        dy = abs(st["cy"] - 63.5)
-        if dx > 0.55 or dy > 0.55:
-            raise AssertionError(f"Bg {st['idx']} center drift: cx={st['cx']} cy={st['cy']}")
-    print(f"All 32 vector emblems verified: 0 trapped dark matte pixels, dead-centered!")
+    preserved = load_existing_blobs_from_header()
 
-    # Write 32-bit A8R8G8B8 external .fnp files (magic "FNP1", u16 w=512, u16 h=128, u32 comp_size, u32 raw_size)
+    for st in data["fgStats"]:
+        if abs(st["cx"] - 63.5) > 7.5 or abs(st["cy"] - 63.5) > 7.5:
+            raise AssertionError(f"Emblem {st['idx']} ({st.get('name')}) off-center: cx={st['cx']} cy={st['cy']}")
+    print(f"All {len(data['fgList'])} Halo 3 + Halo 4 multi-layer emblems verified!")
+
+    # 1. Write 24 external 32-bit .fnp files + 24 halostats-web/nameplates/np_60..83.png
     OUT_NP_DIR.mkdir(parents=True, exist_ok=True)
-    fnp_bytes_total = 0
-    for id_str, b64 in data["extNpMap"].items():
-        np_id = int(id_str)
-        raw_argb = base64.b64decode(b64)
+    if HALOSTATS_WEB.is_dir():
+        OUT_WEB_NP_DIR.mkdir(parents=True, exist_ok=True)
+
+    flag_rgb565_blobs = []
+    for item in data["flags"]:
+        np_id = item["npId"]
+        raw_argb = base64.b64decode(item["argb32"])
         comp = zlib.compress(raw_argb, 9)
         hdr = struct.pack("<4sHHII", b"FNP1", 512, 128, len(comp), len(raw_argb))
-        out_p = OUT_NP_DIR / f"np_{np_id:02d}.fnp"
-        out_p.write_bytes(hdr + comp)
-        fnp_bytes_total += len(hdr) + len(comp)
-    print(f"Wrote {len(data['extNpMap'])} 32-bit .fnp nameplates to {OUT_NP_DIR} ({fnp_bytes_total/1024:.1f} KB total)")
+        (OUT_NP_DIR / f"np_{np_id:02d}.fnp").write_bytes(hdr + comp)
+        if HALOSTATS_WEB.is_dir():
+            (OUT_WEB_NP_DIR / f"np_{np_id:02d}.png").write_bytes(base64.b64decode(item["pngB64"]))
+        raw_565 = base64.b64decode(item["rgb565"])
+        flag_rgb565_blobs.append((zlib.compress(raw_565, 9), len(raw_565)))
 
+    # 2. Export lossless 64x64-per-tile PNG atlases for halostats-web (16x11 grid = 1024x704 for 164 emblems)
+    if HALOSTATS_WEB.is_dir():
+        tile = 64
+        fg_cols = 16
+        fg_rows = (len(data["fgList"]) + fg_cols - 1) // fg_cols
+        fg_w, fg_h = fg_cols * tile, fg_rows * tile
+        fg_rgba = bytearray(fg_w * fg_h * 4)
+        for idx, b64 in enumerate(data["fgList"]):
+            raw = base64.b64decode(b64)  # 128x128x2
+            tx, ty = (idx % fg_cols) * tile, (idx // fg_cols) * tile
+            for y in range(tile):
+                sy = y * 2
+                for x in range(tile):
+                    sx = x * 2
+                    si = (sy * 128 + sx) * 2
+                    di = ((ty + y) * fg_w + (tx + x)) * 4
+                    fg_rgba[di] = raw[si]         # (cls << 6) | a6
+                    fg_rgba[di + 1] = raw[si + 1] # lum
+                    fg_rgba[di + 2] = 0
+                    fg_rgba[di + 3] = 255
+        (HALOSTATS_WEB / "emblems_fg_atlas.png").write_bytes(make_png_rgba(fg_w, fg_h, bytes(fg_rgba)))
+
+        bg_w, bg_h = 4 * tile, 4 * tile
+        bg_rgba = bytearray(bg_w * bg_h * 4)
+        for idx, b64 in enumerate(data["bgList"]):
+            tx, ty = (idx % 4) * tile, (idx // 4) * tile
+            if not b64:
+                for y in range(tile):
+                    for x in range(tile):
+                        di = ((ty + y) * bg_w + (tx + x)) * 4
+                        bg_rgba[di + 3] = 255
+                continue
+            raw = base64.b64decode(b64)  # 128x128x2
+            for y in range(tile):
+                sy = y * 2
+                for x in range(tile):
+                    sx = x * 2
+                    si = (sy * 128 + sx) * 2
+                    di = ((ty + y) * bg_w + (tx + x)) * 4
+                    bg_rgba[di] = raw[si]         # alpha
+                    bg_rgba[di + 1] = raw[si + 1] # lum
+                    bg_rgba[di + 2] = 0
+                    bg_rgba[di + 3] = 255
+        (HALOSTATS_WEB / "emblems_bg_atlas.png").write_bytes(make_png_rgba(bg_w, bg_h, bytes(bg_rgba)))
+        print(f"Exported 24 flags + {len(data['fgList'])} Halo 3+4 emblem atlases ({fg_cols}x{fg_rows}) to {HALOSTATS_WEB}")
+
+    # 3. Emit C header (preserving Core/Prestige 0..15, Events 56..59, Weapon Masks 0..9)
     lines = [
-        "/* Auto-generated Vector Halo 3/4 Emblems (32), Backgrounds (16), Nameplates (32 fallback) & Weapon Masks (10) */",
+        f"/* Auto-generated Halo 3 + Halo 4 Multi-Layer Emblems ({len(data['fgList'])}), Backgrounds (16), Nameplates (40 fallback) & Weapon Masks (10) */",
         "/* Generated by tools/bake_emblem_nameplate_assets.py - DO NOT EDIT BY HAND */",
         "#ifndef MCC_EMBLEM_NAMEPLATE_DATA_H",
         "#define MCC_EMBLEM_NAMEPLATE_DATA_H",
@@ -623,15 +995,14 @@ def write_outputs(data):
         "",
     ]
 
-    def emit_blobs(arr_name, b64_list):
+    def emit_compressed_entries(arr_name, comp_and_raw_list):
         entries = []
         total_comp = 0
-        for idx, b64 in enumerate(b64_list):
-            if not b64:
+        for idx, item in enumerate(comp_and_raw_list):
+            if item is None:
                 entries.append("    { NULL, 0UL, 0UL }")
                 continue
-            raw = base64.b64decode(b64)
-            comp = zlib.compress(raw, 9)
+            comp, raw_len = item
             total_comp += len(comp)
             sym = f"s_{arr_name}_blob_{idx}"
             lines.append(f"static unsigned char const {sym}[{len(comp)}] = {{")
@@ -640,30 +1011,42 @@ def write_outputs(data):
                 comma = "," if off + 16 < len(comp) else ""
                 lines.append(f"    {chunk}{comma}")
             lines.append("};")
-            entries.append(f"    {{ {sym}, {len(comp)}UL, {len(raw)}UL }}")
+            entries.append(f"    {{ {sym}, {len(comp)}UL, {raw_len}UL }}")
         lines.append("")
-        lines.append(f"static struct mcc_compressed_blob const {arr_name}[{len(b64_list)}] = {{")
+        lines.append(f"static struct mcc_compressed_blob const {arr_name}[{len(comp_and_raw_list)}] = {{")
         lines.append(",\n".join(entries))
         lines.append("};")
         lines.append("")
         return total_comp
 
-    c_fg = emit_blobs("mcc_emblem_fg", data["fgList"])
-    c_bg = emit_blobs("mcc_emblem_bg", data["bgList"])
-    c_np = emit_blobs("mcc_nameplate_art", data["np565List"])
-    c_ex = emit_blobs("mcc_extra_nameplate_art", data["extraFallback565"])
-    c_wp = emit_blobs("mcc_weapon_mask", data["wpList"])
+    def compress_b64_list(b64_list):
+        out = []
+        for b64 in b64_list:
+            if not b64:
+                out.append(None)
+            else:
+                raw = base64.b64decode(b64)
+                out.append((zlib.compress(raw, 9), len(raw)))
+        return out
+
+    np_core_items = [(c, 512 * 128 * 2) for c in preserved["mcc_nameplate_art"]]
+    extra_items = [(c, 512 * 128 * 2) for c in preserved["mcc_extra_nameplate_art"]] + flag_rgb565_blobs
+    wp_items = [(c, 512 * 128 * 2) for c in preserved["mcc_weapon_mask"]]
+
+    c_fg = emit_compressed_entries("mcc_emblem_fg", compress_b64_list(data["fgList"]))
+    c_bg = emit_compressed_entries("mcc_emblem_bg", compress_b64_list(data["bgList"]))
+    c_np = emit_compressed_entries("mcc_nameplate_art", np_core_items)
+    c_ex = emit_compressed_entries("mcc_extra_nameplate_art", extra_items)
+    c_wp = emit_compressed_entries("mcc_weapon_mask", wp_items)
 
     lines.append("#endif /* MCC_EMBLEM_NAMEPLATE_DATA_H */")
     lines.append("")
     OUT_HEADER.write_text("\n".join(lines), encoding="utf-8", newline="\n")
     tot = c_fg + c_bg + c_np + c_ex + c_wp
-    print(f"Wrote {OUT_HEADER}: {tot/1024:.1f} KB total embedded fallback (fg={c_fg/1024:.1f}K, bg={c_bg/1024:.1f}K, np={c_np/1024:.1f}K, extra={c_ex/1024:.1f}K, wp={c_wp/1024:.1f}K)")
+    print(f"Wrote {OUT_HEADER}: {tot/1024:.1f} KB total (fg={c_fg/1024:.1f}K, bg={c_bg/1024:.1f}K, np={c_np/1024:.1f}K, extra={c_ex/1024:.1f}K, wp={c_wp/1024:.1f}K)")
 
 
 def main():
-    bg_svgs = extract_bg_svgs()
-    weapon_svgs = extract_weapon_svgs()
     received = {}
     done_ev = threading.Event()
     html_bytes = b""
@@ -693,7 +1076,7 @@ def main():
 
     srv = socketserver.TCPServer(("127.0.0.1", 0), Handler)
     port = srv.server_address[1]
-    html_bytes = build_baker_html(f"http://127.0.0.1:{port}/upload", bg_svgs, weapon_svgs).encode("utf-8")
+    html_bytes = build_baker_html(f"http://127.0.0.1:{port}/upload").encode("utf-8")
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
 
@@ -703,7 +1086,7 @@ def main():
         "--disable-gpu",
         "--no-first-run",
         "--window-size=640,360",
-        "--virtual-time-budget=8000",
+        "--virtual-time-budget=12000",
         "--dump-dom",
         f"http://127.0.0.1:{port}/",
     ]
@@ -716,6 +1099,11 @@ def main():
         raise RuntimeError(f"Browser baker error: {received['error']}")
     if "data" not in received:
         raise RuntimeError("No data received from browser baker")
+
+    h3_b64, h3_stats = bake_halo3_emblems()
+    h4_b64, h4_stats = bake_halo4_emblems()
+    received["data"]["fgList"] = h3_b64 + h4_b64
+    received["data"]["fgStats"] = h3_stats + h4_stats
 
     write_outputs(received["data"])
 

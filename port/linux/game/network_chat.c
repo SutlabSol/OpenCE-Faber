@@ -96,6 +96,7 @@ to no one, and the host's notices say what came of it.
 #include "text_filter.h"
 #include "halo_keyboard.h"
 #include "halo_firefight.h"
+#include "faber_social.h"
 #include "server_director.h"
 #include "network_replay.h"
 #include "server_team_switch.h"
@@ -1322,6 +1323,7 @@ static void chat_add_line(
 	line->hearers = chat_local_hearers(player, player_index, channel);
 	/* (debug.txt has the lines, in ASCII) */
 	chat_player_name_ascii(player, name);
+	faber_social_on_ingame_chat(name, line->text, (channel == _chat_channel_team));
 	error(_error_log, "chat%s: %s: %s", channel == _chat_channel_team ? " (team)" :
 		channel == _chat_channel_vehicle ? " (vehicle)" : "", name, line->text);
 }

@@ -210,13 +210,15 @@ function createMockD1() {
           gamertag: bound[1],
           friend_code: bound[2],
           activity: bound[3],
-          join_address: bound[4],
-          players_cur: bound[5],
-          players_max: bound[6],
-          country_idx: bound[7],
-          emblem_json: bound[8],
-          armor_json: bound[9],
-          last_seen_ts: bound[10]
+          presence_status: bound[4] || "online",
+          join_address: bound[5],
+          players_cur: bound[6],
+          players_max: bound[7],
+          country_idx: bound[8],
+          clan_tag: bound[9],
+          emblem_json: bound[10],
+          armor_json: bound[11],
+          last_seen_ts: bound[12]
         });
         return { success: true };
       }
@@ -233,9 +235,10 @@ function createMockD1() {
           sender_name: bound[2],
           target_id: bound[3],
           country_idx: bound[4],
-          body: bound[5],
-          join_code: bound[6],
-          ts: bound[7]
+          clan_tag: bound[5],
+          body: bound[6],
+          join_code: bound[7],
+          ts: bound[8]
         });
         return { success: true };
       }
@@ -347,7 +350,7 @@ function createMockD1() {
       if (s.includes("COUNT(*) AS cnt FROM social_presence")) {
         let cnt = 0;
         for (const p of tables.social_presence.values()) {
-          if (p.last_seen_ts >= bound[0]) cnt++;
+          if (p.last_seen_ts >= bound[0] && String(p.presence_status || "online") !== "offline") cnt++;
         }
         return { cnt };
       }
@@ -397,6 +400,19 @@ function createMockD1() {
         }
         return { results: res };
       }
+      if (s.includes("FROM social_presence WHERE last_seen_ts >=")) {
+        const res = [];
+        for (const p of tables.social_presence.values()) {
+          if (p.last_seen_ts >= bound[0] && String(p.presence_status || "online") !== "offline") res.push({ ...p });
+        }
+        res.sort((a, b) => {
+          const ao = String(a.presence_status || "online") === "online" ? 0 : 1;
+          const bo = String(b.presence_status || "online") === "online" ? 0 : 1;
+          if (ao !== bo) return ao - bo;
+          return Number(b.last_seen_ts || 0) - Number(a.last_seen_ts || 0);
+        });
+        return { results: res.slice(0, 48) };
+      }
       if (s.includes("FROM social_presence ORDER BY")) {
         return { results: Array.from(tables.social_presence.values()) };
       }
@@ -409,11 +425,17 @@ function createMockD1() {
       }
       if (s.includes("FROM social_messages")) {
         const pid = bound.length >= 3 ? bound[2] : "";
+        const clan = bound.length >= 4 ? String(bound[3] || "").toUpperCase() : "";
         const since = bound[0] || 0;
         const matched = tables.social_messages.filter((m) =>
-          m.id > since && (m.channel === 0 || (pid && m.channel === 2 && (m.sender_id === pid || m.target_id === pid)))
+          m.id > since && (
+            m.channel === 0 ||
+            (pid && m.channel === 2 && (m.sender_id === pid || m.target_id === pid)) ||
+            (clan && m.channel === 3 && String(m.clan_tag || "").toUpperCase() === clan) ||
+            (pid && m.channel === 4)
+          )
         );
-        return { results: [...matched].reverse().slice(0, 48) };
+        return { results: [...matched].reverse().slice(0, 96) };
       }
       if (s.includes("FROM social_invites")) {
         return {
@@ -1001,4 +1023,146 @@ const env = { DB };
   assert.equal(DB.tables.player_signing_keys.get(pidEd), undefined);
 }
 
-console.log("ALL HALOSTATS-WEB v2.19.0 SECURITY, ED25519, PRIVACY, SOCIAL & CHALLENGE TESTS PASSED!");
+// 9. Multi-channel chat isolation: GLOBAL (0), CLAN (3), FRIENDS (4)
+{
+  const pClanA = "CLANA001", keyClanA = "k_clan_a";
+  const pClanB = "CLANB002", keyClanB = "k_clan_b";
+  const pFrnd  = "FRNDA003", keyFrnd  = "k_frnd_a";
+
+  for (const [id, key, name, clan] of [
+    [pClanA, keyClanA, "Alpha", "UNSC"],
+    [pClanB, keyClanB, "Bravo", "ODST"],
+    [pFrnd, keyFrnd, "FriendOne", ""]
+  ]) {
+    const reqHb = await makeSignedRequest("/api/social", {
+      action: "heartbeat", player_id: id, gamertag: name, clan_tag: clan, country_idx: 0
+    }, id, key);
+    const resHb = await socialApi.onRequestPost({
+      request: new Request("https://halostats.cc/api/social", { method: "POST", headers: reqHb.headers, body: reqHb.rawBody }),
+      env
+    });
+    assert.equal(resHb.status, 200);
+  }
+
+  // Friend A <-> FriendOne accepted
+  const reqFr = await makeSignedRequest("/api/social", {
+    action: "friend_request", player_id: pClanA, gamertag: "Alpha", target: pFrnd
+  }, pClanA, keyClanA);
+  await socialApi.onRequestPost({
+    request: new Request("https://halostats.cc/api/social", { method: "POST", headers: reqFr.headers, body: reqFr.rawBody }),
+    env
+  });
+  const reqAcc = await makeSignedRequest("/api/social", {
+    action: "friend_respond", player_id: pFrnd, from_id: pClanA, accept: true
+  }, pFrnd, keyFrnd);
+  await socialApi.onRequestPost({
+    request: new Request("https://halostats.cc/api/social", { method: "POST", headers: reqAcc.headers, body: reqAcc.rawBody }),
+    env
+  });
+
+  // Alpha sends Clan chat (ch=3, clan=UNSC) & Friends chat (ch=4)
+  const sendClan = await makeSignedRequest("/api/social", {
+    action: "chat_send", player_id: pClanA, gamertag: "Alpha", channel: 3, clan_tag: "UNSC", body: "Clan UNSC secret"
+  }, pClanA, keyClanA);
+  assert.equal((await socialApi.onRequestPost({
+    request: new Request("https://halostats.cc/api/social", { method: "POST", headers: sendClan.headers, body: sendClan.rawBody }),
+    env
+  })).status, 200);
+
+  const sendFr = await makeSignedRequest("/api/social", {
+    action: "chat_send", player_id: pClanA, gamertag: "Alpha", channel: 4, body: "Friends broadcast"
+  }, pClanA, keyClanA);
+  assert.equal((await socialApi.onRequestPost({
+    request: new Request("https://halostats.cc/api/social", { method: "POST", headers: sendFr.headers, body: sendFr.rawBody }),
+    env
+  })).status, 200);
+
+  // Bravo (different clan ODST, not a friend of Alpha) must NOT see either message
+  const pollB = await socialApi.onRequestGet({
+    request: new Request(`https://halostats.cc/api/social?action=poll&player_id=${pClanB}&since=0&clan_tag=ODST`),
+    env
+  });
+  const msgsB = (await pollB.json()).messages.map((m) => m.body);
+  assert.equal(msgsB.includes("Clan UNSC secret"), false);
+  assert.equal(msgsB.includes("Friends broadcast"), false);
+
+  // FriendOne (friend of Alpha, no clan) MUST see Friends broadcast, MUST NOT see Clan UNSC secret
+  const pollF = await socialApi.onRequestGet({
+    request: new Request(`https://halostats.cc/api/social?action=poll&player_id=${pFrnd}&since=0`),
+    env
+  });
+  const msgsF = (await pollF.json()).messages.map((m) => m.body);
+  assert.equal(msgsF.includes("Friends broadcast"), true);
+  assert.equal(msgsF.includes("Clan UNSC secret"), false);
+
+  // Alpha MUST see both
+  const pollA = await socialApi.onRequestGet({
+    request: new Request(`https://halostats.cc/api/social?action=poll&player_id=${pClanA}&since=0&clan_tag=UNSC`),
+    env
+  });
+  const msgsA = (await pollA.json()).messages.map((m) => m.body);
+  assert.equal(msgsA.includes("Clan UNSC secret"), true);
+  assert.equal(msgsA.includes("Friends broadcast"), true);
+}
+
+// 10. Global Online Players Board & Online / Away / Appear Offline presence status
+{
+  const pOn = "PRESON01", kOn = "k_pres_on";
+  const pAw = "PRESAW02", kAw = "k_pres_aw";
+  const pOf = "PRESOF03", kOf = "k_pres_of";
+
+  for (const [id, key, name, st, act, jaddr] of [
+    [pOn, kOn, "ActiveSpartan", "online", "Multiplayer Lobby (1/16)", "1.2.3.4:2302"],
+    [pAw, kAw, "AwayElite", "away", "Away - Main Menu", ""],
+    [pOf, kOf, "GhostNinja", "offline", "Main Menu", "5.6.7.8:2302"]
+  ]) {
+    const reqHb = await makeSignedRequest("/api/social", {
+      action: "heartbeat", player_id: id, gamertag: name, status: st,
+      activity: act, join_address: jaddr, players_cur: 1, players_max: 16
+    }, id, key);
+    const resHb = await socialApi.onRequestPost({
+      request: new Request("https://halostats.cc/api/social", { method: "POST", headers: reqHb.headers, body: reqHb.rawBody }),
+      env
+    });
+    assert.equal(resHb.status, 200);
+  }
+
+  const pollOn = await socialApi.onRequestGet({
+    request: new Request(`https://halostats.cc/api/social?action=poll&player_id=${pOn}&since=0`),
+    env
+  });
+  const jPoll = await pollOn.json();
+  assert.equal(Array.isArray(jPoll.online_players), true);
+  const byId = new Map(jPoll.online_players.map((p) => [p.player_id, p]));
+  assert.equal(byId.get(pOn).status, "online");
+  assert.equal(byId.get(pOn).status_code, 1);
+  assert.equal(byId.get(pOn).joinable, 1);
+  assert.equal(byId.get(pAw).status, "away");
+  assert.equal(byId.get(pAw).status_code, 2);
+  assert.equal(byId.get(pAw).joinable, 0);
+  assert.equal(byId.has(pOf), false);
+  assert.equal(jPoll.online_count, jPoll.online_players.length);
+
+  const profOff = await socialApi.onRequestGet({
+    request: new Request(`https://halostats.cc/api/social?action=profile&target_id=${pOf}`),
+    env
+  });
+  const jOff = await profOff.json();
+  assert.equal(jOff.profile.online, 0);
+  assert.equal(jOff.profile.status, "offline");
+
+  const statsRes = await statsApi.onRequestGet({
+    request: new Request("https://halostats.cc/api/stats"),
+    env
+  });
+  assert.equal(statsRes.status, 200);
+  const jStats = await statsRes.json();
+  assert.equal(jStats.presence[pOn].online, 1);
+  assert.equal(jStats.presence[pOn].status, "online");
+  assert.equal(jStats.presence[pAw].online, 1);
+  assert.equal(jStats.presence[pAw].status, "away");
+  assert.equal(jStats.presence[pOf].online, 0);
+  assert.equal(jStats.presence[pOf].status, "offline");
+}
+
+console.log("ALL HALOSTATS-WEB v2.22.0 SECURITY, ED25519, PRIVACY, SOCIAL, ONLINE BOARD & PRESENCE TESTS PASSED!");

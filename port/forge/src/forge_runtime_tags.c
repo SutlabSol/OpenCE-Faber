@@ -7553,8 +7553,6 @@ static void forge_get_model_true_bounds(
 	} s_bounds_cache[256];
 	static int s_bounds_cache_count = 0;
 	int i, g, p, v;
-	struct real_matrix4x3 rest_mats[64];
-	int node_cnt;
 	float min_x = 1e9f, min_y = 1e9f, min_z = 1e9f;
 	float max_x = -1e9f, max_y = -1e9f, max_z = -1e9f;
 	int found_verts = 0;
@@ -7576,15 +7574,6 @@ static void forge_get_model_true_bounds(
 			return;
 		}
 	}
-
-	node_cnt = (int)mdef->nodes.count;
-	if (node_cnt <= 0)
-		return;
-	if (node_cnt > 64)
-		node_cnt = 64;
-
-	memset(rest_mats, 0, sizeof(rest_mats));
-	model_get_node_matrices(mdef, rest_mats, global_origin3d, global_forward3d, global_up3d);
 
 	if (mdef->geometries.address != 0 && mdef->geometries.count > 0 && mdef->geometries.count <= 256)
 	{
@@ -7619,8 +7608,7 @@ static void forge_get_model_true_bounds(
 					for (v = 0; v < vcount; v += step)
 					{
 						uint8_t const *vp;
-						float vx, vy, vz, tx, ty, tz;
-						int n0 = 0;
+						float vx, vy, vz;
 
 						if (vtype == _rasterizer_vertex_type_model_uncompressed)
 						{
@@ -7628,7 +7616,6 @@ static void forge_get_model_true_bounds(
 							vx = *(float const *)(vp + 0u);
 							vy = *(float const *)(vp + 4u);
 							vz = *(float const *)(vp + 8u);
-							n0 = (int)(*(int16_t const *)(vp + 56u));
 						}
 						else
 						{
@@ -7636,23 +7623,18 @@ static void forge_get_model_true_bounds(
 							vx = *(float const *)(vp + 0u);
 							vy = *(float const *)(vp + 4u);
 							vz = *(float const *)(vp + 8u);
-							n0 = (int)((uint8_t)vp[28] / 3u);
 						}
 						if (!(vx > -10000.0f && vx < 10000.0f &&
 							  vy > -10000.0f && vy < 10000.0f &&
 							  vz > -10000.0f && vz < 10000.0f))
 							continue;
-						if (n0 < 0 || n0 >= node_cnt)
-							n0 = 0;
-						tx = rest_mats[n0].forward.i * vx + rest_mats[n0].left.i * vy + rest_mats[n0].up.i * vz + rest_mats[n0].position.x;
-						ty = rest_mats[n0].forward.j * vx + rest_mats[n0].left.j * vy + rest_mats[n0].up.j * vz + rest_mats[n0].position.y;
-						tz = rest_mats[n0].forward.k * vx + rest_mats[n0].left.k * vy + rest_mats[n0].up.k * vz + rest_mats[n0].position.z;
-						if (tx < min_x) min_x = tx;
-						if (tx > max_x) max_x = tx;
-						if (ty < min_y) min_y = ty;
-						if (ty > max_y) max_y = ty;
-						if (tz < min_z) min_z = tz;
-						if (tz > max_z) max_z = tz;
+						/* Halo CE model/gbxmodel vertices are already stored in rest-pose model space */
+						if (vx < min_x) min_x = vx;
+						if (vx > max_x) max_x = vx;
+						if (vy < min_y) min_y = vy;
+						if (vy > max_y) max_y = vy;
+						if (vz < min_z) min_z = vz;
+						if (vz > max_z) max_z = vz;
 						found_verts++;
 					}
 				}
@@ -10942,8 +10924,8 @@ int forge_reset_custom_tags_only(void)
 
 #define FORGE_PREVIEW_W 256
 #define FORGE_PREVIEW_H 256
-#define FORGE_PREVIEW_MAX_VERTS 16384
-#define FORGE_PREVIEW_MAX_TRIS  24576
+#define FORGE_PREVIEW_MAX_VERTS 49152
+#define FORGE_PREVIEW_MAX_TRIS  65536
 #define FORGE_PREVIEW_MAX_TEXTURES 32
 
 struct forge_preview_tri
@@ -12153,12 +12135,10 @@ static int16_t forge_preview_resolve_ocetags_part_shader(
 static void forge_preview_append_part_68b(
 	uint8_t const *verts_68,
 	int32_t vtx_cnt,
-	uint16_t const *strip_indices,
+	uint16_t const *indices,
 	int32_t idx_cnt,
-	struct real_matrix4x3 const *node_mats,
-	int32_t node_cnt,
-	uint8_t const *local_nodes,
-	int32_t local_node_cnt,
+	int is_tri_list,
+	struct real_matrix4x3 const *attach_xf,
 	int16_t tex_idx,
 	float u_scale,
 	float v_scale)
@@ -12173,6 +12153,8 @@ static void forge_preview_append_part_68b(
 	if (vtx_cnt < 3)
 		return;
 
+	/* Halo CE mode/gbxmodel vertices are already stored in rest-pose model space;
+	 * only apply attach_xf when placing a mounted weapon / child sub-model onto a marker. */
 	for (vi = 0; vi < vtx_cnt; vi++)
 	{
 		uint8_t const *vp = verts_68 + (size_t)vi * 68u;
@@ -12184,10 +12166,6 @@ static void forge_preview_append_part_68b(
 		float nz = *(float const *)(vp + 20u);
 		float vu = *(float const *)(vp + 48u);
 		float vv = *(float const *)(vp + 52u);
-		int16_t n0 = *(int16_t const *)(vp + 56u);
-		int16_t n1 = *(int16_t const *)(vp + 58u);
-		float w0 = *(float const *)(vp + 60u);
-		float w1 = *(float const *)(vp + 64u);
 
 		if (!(px > -10000.0f && px < 10000.0f)) px = 0.0f;
 		if (!(py > -10000.0f && py < 10000.0f)) py = 0.0f;
@@ -12197,56 +12175,19 @@ static void forge_preview_append_part_68b(
 		if (!(nz >= -2.0f && nz <= 2.0f)) nz = 1.0f;
 		if (!(vu > -10000.0f && vu < 10000.0f)) vu = 0.0f;
 		if (!(vv > -10000.0f && vv < 10000.0f)) vv = 0.0f;
-		if (!(w0 >= 0.0f && w0 <= 1.0f)) w0 = 1.0f;
-		if (!(w1 >= 0.0f && w1 <= 1.0f)) w1 = 0.0f;
-		if (w0 + w1 <= 0.001f) { w0 = 1.0f; w1 = 0.0f; }
 
-		if (local_nodes && local_node_cnt > 0)
+		if (attach_xf)
 		{
-			if (n0 >= 0 && n0 < local_node_cnt && n0 < 22)
-				n0 = (int16_t)local_nodes[n0];
-			if (n1 >= 0 && n1 < local_node_cnt && n1 < 22)
-				n1 = (int16_t)local_nodes[n1];
+			float tx = attach_xf->scale * (attach_xf->forward.i * px + attach_xf->left.i * py + attach_xf->up.i * pz) + attach_xf->position.x;
+			float ty = attach_xf->scale * (attach_xf->forward.j * px + attach_xf->left.j * py + attach_xf->up.j * pz) + attach_xf->position.y;
+			float tz = attach_xf->scale * (attach_xf->forward.k * px + attach_xf->left.k * py + attach_xf->up.k * pz) + attach_xf->position.z;
+			float tnx = attach_xf->forward.i * nx + attach_xf->left.i * ny + attach_xf->up.i * nz;
+			float tny = attach_xf->forward.j * nx + attach_xf->left.j * ny + attach_xf->up.j * nz;
+			float tnz = attach_xf->forward.k * nx + attach_xf->left.k * ny + attach_xf->up.k * nz;
+			px = tx; py = ty; pz = tz;
+			nx = tnx; ny = tny; nz = tnz;
 		}
 
-		if (node_mats && node_cnt > 0)
-		{
-			if (n0 >= 0 && n0 < node_cnt && n1 >= 0 && n1 < node_cnt && n1 != n0 && w1 > 0.001f)
-			{
-				struct real_matrix4x3 const *m0 = &node_mats[n0];
-				struct real_matrix4x3 const *m1 = &node_mats[n1];
-				float tx0 = m0->scale * (m0->forward.i * px + m0->left.i * py + m0->up.i * pz) + m0->position.x;
-				float ty0 = m0->scale * (m0->forward.j * px + m0->left.j * py + m0->up.j * pz) + m0->position.y;
-				float tz0 = m0->scale * (m0->forward.k * px + m0->left.k * py + m0->up.k * pz) + m0->position.z;
-				float tx1 = m1->scale * (m1->forward.i * px + m1->left.i * py + m1->up.i * pz) + m1->position.x;
-				float ty1 = m1->scale * (m1->forward.j * px + m1->left.j * py + m1->up.j * pz) + m1->position.y;
-				float tz1 = m1->scale * (m1->forward.k * px + m1->left.k * py + m1->up.k * pz) + m1->position.z;
-				float tnx0 = m0->forward.i * nx + m0->left.i * ny + m0->up.i * nz;
-				float tny0 = m0->forward.j * nx + m0->left.j * ny + m0->up.j * nz;
-				float tnz0 = m0->forward.k * nx + m0->left.k * ny + m0->up.k * nz;
-				float tnx1 = m1->forward.i * nx + m1->left.i * ny + m1->up.i * nz;
-				float tny1 = m1->forward.j * nx + m1->left.j * ny + m1->up.j * nz;
-				float tnz1 = m1->forward.k * nx + m1->left.k * ny + m1->up.k * nz;
-				px = w0 * tx0 + w1 * tx1;
-				py = w0 * ty0 + w1 * ty1;
-				pz = w0 * tz0 + w1 * tz1;
-				nx = w0 * tnx0 + w1 * tnx1;
-				ny = w0 * tny0 + w1 * tny1;
-				nz = w0 * tnz0 + w1 * tnz1;
-			}
-			else if (n0 >= 0 && n0 < node_cnt)
-			{
-				struct real_matrix4x3 const *m = &node_mats[n0];
-				float tx = m->scale * (m->forward.i * px + m->left.i * py + m->up.i * pz) + m->position.x;
-				float ty = m->scale * (m->forward.j * px + m->left.j * py + m->up.j * pz) + m->position.y;
-				float tz = m->scale * (m->forward.k * px + m->left.k * py + m->up.k * pz) + m->position.z;
-				float tnx = m->forward.i * nx + m->left.i * ny + m->up.i * nz;
-				float tny = m->forward.j * nx + m->left.j * ny + m->up.j * nz;
-				float tnz = m->forward.k * nx + m->left.k * ny + m->up.k * nz;
-				px = tx; py = ty; pz = tz;
-				nx = tnx; ny = tny; nz = tnz;
-			}
-		}
 		s_forge_preview.verts[base_v + vi][0] = px;
 		s_forge_preview.verts[base_v + vi][1] = py;
 		s_forge_preview.verts[base_v + vi][2] = pz;
@@ -12258,28 +12199,51 @@ static void forge_preview_append_part_68b(
 	}
 	s_forge_preview.vert_count += vtx_cnt;
 
-	for (ii = 0; ii + 2 < idx_cnt && s_forge_preview.tri_count < FORGE_PREVIEW_MAX_TRIS; ii++)
+	if (is_tri_list)
 	{
-		uint16_t i0 = strip_indices[ii];
-		uint16_t i1 = strip_indices[ii + 1];
-		uint16_t i2 = strip_indices[ii + 2];
-		if (i0 == 0xFFFFu || i1 == 0xFFFFu || i2 == 0xFFFFu)
-			continue;
-		if (i0 == i1 || i1 == i2 || i0 == i2)
-			continue;
-		if (i0 >= (uint16_t)vtx_cnt || i1 >= (uint16_t)vtx_cnt || i2 >= (uint16_t)vtx_cnt)
-			continue;
-		if (ii & 1)
+		for (ii = 0; ii + 2 < idx_cnt && s_forge_preview.tri_count < FORGE_PREVIEW_MAX_TRIS; ii += 3)
 		{
-			uint16_t tmp = i1;
-			i1 = i2;
-			i2 = tmp;
+			uint16_t i0 = indices[ii];
+			uint16_t i1 = indices[ii + 1];
+			uint16_t i2 = indices[ii + 2];
+			if (i0 == 0xFFFFu || i1 == 0xFFFFu || i2 == 0xFFFFu)
+				continue;
+			if (i0 == i1 || i1 == i2 || i0 == i2)
+				continue;
+			if (i0 >= (uint16_t)vtx_cnt || i1 >= (uint16_t)vtx_cnt || i2 >= (uint16_t)vtx_cnt)
+				continue;
+			s_forge_preview.tris[s_forge_preview.tri_count].v0 = (uint16_t)(base_v + i0);
+			s_forge_preview.tris[s_forge_preview.tri_count].v1 = (uint16_t)(base_v + i1);
+			s_forge_preview.tris[s_forge_preview.tri_count].v2 = (uint16_t)(base_v + i2);
+			s_forge_preview.tris[s_forge_preview.tri_count].tex_idx = tex_idx;
+			s_forge_preview.tri_count++;
 		}
-		s_forge_preview.tris[s_forge_preview.tri_count].v0 = (uint16_t)(base_v + i0);
-		s_forge_preview.tris[s_forge_preview.tri_count].v1 = (uint16_t)(base_v + i1);
-		s_forge_preview.tris[s_forge_preview.tri_count].v2 = (uint16_t)(base_v + i2);
-		s_forge_preview.tris[s_forge_preview.tri_count].tex_idx = tex_idx;
-		s_forge_preview.tri_count++;
+	}
+	else
+	{
+		for (ii = 0; ii + 2 < idx_cnt && s_forge_preview.tri_count < FORGE_PREVIEW_MAX_TRIS; ii++)
+		{
+			uint16_t i0 = indices[ii];
+			uint16_t i1 = indices[ii + 1];
+			uint16_t i2 = indices[ii + 2];
+			if (i0 == 0xFFFFu || i1 == 0xFFFFu || i2 == 0xFFFFu)
+				continue;
+			if (i0 == i1 || i1 == i2 || i0 == i2)
+				continue;
+			if (i0 >= (uint16_t)vtx_cnt || i1 >= (uint16_t)vtx_cnt || i2 >= (uint16_t)vtx_cnt)
+				continue;
+			if (ii & 1)
+			{
+				uint16_t tmp = i1;
+				i1 = i2;
+				i2 = tmp;
+			}
+			s_forge_preview.tris[s_forge_preview.tri_count].v0 = (uint16_t)(base_v + i0);
+			s_forge_preview.tris[s_forge_preview.tri_count].v1 = (uint16_t)(base_v + i1);
+			s_forge_preview.tris[s_forge_preview.tri_count].v2 = (uint16_t)(base_v + i2);
+			s_forge_preview.tris[s_forge_preview.tri_count].tex_idx = tex_idx;
+			s_forge_preview.tri_count++;
+		}
 	}
 }
 
@@ -12304,30 +12268,20 @@ static void forge_preview_compute_node_mats(
 	}
 	for (pass = 0; pass < node_cnt; pass++)
 	{
+		int progress = 0;
 		for (n = 0; n < node_cnt; n++)
 		{
 			uint8_t const *mn = node_base + (size_t)n * 156u;
-			int16_t parent_idx = -1;
-			int32_t m;
+			/* model_node offsets: +32 next_sibling, +34 first_child, +36 parent_node_index */
+			int16_t parent_idx = *(int16_t const *)(mn + 36u);
 			struct real_matrix4x3 loc;
 			struct real_quaternion rot;
 			union real_point3d trans;
 
 			if (computed[n])
 				continue;
-			/* Find parent by scanning first_child_node_index (+36) and next_sibling_node_index (+34) */
-			for (m = 0; m < node_cnt; m++)
-			{
-				uint8_t const *pmn = node_base + (size_t)m * 156u;
-				int16_t fc = *(int16_t const *)(pmn + 36u);
-				int guard = 0;
-				while (fc >= 0 && fc < node_cnt && guard++ < 64)
-				{
-					if (fc == n) { parent_idx = (int16_t)m; break; }
-					fc = *(int16_t const *)(node_base + (size_t)fc * 156u + 34u);
-				}
-				if (parent_idx >= 0) break;
-			}
+			if (parent_idx >= node_cnt || parent_idx == (int16_t)n)
+				parent_idx = -1;
 			if (parent_idx >= 0 && !computed[parent_idx])
 				continue;
 
@@ -12346,7 +12300,10 @@ static void forge_preview_compute_node_mats(
 			else
 				out_mats[n] = loc;
 			computed[n] = 1;
+			progress = 1;
 		}
+		if (!progress)
+			break;
 	}
 }
 
@@ -12472,25 +12429,11 @@ static int forge_preview_load_from_ocetags_json(char const *json, size_t json_le
 			{
 				size_t d_len = 0;
 				uint8_t *mod_buf = ocetags_json_decode_base64_key(json, obj_start, obj_end, "data", &d_len);
-				struct real_matrix4x3 node_mats[64];
-				int32_t node_cnt = 0;
 				size_t gparts_arr = 0, gparts_end = 0;
-
-			if (mod_buf && d_len >= 0xE8u)
-			{
-				int32_t nc = *(int32_t const *)(mod_buf + 0xB8u);
-				uint32_t n_rel = *(uint32_t const *)(mod_buf + 0xBCu);
-				if (nc > 0 && nc <= 64 && n_rel >= 0xE8u && n_rel + (uint32_t)nc * 156u <= d_len)
-				{
-					node_cnt = nc;
-					forge_preview_compute_node_mats(mod_buf + n_rel, node_cnt, node_mats);
-				}
-			}
 
 			if (ocetags_json_find_key_range(json, obj_start, obj_end, "gbxmodelGeometryParts", &gparts_arr) &&
 				ocetags_json_skip_value(json, gparts_arr, obj_end, &gparts_end))
 			{
-				int has_local_nodes = (mod_buf && d_len >= 0xE8u && (*(uint32_t const *)(mod_buf + 0x00) & 2u) != 0);
 				uint8_t active_geom[256];
 				int has_region_filter = 0;
 				size_t gp = gparts_arr + 1;
@@ -12510,12 +12453,26 @@ static int forge_preview_load_from_ocetags_json(char const *json, size_t json_le
 							uint32_t r_off = reg_rel + (uint32_t)r_i * 76u;
 							int32_t perm_cnt = *(int32_t const *)(mod_buf + r_off + 64u);
 							uint32_t perm_rel = *(uint32_t const *)(mod_buf + r_off + 68u);
-							if (perm_cnt > 0 && perm_rel >= 0xE8u && (uint64_t)perm_rel + 88u <= d_len)
+							if (perm_cnt > 0 && perm_rel >= 0xE8u &&
+								(uint64_t)perm_rel + (uint64_t)perm_cnt * 88u <= d_len)
 							{
+								int32_t pi_sel = 0;
+								int32_t pi_cand;
+								uint32_t sel_perm_off;
 								int lod_i;
+								for (pi_cand = 0; pi_cand < perm_cnt; pi_cand++)
+								{
+									uint32_t pf = *(uint32_t const *)(mod_buf + perm_rel + (uint32_t)pi_cand * 88u + 32u);
+									if ((pf & 1u) == 0u)
+									{
+										pi_sel = pi_cand;
+										break;
+									}
+								}
+								sel_perm_off = perm_rel + (uint32_t)pi_sel * 88u;
 								for (lod_i = 4; lod_i >= 0; lod_i--)
 								{
-									int16_t cand_g = *(int16_t const *)(mod_buf + perm_rel + 64u + (uint32_t)lod_i * 2u);
+									int16_t cand_g = *(int16_t const *)(mod_buf + sel_perm_off + 64u + (uint32_t)lod_i * 2u);
 									if (cand_g >= 0 && cand_g < geom_cnt && cand_g < 256)
 									{
 										active_geom[cand_g] = 1;
@@ -12534,14 +12491,13 @@ static int forge_preview_load_from_ocetags_json(char const *json, size_t json_le
 					size_t vb_len = 0, tb_len = 0;
 					uint8_t *v_raw;
 					uint8_t *t_raw;
-					uint8_t const *local_nodes = NULL;
-					int32_t local_node_cnt = 0;
 					int16_t part_shader_idx = -1;
 					int16_t tex_idx = -1;
 					float sh_u_scale = 1.0f, sh_v_scale = 1.0f;
 					float mod_u_scale = 1.0f, mod_v_scale = 1.0f;
 					uint32_t g_i = 0, p_i = 0;
 					int have_gp_idx;
+					int skip_stripped = 0;
 					while (gp < gparts_end && json[gp] != '{' && json[gp] != ']') gp++;
 					if (gp >= gparts_end || json[gp] != '{') break;
 					gp_start = gp;
@@ -12572,14 +12528,17 @@ static int forge_preview_load_from_ocetags_json(char const *json, size_t json_le
 							if ((int32_t)p_i < part_cnt && parts_rel >= 0xE8u && (uint64_t)parts_rel + (uint64_t)part_cnt * 132u <= d_len)
 							{
 								uint8_t const *ce_part = mod_buf + parts_rel + (size_t)p_i * 132u;
+								uint32_t ce_flags = *(uint32_t const *)(ce_part + 0x00u);
 								part_shader_idx = *(int16_t const *)(ce_part + 0x04u);
-								if (has_local_nodes)
-								{
-									local_node_cnt = (int32_t)ce_part[107];
-									local_nodes = ce_part + 108;
-								}
+								if ((ce_flags & 1u) != 0u)
+									skip_stripped = 1;
 							}
 						}
+					}
+					if (skip_stripped)
+					{
+						gp = gp_end;
+						continue;
 					}
 					if (part_shader_idx >= 0)
 					{
@@ -12600,10 +12559,8 @@ static int forge_preview_load_from_ocetags_json(char const *json, size_t json_le
 							(int32_t)(vb_len / 68u),
 							(uint16_t const *)t_raw,
 							(int32_t)(tb_len / 2u),
-							(node_cnt > 0) ? node_mats : NULL,
-							node_cnt,
-							local_nodes,
-							local_node_cnt,
+							0,
+							NULL,
 							tex_idx,
 							mod_u_scale * sh_u_scale,
 							mod_v_scale * sh_v_scale);
@@ -12624,6 +12581,281 @@ static int forge_preview_load_from_ocetags_json(char const *json, size_t json_le
 	return 0;
 }
 
+static int forge_preview_find_donor_marker_xf(
+	struct forge_donor_map_ctx const *ctx,
+	uint32_t mod_off,
+	struct real_matrix4x3 const *node_mats,
+	int32_t node_cnt,
+	char const *marker_name,
+	struct real_matrix4x3 *out_xf)
+{
+	int32_t m_cnt, i;
+	uint32_t m_addr;
+
+	if (!ctx || !out_xf || !marker_name || !marker_name[0])
+		return 0;
+	m_cnt = *(int32_t const *)(ctx->tag_buf + mod_off + 0xACu);
+	m_addr = *(uint32_t const *)(ctx->tag_buf + mod_off + 0xB0u);
+	if (m_cnt <= 0 || m_cnt > 256 || m_addr < ctx->tag_base ||
+		(uint64_t)(m_addr - ctx->tag_base) + (uint64_t)m_cnt * 64u > (uint64_t)ctx->tag_sz)
+		return 0;
+
+	for (i = 0; i < m_cnt; i++)
+	{
+		uint32_t m_off = (m_addr - ctx->tag_base) + (uint32_t)i * 64u;
+		char mname[33];
+		int32_t inst_cnt;
+		uint32_t inst_addr;
+
+		memcpy(mname, ctx->tag_buf + m_off, 32u);
+		mname[32] = '\0';
+		if (_stricmp(mname, marker_name) != 0)
+			continue;
+		inst_cnt = *(int32_t const *)(ctx->tag_buf + m_off + 0x34u);
+		inst_addr = *(uint32_t const *)(ctx->tag_buf + m_off + 0x38u);
+		if (inst_cnt > 0 && inst_addr >= ctx->tag_base &&
+			(inst_addr - ctx->tag_base) + 32u <= ctx->tag_sz)
+		{
+			uint8_t const *inst = ctx->tag_buf + (inst_addr - ctx->tag_base);
+			int32_t n_idx = (int32_t)inst[2];
+			union real_point3d trans;
+			struct real_quaternion rot;
+			struct real_matrix4x3 loc;
+
+			trans.x = *(float const *)(inst + 4u);
+			trans.y = *(float const *)(inst + 8u);
+			trans.z = *(float const *)(inst + 12u);
+			rot.v.i = *(float const *)(inst + 16u);
+			rot.v.j = *(float const *)(inst + 20u);
+			rot.v.k = *(float const *)(inst + 24u);
+			rot.w   = *(float const *)(inst + 28u);
+			if (rot.v.i == 0.0f && rot.v.j == 0.0f && rot.v.k == 0.0f && rot.w == 0.0f)
+				rot.w = 1.0f;
+			matrix4x3_from_point_and_quaternion(&loc, &trans, &rot);
+			if (node_mats && n_idx >= 0 && n_idx < node_cnt)
+				matrix4x3_multiply(&node_mats[n_idx], &loc, out_xf);
+			else
+				*out_xf = loc;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static int forge_preview_append_donor_model(
+	struct forge_donor_map_ctx const *ctx,
+	int32_t mod_idx,
+	struct real_matrix4x3 const *attach_xf,
+	struct real_matrix4x3 *opt_node_mats,
+	int32_t *opt_node_cnt,
+	uint32_t *opt_mod_off)
+{
+	uint32_t mod_io, mod_data_addr, mod_off;
+	int32_t node_cnt, reg_cnt, geom_cnt, r_i;
+	uint32_t node_addr, reg_addr, geom_addr;
+	int32_t shaders_cnt;
+	uint32_t shaders_addr;
+	float mod_u_scale, mod_v_scale;
+	int appended = 0;
+
+	if (!ctx || mod_idx < 0 || mod_idx >= ctx->tag_count)
+		return 0;
+	mod_io = ctx->inst_off + (uint32_t)mod_idx * 32u;
+	mod_data_addr = *(uint32_t const *)(ctx->tag_buf + mod_io + 0x14u);
+	if (mod_data_addr < ctx->tag_base || (mod_data_addr - ctx->tag_base) + 0xE8u > ctx->tag_sz)
+		return 0;
+	mod_off = mod_data_addr - ctx->tag_base;
+	if (opt_mod_off) *opt_mod_off = mod_off;
+
+	node_cnt = *(int32_t const *)(ctx->tag_buf + mod_off + 0xB8u);
+	node_addr = *(uint32_t const *)(ctx->tag_buf + mod_off + 0xBCu);
+	if (opt_node_mats && opt_node_cnt)
+	{
+		if (node_cnt > 0 && node_cnt <= 64 && node_addr >= ctx->tag_base &&
+			(node_addr - ctx->tag_base) + (uint32_t)node_cnt * 156u <= ctx->tag_sz)
+		{
+			forge_preview_compute_node_mats(ctx->tag_buf + (node_addr - ctx->tag_base), node_cnt, opt_node_mats);
+			*opt_node_cnt = node_cnt;
+		}
+		else
+		{
+			*opt_node_cnt = 0;
+		}
+	}
+
+	reg_cnt = *(int32_t const *)(ctx->tag_buf + mod_off + 0xC4u);
+	reg_addr = *(uint32_t const *)(ctx->tag_buf + mod_off + 0xC8u);
+	geom_cnt = *(int32_t const *)(ctx->tag_buf + mod_off + 0xD0u);
+	geom_addr = *(uint32_t const *)(ctx->tag_buf + mod_off + 0xD4u);
+	if (geom_cnt <= 0 || geom_cnt > 256 || geom_addr < ctx->tag_base ||
+		(uint64_t)(geom_addr - ctx->tag_base) + (uint64_t)geom_cnt * 48u > (uint64_t)ctx->tag_sz)
+		return 0;
+
+	shaders_cnt = *(int32_t const *)(ctx->tag_buf + mod_off + 0xDCu);
+	shaders_addr = *(uint32_t const *)(ctx->tag_buf + mod_off + 0xE0u);
+	mod_u_scale = *(float const *)(ctx->tag_buf + mod_off + 0x30u);
+	mod_v_scale = *(float const *)(ctx->tag_buf + mod_off + 0x34u);
+	if (!(mod_u_scale > 0.0001f && mod_u_scale < 1000.0f)) mod_u_scale = 1.0f;
+	if (!(mod_v_scale > 0.0001f && mod_v_scale < 1000.0f)) mod_v_scale = 1.0f;
+
+	for (r_i = 0; r_i < ((reg_cnt > 0 && reg_cnt <= 32) ? reg_cnt : 1); r_i++)
+	{
+		int32_t g_idx = -1;
+		uint32_t g_off;
+		int32_t part_cnt, p_idx;
+		uint32_t parts_addr;
+		uint32_t part_stride = ctx->is_xbox_v5 ? 104u : 132u;
+
+		if (reg_cnt > 0 && reg_addr >= ctx->tag_base &&
+			(uint64_t)(reg_addr - ctx->tag_base) + (uint64_t)reg_cnt * 76u <= (uint64_t)ctx->tag_sz)
+		{
+			uint32_t r_off = (reg_addr - ctx->tag_base) + (uint32_t)r_i * 76u;
+			int32_t perm_cnt = *(int32_t const *)(ctx->tag_buf + r_off + 64u);
+			uint32_t perm_addr = *(uint32_t const *)(ctx->tag_buf + r_off + 68u);
+			if (perm_cnt > 0 && perm_addr >= ctx->tag_base &&
+				(uint64_t)(perm_addr - ctx->tag_base) + (uint64_t)perm_cnt * 88u <= (uint64_t)ctx->tag_sz)
+			{
+				int32_t pi_sel = 0;
+				int32_t pi_cand;
+				uint32_t sel_perm_off;
+				int lod_i;
+				for (pi_cand = 0; pi_cand < perm_cnt; pi_cand++)
+				{
+					uint32_t pf = *(uint32_t const *)(ctx->tag_buf + (perm_addr - ctx->tag_base) + (uint32_t)pi_cand * 88u + 32u);
+					if ((pf & 1u) == 0u)
+					{
+						pi_sel = pi_cand;
+						break;
+					}
+				}
+				sel_perm_off = (perm_addr - ctx->tag_base) + (uint32_t)pi_sel * 88u;
+				for (lod_i = 4; lod_i >= 0; lod_i--)
+				{
+					int16_t cand_g = *(int16_t const *)(ctx->tag_buf + sel_perm_off + 64u + (uint32_t)lod_i * 2u);
+					if (cand_g >= 0 && cand_g < geom_cnt)
+					{
+						g_idx = cand_g;
+						break;
+					}
+				}
+			}
+		}
+		if (g_idx < 0)
+			g_idx = (reg_cnt <= 0) ? 0 : -1;
+		if (g_idx < 0 || g_idx >= geom_cnt)
+			continue;
+
+		g_off = (geom_addr - ctx->tag_base) + (uint32_t)g_idx * 48u;
+		part_cnt = *(int32_t const *)(ctx->tag_buf + g_off + 36u);
+		parts_addr = *(uint32_t const *)(ctx->tag_buf + g_off + 40u);
+		if (part_cnt <= 0 || part_cnt > 256 || parts_addr < ctx->tag_base ||
+			(uint64_t)(parts_addr - ctx->tag_base) + (uint64_t)part_cnt * part_stride > (uint64_t)ctx->tag_sz)
+			continue;
+
+		for (p_idx = 0; p_idx < part_cnt; p_idx++)
+		{
+			uint8_t const *sp = ctx->tag_buf + (parts_addr - ctx->tag_base) + (uint32_t)p_idx * part_stride;
+			uint32_t p_flags = *(uint32_t const *)(sp + 0x00u);
+			int16_t part_shader_idx = *(int16_t const *)(sp + 0x04u);
+			float sh_u_scale = 1.0f, sh_v_scale = 1.0f;
+			int16_t tex_idx;
+
+			if ((p_flags & 1u) != 0u) /* _model_geometry_part_stripped_bit */
+				continue;
+
+			tex_idx = forge_preview_resolve_donor_part_shader(
+				ctx, shaders_cnt, shaders_addr, part_shader_idx, &sh_u_scale, &sh_v_scale);
+
+			if (!ctx->is_xbox_v5)
+			{
+				int32_t tri_cnt = *(int32_t const *)(sp + 0x48u);
+				uint32_t idx_off = *(uint32_t const *)(sp + 0x4Cu);
+				int32_t vtx_cnt = *(int32_t const *)(sp + 0x58u);
+				uint32_t vtx_off = *(uint32_t const *)(sp + 0x64u);
+				if (vtx_cnt > 0 && vtx_cnt <= 49152 && tri_cnt > 0 && tri_cnt <= 65536)
+				{
+					size_t v_bytes = (size_t)vtx_cnt * 68u;
+					size_t i_bytes = (size_t)(tri_cnt + 2) * 2u;
+					uint8_t *v_buf = (uint8_t *)malloc(v_bytes);
+					uint16_t *i_buf = (uint16_t *)malloc(i_bytes);
+					if (v_buf && i_buf &&
+						fseek(ctx->map_fp, (long)(ctx->vtx_file_off + vtx_off), SEEK_SET) == 0 &&
+						fread(v_buf, 1, v_bytes, ctx->map_fp) == v_bytes &&
+						fseek(ctx->map_fp, (long)(ctx->idx_file_off + idx_off), SEEK_SET) == 0 &&
+						fread(i_buf, 1, i_bytes, ctx->map_fp) == i_bytes)
+					{
+						s_forge_preview.tag_size_bytes += (uint32_t)(v_bytes + i_bytes);
+						forge_preview_append_part_68b(
+							v_buf, vtx_cnt, i_buf, tri_cnt + 2, 0, attach_xf,
+							tex_idx, mod_u_scale * sh_u_scale, mod_v_scale * sh_v_scale);
+						appended = 1;
+					}
+					free(v_buf);
+					free(i_buf);
+				}
+			}
+			else
+			{
+				int16_t tri_type = *(int16_t const *)(sp + 68u + 0u);
+				int32_t tri_cnt = *(int32_t const *)(sp + 68u + 4u);
+				uint32_t tri_addr = *(uint32_t const *)(sp + 68u + 8u);
+				uint32_t tb_hw_addr = *(uint32_t const *)(sp + 68u + 12u);
+				int16_t vtx_type = *(int16_t const *)(sp + 84u + 0u);
+				int32_t vtx_cnt = *(int32_t const *)(sp + 84u + 4u);
+				uint32_t vtx_addr = *(uint32_t const *)(sp + 84u + 12u);
+				uint32_t vb_hw_addr = *(uint32_t const *)(sp + 84u + 16u);
+				uint32_t v_stride = (vtx_type == _rasterizer_vertex_type_model_uncompressed) ? 68u : 32u;
+				int is_tri_list = (tri_type == 0) ? 1 : 0;
+				int32_t idx_cnt = is_tri_list ? (tri_cnt * 3) : (tri_cnt + 2);
+
+				if ((tri_addr < ctx->tag_base || (tri_addr - ctx->tag_base) >= ctx->tag_sz) &&
+					tb_hw_addr >= ctx->tag_base && (tb_hw_addr - ctx->tag_base) + 12u <= ctx->tag_sz)
+				{
+					tri_addr = *(uint32_t const *)(ctx->tag_buf + (tb_hw_addr - ctx->tag_base) + 4u);
+				}
+				if ((vtx_addr < ctx->tag_base || (vtx_addr - ctx->tag_base) >= ctx->tag_sz) &&
+					vb_hw_addr >= ctx->tag_base && (vb_hw_addr - ctx->tag_base) + 12u <= ctx->tag_sz)
+				{
+					vtx_addr = *(uint32_t const *)(ctx->tag_buf + (vb_hw_addr - ctx->tag_base) + 4u);
+				}
+
+				if (vtx_cnt > 0 && vtx_cnt <= 49152 && tri_cnt > 0 && idx_cnt <= 65536 * 3 &&
+					tri_addr >= ctx->tag_base && (uint64_t)(tri_addr - ctx->tag_base) + (uint64_t)idx_cnt * 2u <= (uint64_t)ctx->tag_sz &&
+					vtx_addr >= ctx->tag_base && (uint64_t)(vtx_addr - ctx->tag_base) + (uint64_t)vtx_cnt * v_stride <= (uint64_t)ctx->tag_sz)
+				{
+					uint8_t *v_buf = (uint8_t *)malloc((size_t)vtx_cnt * 68u);
+					if (v_buf)
+					{
+						int32_t vi;
+						if (v_stride == 68u)
+						{
+							memcpy(v_buf, ctx->tag_buf + (vtx_addr - ctx->tag_base), (size_t)vtx_cnt * 68u);
+						}
+						else
+						{
+							for (vi = 0; vi < vtx_cnt; vi++)
+							{
+								forge_decompress_xbox_vertex_to_68b(
+									ctx->tag_buf + (vtx_addr - ctx->tag_base) + (uint32_t)vi * 32u,
+									v_buf + (size_t)vi * 68u);
+							}
+						}
+						s_forge_preview.tag_size_bytes += (uint32_t)vtx_cnt * v_stride + (uint32_t)idx_cnt * 2u;
+						forge_preview_append_part_68b(
+							v_buf, vtx_cnt,
+							(uint16_t const *)(ctx->tag_buf + (tri_addr - ctx->tag_base)),
+							idx_cnt, is_tri_list, attach_xf,
+							tex_idx, mod_u_scale * sh_u_scale, mod_v_scale * sh_v_scale);
+						appended = 1;
+						free(v_buf);
+					}
+				}
+			}
+		}
+	}
+	return appended;
+}
+
 static int forge_preview_load_from_donor_map(char const *map_path, uint32_t group_tag, char const *tag_path)
 {
 	struct forge_donor_map_ctx ctx;
@@ -12631,10 +12863,10 @@ static int forge_preview_load_from_donor_map(char const *map_path, uint32_t grou
 	int root_idx;
 	uint32_t obj_io, obj_data_addr, obj_off;
 	int32_t mod_handle, mod_idx;
-	uint32_t mod_io, mod_data_addr, mod_off;
-	int32_t node_cnt, reg_cnt, geom_cnt, r_i;
-	uint32_t node_addr, reg_addr, geom_addr;
+	uint32_t mod_off = 0;
+	int32_t node_cnt = 0;
 	struct real_matrix4x3 node_mats[64];
+	int32_t unit_tag_idx = -1;
 
 	if (!forge_donor_map_open(map_path, &ctx))
 		return 0;
@@ -12682,6 +12914,7 @@ static int forge_preview_load_from_donor_map(char const *map_path, uint32_t grou
 			{
 				uint32_t u_io = ctx.inst_off + (uint32_t)unit_idx * 32u;
 				uint32_t u_addr = *(uint32_t const *)(ctx.tag_buf + u_io + 0x14u);
+				unit_tag_idx = unit_idx;
 				if (u_addr >= ctx.tag_base && (u_addr - ctx.tag_base) + 0x38u <= ctx.tag_sz)
 				{
 					uint32_t u_off = u_addr - ctx.tag_base;
@@ -12700,6 +12933,8 @@ static int forge_preview_load_from_donor_map(char const *map_path, uint32_t grou
 	else if (group_tag != 'actv' && obj_data_addr >= ctx.tag_base && (obj_data_addr - ctx.tag_base) + 0x38u <= ctx.tag_sz)
 	{
 		uint32_t mod_ref_grp;
+		if (group_tag == 'vehi' || group_tag == 'bipd' || group_tag == 'unit')
+			unit_tag_idx = root_idx;
 		obj_off = obj_data_addr - ctx.tag_base;
 		mod_ref_grp = *(uint32_t const *)(ctx.tag_buf + obj_off + 0x28u);
 		mod_handle = *(int32_t const *)(ctx.tag_buf + obj_off + 0x34u);
@@ -12733,192 +12968,59 @@ static int forge_preview_load_from_donor_map(char const *map_path, uint32_t grou
 		return 0;
 	}
 
-	mod_io = ctx.inst_off + (uint32_t)mod_idx * 32u;
-	mod_data_addr = *(uint32_t const *)(ctx.tag_buf + mod_io + 0x14);
-	if (mod_data_addr < ctx.tag_base || (mod_data_addr - ctx.tag_base) + 0xE8u > ctx.tag_sz)
-	{
-		forge_donor_map_close(&ctx);
-		return 0;
-	}
-	mod_off = mod_data_addr - ctx.tag_base;
+	forge_preview_append_donor_model(&ctx, mod_idx, NULL, node_mats, &node_cnt, &mod_off);
 
-	node_cnt = *(int32_t const *)(ctx.tag_buf + mod_off + 0xB8u);
-	node_addr = *(uint32_t const *)(ctx.tag_buf + mod_off + 0xBCu);
-	if (node_cnt > 0 && node_cnt <= 64 && node_addr >= ctx.tag_base &&
-		(node_addr - ctx.tag_base) + (uint32_t)node_cnt * 156u <= ctx.tag_sz)
+	/* For composite units/vehicles (e.g., custom turret weapons that carry their own mode/mod2),
+	 * append any non-NONE initial_weapons model at the host model's gun/turret marker. */
+	if (unit_tag_idx >= 0 && unit_tag_idx < ctx.tag_count && mod_off != 0)
 	{
-		forge_preview_compute_node_mats(ctx.tag_buf + (node_addr - ctx.tag_base), node_cnt, node_mats);
-	}
-	else
-	{
-		node_cnt = 0;
-	}
-
-	reg_cnt = *(int32_t const *)(ctx.tag_buf + mod_off + 0xC4u);
-	reg_addr = *(uint32_t const *)(ctx.tag_buf + mod_off + 0xC8u);
-	geom_cnt = *(int32_t const *)(ctx.tag_buf + mod_off + 0xD0u);
-	geom_addr = *(uint32_t const *)(ctx.tag_buf + mod_off + 0xD4u);
-
-	if (geom_cnt <= 0 || geom_cnt > 256 || geom_addr < ctx.tag_base ||
-		(uint64_t)(geom_addr - ctx.tag_base) + (uint64_t)geom_cnt * 48u > (uint64_t)ctx.tag_sz)
-	{
-		forge_donor_map_close(&ctx);
-		return 0;
-	}
-
-	/* Load highest LOD geometry of each region (or geometry 0 if no regions) */
-	{
-	int32_t shaders_cnt = *(int32_t const *)(ctx.tag_buf + mod_off + 0xDCu);
-	uint32_t shaders_addr = *(uint32_t const *)(ctx.tag_buf + mod_off + 0xE0u);
-	float mod_u_scale = *(float const *)(ctx.tag_buf + mod_off + 0x30u);
-	float mod_v_scale = *(float const *)(ctx.tag_buf + mod_off + 0x34u);
-	if (!(mod_u_scale > 0.0001f && mod_u_scale < 1000.0f)) mod_u_scale = 1.0f;
-	if (!(mod_v_scale > 0.0001f && mod_v_scale < 1000.0f)) mod_v_scale = 1.0f;
-
-	for (r_i = 0; r_i < ((reg_cnt > 0 && reg_cnt <= 32) ? reg_cnt : 1); r_i++)
-	{
-		int32_t g_idx = 0;
-		uint32_t g_off;
-		int32_t part_cnt, p_idx;
-		uint32_t parts_addr;
-		uint32_t part_stride = ctx.is_xbox_v5 ? 104u : 132u;
-
-		if (reg_cnt > 0 && reg_addr >= ctx.tag_base &&
-			(uint64_t)(reg_addr - ctx.tag_base) + (uint64_t)reg_cnt * 76u <= (uint64_t)ctx.tag_sz)
+		uint32_t u_io = ctx.inst_off + (uint32_t)unit_tag_idx * 32u;
+		uint32_t u_addr = *(uint32_t const *)(ctx.tag_buf + u_io + 0x14u);
+		if (u_addr >= ctx.tag_base && (u_addr - ctx.tag_base) + 0x2E4u <= ctx.tag_sz)
 		{
-			uint32_t r_off = (reg_addr - ctx.tag_base) + (uint32_t)r_i * 76u;
-			int32_t perm_cnt = *(int32_t const *)(ctx.tag_buf + r_off + 64u);
-			uint32_t perm_addr = *(uint32_t const *)(ctx.tag_buf + r_off + 68u);
-			if (perm_cnt > 0 && perm_addr >= ctx.tag_base &&
-				(perm_addr - ctx.tag_base) + 88u <= ctx.tag_sz)
+			uint32_t u_off = u_addr - ctx.tag_base;
+			int32_t w_cnt = *(int32_t const *)(ctx.tag_buf + u_off + 0x2D8u);
+			uint32_t w_addr = *(uint32_t const *)(ctx.tag_buf + u_off + 0x2DCu);
+			if (w_cnt > 0 && w_cnt <= 8 && w_addr >= ctx.tag_base &&
+				(uint64_t)(w_addr - ctx.tag_base) + (uint64_t)w_cnt * 36u <= (uint64_t)ctx.tag_sz)
 			{
-				int lod_i;
-				for (lod_i = 4; lod_i >= 0; lod_i--)
+				int32_t wi;
+				for (wi = 0; wi < w_cnt; wi++)
 				{
-					int16_t cand_g = *(int16_t const *)(ctx.tag_buf + (perm_addr - ctx.tag_base) + 64u + (uint32_t)lod_i * 2u);
-					if (cand_g >= 0 && cand_g < geom_cnt)
+					uint32_t wo = (w_addr - ctx.tag_base) + (uint32_t)wi * 36u;
+					uint32_t w_grp = *(uint32_t const *)(ctx.tag_buf + wo + 0x00u);
+					int32_t w_handle = *(int32_t const *)(ctx.tag_buf + wo + 0x0Cu);
+					if (w_grp == 'weap' && w_handle != -1 && w_handle != 0)
 					{
-						g_idx = cand_g;
-						break;
-					}
-				}
-			}
-		}
-
-		g_off = (geom_addr - ctx.tag_base) + (uint32_t)g_idx * 48u;
-		part_cnt = *(int32_t const *)(ctx.tag_buf + g_off + 36u);
-		parts_addr = *(uint32_t const *)(ctx.tag_buf + g_off + 40u);
-		if (part_cnt <= 0 || part_cnt > 256 || parts_addr < ctx.tag_base ||
-			(uint64_t)(parts_addr - ctx.tag_base) + (uint64_t)part_cnt * part_stride > (uint64_t)ctx.tag_sz)
-			continue;
-
-		for (p_idx = 0; p_idx < part_cnt; p_idx++)
-		{
-			uint8_t const *sp = ctx.tag_buf + (parts_addr - ctx.tag_base) + (uint32_t)p_idx * part_stride;
-			int16_t part_shader_idx = *(int16_t const *)(sp + 0x04u);
-			float sh_u_scale = 1.0f, sh_v_scale = 1.0f;
-			int16_t tex_idx = forge_preview_resolve_donor_part_shader(
-				&ctx, shaders_cnt, shaders_addr, part_shader_idx, &sh_u_scale, &sh_v_scale);
-
-			if (!ctx.is_xbox_v5)
-			{
-				int32_t tri_cnt = *(int32_t const *)(sp + 0x48u);
-				uint32_t idx_off = *(uint32_t const *)(sp + 0x4Cu);
-				int32_t vtx_cnt = *(int32_t const *)(sp + 0x58u);
-				uint32_t vtx_off = *(uint32_t const *)(sp + 0x64u);
-				if (vtx_cnt > 0 && vtx_cnt <= 32768 && tri_cnt > 0 && tri_cnt <= 32768)
-				{
-					size_t v_bytes = (size_t)vtx_cnt * 68u;
-					size_t i_bytes = (size_t)(tri_cnt + 2) * 2u;
-					uint8_t *v_buf = (uint8_t *)malloc(v_bytes);
-					uint16_t *i_buf = (uint16_t *)malloc(i_bytes);
-					if (v_buf && i_buf &&
-						fseek(ctx.map_fp, (long)(ctx.vtx_file_off + vtx_off), SEEK_SET) == 0 &&
-						fread(v_buf, 1, v_bytes, ctx.map_fp) == v_bytes &&
-						fseek(ctx.map_fp, (long)(ctx.idx_file_off + idx_off), SEEK_SET) == 0 &&
-						fread(i_buf, 1, i_bytes, ctx.map_fp) == i_bytes)
-					{
-						s_forge_preview.tag_size_bytes += (uint32_t)(v_bytes + i_bytes);
+						int32_t w_idx = (int32_t)((uint32_t)w_handle & 0xFFFFu);
+						if (w_idx >= 0 && w_idx < ctx.tag_count)
 						{
-							int has_local_nodes = ((*(uint32_t const *)(ctx.tag_buf + mod_off + 0x00) & 2u) != 0);
-							forge_preview_append_part_68b(
-								v_buf, vtx_cnt, i_buf, tri_cnt + 2,
-								(node_cnt > 0) ? node_mats : NULL, node_cnt,
-								has_local_nodes ? (sp + 108u) : NULL,
-								has_local_nodes ? (int32_t)sp[107u] : 0,
-								tex_idx,
-								mod_u_scale * sh_u_scale,
-								mod_v_scale * sh_v_scale);
-						}
-					}
-					free(v_buf);
-					free(i_buf);
-				}
-			}
-			else
-			{
-				/* Xbox 104-byte model_geometry_part:
-				 * triangle_buffer at +68 (count at +72, base_address at +76, hardware_format D3DIndexBuffer* at +80)
-				 * vertex_buffer at +84 (type at +84, count at +88, offset at +92, base_address at +96, hardware_format D3DVertexBuffer* at +100)
-				 * In Xbox v5 cache files, base_address (+76 / +96) is 0 on disk; hardware_format (+80 / +100) points
-				 * to a 12-byte D3D header in the tag cache whose +4u field holds the actual data address. */
-				int32_t tri_cnt = *(int32_t const *)(sp + 68u + 4u);
-				uint32_t tri_addr = *(uint32_t const *)(sp + 68u + 8u);
-				uint32_t tb_hw_addr = *(uint32_t const *)(sp + 68u + 12u);
-				int16_t vtx_type = *(int16_t const *)(sp + 84u + 0u);
-				int32_t vtx_cnt = *(int32_t const *)(sp + 84u + 4u);
-				uint32_t vtx_addr = *(uint32_t const *)(sp + 84u + 12u);
-				uint32_t vb_hw_addr = *(uint32_t const *)(sp + 84u + 16u);
-				uint32_t v_stride = (vtx_type == _rasterizer_vertex_type_model_uncompressed) ? 68u : 32u;
-
-				if ((tri_addr < ctx.tag_base || (tri_addr - ctx.tag_base) >= ctx.tag_sz) &&
-					tb_hw_addr >= ctx.tag_base && (tb_hw_addr - ctx.tag_base) + 12u <= ctx.tag_sz)
-				{
-					tri_addr = *(uint32_t const *)(ctx.tag_buf + (tb_hw_addr - ctx.tag_base) + 4u);
-				}
-				if ((vtx_addr < ctx.tag_base || (vtx_addr - ctx.tag_base) >= ctx.tag_sz) &&
-					vb_hw_addr >= ctx.tag_base && (vb_hw_addr - ctx.tag_base) + 12u <= ctx.tag_sz)
-				{
-					vtx_addr = *(uint32_t const *)(ctx.tag_buf + (vb_hw_addr - ctx.tag_base) + 4u);
-				}
-
-				if (vtx_cnt > 0 && vtx_cnt <= 32768 && tri_cnt > 0 && tri_cnt <= 32768 &&
-					tri_addr >= ctx.tag_base && (tri_addr - ctx.tag_base) + (uint32_t)(tri_cnt + 2) * 2u <= ctx.tag_sz &&
-					vtx_addr >= ctx.tag_base && (vtx_addr - ctx.tag_base) + (uint32_t)vtx_cnt * v_stride <= ctx.tag_sz)
-				{
-					uint8_t *v_buf = (uint8_t *)malloc((size_t)vtx_cnt * 68u);
-					if (v_buf)
-					{
-						int32_t vi;
-						if (v_stride == 68u)
-						{
-							memcpy(v_buf, ctx.tag_buf + (vtx_addr - ctx.tag_base), (size_t)vtx_cnt * 68u);
-						}
-						else
-						{
-							for (vi = 0; vi < vtx_cnt; vi++)
+							uint32_t weap_io = ctx.inst_off + (uint32_t)w_idx * 32u;
+							uint32_t weap_addr = *(uint32_t const *)(ctx.tag_buf + weap_io + 0x14u);
+							if (weap_addr >= ctx.tag_base && (weap_addr - ctx.tag_base) + 0x38u <= ctx.tag_sz)
 							{
-								forge_decompress_xbox_vertex_to_68b(
-									ctx.tag_buf + (vtx_addr - ctx.tag_base) + (uint32_t)vi * 32u,
-									v_buf + (size_t)vi * 68u);
+								uint32_t weap_off = weap_addr - ctx.tag_base;
+								uint32_t wm_grp = *(uint32_t const *)(ctx.tag_buf + weap_off + 0x28u);
+								int32_t wm_handle = *(int32_t const *)(ctx.tag_buf + weap_off + 0x34u);
+								int32_t wm_idx = (wm_handle != -1 && wm_handle != 0) ? (int32_t)((uint32_t)wm_handle & 0xFFFFu) : -1;
+								if ((wm_grp == 'mod2' || wm_grp == 'mode') && wm_idx >= 0 && wm_idx != mod_idx)
+								{
+									struct real_matrix4x3 attach_xf;
+									int have_xf = 0;
+									if (forge_preview_find_donor_marker_xf(&ctx, mod_off, node_mats, node_cnt, "primary_trigger", &attach_xf) ||
+										forge_preview_find_donor_marker_xf(&ctx, mod_off, node_mats, node_cnt, "gun", &attach_xf) ||
+										forge_preview_find_donor_marker_xf(&ctx, mod_off, node_mats, node_cnt, "turret", &attach_xf))
+									{
+										have_xf = 1;
+									}
+									forge_preview_append_donor_model(&ctx, wm_idx, have_xf ? &attach_xf : NULL, NULL, NULL, NULL);
+								}
 							}
 						}
-						s_forge_preview.tag_size_bytes += (uint32_t)vtx_cnt * v_stride + (uint32_t)(tri_cnt + 2) * 2u;
-						forge_preview_append_part_68b(
-							v_buf, vtx_cnt,
-							(uint16_t const *)(ctx.tag_buf + (tri_addr - ctx.tag_base)),
-							tri_cnt + 2,
-							(node_cnt > 0) ? node_mats : NULL, node_cnt,
-							NULL, 0,
-							tex_idx,
-							mod_u_scale * sh_u_scale,
-							mod_v_scale * sh_v_scale);
-						free(v_buf);
 					}
 				}
 			}
 		}
-	}
 	}
 
 	forge_donor_map_close(&ctx);

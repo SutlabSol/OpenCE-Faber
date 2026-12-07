@@ -33,14 +33,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from tools.windows_build import stage_windows_companion_files  # noqa: E402
+from tools.windows_build import stage_windows_companion_files, stage_windows_release_faber_data  # noqa: E402
 
 # what each port's build leaves, and what goes into dist/
 OUTPUTS = {
     # (and the SDL3 the portable build brings, tools/linux_build.py, with its
     # zlib license, as the release carries the other libraries')
     "linux": ["build/linux/halo", "build/linux/libSDL3.so.0", "build/linux/SDL3-LICENSE.txt"],
-    "windows": ["build/windows/FaberCE.exe", "build/windows/SDL3.dll"],
+    "windows": ["build/windows/FaberCE.exe", "build/windows/SDL3.dll", "build/windows/talking-timer.bin"],
     "android": [],  # the APK, below
     "web": [],  # the site, below
 }
@@ -119,9 +119,7 @@ def main() -> int:
         shutil.copy2(ROOT / output, dist)
         print(f"{output} -> {dist.relative_to(ROOT)}", flush=True)
     if args.platform == "windows":
-        faber_data = ROOT / "build/windows/Faber_data"
-        if faber_data.is_dir():
-            shutil.copytree(faber_data, dist / "Faber_data", dirs_exist_ok=True)
+        stage_windows_release_faber_data(dist, ROOT)
         stage_windows_companion_files(dist, ROOT)
         symbols = ROOT / "dist" / f"FaberCE-windows-{args.config}-symbols"
         if symbols.exists():

@@ -814,7 +814,7 @@ def test_windows_release_packaging_and_legacy_cleanup():
 
 def test_v2131_bug_sweep_guards():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.19.0"' in eng_h
+    assert '#define FORGE_VERSION_STRING "2.22.0"' in eng_h
 
     hud_c = (ROOT / "port/linux/game/firefight_hud.c").read_text(encoding="utf-8")
     for tok in ("console_is_active()", "network_chat_typing()", "ui_widgets_active()", "scroll_top"):
@@ -843,9 +843,11 @@ def test_v2140_cosmetics_and_fixes_guards():
     assert "HALO_BOTS" in main_c
 
     ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
-    assert "#define FIREFIGHT_EMBLEM_FOREGROUND_COUNT 32" in ff_h
+    assert "#define FIREFIGHT_EMBLEM_FOREGROUND_COUNT 164" in ff_h
+    assert "#define FIREFIGHT_EMBLEM_HALO3_COUNT 47" in ff_h
+    assert "#define FIREFIGHT_EMBLEM_HALO4_START 47" in ff_h
     assert "#define FIREFIGHT_EMBLEM_BACKGROUND_COUNT 16" in ff_h
-    assert "#define FIREFIGHT_NAMEPLATE_COUNT 72" in ff_h
+    assert "#define FIREFIGHT_NAMEPLATE_COUNT 84" in ff_h
     assert "#define FIREFIGHT_MASTERY_WEAPON_COUNT 10" in ff_h
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
@@ -901,14 +903,14 @@ def test_v2150_hd_ui_map_and_credits_guards():
 
 
 def test_v2160_profile_nameplate_skulls_and_spartan_guards():
-    assert (ROOT / "port/linux/game/hd_spartan_data.h").is_file()
+    assert not (ROOT / "port/linux/game/hd_spartan_data.h").exists()
     ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
-    assert "void firefight_draw_hd_spartan(" in ff_h
+    assert "firefight_draw_hd_spartan" not in ff_h
     assert "_ach_skull_collector," in ff_h
     assert "firefight_stats_nameplate_unlock_details(" in ff_h
 
     ff_hud_c = (ROOT / "port/linux/game/firefight_hud.c").read_text(encoding="utf-8")
-    assert "void firefight_draw_hd_spartan(" in ff_hud_c
+    assert "firefight_draw_hd_spartan" not in ff_hud_c
 
     cfg_c = (ROOT / "port/linux/src/port_config.c").read_text(encoding="utf-8")
     assert '"display.nameplate_enabled"' in cfg_c
@@ -923,7 +925,7 @@ def test_v2160_profile_nameplate_skulls_and_spartan_guards():
     assert "menu_functions_handle_pointer(&pointer)" in ui_widget_c
 
     menu_fn_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
-    for tok in ("PROFILE_STEP_NAMEPLATE", "firefight_draw_hd_spartan", "menu_functions_handle_pointer", "skulls_get_unlock_info"):
+    for tok in ("PROFILE_STEP_NAMEPLATE", "menu_chief_draw(", "menu_functions_handle_pointer", "skulls_get_unlock_info"):
         assert tok in menu_fn_c, f"Missing token {tok} in menu_functions.c"
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
@@ -953,10 +955,10 @@ def test_v2160_profile_nameplate_skulls_and_spartan_guards():
 
 def test_v2170_social_events_armor_and_halostats_guards():
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.19.0"' in forge_h
+    assert '#define FORGE_VERSION_STRING "2.22.0"' in forge_h
 
     ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
-    assert "#define FIREFIGHT_NAMEPLATE_COUNT 72" in ff_h
+    assert "#define FIREFIGHT_NAMEPLATE_COUNT 84" in ff_h
     assert "#define FIREFIGHT_NAMEPLATE_EVENT_START 56" in ff_h
     assert "#define FIREFIGHT_NAMEPLATE_FLAG_START 60" in ff_h
 
@@ -964,14 +966,14 @@ def test_v2170_social_events_armor_and_halostats_guards():
         assert (ROOT / "port/linux/game" / mod).is_file(), f"Missing {mod}"
 
     menu_fn_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
-    for tok in ("PROFILE_STEP_ARMOR", "faber_events_update", "faber_social_draw", "firefight_draw_hd_spartan_colored"):
+    for tok in ("PROFILE_STEP_ARMOR", "faber_events_update", "faber_social_draw", "menu_chief_draw_loadout("):
         assert tok in menu_fn_c, f"Missing token {tok} in menu_functions.c"
 
     ro_c = (ROOT / "source/render/render_objects.c").read_text(encoding="utf-8")
     assert "faber_armor_render_override" in ro_c
 
     np_dir = ROOT / "Faber_data/cosmetics/nameplates"
-    for np_id in list(range(0, 16)) + list(range(56, 72)):
+    for np_id in list(range(0, 16)) + list(range(56, 84)):
         assert (np_dir / f"np_{np_id:02d}.fnp").is_file(), f"Missing np_{np_id:02d}.fnp"
     assert (ROOT / "Faber_data/cosmetics/armor_packs/README.txt").is_file()
 
@@ -981,7 +983,7 @@ def test_v2170_social_events_armor_and_halostats_guards():
 
 def test_v2180_security_gametypes_and_challenges_guards():
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.19.0"' in forge_h
+    assert '#define FORGE_VERSION_STRING "2.22.0"' in forge_h
 
     ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
     for tok in ("FIREFIGHT_MP_GAMETYPE_COUNT", "firefight_gametype_stats", "firefight_stats_build_signed_headers"):
@@ -1028,6 +1030,273 @@ def test_v2181_bug_sweep_and_upstream_sync_guards():
 
     ff_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
     assert "void platform_log(const char *format, ...);" in ff_c
+
+
+def test_v2200_ui_flags_emblems_3d_armor_and_preview_guards():
+    import re
+
+    ff_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
+    menu_fn = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
+    bake_py = (ROOT / "tools/bake_emblem_nameplate_assets.py").read_text(encoding="utf-8")
+
+    m_codes = re.search(r"s_country_codes\[FIREFIGHT_NAMEPLATE_FLAG_COUNT\]\s*=\s*\{(.*?)\};", ff_c, re.S)
+    m_names = re.search(r"s_country_names\[FIREFIGHT_NAMEPLATE_FLAG_COUNT\]\s*=\s*\{(.*?)\};", ff_c, re.S)
+    assert m_codes and m_names
+    c_codes = re.findall(r'"([A-Z]{2})"', m_codes.group(1))
+    c_names = re.findall(r'"([^"]+)"', m_names.group(1))
+    assert len(c_codes) == 24 and len(c_names) == 24
+
+    np_dir = ROOT / "Faber_data/cosmetics/nameplates"
+    for idx, (code, name) in enumerate(zip(c_codes, c_names)):
+        np_id = 60 + idx
+        assert (np_dir / f"np_{np_id:02d}.fnp").is_file(), f"Missing np_{np_id:02d}.fnp"
+        assert f'L"Flag: {name}"' in menu_fn, f"Menu nameplate {np_id} name mismatch for {name}"
+        assert f'"{code.lower()}"' in bake_py, f"Missing {code.lower()} in bake_emblem_nameplate_assets.py"
+
+    web_root = ROOT.parent / "halostats-web"
+    if web_root.is_dir():
+        app_js = (web_root / "app.js").read_text(encoding="utf-8")
+        m_web = re.search(r"COUNTRY_FLAGS\s*=\s*\[(.*?)\];", app_js, re.S)
+        assert m_web
+        web_codes = re.findall(r'''code:\s*["']([A-Z]{2})["']''', m_web.group(1))
+        web_names = re.findall(r'''name:\s*["']([^"']+)["']''', m_web.group(1))
+        assert web_codes == c_codes, f"Web country codes mismatch: {web_codes} != {c_codes}"
+        assert web_names == c_names, f"Web country names mismatch: {web_names} != {c_names}"
+        for np_id in range(60, 84):
+            assert (web_root / "nameplates" / f"np_{np_id:02d}.png").is_file(), f"Missing web np_{np_id:02d}.png"
+
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "DropIn" not in readme and "Option B: Drop-In" not in readme
+
+    soc_c = (ROOT / "port/linux/game/faber_social.c").read_text(encoding="utf-8")
+    assert re.search(r"real_argb_color\b[^;\n]*=\s*\{\s*\{", soc_c) is None, "Nested braces in real_argb_color!"
+    assert "faber_social_drawer_top_y" in soc_c
+    assert "_faber_chat_clan" in soc_c and "_faber_chat_friends" in soc_c
+
+    mc_h = (ROOT / "port/linux/game/menu_chief.h").read_text(encoding="utf-8")
+    mc_c = (ROOT / "port/linux/game/menu_chief.c").read_text(encoding="utf-8")
+    assert "menu_chief_draw_loadout" in mc_h and "menu_chief_draw_loadout" in mc_c
+    assert "NONE, 0, RENDER_MODEL_MENU_FLAG" in mc_c
+
+    models_c = (ROOT / "source/models/models.c").read_text(encoding="utf-8")
+    cache_c = (ROOT / "source/cache/cache_files.c").read_text(encoding="utf-8")
+    tex_c = (ROOT / "source/cache/xbox_texture_cache.c").read_text(encoding="utf-8")
+    assert "_render_model_menu_bit" in models_c
+    assert "menu_chief_tags_loaded" in cache_c and "menu_chief_tags_unloaded" in cache_c
+    assert "menu_chief_bitmap_read" in tex_c
+
+    rt_c = (ROOT / "port/forge/src/forge_runtime_tags.c").read_text(encoding="utf-8")
+    assert "+ 36" in rt_c
+    assert "forge_preview_append_donor_model" in rt_c
+
+
+def test_v2201_bug_sweep_polish_guards():
+    forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
+    assert '#define FORGE_VERSION_STRING "2.22.0"' in forge_h
+
+    mc_c = (ROOT / "port/linux/game/menu_chief.c").read_text(encoding="utf-8")
+    for tok in ("halo_screen_ui_offset_current", r"elite_special\\elite_special", "pose_valid"):
+        assert tok in mc_c, f"Missing {tok} in menu_chief.c"
+
+    soc_h = (ROOT / "port/linux/include/faber_social.h").read_text(encoding="utf-8")
+    soc_c = (ROOT / "port/linux/game/faber_social.c").read_text(encoding="utf-8")
+    for tok in ("faber_social_handle_back", "faber_social_recently_closed_esc"):
+        assert tok in soc_h and tok in soc_c
+    for tok in ("hud_get_font_index", "halo_screen_ui_offset_current"):
+        assert tok in soc_c
+
+    fh_c = (ROOT / "port/forge/src/forge_hooks.c").read_text(encoding="utf-8")
+    for tok in ("faber_social_update", "faber_social_draw", "faber_social_is_typing", "faber_social_recently_closed_esc"):
+        assert tok in fh_c, f"Missing {tok} in forge_hooks.c"
+
+    mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
+    assert "faber_social_is_typing" in mf_c
+    assert "faber_social_handle_back" in mf_c
+
+
+def test_v2202_chat_emblem_colors_and_gamemode_cleanup_guards():
+    import json
+    import re
+
+    forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
+    assert '#define FORGE_VERSION_STRING "2.22.0"' in forge_h
+
+    soc_c = (ROOT / "port/linux/game/faber_social.c").read_text(encoding="utf-8")
+    assert "faber_social_is_main_menu" in soc_c
+    assert "_key_u" in soc_c
+    assert "_key_f11" not in soc_c and "[F11]" not in soc_c
+    assert "(halo_screen_width() - 640) / 2" in soc_c
+
+    mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
+    m_col = re.search(r"g_halo_color_names\[FIREFIGHT_EMBLEM_COLOR_COUNT\]\s*=\s*\{(.*?)\};", mf_c, re.S)
+    assert m_col, "Missing g_halo_color_names in menu_functions.c"
+    names = re.findall(r'L"([^"]+)"', m_col.group(1))
+    assert names == [
+        "White", "Black", "Red", "Blue", "Gray", "Yellow", "Green", "Pink", "Purple",
+        "Cyan", "Cobalt", "Orange", "Teal", "Sage", "Brown", "Tan", "Maroon", "Salmon",
+    ], f"Emblem color names mismatch: {names}"
+
+    # Verify GAMEMODE Creation Hub and Dedicated Server entries, screens, handlers & assets are removed
+    for rel, pat in [
+        ("tools/port_settings.py", r"gm_creation_hub_item|gm_dedi_server_item|def _creation_hub_screen|def _dedi_server_screen"),
+        ("port/assets/menus/ce/main_menu.multiplayer_type_select.xml", r"gm_creation_hub_item|gm_dedi_server_item|creation_hub_screen|dedi_server_screen"),
+        ("port/linux/game/menu_tags.c", r"gamemode select creation hub|gamemode select dedi server|dedi server init|port tags init"),
+        ("port/linux/game/menu_functions.c", r"gamemode_select_creation_hub|gamemode_select_dedi_server|dedi_server_init|tags_screen_reset"),
+    ]:
+        txt = (ROOT / rel).read_text(encoding="utf-8")
+        assert re.search(pat, txt) is None, f"Stale reference matched {pat} in {rel}"
+
+    for gone_rel in [
+        "port/assets/menus/ce/port/gamemode/creation_hub_logo__0.png",
+        "port/assets/menus/ce/port/gamemode/dedi_server_logo__0.png",
+        "port/assets/menus/ce/port/main_menu/multiplayer_type_select/header_creation_hub.png",
+        "port/assets/menus/ce/port/main_menu/multiplayer_type_select/header_dedi_server.png",
+    ]:
+        assert not (ROOT / gone_rel).exists(), f"Obsolete asset still on disk: {gone_rel}"
+
+    manifest = json.loads((ROOT / "port/assets/menus/menus.json").read_text(encoding="utf-8"))
+    files_set = set(manifest.get("files", []))
+    for gone_entry in [
+        "ce/port/gamemode/creation_hub_logo__0.png",
+        "ce/port/gamemode/dedi_server_logo__0.png",
+        "ce/port/main_menu/multiplayer_type_select/header_creation_hub.png",
+        "ce/port/main_menu/multiplayer_type_select/header_dedi_server.png",
+    ]:
+        assert gone_entry not in files_set, f"Obsolete manifest entry still in menus.json: {gone_entry}"
+
+
+def test_v2210_halo3_halo4_164_emblems_and_grid_guards():
+    import re
+    ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
+    assert "#define FIREFIGHT_EMBLEM_FOREGROUND_COUNT 164" in ff_h
+    assert "#define FIREFIGHT_EMBLEM_HALO3_COUNT 47" in ff_h
+    assert "#define FIREFIGHT_EMBLEM_HALO4_START 47" in ff_h
+
+    hud_c = (ROOT / "port/linux/game/firefight_hud.c").read_text(encoding="utf-8")
+    assert "s_hw_icon_cache[128]" in hud_c
+
+    stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
+    assert '"client_version": "2.22.0"' in stats_c or '\\"client_version\\": \\"2.22.0\\"' in stats_c
+    assert '"HALO 3 CLASSIC"' in stats_c
+    assert '"HALO 4 CLASSIC"' in stats_c
+
+    mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
+    m_fg = re.search(r"g_emblem_fg_names\[FIREFIGHT_EMBLEM_FOREGROUND_COUNT\]\s*=\s*\{(.*?)\};", mf_c, re.S)
+    assert m_fg, "Missing g_emblem_fg_names in menu_functions.c"
+    fg_names = re.findall(r'L"([^"]+)"', m_fg.group(1))
+    assert len(fg_names) == 164, f"Expected 164 emblem names, got {len(fg_names)}"
+    assert len({n.lower() for n in fg_names}) == 164, "Duplicate emblem name found in g_emblem_fg_names"
+    assert "PROFILE_STEP_EMBLEM_GRID" in mf_c
+    assert "em_grid_collect" in mf_c
+
+    halostats_dir = ROOT.parent / "halostats-web"
+    app_js = (halostats_dir / "app.js").read_text(encoding="utf-8")
+    assert "emblems_fg_atlas.png?v=2.22.0" in app_js
+    assert "emblems_bg_atlas.png?v=2.22.0" in app_js
+    assert "% 164" in app_js
+    assert "Math.floor(fgW / tile)" in app_js
+    idx_html = (halostats_dir / "index.html").read_text(encoding="utf-8")
+    assert "v2.22.0" in idx_html
+    assert (halostats_dir / "emblems_fg_atlas.png").exists()
+
+
+def test_v2211_forge_social_ui_and_emblem_grid_polish_guards():
+    hud_c = (ROOT / "port/linux/game/firefight_hud.c").read_text(encoding="utf-8")
+    for fn in ("firefight_draw_social_box", "firefight_draw_social_pill", "firefight_draw_social_button", "firefight_draw_social_divider"):
+        assert fn in hud_c, f"Missing {fn} in firefight_hud.c"
+
+    soc_c = (ROOT / "port/linux/game/faber_social.c").read_text(encoding="utf-8")
+    assert "ui_theme_font" in soc_c
+    assert "ui_theme_accent_color" in soc_c
+    assert "firefight_draw_social_box" in soc_c
+    assert "firefight_draw_social_pill" in soc_c
+    assert "firefight_draw_social_button" in soc_c
+
+    mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
+    assert 'L"SELECT EMBLEM"' in mf_c
+    assert "firefight_draw_player_emblem(468, 161, 84" in mf_c
+
+    for png in (
+        "port/assets/social/social_forge_panel_header.png",
+        "port/assets/social/social_forge_panel_plain.png",
+        "port/assets/social/social_forge_drawer_right.png",
+        "port/assets/social/social_forge_side_tab_normal.png",
+        "port/assets/social/social_forge_side_tab_focus.png",
+        "port/assets/social/social_forge_pill_normal.png",
+        "port/assets/social/social_forge_pill_active.png",
+        "port/assets/social/social_forge_btn_normal.png",
+        "port/assets/social/social_forge_btn_focus.png",
+    ):
+        assert (ROOT / png).exists(), f"Missing baked Forge social PNG: {png}"
+
+
+def test_v2212_forge_social_uv_and_side_tab_guards():
+    hud_c = (ROOT / "port/linux/game/firefight_hud.c").read_text(encoding="utf-8")
+    ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
+    soc_c = (ROOT / "port/linux/game/faber_social.c").read_text(encoding="utf-8")
+
+    social_block_idx = hud_c.find("Baked Social Menu & Service Record Forge UI Texture Renderers")
+    assert social_block_idx != -1, "Missing social renderer section in firefight_hud.c"
+    social_block = hud_c[social_block_idx:]
+    assert "ff_draw_bitmap_uv(" in social_block
+    assert "draw_bitmap_in_rect(" not in social_block, "draw_bitmap_in_rect must not be used in social 9/3-slice/icon renderers"
+    for sym in ("ff_draw_3slice_v(", "firefight_draw_social_drawer_right(", "firefight_draw_social_side_tab("):
+        assert sym in social_block, f"Missing {sym} in firefight_hud.c"
+    assert "firefight_draw_social_drawer_right(" in ff_h
+    assert "firefight_draw_social_side_tab(" in ff_h
+
+    assert "halo_screen_ui_offset(FALSE)" in soc_c
+    assert "s_drawer_slide" in soc_c
+    assert 'static char const *const s_vert[6] = { "S", "O", "C", "I", "A", "L" };' in soc_c
+    assert '"[F10] SOCIAL (%d)"' not in soc_c, "Old bottom-left Social button should be removed"
+    assert '"[T] CHAT"' in soc_c
+
+    for png in (
+        "port/assets/social/social_forge_drawer_right.png",
+        "port/assets/social/social_forge_side_tab_normal.png",
+        "port/assets/social/social_forge_side_tab_focus.png",
+    ):
+        assert (ROOT / png).exists(), f"Missing baked Forge social PNG: {png}"
+
+
+def test_v2220_custom_ui_3d_chat_headers_and_online_presence_guards():
+    for obsolete in (
+        "port/linux/game/hd_spartan_data.h",
+        "tools/bake_hd_spartan_asset.py",
+        "port/assets/profile/hd_spartan_mk5_source.jpg",
+    ):
+        assert not (ROOT / obsolete).exists(), f"Obsolete 2D Spartan asset still exists: {obsolete}"
+
+    for fname in ("port/linux/include/halo_firefight.h", "port/linux/game/firefight_hud.c", "port/linux/game/menu_functions.c"):
+        txt = (ROOT / fname).read_text(encoding="utf-8")
+        assert "firefight_draw_hd_spartan" not in txt, f"Obsolete firefight_draw_hd_spartan reference in {fname}"
+
+    chief_c = (ROOT / "port/linux/game/menu_chief.c").read_text(encoding="utf-8")
+    assert "cache_files_loaded_scenario_type()" in chief_c
+    assert 'strcmp(map_name, "ui") != 0' not in chief_c
+
+    cache_c = (ROOT / "source/cache/cache_files.c").read_text(encoding="utf-8")
+    mods_pos = cache_c.find("mods_tags_loaded(stripped_scenario_name);")
+    chief_pos = cache_c.find("menu_chief_tags_loaded(cache_file_globals.header.name);")
+    assert mods_pos != -1 and chief_pos != -1 and chief_pos > mods_pos
+
+    mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
+    assert "armor_hall_row_count(" in mf_c
+    assert "armor_hall_logical_row(" in mf_c
+
+    net_c = (ROOT / "port/linux/src/community_net.c").read_text(encoding="utf-8")
+    assert "char headers[1024];" in net_c
+
+    cfg_c = (ROOT / "port/linux/src/port_config.c").read_text(encoding="utf-8")
+    assert '"social.status"' in cfg_c
+
+    soc_c = (ROOT / "port/linux/game/faber_social.c").read_text(encoding="utf-8")
+    for sym in ("s_online_players", "_social_tab_online", "faber_social_cycle_status", "s_action_kind", '"status"'):
+        assert sym in soc_c, f"Missing {sym} in faber_social.c"
+
+    social_js = (ROOT.parent / "halostats-web/functions/api/social.js").read_text(encoding="utf-8")
+    assert "presence_status" in social_js
+    assert "online_players" in social_js
 
 
 if __name__ == "__main__":

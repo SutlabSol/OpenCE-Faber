@@ -741,6 +741,11 @@ void scenario_tags_unload(
 	}
 	/* port: MCC's appended pause table unwinds before the native menu table. */
 	mcc_pause_runtime_unload();
+	{
+		extern void menu_chief_tags_unloaded(void);
+
+		menu_chief_tags_unloaded();
+	}
 	/* port: the menus' tags go, and the table before them comes back
 	(port/linux/game/menu_tags.c): after the texture cache, which writes to
 	the bitmaps it has loaded as it closes, theirs among them */
@@ -1673,6 +1678,12 @@ long scenario_tags_load(
 				extern void mods_tags_loaded(char const *map_name);
 
 				mods_tags_loaded(stripped_scenario_name);
+			}
+			/* Load animated 3D Spartan & Sangheili Elite donor kits after custom UI/mod tag edits settle */
+			{
+				extern void menu_chief_tags_loaded(char const *map_name);
+
+				menu_chief_tags_loaded(cache_file_globals.header.name);
 			}
 			result = cache_file_globals.tag_header->scenario_tag_index;
 		}
