@@ -190,6 +190,7 @@ struct game_options;
 #include "biped_ragdoll.h" /* port: port/linux/game/biped_ragdoll.c */
 #include "mcc_loading.h" /* port: port/linux/game/mcc_loading.c */
 #include "opensauce_hs.h" /* port: port/linux/game/opensauce_hs.c */
+#include "spv3_coop.h" /* port: port/linux/game/spv3_coop.c */
 #include "ce_lua.h" /* port: port/linux/game/ce_lua.c */
 #ifdef HALO_PROFILE
 #include "profile_console.h" /* port: port/linux/game/profile_console.c */
@@ -410,6 +411,7 @@ void game_tick(
 		!(firefight_active() && global_scenario_get()->type == _scenario_type_solo))
 		profile_scope(game_tick_hs_section, hs_update();)
 	opensauce_hs_tick();
+	spv3_coop_post_hs_tick();
 	ce_lua_on_tick();
 	profile_scope(game_tick_recorded_animations_section, recorded_animations_update();)
 	profile_scope(game_tick_objects_section, objects_update();)
@@ -772,6 +774,7 @@ void game_initialize_for_new_map(
 	game_sound_initialize_for_new_map();
 	weather_particle_systems_initialize_for_new_map();
 	point_physics_initialize_for_new_map();
+	spv3_coop_initialize_for_new_map();
 	game_engine_initialize_for_new_map();
 	game_statistics_start();
 	update_server_new();
@@ -1114,6 +1117,7 @@ void game_dispose_from_old_map(
 	recorded_animations_dispose_from_old_map();
 	hs_dispose_from_old_map();
 	cinematic_dispose_from_old_map();
+	spv3_coop_dispose_from_old_map();
 	editor_dispose_from_old_map();
 	ai_dispose_from_old_map();
 	player_effect_dispose_from_old_map();
