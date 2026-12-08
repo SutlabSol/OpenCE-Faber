@@ -2321,6 +2321,61 @@ void resource_map_close(
 	return;
 }
 
+/* a groupless tag's handle and its index, and the group the references to
+it say (0: none yet, NO_GROUP_TAG: more than one) */
+struct groupless_tag
+{
+	uint32_t handle;
+	int32_t index;
+	uint32_t group_tag;
+};
+
+static int groupless_tag_compare(
+	void const *left,
+	void const *right)
+{
+	uint32_t a = ((struct groupless_tag const *)left)->handle;
+	uint32_t b = ((struct groupless_tag const *)right)->handle;
+
+	return a < b ? -1 : a > b;
+}
+
+/* whether a word is a group's code a reference says a tag is of: four
+printable characters, not one of the groups others inherit from (which a
+tag is none of alone) */
+static int reference_group_concrete(
+	uint32_t group_tag)
+{
+	static uint32_t const abstract_groups[] =
+	{
+		0x6F626A65UL, /* obje */
+		0x756E6974UL, /* unit */
+		0x6974656DUL, /* item */
+		0x64657669UL, /* devi */
+		0x73686472UL, /* shdr */
+	};
+	size_t index;
+
+	for (index = 0; index < 4; index++)
+	{
+		uint32_t character = (group_tag >> (8 * index)) & 0xFF;
+
+		if (character < 0x20 || character > 0x7E)
+		{
+			return 0;
+		}
+	}
+	for (index = 0; index < sizeof(abstract_groups) / sizeof(abstract_groups[0]); index++)
+	{
+		if (group_tag == abstract_groups[index])
+		{
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
 /* Map protection can also leave tags without a group (firefight-portent's
 animations, bitmaps and weapon HUDs: FFFFFFFF, their parent groups too).
 Halo PC never asked the table a tag's group, but the references that name

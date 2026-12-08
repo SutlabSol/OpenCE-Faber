@@ -1780,7 +1780,7 @@ static boolean yelo_solo_choose(short controller)
 		main_defer_map_map_change();
 		return TRUE;
 	}
-	campaign_start(level_name, main_get_difficulty(), controller);
+	campaign_start(level_name, main_get_difficulty(), controller, FALSE);
 	return FALSE;
 }
 
@@ -2140,13 +2140,13 @@ static boolean difficulty_start(short difficulty, short controller)
 		return campaign_fail();
 	if (mcc_maps_level_campaign(map_name) || yelo_maps_level_campaign(map_name))
 	{
-		campaign_start(map_name, PIN(difficulty, 0, 3), controller);
+		campaign_start(map_name, PIN(difficulty, 0, 3), controller, FALSE);
 		return TRUE;
 	}
 	/* (a campaign level, or a Custom Edition campaign map) */
 	if (!custom_edition_maps_level_campaign(map_name))
 		map_name = main_get_solo_level_name(0);
-	campaign_start(map_name, PIN(difficulty, 0, 3), controller);
+	campaign_start(map_name, PIN(difficulty, 0, 3), controller, FALSE);
 	return TRUE;
 }
 static short difficulty_shown(struct widget_instance *widget)
