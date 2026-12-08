@@ -48,6 +48,7 @@
 
 #include "forge_engine.h"
 #include "forge_loose_tags.h"
+#include "loading_hologram.h"
 
 #undef fopen
 #undef fclose
@@ -123,6 +124,9 @@ extern struct forge_progress_bar_mode_mirror progress_bar_mode;
 extern real last_t;
 
 static int s_forge_loading_active = 0;
+static int s_forge_loading_holo = 0;
+static int s_forge_loading_map_index = 0;
+static int s_forge_loading_map_total = 0;
 static float s_forge_loading_map_base = 0.0f;
 static float s_forge_loading_map_span = 0.0f;
 static unsigned long s_forge_loading_last_ms = 0;
@@ -363,6 +367,12 @@ static void forge_xbox_loading_screen_render_frame(float progress)
 	struct rasterizer_frame_begin_parameters frame_parameters;
 	struct rasterizer_window_begin_parameters window_parameters;
 
+	if (s_forge_loading_holo)
+	{
+		loading_hologram_cache_pulse(progress, NULL);
+		s_forge_loading_last_ms = system_milliseconds();
+		return;
+	}
 	if (!global_d3d_device)
 		return;
 	if (progress < 0.001f)
@@ -410,6 +420,13 @@ static void forge_xbox_loading_screen_render_frame(float progress)
 
 static void forge_xbox_loading_screen_begin(void)
 {
+	s_forge_loading_holo = loading_hologram_cache_begin(s_forge_loading_map_total);
+	if (s_forge_loading_holo)
+	{
+		s_forge_loading_active = 1;
+		s_forge_loading_last_ms = system_milliseconds();
+		return;
+	}
 	if (!global_d3d_device)
 		return;
 	forge_ensure_xbox_loading_tga();
@@ -433,6 +450,11 @@ static void forge_xbox_loading_screen_begin(void)
 static void forge_xbox_loading_screen_update(float progress)
 {
 	int catchup = 0;
+	if (s_forge_loading_holo)
+	{
+		loading_hologram_cache_pulse(progress, NULL);
+		return;
+	}
 	if (!global_d3d_device || !s_forge_loading_active)
 		return;
 	if (progress < 0.01f)
@@ -452,6 +474,15 @@ static void forge_xbox_loading_screen_update(float progress)
 static void forge_xbox_loading_screen_end(void)
 {
 	int step;
+	if (s_forge_loading_holo)
+	{
+		loading_hologram_cache_end();
+		s_forge_loading_holo = 0;
+		s_forge_loading_active = 0;
+		s_forge_loading_map_base = 0.0f;
+		s_forge_loading_map_span = 0.0f;
+		return;
+	}
 	if (!global_d3d_device || !s_forge_loading_active)
 		return;
 	for (step = 0; step < 12 && last_t < 0.96f; step++)
@@ -1496,6 +1527,10 @@ static int forge_index_xbox_map_file_to_catalog(
 	}
 	fclose(f);
 
+	if (s_forge_loading_holo)
+		loading_hologram_cache_on_xbox_map(cache_path, map_internal_name,
+			s_forge_loading_map_index, s_forge_loading_map_total);
+
 	inst_addr = *(uint32_t const *)(tag_buf + 0x00);
 	tag_count = *(int32_t const *)(tag_buf + 0x0C);
 	tag_base = inst_addr - 0x24u;
@@ -1653,10 +1688,13 @@ static int forge_rip_maps_folder_to_cached_tags(char const *maps_dir)
 		fprintf(credits_fp, "Indexed natively from Xbox maps in `%s/`.\n\n", maps_dir);
 	}
 
+	s_forge_loading_map_total = map_file_count;
+	s_forge_loading_map_index = 0;
 	forge_xbox_loading_screen_begin();
 	for (m = 0; m < map_file_count; m++)
 	{
 		int count_from_map;
+		s_forge_loading_map_index = m;
 		s_forge_loading_map_base = (float)m / (float)map_file_count;
 		s_forge_loading_map_span = 1.0f / (float)map_file_count;
 		forge_xbox_loading_screen_update(s_forge_loading_map_base + 0.05f * s_forge_loading_map_span);

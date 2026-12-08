@@ -3390,7 +3390,7 @@ typedef void (*hs_token_enumerator)(
 
 struct hs_function_table_storage
 {
-	struct hs_function_definition const *functions[418 + 11]; /* port: append the map's riding call + UI theme commands */
+	struct hs_function_definition const *functions[418 + 15]; /* port: append the map's riding call + UI theme commands + hologram_preview + guide */
 	struct profile_section profile;
 	hs_token_enumerator token_enumerators[18];
 };
@@ -11720,7 +11720,12 @@ void mods_enable(boolean enabled);
 void mods_list(void);
 void ui_theme_request_reload(void);
 int ui_theme_export_starter(char const *theme_id, char *status_out, unsigned long status_size);
+int ui_theme_reset_to_default(char *status_out, unsigned long status_size);
+int ui_theme_create_new(char const *base_id, char *out_id, unsigned long out_size,
+	char *status_out, unsigned long status_size);
 void ui_live_editor_toggle(void);
+void loading_hologram_preview_current_map(void);
+void faber_guide_toggle(void);
 
 static void hs_ui_theme_reload(void)
 {
@@ -11733,9 +11738,32 @@ static void hs_ui_theme_export(void)
 	ui_theme_export_starter("my_custom_theme", status, sizeof(status));
 }
 
+static void hs_ui_theme_reset(void)
+{
+	char status[256];
+	ui_theme_reset_to_default(status, sizeof(status));
+}
+
+static void hs_ui_theme_new(void)
+{
+	char new_id[64];
+	char status[256];
+	ui_theme_create_new("custom_theme", new_id, sizeof(new_id), status, sizeof(status));
+}
+
 static void hs_ui_edit(void)
 {
 	ui_live_editor_toggle();
+}
+
+static void hs_hologram_preview(void)
+{
+	loading_hologram_preview_current_map();
+}
+
+static void hs_guide(void)
+{
+	faber_guide_toggle();
 }
 
 HS_EVALUATE_NO_ARGUMENTS(hs_mods_reload_evaluate, mods_reload)
@@ -11743,7 +11771,11 @@ HS_EVALUATE_VOID_BOOLEAN(hs_mods_enable_evaluate, mods_enable)
 HS_EVALUATE_NO_ARGUMENTS(hs_mods_list_evaluate, mods_list)
 HS_EVALUATE_NO_ARGUMENTS(hs_ui_theme_reload_evaluate, hs_ui_theme_reload)
 HS_EVALUATE_NO_ARGUMENTS(hs_ui_theme_export_evaluate, hs_ui_theme_export)
+HS_EVALUATE_NO_ARGUMENTS(hs_ui_theme_reset_evaluate, hs_ui_theme_reset)
+HS_EVALUATE_NO_ARGUMENTS(hs_ui_theme_new_evaluate, hs_ui_theme_new)
 HS_EVALUATE_NO_ARGUMENTS(hs_ui_edit_evaluate, hs_ui_edit)
+HS_EVALUATE_NO_ARGUMENTS(hs_hologram_preview_evaluate, hs_hologram_preview)
+HS_EVALUATE_NO_ARGUMENTS(hs_guide_evaluate, hs_guide)
 
 static struct hs_function_definition const mods_reload_definition=
 {
@@ -11789,6 +11821,54 @@ static struct hs_function_definition const ui_edit_definition=
 	hs_macro_function_parse,
 	hs_ui_edit_evaluate,
 	"toggles In-Engine Live UI Forge Mode [F7].",
+	NULL,
+	0,
+};
+
+static struct hs_function_definition const ui_theme_reset_definition=
+{
+	_hs_type_void,
+	0,
+	"ui_theme_reset",
+	hs_macro_function_parse,
+	hs_ui_theme_reset_evaluate,
+	"reverts display.ui_theme to default and reloads the UI.",
+	NULL,
+	0,
+};
+
+static struct hs_function_definition const ui_theme_new_definition=
+{
+	_hs_type_void,
+	0,
+	"ui_theme_new",
+	hs_macro_function_parse,
+	hs_ui_theme_new_evaluate,
+	"creates a fresh custom UI theme folder and activates it.",
+	NULL,
+	0,
+};
+
+static struct hs_function_definition const hologram_preview_definition=
+{
+	_hs_type_void,
+	0,
+	"hologram_preview",
+	hs_macro_function_parse,
+	hs_hologram_preview_evaluate,
+	"replays the holographic BSP dot-matrix loading animation for the current map.",
+	NULL,
+	0,
+};
+
+static struct hs_function_definition const guide_definition=
+{
+	_hs_type_void,
+	0,
+	"guide",
+	hs_macro_function_parse,
+	hs_guide_evaluate,
+	"toggles the in-game HaloStats WebView2 Guide blade.",
 	NULL,
 	0,
 };
@@ -11876,7 +11956,7 @@ static struct hs_function_definition_with_1_parameter const vehicle_riding_defin
 	},
 };
 
-long const hs_function_table_count= 418 + 11; /* port: append the map's riding call + UI theme commands */
+long const hs_function_table_count= 418 + 15; /* port: append the map's riding call + UI theme commands + hologram_preview + guide */
 
 struct hs_enum_definition const hs_enum_table[]=
 {
@@ -12320,7 +12400,11 @@ struct hs_function_table_storage hs_function_table=
 		/* port: client-side UI/HUD theme customization commands */
 		&ui_theme_reload_definition,
 		&ui_theme_export_definition,
+		&ui_theme_reset_definition,
+		&ui_theme_new_definition,
 		&ui_edit_definition,
+		&hologram_preview_definition,
+		&guide_definition,
 	},
 	{
 		"hs_update",
@@ -12838,7 +12922,11 @@ static boolean const hs_function_allowed_in_maps[]=
 	/* port: client-side UI/HUD theme commands */
 	FALSE, /* ui_theme_reload */
 	FALSE, /* ui_theme_export */
+	FALSE, /* ui_theme_reset */
+	FALSE, /* ui_theme_new */
 	FALSE, /* ui_edit */
+	FALSE, /* hologram_preview */
+	FALSE, /* guide */
 };
 typedef char verify_hs_function_allowed_in_maps_size[
 	NUMBEROF(hs_function_allowed_in_maps) == NUMBEROF(hs_function_table.functions) ? 1 : -1];
@@ -15715,7 +15803,8 @@ static boolean hs_expression_changes_no_game(
 		"player3_look_pitch_rate",
 		/* (a machine's mods are its own: mods.c) */
 		"mods_reload", "mods_enable", "mods_list",
-		"ui_theme_reload", "ui_theme_export", "ui_edit", /* port: local UI/HUD themes */
+		"ui_theme_reload", "ui_theme_export", "ui_theme_reset", "ui_theme_new", "ui_edit", /* port: local UI/HUD themes */
+		"hologram_preview", /* port: holographic loading screen preview */
 		"structure_culling", /* port: only this machine's rendering */
 		"debug_structure_culling", /* port: only this machine's rendering */
 		"true", "false", "on", "off",

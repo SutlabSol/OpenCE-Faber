@@ -4609,4 +4609,65 @@ void firefight_draw_social_icon(short icon_index, short x, short y, short size, 
 	ff_draw_bitmap_uv(bmp, x, y, (short)(x + size), (short)(y + size), u0, v0, u1, v1, tint_argb);
 }
 
+void firefight_draw_edge_gradient_dim(short screen_w, short screen_h, short blade_edge_x, boolean from_left, real progress)
+{
+	real p = PIN(progress, 0.0f, 1.0f);
+	short span_x0, span_x1, span_w, i;
+	const short steps = 24;
+	pixel32 acc = ui_theme_accent_color();
+	pixel32 col_edge, col_far, seam_col, halo_col;
+
+	if (p <= 0.01f || screen_w <= 0 || screen_h <= 0)
+		return;
+
+	col_edge = ff_apply_alpha(0xF202060EUL, p);
+	col_far = ff_apply_alpha(0x7802060EUL, p);
+
+	if (from_left)
+	{
+		span_x0 = (short)PIN(blade_edge_x, 0, screen_w);
+		span_x1 = screen_w;
+	}
+	else
+	{
+		span_x0 = 0;
+		span_x1 = (short)PIN(blade_edge_x, 0, screen_w);
+	}
+	span_w = (short)(span_x1 - span_x0);
+
+	if (span_w > 2)
+	{
+		for (i = 0; i < steps; i++)
+		{
+			short sx0 = (short)(span_x0 + (long)i * span_w / steps);
+			short sx1 = (short)(span_x0 + (long)(i + 1) * span_w / steps);
+			real frac = ((real)i + 0.5f) / (real)steps;
+			real t = from_left ? frac : (1.0f - frac);
+			real ease = 1.0f - (1.0f - t) * (1.0f - t); /* darker near blade, gently transparent outward */
+			pixel32 band_col;
+
+			if (sx1 <= sx0)
+				continue;
+			band_col = ff_lerp_argb(col_edge, col_far, ease);
+			draw_screen_quad(sx0, 0, sx1, screen_h, band_col);
+		}
+	}
+
+	if (blade_edge_x > 2 && blade_edge_x < (short)(screen_w - 2))
+	{
+		halo_col = ff_apply_alpha(acc, p * 0.24f);
+		seam_col = ff_apply_alpha(acc, p * 0.92f);
+		if (from_left)
+		{
+			draw_screen_quad(blade_edge_x, 0, (short)MIN(screen_w, blade_edge_x + 6), screen_h, halo_col);
+			draw_screen_quad(blade_edge_x, 0, (short)MIN(screen_w, blade_edge_x + 2), screen_h, seam_col);
+		}
+		else
+		{
+			draw_screen_quad((short)MAX(0, blade_edge_x - 6), 0, blade_edge_x, screen_h, halo_col);
+			draw_screen_quad((short)MAX(0, blade_edge_x - 2), 0, blade_edge_x, screen_h, seam_col);
+		}
+	}
+}
+
 

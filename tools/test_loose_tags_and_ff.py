@@ -814,7 +814,7 @@ def test_windows_release_packaging_and_legacy_cleanup():
 
 def test_v2131_bug_sweep_guards():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.23.1"' in eng_h
+    assert '#define FORGE_VERSION_STRING "2.25.1"' in eng_h
 
     hud_c = (ROOT / "port/linux/game/firefight_hud.c").read_text(encoding="utf-8")
     for tok in ("console_is_active()", "network_chat_typing()", "ui_widgets_active()", "scroll_top"):
@@ -955,7 +955,7 @@ def test_v2160_profile_nameplate_skulls_and_spartan_guards():
 
 def test_v2170_social_events_armor_and_halostats_guards():
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.23.1"' in forge_h
+    assert '#define FORGE_VERSION_STRING "2.25.1"' in forge_h
 
     ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
     assert "#define FIREFIGHT_NAMEPLATE_COUNT 84" in ff_h
@@ -983,7 +983,7 @@ def test_v2170_social_events_armor_and_halostats_guards():
 
 def test_v2180_security_gametypes_and_challenges_guards():
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.23.1"' in forge_h
+    assert '#define FORGE_VERSION_STRING "2.25.1"' in forge_h
 
     ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
     for tok in ("FIREFIGHT_MP_GAMETYPE_COUNT", "firefight_gametype_stats", "firefight_stats_build_signed_headers"):
@@ -1092,7 +1092,7 @@ def test_v2200_ui_flags_emblems_3d_armor_and_preview_guards():
 
 def test_v2201_bug_sweep_polish_guards():
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.23.1"' in forge_h
+    assert '#define FORGE_VERSION_STRING "2.25.1"' in forge_h
 
     mc_c = (ROOT / "port/linux/game/menu_chief.c").read_text(encoding="utf-8")
     for tok in ("halo_screen_ui_offset_current", r"elite_special\\elite_special", "pose_valid"):
@@ -1119,7 +1119,7 @@ def test_v2202_chat_emblem_colors_and_gamemode_cleanup_guards():
     import re
 
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.23.1"' in forge_h
+    assert '#define FORGE_VERSION_STRING "2.25.1"' in forge_h
 
     soc_c = (ROOT / "port/linux/game/faber_social.c").read_text(encoding="utf-8")
     assert "faber_social_is_main_menu" in soc_c
@@ -1176,7 +1176,7 @@ def test_v2210_halo3_halo4_164_emblems_and_grid_guards():
     assert "s_hw_icon_cache[128]" in hud_c
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
-    assert '"client_version": "2.23.1"' in stats_c or '\\"client_version\\": \\"2.23.1\\"' in stats_c
+    assert '"client_version": "2.25.1"' in stats_c or '\\"client_version\\": \\"2.25.1\\"' in stats_c
     assert '"HALO 3 CLASSIC"' in stats_c
     assert '"HALO 4 CLASSIC"' in stats_c
 
@@ -1297,6 +1297,168 @@ def test_v2220_custom_ui_3d_chat_headers_and_online_presence_guards():
     social_js = (ROOT.parent / "halostats-web/functions/api/social.js").read_text(encoding="utf-8")
     assert "presence_status" in social_js
     assert "online_players" in social_js
+
+
+def test_v2240_hologram_elite_death_social_and_editor_guards():
+    eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
+    assert '#define FORGE_VERSION_STRING "2.25.1"' in eng_h
+
+    models_h = (ROOT / "source/models/models.h").read_text(encoding="utf-8")
+    models_c = (ROOT / "source/models/models.c").read_text(encoding="utf-8")
+    assert "model_port_ready_for_render" in models_h
+    assert "model_port_ready_for_render" in models_c
+
+    ro_c = (ROOT / "source/render/render_objects.c").read_text(encoding="utf-8")
+    assert "rasterizer_memory_alloc(armor_colors" in ro_c
+
+    fa_c = (ROOT / "port/linux/game/faber_armor.c").read_text(encoding="utf-8")
+    assert "faber_armor_on_map_load" in fa_c
+    override_idx = fa_c.index("faber_armor_render_override(")
+    assert "forge_resolve_engine_tag" not in fa_c[override_idx:]
+
+    game_c = (ROOT / "source/game/game.c").read_text(encoding="utf-8")
+    assert "faber_armor_on_map_load" in game_c
+    assert "loading_hologram_load_finish" in game_c
+
+    soc_c = (ROOT / "port/linux/game/faber_social.c").read_text(encoding="utf-8")
+    assert "s_drawer_reopen_after_profile" in soc_c
+
+    cfg_c = (ROOT / "port/linux/src/port_config.c").read_text(encoding="utf-8")
+    assert '"display.hologram_loading"' in cfg_c
+    assert '"display.hologram_loading_seconds"' in cfg_c
+
+    txt_c = (ROOT / "port/linux/src/text_hires.c").read_text(encoding="utf-8")
+    assert "text_hires_rasterize_banner" in txt_c
+
+    scen_c = (ROOT / "source/scenario/scenario.c").read_text(encoding="utf-8")
+    assert "scenario_rebind_structure_bsp_zero" in scen_c
+
+    hs_c = (ROOT / "source/hs/hs.c").read_text(encoding="utf-8")
+    assert "hologram_preview" in hs_c
+
+    assert (ROOT / "port/linux/game/loading_hologram.c").is_file()
+    assert (ROOT / "port/linux/src/loading_hologram_gl.c").is_file()
+
+
+def test_v2241_unified_hologram_download_and_cache_guards():
+    emb_py = (ROOT / "tools/embed_assets.py").read_text(encoding="utf-8")
+    assert "OpenCE-Regular.ttf" in emb_py
+
+    wb_py = (ROOT / "tools/windows_build.py").read_text(encoding="utf-8")
+    assert "OpenCE-OFL.txt" in wb_py
+
+    gi = (ROOT / ".gitignore").read_text(encoding="utf-8")
+    assert "Faber_data/hologram_cache/" in gi
+
+    upd_c = (ROOT / "port/linux/src/updater.c").read_text(encoding="utf-8")
+    assert "Faber_data/hologram_cache/" in upd_c
+
+    assert (ROOT / "port/assets/loading/loading_bar_track.png").is_file()
+    assert (ROOT / "port/assets/loading/loading_bar_fill.png").is_file()
+    assert (ROOT / "port/linux/src/loading_hologram_bar_data.h").is_file()
+
+    cfg_c = (ROOT / "port/linux/src/port_config.c").read_text(encoding="utf-8")
+    assert '{ "display.hologram_loading_seconds", _config_integer, "4"' in cfg_c
+
+    holo_c = (ROOT / "port/linux/game/loading_hologram.c").read_text(encoding="utf-8")
+    assert "TAG_DATA_ADDRESS(mat->compressed_vertex_data)" in holo_c
+    assert "VERTEX_BUFFER_BASE_ADDRESS" not in holo_c
+
+    gl_c = (ROOT / "port/linux/src/loading_hologram_gl.c").read_text(encoding="utf-8")
+    assert "loading_hologram_gl_morph_to(" in gl_c
+
+    d3d_c = (ROOT / "port/linux/src/d3d8_gl.c").read_text(encoding="utf-8")
+    assert "loading_hologram_present_overlay_if_active()" in d3d_c
+
+    ms_c = (ROOT / "port/linux/game/map_share.c").read_text(encoding="utf-8")
+    assert "loading_hologram_download_tick(" in ms_c
+
+    mcc_s_c = (ROOT / "port/linux/game/mcc_share.c").read_text(encoding="utf-8")
+    assert "loading_hologram_download_tick(" in mcc_s_c
+
+    frt_c = (ROOT / "port/forge/src/forge_runtime_tags.c").read_text(encoding="utf-8")
+    assert "loading_hologram_cache_on_xbox_map(" in frt_c
+
+
+def test_v2242_hud_pause_chat_and_ring_dive_guards():
+    txt_c = (ROOT / "port/linux/src/text_hires.c").read_text(encoding="utf-8")
+    assert "max_x - min_x" in txt_c
+    assert "max_y - min_y" in txt_c
+
+    cs_c = (ROOT / "port/linux/game/campaign_score.c").read_text(encoding="utf-8")
+    assert "CAMPAIGN_SCORE_PANEL_MARGIN = 14" in cs_c
+
+    fh_c = (ROOT / "port/forge/src/forge_hooks.c").read_text(encoding="utf-8")
+    assert "pause_dialog_bkd" in fh_c
+    assert "button_key" in fh_c
+    assert "target_list_y" in fh_c
+
+    soc_c = (ROOT / "port/linux/game/faber_social.c").read_text(encoding="utf-8")
+    assert "cy0 = (short)(104 + off_y)" in soc_c
+    assert "cy >= (short)(104 + off_y)" in soc_c
+
+    holo_c = (ROOT / "port/linux/game/loading_hologram.c").read_text(encoding="utf-8")
+    assert "#define HOLO_FILE_VERSION          3u" in holo_c
+    assert "holo_dxt1_sample_rgb(" in holo_c
+    assert "halo inner ring" in holo_c
+    assert "halo outer ring" in holo_c
+
+    gl_c = (ROOT / "port/linux/src/loading_hologram_gl.c").read_text(encoding="utf-8")
+    assert "ring_dive_active" in gl_c
+    assert "vRingMode" in gl_c
+
+
+def test_v2243_bsp_pacing_ce_bar_and_download_labels():
+    holo_c = (ROOT / "port/linux/game/loading_hologram.c").read_text(encoding="utf-8")
+    assert "0.45f * pt->meta + 0.32f * norm_r + 0.23f * holo_rng_01(&rng)" in holo_c
+    assert "[ESC] BACK TO MENU" in holo_c
+
+    bake_py = (ROOT / "tools/bake_loading_bar_assets.py").read_text(encoding="utf-8")
+    assert "def build_fill_image" in bake_py
+
+    txt_h = (ROOT / "port/linux/src/text_hires.h").read_text(encoding="utf-8")
+    assert "text_hires_rasterize_banner_ex" in txt_h
+
+    gl_c = (ROOT / "port/linux/src/loading_hologram_gl.c").read_text(encoding="utf-8")
+    assert "total_sec * 0.85f" in gl_c
+    assert "pending_bot_text" in gl_c
+    assert "pending_top_text" in gl_c
+    assert "GL_UNPACK_ROW_LENGTH" in gl_c
+    assert "fillMask" in gl_c
+
+    ms_c = (ROOT / "port/linux/game/map_share.c").read_text(encoding="utf-8")
+    dl_idx = ms_c.index("loading_hologram_download_tick(1,")
+    font_idx = ms_c.index("interface_get_tag_index(_interface_font_terminal)", ms_c.index("map_share_render("))
+    assert dl_idx < font_idx
+
+    mcc_s_c = (ROOT / "port/linux/game/mcc_share.c").read_text(encoding="utf-8")
+    mdl_idx = mcc_s_c.index("loading_hologram_download_tick(1,")
+    mfont_idx = mcc_s_c.index("interface_get_tag_index(_interface_font_terminal)", mcc_s_c.index("mcc_share_game_render_ex("))
+    assert mdl_idx < mfont_idx
+
+
+def test_v2244_profile_full_spartan_and_dark_blue_bar():
+    mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
+    assert "boolean show_stats = FALSE;" in mf_c
+    assert "menu_chief_draw_loadout(436, 108, 586, 396, &sel_ar, (profile_list.step != PROFILE_STEP_SELECT))" in mf_c
+
+    gl_c = (ROOT / "port/linux/src/loading_hologram_gl.c").read_text(encoding="utf-8")
+    assert "vec3(0.038, 0.112, 0.245)" in gl_c
+    assert "vec3(0.76, 0.91, 1.00)" in gl_c
+    assert "float y_text_bot = 0.096f;" in gl_c
+
+
+def test_v2245_firefight_hostile_marine_scoring():
+    ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
+    ff_c = (ROOT / "port/linux/game/firefight.c").read_text(encoding="utf-8")
+    cs_c = (ROOT / "port/linux/game/campaign_score.c").read_text(encoding="utf-8")
+    gen_c = (ROOT / "port/linux/game/firefight_generators.c").read_text(encoding="utf-8")
+
+    assert "firefight_team_is_hostile_to_players" in ff_h and "firefight_team_is_hostile_to_players" in ff_c
+    assert "firefight_is_tracked_enemy_unit" in ff_h and "firefight_is_tracked_enemy_unit" in ff_c
+    assert "firefight_team_is_hostile_to_players(attacker_team_index)" in gen_c
+    assert "firefight_is_tracked_enemy_unit(unit_index)" in cs_c
+    assert "base = -base;" in cs_c
 
 
 if __name__ == "__main__":

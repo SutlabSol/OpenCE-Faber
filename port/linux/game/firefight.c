@@ -497,6 +497,36 @@ real firefight_set_vitality_scale_get(
 	return ff_state.set_vitality_scale > 0.0f ? ff_state.set_vitality_scale : 1.0f;
 }
 
+boolean firefight_team_is_hostile_to_players(
+	short team_index)
+{
+	if (!firefight_active())
+		return FALSE;
+	if (team_index == _game_team_default || team_index == _game_team_player)
+		return FALSE;
+	if (team_index == _game_team_human)
+	{
+		return (global_variant.game_engine_variant.firefight.wave_faction == _firefight_faction_unsc_humans) ||
+			game_team_is_enemy(_game_team_player, _game_team_human);
+	}
+	return game_team_is_enemy(_game_team_player, team_index);
+}
+
+boolean firefight_is_tracked_enemy_unit(
+	long unit_index)
+{
+	short slot;
+
+	if (!firefight_active() || unit_index == NONE)
+		return FALSE;
+	for (slot = 0; slot < FIREFIGHT_MAX_TRACKED_ENEMIES; slot++)
+	{
+		if (ff_state.tracked_enemy_units[slot] == unit_index)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 real firefight_enemy_vitality_scale(
 	short team_index,
 	boolean is_shield)
@@ -508,17 +538,8 @@ real firefight_enemy_vitality_scale(
 	byte mult_idx;
 	real custom_scale = 1.0f;
 
-	if (!firefight_active())
+	if (!firefight_team_is_hostile_to_players(team_index))
 		return 1.0f;
-	if (team_index == _game_team_default || team_index == _game_team_player)
-		return 1.0f;
-	if (!ff_state.elite_player_mode && team_index == _game_team_human)
-		return 1.0f;
-	if (ff_state.elite_player_mode && team_index == _game_team_covenant &&
-		global_variant.game_engine_variant.firefight.wave_faction == _firefight_faction_unsc_humans)
-	{
-		return 1.0f;
-	}
 
 	if (opts)
 	{
@@ -1310,7 +1331,8 @@ void firefight_notify_actor_or_unit_killed(
 	if (!matched_tracked)
 	{
 		struct unit_datum *u = unit_try_and_get(dead_unit_index);
-		if (!u || u->unit.player_index != NONE || u->object.owner_team_index == _game_team_player)
+		if (!u || u->unit.player_index != NONE ||
+			!firefight_team_is_hostile_to_players(u->object.owner_team_index))
 			matched_tracked = FALSE;
 		else
 			matched_tracked = TRUE;

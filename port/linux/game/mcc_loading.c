@@ -5,6 +5,7 @@
 #include "mcc_cache.h"
 #include "mcc_loading.h"
 #include "mcc_load_network.h"
+#include "loading_hologram.h"
 #include "interface/progress_bar.h"
 #include <xtl.h>
 #include "rasterizer/xbox/rasterizer_xbox.h"
@@ -35,7 +36,10 @@ void mcc_loading_pulse(void)
     /* No frame/window setup, widgets, console commands or network dispatch.
      * The MCC work pulse above only writes a bounded transport message.
      * Present pumps platform window events through the existing device API. */
-    if (progress_bar_present_standalone(mcc_loading.progress))
+    if (loading_hologram_is_active()) {
+        loading_hologram_load_pulse((float)mcc_loading.progress, NULL);
+        mcc_loading.last_frame = GetTickCount();
+    } else if (progress_bar_present_standalone(mcc_loading.progress))
         mcc_loading.last_frame = GetTickCount();
     mcc_loading.drawing = 0;
 }
@@ -51,8 +55,11 @@ int mcc_loading_begin(char const *name)
     mcc_loading.stage = -1;
     mcc_loading.progress = mcc_loading_limits[0];
     mcc_loading.last_frame = GetTickCount() - 50;
-    progress_bar_eachframe();
-    progress_bar_begin(FALSE);
+    loading_hologram_load_begin(name);
+    if (!loading_hologram_is_active()) {
+        progress_bar_eachframe();
+        progress_bar_begin(FALSE);
+    }
     mcc_loading_stage(MCC_LOADING_RESOURCES);
     return 1;
 }
@@ -68,6 +75,8 @@ void mcc_loading_stage(enum mcc_loading_stage stage)
     mcc_loading.stage = stage;
     mcc_loading.progress = mcc_loading_limits[stage];
     error(_error_silent, "mcc loading: %s", names[stage]);
+    if (loading_hologram_is_active())
+        loading_hologram_load_pulse((float)mcc_loading.progress, names[stage]);
     mcc_loading_pulse();
 }
 
@@ -94,7 +103,9 @@ void mcc_loading_end(int success)
         mcc_loading.last_frame = GetTickCount() - 50;
         mcc_loading_pulse();
     }
-    progress_bar_end();
-    progress_bar_eachframe();
+    if (!loading_hologram_is_active()) {
+        progress_bar_end();
+        progress_bar_eachframe();
+    }
     memset(&mcc_loading, 0, sizeof(mcc_loading));
 }

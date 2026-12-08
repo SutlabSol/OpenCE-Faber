@@ -2128,10 +2128,12 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 		keyboard_actions_held = 0;
 		keys_held_over_switch(&input);
 		bindings_read();
-		/* (a chat line typed takes the keyboard as the console does, and [F7] UI Edit Mode locks game/menu keys) */
+		/* (a chat line typed takes the keyboard as the console does, and [F7] UI Edit Mode / Guide / Social Drawer lock game/menu keys) */
 		{
 			extern int ui_live_editor_active(void);
-			console_active = console_is_active() || network_chat_typing() || ui_live_editor_active();
+			extern int faber_guide_is_open(void);
+			extern unsigned char faber_social_is_drawer_open(void);
+			console_active = console_is_active() || network_chat_typing() || ui_live_editor_active() || faber_guide_is_open() || faber_social_is_drawer_open();
 		}
 		debug_camera_update(&input, console_active);
 		held = console_active ? 0 : keyboard_bound_actions(&input, gamepad);

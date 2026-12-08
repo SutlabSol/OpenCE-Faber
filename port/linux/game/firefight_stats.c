@@ -43,6 +43,7 @@ and web-ready JSON exporter:
 #include "campaign_medals.h"
 #include "faber_events.h"
 #include "faber_armor.h"
+#include "faber_guide.h"
 #include "interface/hud_messaging.h"
 
 /* ---------- constants */
@@ -1837,10 +1838,10 @@ static void load_profile_records(long profile_index)
 				int p0 = 16, p1 = 17, p2 = 38, p3 = 39;
 				if (sscanf(line + 7, "%d:%d:%d:%d", &p0, &p1, &p2, &p3) == 4)
 				{
-					g_pinned_achievements[0] = (short)PIN(p0, 0, HALO_ACHIEVEMENT_COUNT - 1);
-					g_pinned_achievements[1] = (short)PIN(p1, 0, HALO_ACHIEVEMENT_COUNT - 1);
-					g_pinned_achievements[2] = (short)PIN(p2, 0, HALO_ACHIEVEMENT_COUNT - 1);
-					g_pinned_achievements[3] = (short)PIN(p3, 0, HALO_ACHIEVEMENT_COUNT - 1);
+					g_pinned_achievements[0] = (p0 >= 0 && p0 < HALO_ACHIEVEMENT_COUNT) ? (short)p0 : NONE;
+					g_pinned_achievements[1] = (p1 >= 0 && p1 < HALO_ACHIEVEMENT_COUNT) ? (short)p1 : NONE;
+					g_pinned_achievements[2] = (p2 >= 0 && p2 < HALO_ACHIEVEMENT_COUNT) ? (short)p2 : NONE;
+					g_pinned_achievements[3] = (p3 >= 0 && p3 < HALO_ACHIEVEMENT_COUNT) ? (short)p3 : NONE;
 				}
 			}
 			else if (strncmp(line, "ARMOR:", 6) == 0)
@@ -2678,7 +2679,7 @@ static char *serialize_telemetry_json_payload(
 			"{\n"
 			"  \"game\": \"FaberCE\",\n"
 			"  \"schema_version\": 4,\n"
-			"  \"client_version\": \"2.23.1\",\n"
+			"  \"client_version\": \"2.25.1\",\n"
 			"  \"category\": \"%s\",\n"
 			"  \"player_id\": \"%s\",\n"
 			"  \"device_id\": \"%s\",\n"
@@ -2925,15 +2926,30 @@ static char *serialize_telemetry_json_payload(
 	pos += (size_t)snprintf(buf + pos, capacity - pos, "  ],\n");
 	{
 		char fcode[16];
+		char pin_json[64];
+		size_t pj = 0;
+		boolean first_pin = TRUE;
+		short pk;
 		firefight_stats_get_friend_code(profile_index, fcode, sizeof(fcode));
+		pin_json[pj++] = '[';
+		for (pk = 0; pk < 4 && pj + 12 < sizeof(pin_json); pk++)
+		{
+			if (g_pinned_achievements[pk] >= 0 && g_pinned_achievements[pk] < HALO_ACHIEVEMENT_COUNT)
+			{
+				pj += (size_t)snprintf(pin_json + pj, sizeof(pin_json) - pj, "%s%d",
+					first_pin ? "" : ",", (int)g_pinned_achievements[pk]);
+				first_pin = FALSE;
+			}
+		}
+		pin_json[pj++] = ']';
+		pin_json[pj] = '\0';
 		pos += (size_t)snprintf(buf + pos, capacity - pos,
 			"  \"country_code_idx\": %d,\n"
 			"  \"friend_code\": \"%s\",\n"
-			"  \"pinned_achievements\": [%d,%d,%d,%d],\n"
+			"  \"pinned_achievements\": %s,\n"
 			"  \"weapon_kills\": [%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld],\n",
 			(int)g_country_code_idx, fcode,
-			(int)g_pinned_achievements[0], (int)g_pinned_achievements[1],
-			(int)g_pinned_achievements[2], (int)g_pinned_achievements[3],
+			pin_json,
 			g_career_stats.weapon_kills[0], g_career_stats.weapon_kills[1],
 			g_career_stats.weapon_kills[2], g_career_stats.weapon_kills[3],
 			g_career_stats.weapon_kills[4], g_career_stats.weapon_kills[5],
@@ -3199,12 +3215,10 @@ boolean firefight_stats_open_web_profile(
 			web_base,
 			sep,
 			profile_name_encoded[0] ? profile_name_encoded : g_player_id);
-		if (platform_open_web_overlay(url))
-		{
-			if (out_status && status_size > 0)
-				snprintf(out_status, status_size, "OPENED HALOSTATS.CC (%s)", profile_name_raw);
-			return TRUE;
-		}
+		faber_guide_open_url(url, _faber_guide_tab_profile);
+		if (out_status && status_size > 0)
+			snprintf(out_status, status_size, "OPENED HALOSTATS.CC (%s)", profile_name_raw);
+		return TRUE;
 	}
 
 	if (out_status && status_size > 0)
@@ -5596,6 +5610,8 @@ void firefight_stats_get_pinned_achievements(long profile_index, short out_ids[4
 
 void firefight_stats_toggle_pinned_achievement(long profile_index, short ach_id)
 {
+	struct firefight_telemetry_session sync_session;
+	short empty_idx = NONE;
 	short i;
 	if (ach_id < 0 || ach_id >= HALO_ACHIEVEMENT_COUNT)
 		return;
@@ -5603,11 +5619,32 @@ void firefight_stats_toggle_pinned_achievement(long profile_index, short ach_id)
 	for (i = 0; i < 4; i++)
 	{
 		if (g_pinned_achievements[i] == ach_id)
+		{
+			short j;
+			for (j = i; j < 3; j++)
+				g_pinned_achievements[j] = g_pinned_achievements[j + 1];
+			g_pinned_achievements[3] = NONE;
+			save_profile_records(profile_index);
+			fill_sync_telemetry_session(profile_index, "auto_sync", &sync_session);
+			dispatch_telemetry_post_async(profile_index, &sync_session);
 			return;
+		}
+		if (empty_idx == NONE && (g_pinned_achievements[i] < 0 || g_pinned_achievements[i] >= HALO_ACHIEVEMENT_COUNT))
+			empty_idx = i;
 	}
-	memmove(&g_pinned_achievements[1], &g_pinned_achievements[0], sizeof(short) * 3);
+	if (empty_idx != NONE)
+	{
+		if (empty_idx > 0)
+			memmove(&g_pinned_achievements[1], &g_pinned_achievements[0], sizeof(short) * (size_t)empty_idx);
+	}
+	else
+	{
+		memmove(&g_pinned_achievements[1], &g_pinned_achievements[0], sizeof(short) * 3);
+	}
 	g_pinned_achievements[0] = ach_id;
 	save_profile_records(profile_index);
+	fill_sync_telemetry_session(profile_index, "auto_sync", &sync_session);
+	dispatch_telemetry_post_async(profile_index, &sync_session);
 }
 
 short firefight_stats_get_country_code_idx(long profile_index)

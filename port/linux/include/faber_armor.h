@@ -59,6 +59,7 @@ struct faber_armor_loadout
 };
 
 void faber_armor_initialize(void);
+void faber_armor_on_map_load(void);
 void faber_armor_get_loadout(long profile_index, struct faber_armor_loadout *out_loadout);
 void faber_armor_set_loadout(long profile_index, struct faber_armor_loadout const *loadout);
 void faber_armor_apply_elite_preset(struct faber_armor_loadout *loadout, short preset);

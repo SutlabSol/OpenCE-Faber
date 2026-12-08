@@ -274,6 +274,12 @@ static const struct config_setting config_settings[] =
 	{ "display.widescreen_loading", _config_boolean, "true", "HALO_WIDESCREEN_LOADING", _environment_value, _platform_all,
 		"Widen the stock loading screen, keeping its original picture, sweep\n"
 		"and glow trails. False keeps the central 4:3 framing." },
+	{ "display.hologram_loading", _config_boolean, "true", "HALO_HOLOGRAM_LOADING", _environment_value, _platform_all,
+		"Show the 3D holographic BSP dot-matrix loading animation when opening\n"
+		"a map (Singleplayer, Multiplayer, Forge, Xbox, CE, and MCC)." },
+	{ "display.hologram_loading_seconds", _config_integer, "4", "HALO_HOLOGRAM_LOADING_SECONDS", _environment_value,
+		_platform_all,
+		"Minimum duration floor in seconds (0..15) of the holographic BSP loading animation." },
 	{ "display.shadow_resolution", _config_integer, "128", "HALO_SHADOW_RESOLUTION", _environment_value,
 		_platform_all,
 		"The most the objects' shadows are drawn at, in pixels each way: 128 as\n"

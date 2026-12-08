@@ -52,13 +52,15 @@ extern int g_forge_session_enabled;
 extern int platform_pick_png_file(int start_dialog, char *out_path, unsigned long out_size);
 extern int platform_ui_pointer_left_down(void);
 extern unsigned long system_milliseconds(void);
+extern FILE *platform_fopen_host(const char *path, const char *mode);
 
 #define ED_MAX_WIDGETS 128
-#define ED_MAX_BTNS 12
+#define ED_MAX_BTNS 16
 
 struct ed_widget_entry
 {
 	struct widget_instance *inst;
+	int is_menu_overlay;
 	char widget_id[160];
 	short x_off, y_off;
 	boolean visible;
@@ -92,7 +94,9 @@ enum
 	_ed_act_hide,
 	_ed_act_backdrop,
 	_ed_act_save,
-	_ed_act_close
+	_ed_act_close,
+	_ed_act_new_theme,
+	_ed_act_reset_default
 };
 
 static int s_active = 0;
@@ -124,7 +128,8 @@ static char const *const k_standard_hud_ids[] = {
 };
 static char const *const k_standard_overlay_ids[] = {
 	"firefight_status", "firefight_generators", "medals_popup",
-	"social_tab", "social_chat", "social_feed", "fps_counter", "theater_bar", "armor_showcase"
+	"social_tab", "social_chat", "social_feed", "fps_counter", "theater_bar", "armor_showcase",
+	"menu_nameplate", "faber_logo"
 };
 
 static unsigned long const k_preset_colors[] = {
@@ -176,6 +181,7 @@ static void ed_collect_widgets_rec(struct widget_instance *w, short parent_x, sh
 			{
 				struct ed_widget_entry *e = &s_widgets[s_widget_count++];
 				e->inst = w;
+				e->is_menu_overlay = 0;
 				ed_normalize_widget_name(name, e->widget_id, sizeof(e->widget_id));
 				e->x_off = x_off;
 				e->y_off = y_off;
@@ -191,6 +197,46 @@ static void ed_collect_widgets_rec(struct widget_instance *w, short parent_x, sh
 				ed_collect_widgets_rec(child, abs_x, abs_y);
 		}
 		w = next;
+	}
+}
+
+static void ed_append_menu_overlays(void)
+{
+	long rec_count = hud_theme_recorded_count();
+	long i;
+
+	for (i = 0; i < rec_count && s_widget_count < ED_MAX_WIDGETS; i++)
+	{
+		char id[64];
+		int is_ov = 0;
+		short x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+
+		if (!hud_theme_recorded_get(i, id, sizeof(id), &is_ov, &x0, &y0, &x1, &y1))
+			continue;
+		if (!is_ov)
+			continue;
+		if (ED_STRCASECMP(id, "menu_nameplate") != 0 && ED_STRCASECMP(id, "faber_logo") != 0)
+			continue;
+		{
+			struct ui_theme_overlay_override const *ov = ui_theme_overlay_get(id);
+			struct ed_widget_entry *e = &s_widgets[s_widget_count++];
+
+			memset(e, 0, sizeof(*e));
+			e->inst = NULL;
+			e->is_menu_overlay = 1;
+			snprintf(e->widget_id, sizeof(e->widget_id), "%s", id);
+			e->x_off = (ov && ov->has_x) ? ov->x : 0;
+			e->y_off = (ov && ov->has_y) ? ov->y : 0;
+			e->visible = !(ov && ov->hidden);
+			e->bounds.x0 = x0;
+			e->bounds.y0 = y0;
+			e->bounds.x1 = x1;
+			e->bounds.y1 = y1;
+			e->screen_x0 = x0;
+			e->screen_y0 = y0;
+			e->screen_x1 = x1;
+			e->screen_y1 = y1;
+		}
 	}
 }
 
@@ -272,10 +318,13 @@ static void ed_handle_png_copy(char const *src_path, int is_hud)
 	FILE *f;
 	long sz;
 	unsigned char *buf;
+	unsigned char *rgba;
+	unsigned long pw = 0, ph = 0;
 	char const *base;
 	char rel[256];
 
-	f = fopen(src_path, "rb");
+	/* Use platform_fopen_host so real OS paths from SDL file picker are not mangled by Xbox path translation. */
+	f = platform_fopen_host(src_path, "rb");
 	if (!f)
 	{
 		ed_set_status("FAILED TO OPEN CHOSEN PNG");
@@ -284,7 +333,7 @@ static void ed_handle_png_copy(char const *src_path, int is_hud)
 	if (fseek(f, 0, SEEK_END) != 0 || (sz = ftell(f)) <= 0 || sz > (16L << 20) || fseek(f, 0, SEEK_SET) != 0)
 	{
 		fclose(f);
-		ed_set_status("INVALID PNG SIZE");
+		ed_set_status("INVALID PNG SIZE (MAX 16MB)");
 		return;
 	}
 	buf = (unsigned char *)malloc((size_t)sz);
@@ -296,6 +345,15 @@ static void ed_handle_png_copy(char const *src_path, int is_hud)
 		return;
 	}
 	fclose(f);
+
+	rgba = hud_hires_decode_png_rgba(buf, (unsigned long)sz, &pw, &ph);
+	if (!rgba)
+	{
+		free(buf);
+		ed_set_status("INVALID PNG: USE 8-BIT NON-INTERLACED PNG (<=8192PX)");
+		return;
+	}
+	free(rgba);
 
 	base = strrchr(src_path, '/');
 	{
@@ -370,7 +428,37 @@ static void ed_record_menu_edit(struct ed_widget_entry const *e)
 
 static void ed_resize_menu_widget(struct ed_widget_entry *e, short dl, short dt, short dr, short db)
 {
-	if (!e || !e->inst)
+	if (!e)
+		return;
+	if (e->is_menu_overlay)
+	{
+		struct ui_theme_overlay_override *ov = ui_theme_overlay_get_mut(e->widget_id);
+		long cur_w, cur_h, next_w, next_h;
+		if (!ov)
+			return;
+		cur_w = (ov->has_w && ov->w > 0) ? ov->w : (long)(e->bounds.x1 - e->bounds.x0);
+		cur_h = (ov->has_h && ov->h > 0) ? ov->h : (long)(e->bounds.y1 - e->bounds.y0);
+		if (cur_w < 24) cur_w = 24;
+		if (cur_h < 10) cur_h = 10;
+		next_w = MAX(24L, cur_w - (long)dl + (long)dr);
+		next_h = MAX(10L, cur_h - (long)dt + (long)db);
+		if (dl != 0 && next_w != cur_w)
+		{
+			ov->has_x = 1;
+			ov->x = (short)(ov->x + (short)(cur_w - next_w));
+		}
+		if (dt != 0 && next_h != cur_h)
+		{
+			ov->has_y = 1;
+			ov->y = (short)(ov->y + (short)(cur_h - next_h));
+		}
+		ov->has_w = 1;
+		ov->w = (short)next_w;
+		ov->has_h = 1;
+		ov->h = (short)next_h;
+		return;
+	}
+	if (!e->inst)
 		return;
 	if (dl != 0)
 		e->bounds.x0 = (short)MIN(e->bounds.x1 - 16, e->bounds.x0 + dl);
@@ -440,6 +528,17 @@ static void ed_nudge_selected(short dx, short dy, int resize_mode)
 			struct ed_widget_entry *e = &s_widgets[s_selected_widget];
 			if (resize_mode)
 				ed_resize_menu_widget(e, 0, 0, dx, dy);
+			else if (e->is_menu_overlay)
+			{
+				struct ui_theme_overlay_override *ov = ui_theme_overlay_get_mut(e->widget_id);
+				if (ov)
+				{
+					ov->has_x = 1;
+					ov->x = (short)(ov->x + dx);
+					ov->has_y = 1;
+					ov->y = (short)(ov->y + dy);
+				}
+			}
 			else
 			{
 				e->x_off = (short)(e->x_off + dx);
@@ -478,6 +577,13 @@ static void ed_nudge_selected(short dx, short dy, int resize_mode)
 			}
 		}
 	}
+}
+
+void ui_live_editor_reset_widgets(void)
+{
+	s_widget_count = 0;
+	s_selected_widget = -1;
+	s_dragging = 0;
 }
 
 void ui_live_editor_toggle(void)
@@ -535,6 +641,7 @@ void ui_live_editor_poll_hotkeys(void)
 		ui_live_editor_toggle();
 	if (pressed & PLATFORM_UI_ED_KEY_F8)
 	{
+		ui_live_editor_reset_widgets();
 		ui_theme_request_reload();
 		ed_set_status("RELOADING UI THEME...");
 	}
@@ -642,9 +749,16 @@ static void ed_execute_button(int act, int in_menu)
 		{
 			if (s_selected_widget >= 0 && s_selected_widget < s_widget_count)
 			{
-				s_picking_png = 1;
-				s_picking_is_hud = 0;
-				platform_pick_png_file(1, NULL, 0);
+				if (s_widgets[s_selected_widget].is_menu_overlay)
+				{
+					ed_set_status("SELECTED OVERLAY: DRAG TO MOVE, CORNERS=RESIZE, COLOR=TINT, SAVE XML");
+				}
+				else
+				{
+					s_picking_png = 1;
+					s_picking_is_hud = 0;
+					platform_pick_png_file(1, NULL, 0);
+				}
 			}
 			else
 				ed_set_status("SELECT A WIDGET FIRST");
@@ -682,21 +796,30 @@ static void ed_execute_button(int act, int in_menu)
 		if (in_menu && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
 		{
 			struct ed_widget_entry *e = &s_widgets[s_selected_widget];
-			real_argb_color rc;
-			struct ui_theme_menu_widget_edit *me = ui_theme_menu_edit_get_mut(e->widget_id);
-
-			rc.alpha = (real)((col >> 24) & 0xFFu) / 255.0f;
-			rc.red = (real)((col >> 16) & 0xFFu) / 255.0f;
-			rc.green = (real)((col >> 8) & 0xFFu) / 255.0f;
-			rc.blue = (real)(col & 0xFFu) / 255.0f;
-			e->text_color = rc;
-			ui_widget_live_apply(e->inst, e->x_off, e->y_off, e->visible, NULL, &rc);
-			if (me)
+			if (e->is_menu_overlay)
 			{
-				me->has_color = 1;
-				snprintf(me->color, sizeof(me->color), "#%08lX", col);
+				struct ui_theme_overlay_override *ov = ui_theme_overlay_get_mut(e->widget_id);
+				if (ov) { ov->has_text = 1; ov->text_argb = col; }
+				ed_set_status("CYCLED OVERLAY TINT");
 			}
-			ed_set_status("UPDATED WIDGET COLOR");
+			else
+			{
+				real_argb_color rc;
+				struct ui_theme_menu_widget_edit *me = ui_theme_menu_edit_get_mut(e->widget_id);
+
+				rc.alpha = (real)((col >> 24) & 0xFFu) / 255.0f;
+				rc.red = (real)((col >> 16) & 0xFFu) / 255.0f;
+				rc.green = (real)((col >> 8) & 0xFFu) / 255.0f;
+				rc.blue = (real)(col & 0xFFu) / 255.0f;
+				e->text_color = rc;
+				ui_widget_live_apply(e->inst, e->x_off, e->y_off, e->visible, NULL, &rc);
+				if (me)
+				{
+					me->has_color = 1;
+					snprintf(me->color, sizeof(me->color), "#%08lX", col);
+				}
+				ed_set_status("UPDATED WIDGET COLOR");
+			}
 		}
 		else if (!in_menu && s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
 		{
@@ -719,10 +842,23 @@ static void ed_execute_button(int act, int in_menu)
 		if (in_menu && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
 		{
 			struct ed_widget_entry *e = &s_widgets[s_selected_widget];
-			e->visible = !e->visible;
-			ui_widget_live_apply(e->inst, e->x_off, e->y_off, e->visible, NULL, NULL);
-			ed_record_menu_edit(e);
-			ed_set_status(e->visible ? "WIDGET SHOWN" : "WIDGET HIDDEN");
+			if (e->is_menu_overlay)
+			{
+				struct ui_theme_overlay_override *ov = ui_theme_overlay_get_mut(e->widget_id);
+				if (ov)
+				{
+					ov->hidden = !ov->hidden;
+					e->visible = !ov->hidden;
+					ed_set_status(ov->hidden ? "OVERLAY HIDDEN" : "OVERLAY SHOWN");
+				}
+			}
+			else
+			{
+				e->visible = !e->visible;
+				ui_widget_live_apply(e->inst, e->x_off, e->y_off, e->visible, NULL, NULL);
+				ed_record_menu_edit(e);
+				ed_set_status(e->visible ? "WIDGET SHOWN" : "WIDGET HIDDEN");
+			}
 		}
 		else if (!in_menu && s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
 		{
@@ -745,14 +881,35 @@ static void ed_execute_button(int act, int in_menu)
 		char active_id[UI_THEME_ID_MAX];
 		ui_theme_ensure_editable_active(active_id, sizeof(active_id));
 		if (in_menu)
+		{
 			ui_theme_menu_edits_save_xml();
+			ui_theme_overlays_save_xml();
+		}
 		else
 		{
 			ui_theme_hud_save_xml();
 			ui_theme_overlays_save_xml();
 		}
+		ui_live_editor_reset_widgets();
 		ui_theme_request_reload();
 		ed_set_status("SAVED OVERRIDES & RELOADED THEME!");
+	}
+	else if (act == _ed_act_new_theme)
+	{
+		char new_id[UI_THEME_ID_MAX];
+		char status[160];
+
+		ui_live_editor_reset_widgets();
+		ui_theme_create_new("custom_theme", new_id, sizeof(new_id), status, sizeof(status));
+		ed_set_status(status);
+	}
+	else if (act == _ed_act_reset_default)
+	{
+		char status[160];
+
+		ui_live_editor_reset_widgets();
+		ui_theme_reset_to_default(status, sizeof(status));
+		ed_set_status(status);
 	}
 }
 
@@ -984,6 +1141,7 @@ void ui_live_editor_draw(void)
 		scr_h = 480;
 		s_widget_count = 0;
 		ed_collect_widgets_rec(screen, 0, 0);
+		ed_append_menu_overlays();
 		if (s_selected_widget >= s_widget_count)
 			s_selected_widget = s_widget_count > 0 ? 0 : -1;
 
@@ -1065,6 +1223,8 @@ void ui_live_editor_draw(void)
 	/* Bottom Status Bar */
 	bar.x0 = 0; bar.y0 = (short)(scr_h - 22); bar.x1 = scr_w; bar.y1 = scr_h;
 	draw_quad(&bar, 0xD8060F1CUL);
+	ed_add_btn((short)(scr_w - 160), (short)(scr_h - 20), 74, 18, "NEW THEME", _ed_act_new_theme, font_idx, &cyan);
+	ed_add_btn((short)(scr_w - 82), (short)(scr_h - 20), 78, 18, "DEFAULT UI", _ed_act_reset_default, font_idx, &gold);
 	if (in_menu && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
 	{
 		struct ed_widget_entry const *sel = &s_widgets[s_selected_widget];
@@ -1084,5 +1244,5 @@ void ui_live_editor_draw(void)
 	{
 		snprintf(info, sizeof(info), "THEME:%s | %s", ui_theme_active_id(), s_status_msg);
 	}
-	ed_draw_text(font_idx, 8, (short)(scr_h - 19), (short)(scr_w - 8), scr_h, 0, &cyan, info);
+	ed_draw_text(font_idx, 8, (short)(scr_h - 19), (short)(scr_w - 166), scr_h, 0, &cyan, info);
 }

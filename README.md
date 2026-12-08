@@ -22,7 +22,7 @@
 
 ## Expanding on OpenCE & Continued Compatibility
 
-**OpenCE : Faber (`FaberCE v2.23.1`)** builds directly on the native C decompilation and cross-platform architecture of **OpenCE** (`build-486` / `cda675c8`, based on Xbox build `01.01.14.2342`), transforming Halo: Combat Evolved into a connected Firefight, Forge, Theater, and Competitive Sandbox suite while preserving **100% compatibility** with standard OpenCE installations:
+**OpenCE : Faber (`FaberCE v2.25.1`)** builds directly on the native C decompilation and cross-platform architecture of **OpenCE** (`build-486` / `cda675c8`, based on Xbox build `01.01.14.2342`), transforming Halo: Combat Evolved into a connected Firefight, Forge, Theater, and Competitive Sandbox suite while preserving **100% compatibility** with standard OpenCE installations:
 
 - **Shared Root & Zero Conflicts:** OpenCE : Faber reads your existing `maps/`, `custom_maps/`, `mcc_maps/`, `saves/`, `config.toml`, `brokers.txt`, and `masters.txt` directly. All Faber-exclusive tag caches, custom UI panels, marker bundles, cosmetics, and creator attributions live cleanly inside `Faber_data/`.
 - **Network Cross-Play & Forge Isolation:** Standard Multiplayer supports OpenCE protocol version `44` with `43–44` cross-play compatibility, while live Forge Multiplayer sessions isolate into `FORGE_NETWORK_VERSION` (`0x4631`) so stock lobbies are never disrupted.

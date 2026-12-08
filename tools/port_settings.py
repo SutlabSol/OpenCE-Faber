@@ -236,8 +236,8 @@ SCREENS = {
         "spacing": 30,
         "dynamic_help": True,
         "help_font": "ui\\small_ui",
-        "help_top": 334,
-        "help_height": 76,
+        "help_top": 346,
+        "help_height": 64,
         "rows": [
             ("UI MAP:", "display.ui_map", [("DEFAULT (XBOX)", "")],
              "Choose the main menu map from maps/ (Xbox v5)\nor custom_maps/ (Custom Edition v609).", None),
@@ -253,6 +253,8 @@ SCREENS = {
             ("LIVE UI EDIT MODE [F7]", "ui_edit_mode", "port ui edit start", None),
             ("EXPORT STARTER THEME PACK", "ui_theme_export", "port ui theme export", None),
             ("RELOAD ACTIVE THEME [F8]", "ui_theme_reload", "port ui theme reload", None),
+            ("CREATE NEW THEME", "ui_theme_new", "port ui theme new", None),
+            ("RESET UI TO DEFAULT", "ui_theme_reset", "port ui theme reset", None),
         ],
     },
     "forge_settings": {

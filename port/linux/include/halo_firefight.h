@@ -1053,6 +1053,8 @@ boolean firefight_elite_mode_active(void);
 long firefight_session_elapsed_seconds(void);
 void firefight_format_session_time(wchar_t *out_buf, long count);
 void firefight_setup_faction_allegiances(void);
+boolean firefight_team_is_hostile_to_players(short team_index);
+boolean firefight_is_tracked_enemy_unit(long unit_index);
 real firefight_enemy_vitality_scale(short team_index, boolean is_shield);
 void firefight_apply_unit_vitality_scaling(long unit_index);
 long firefight_resolve_player_biped_tag(long player_index, long default_biped_tag);
@@ -1344,6 +1346,7 @@ void firefight_draw_social_button(short x, short y, short w, short h, boolean fo
 void firefight_draw_social_divider(short x0, short y0, short x1, short height, real alpha);
 void firefight_draw_social_header(short x, short y, short w, short h, boolean gold_accent, real alpha);
 void firefight_draw_social_icon(short icon_index, short x, short y, short size, pixel32 tint_argb);
+void firefight_draw_edge_gradient_dim(short screen_w, short screen_h, short blade_edge_x, boolean from_left, real progress);
 
 /* ---------- Public API: firefight_network.c */
 

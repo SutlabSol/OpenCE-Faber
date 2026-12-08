@@ -70,6 +70,10 @@ float halo_screen_pixel_scale(void);
 /* reload custom theme fonts (fonts/fonts.json) and reset the glyph atlas */
 void text_hires_reload_theme(void);
 
+/* Rasterize a single-line banner string into an 8-bit alpha buffer (malloc'd, caller frees). */
+unsigned char *text_hires_rasterize_banner(const char *text, int pixel_height, int *out_width, int *out_height);
+unsigned char *text_hires_rasterize_banner_ex(const char *text, int pixel_height, int use_ui_font, int *out_width, int *out_height);
+
 #if defined(HALO_SWITCH) || defined(HALO_ANDROID) || defined(HALO_PS5)
 /* the deko3d and Vulkan renderers' text_hires_atlas_texture: the atlas's coverage (*size
 texels square, a byte each) if data is its placeholder bitmap's, else NULL,

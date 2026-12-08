@@ -121,6 +121,7 @@ struct game_options;
 #include "cseries/cseries.h"
 #include "game/game.h"
 #include "game_modes.h" /* port: port/linux/game/game_modes.c */
+#include "loading_hologram.h" /* port: 3D holographic BSP loading screen */
 #include "ai/ai.h"
 #include "bink/bink_playback.h"
 #include "bungie_net/network/transport.h"
@@ -686,6 +687,7 @@ boolean game_load(
 
 	random_seed_debug_log(TRUE);
 	render_prepare_end(); /* port: clear recipes even when the next load fails */
+	loading_hologram_load_begin(options->map_name); /* port: start 4s holographic BSP/ring load */
 	mcc_loading_begin(options->map_name); /* port: no-op for Xbox/CE loads */
 	csmemcpy(&game_globals->options, options, sizeof(*options));
 	{
@@ -704,6 +706,10 @@ boolean game_load(
 	}
 
 	mcc_loading_end(game_globals->map_loaded); /* port: includes failed MCC loads */
+	if (game_globals->map_loaded && !game_time_menu_scene())
+		loading_hologram_load_finish(options->map_name); /* port: holographic BSP loading screen */
+	else
+		loading_hologram_load_abort();
 	return game_globals->map_loaded;
 }
 
@@ -775,6 +781,11 @@ void game_initialize_for_new_map(
 	/* port: no skulls dropped or found yet (port/linux/game/skulls.c) */
 	skulls_initialize_for_new_map();
 	firefight_stats_on_map_initialize();
+	{
+		extern void faber_armor_on_map_load(void);
+
+		faber_armor_on_map_load();
+	}
 	/* port: nor randomizer riders or infection forms counted
 	(port/linux/game/randomizer.c) */
 	{
@@ -972,8 +983,12 @@ void game_precache_new_map(
 				0x105,
 				cache_files_precache_in_progress() &&
 					cache_files_precache_is_copying_map(map_name));
-			ui_widget_load_progress_widget();
-			progress_bar_begin(global_scenario_index != NONE);
+			loading_hologram_load_begin(map_name); /* port: holographic loading replaces legacy gravy */
+			if (!loading_hologram_is_active())
+			{
+				ui_widget_load_progress_widget();
+				progress_bar_begin(global_scenario_index != NONE);
+			}
 #ifdef HALO_SWITCH
 			/* port: the map's shaders are compiled under the loading screen,
 			which stays up for them once the map is read, for ten seconds at
@@ -1008,9 +1023,17 @@ void game_precache_new_map(
 					game_globals->loading_progress = progress;
 				}
 #endif
-				main_pregame_render();
-				main_rasterizer_throttle();
-				main_present_frame();
+				if (loading_hologram_is_active())
+				{
+					loading_hologram_load_pulse((float)game_globals->loading_progress, NULL);
+					Sleep(1);
+				}
+				else
+				{
+					main_pregame_render();
+					main_rasterizer_throttle();
+					main_present_frame();
+				}
 			}
 #ifdef HALO_SWITCH
 			while (!map_status || (map_status == _cached_map_file_success && d3d8_gl_map_waiting()));
@@ -1018,7 +1041,8 @@ void game_precache_new_map(
 			while (!map_status);
 #endif
 
-			progress_bar_end();
+			if (!loading_hologram_is_active())
+				progress_bar_end();
 			{
 				/* port: the loading screen's time (the copy, and on the Switch the map's shaders), in the port's log */
 				extern void platform_log(char const *format, ...);
@@ -1027,7 +1051,10 @@ void game_precache_new_map(
 			}
 			ui_widgets_close_all();
 			if (map_status == _cached_map_file_failed)
+			{
+				loading_hologram_load_abort();
 				display_error_damaged_media();
+			}
 			cache_files_precache_map_end();
 			match_assert(
 				"c:\\halo\\SOURCE\\game\\game.c",

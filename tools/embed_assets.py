@@ -76,11 +76,14 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
 def font_files() -> List[str]:
-    """The font files fonts.json uses, each once."""
-    if not (ROOT / FONT_LIST).is_file():
-        return []
-    fonts = json.loads((ROOT / FONT_LIST).read_text())["fonts"]
-    return sorted({font["file"] for font in fonts})
+    """The font files fonts.json uses, plus OpenCE-Regular.ttf for Halo CE titles."""
+    files = set()
+    if (ROOT / FONT_LIST).is_file():
+        fonts = json.loads((ROOT / FONT_LIST).read_text())["fonts"]
+        files.update(font["file"] for font in fonts)
+    if (ROOT / FONT_ASSETS / "OpenCE-Regular.ttf").is_file():
+        files.add("OpenCE-Regular.ttf")
+    return sorted(files)
 
 
 # hud_hires.h's HUD_HIRES_CONTEXT_* bits: where a picture's buttons are right
@@ -311,6 +314,8 @@ def main() -> None:
         lines.append("};")
         lines.append("")
     fonts = json.loads((ROOT / FONT_LIST).read_text())["fonts"] if files else []
+    if "OpenCE-Regular.ttf" in files and not any(f["file"] == "OpenCE-Regular.ttf" for f in fonts):
+        fonts = list(fonts) + [{"tag": "ui\\opence_title", "file": "OpenCE-Regular.ttf"}]
     lines.append("const struct text_hires_embedded text_hires_embedded[] =")
     lines.append("{")
     for font in fonts:

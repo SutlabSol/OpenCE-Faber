@@ -126,13 +126,13 @@ skulls' icons are): its corner's margins (the skulls'), its width, its
 strip of segments on top, and each row's padding */
 enum
 {
-	CAMPAIGN_SCORE_PANEL_MARGIN = 12,
+	CAMPAIGN_SCORE_PANEL_MARGIN = 14,
 	CAMPAIGN_SCORE_PANEL_WIDTH = 188,
 	CAMPAIGN_SCORE_STRIP_HEIGHT = 7,
 	CAMPAIGN_SCORE_STRIP_SEGMENTS = 24,
 	CAMPAIGN_SCORE_STRIP_GAP = 2,
 	CAMPAIGN_SCORE_ROW_GAP = 2,
-	CAMPAIGN_SCORE_ROW_PADDING = 3,
+	CAMPAIGN_SCORE_ROW_PADDING = 4,
 	/* (the shortest a row is) */
 	CAMPAIGN_SCORE_ROW_MINIMUM = 18,
 	/* (the least room between a row's name and its value) */
@@ -1142,6 +1142,15 @@ void campaign_score_unit_damaged(
 		base = campaign_score_actor_points(values->enemies, values->enemy_count, variant_index);
 		if (!base)
 			base = campaign_score_actor_points(values->allies, values->ally_count, variant_index);
+	}
+	/* In Firefight, hostile UNSC Marines/ODSTs/Crew (or hostile UNSC vehicles)
+	are enemies, not allies: convert their negative ally table values into positive
+	enemy kill points so kills award score, multipliers, weapon stats, and medals. */
+	if (base < 0 && firefight_active() &&
+		(firefight_is_tracked_enemy_unit(unit_index) ||
+			firefight_team_is_hostile_to_players(unit->object.owner_team_index)))
+	{
+		base = -base;
 	}
 	if (base < 0)
 	{

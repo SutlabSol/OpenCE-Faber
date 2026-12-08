@@ -142,6 +142,7 @@ boolean faber_social_is_drawer_open(void);
 boolean faber_social_is_chat_open(void);
 boolean faber_social_is_typing(void);
 boolean faber_social_recently_closed_esc(void);
+boolean faber_social_has_active_invite(void);
 boolean faber_social_handle_back(void);
 void faber_social_toggle_drawer(void);
 short faber_social_get_status(void);

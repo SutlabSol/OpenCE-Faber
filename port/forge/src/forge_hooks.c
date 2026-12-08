@@ -4581,11 +4581,79 @@ void menu_tags_loaded(char const *map_name)
 							if (new_children)
 							{
 								int16_t old_y0 = *(int16_t const *)(c_arr + 0 * 0x50u + 0x36);
-								int16_t spacing = (total_btns <= 4) ? 29 : (total_btns == 5 ? 24 : 21);
+								int16_t spacing = (total_btns <= 4) ? 29 : (total_btns == 5 ? 26 : (total_btns == 6 ? 24 : 21));
 								int16_t base_y = (old_y0 >= 60) ? (int16_t)(old_y0 - (added_here >= 2 ? 24 : 20)) : 0;
+								int16_t btn_h = 27;
 								long list_tag_idx = grown[i].tag_index;
 								long s_idx;
 								int ins = found_at;
+								int16_t list_h;
+
+								{
+									int32_t btn0_tag = *(int32_t const *)(c_arr + 0x0C);
+									long btn0_abs = btn0_tag & 0xFFFF;
+									if (btn0_tag != NONE && btn0_abs >= 0 && btn0_abs < existing_count && grown[btn0_abs].base_address)
+									{
+										uint8_t const *btn0_def = (uint8_t const *)grown[btn0_abs].base_address;
+										int16_t h_cand = (int16_t)(*(int16_t const *)(btn0_def + 0x28) - *(int16_t const *)(btn0_def + 0x24));
+										if (h_cand >= 12 && h_cand <= 48)
+											btn_h = h_cand;
+									}
+								}
+
+								if (old_y0 < 60 && total_btns > 1)
+								{
+									int16_t min_avail = 32767;
+									for (s_idx = 0; s_idx < existing_count; s_idx++)
+									{
+										uint8_t *sw_def;
+										int32_t sc_count, sc;
+										uint8_t *sc_arr;
+										int has_list = 0, has_bkd = 0, has_key = 0;
+										int16_t bkd_y = 0, prompt_y = 0;
+
+										if (grown[s_idx].group_tag != 'DeLa' || !grown[s_idx].base_address)
+											continue;
+										sw_def = (uint8_t *)grown[s_idx].base_address;
+										sc_count = *(int32_t const *)(sw_def + 0x3E0);
+										sc_arr = *(uint8_t *const *)(sw_def + 0x3E4);
+										if (sc_count <= 0 || sc_count > 16 || !sc_arr)
+											continue;
+										for (sc = 0; sc < sc_count; sc++)
+										{
+											int32_t c_tag = *(int32_t const *)(sc_arr + (size_t)sc * 0x50u + 0x0C);
+											long c_abs = c_tag & 0xFFFF;
+											char const *c_name = (c_tag != NONE && c_abs >= 0 && c_abs < existing_count) ? grown[c_abs].name : NULL;
+											int16_t c_y = *(int16_t const *)(sc_arr + (size_t)sc * 0x50u + 0x36);
+
+											if (c_tag == list_tag_idx)
+												has_list = 1;
+											if (c_name && (strstr(c_name, "pause_dialog_bkd") || strstr(c_name, "pausebox")))
+											{
+												bkd_y = c_y;
+												has_bkd = 1;
+											}
+											if (c_name && strstr(c_name, "button_key"))
+											{
+												prompt_y = c_y;
+												has_key = 1;
+											}
+										}
+										if (has_list && has_bkd && has_key && prompt_y > bkd_y + 40)
+										{
+											int16_t avail_h = (int16_t)((prompt_y - 8) - (bkd_y + 10));
+											if (avail_h < min_avail)
+												min_avail = avail_h;
+										}
+									}
+									if (min_avail < 32767 && min_avail > btn_h)
+									{
+										int16_t max_sp = (int16_t)((min_avail - btn_h) / (total_btns - 1));
+										if (spacing > max_sp)
+											spacing = (max_sp >= 18) ? max_sp : 18;
+									}
+								}
+								list_h = (int16_t)((total_btns - 1) * spacing + btn_h);
 
 								if (found_at > 0)
 									memcpy(new_children, c_arr, (size_t)found_at * 0x50u);
@@ -4619,17 +4687,20 @@ void menu_tags_loaded(char const *map_name)
 								}
 								*(int32_t *)(w_def + 0x3E0) = total_btns;
 								*(uint8_t **)(w_def + 0x3E4) = new_children;
-								*(int16_t *)(w_def + 0x28) = (int16_t)(*(int16_t const *)(w_def + 0x28) + spacing * added_here);
+								*(int16_t *)(w_def + 0x28) = (int16_t)(*(int16_t const *)(w_def + 0x24) + base_y + list_h);
 
-								/* Shift the pause list widget upward inside its parent screen widget so all options stay centered */
+								/* Center pause list inside pause_dialog_bkd .. button_key safe interior so top row never crosses box border */
 								if (old_y0 < 60)
 								{
-									int16_t lift = (total_btns >= 6) ? 18 : ((old_y0 > 10) ? 14 : 18);
 									for (s_idx = 0; s_idx < existing_count; s_idx++)
 									{
 										uint8_t *sw_def;
 										int32_t sc_count, sc;
+										int32_t list_child_sc = -1;
 										uint8_t *sc_arr;
+										int has_bkd = 0, has_key = 0;
+										int16_t bkd_y = 0, prompt_y = 0;
+
 										if (grown[s_idx].group_tag != 'DeLa' || !grown[s_idx].base_address)
 											continue;
 										sw_def = (uint8_t *)grown[s_idx].base_address;
@@ -4639,10 +4710,44 @@ void menu_tags_loaded(char const *map_name)
 											continue;
 										for (sc = 0; sc < sc_count; sc++)
 										{
-											if (*(int32_t const *)(sc_arr + (size_t)sc * 0x50u + 0x0C) == list_tag_idx)
+											int32_t c_tag = *(int32_t const *)(sc_arr + (size_t)sc * 0x50u + 0x0C);
+											long c_abs = c_tag & 0xFFFF;
+											char const *c_name = (c_tag != NONE && c_abs >= 0 && c_abs < existing_count) ? grown[c_abs].name : NULL;
+											int16_t c_y = *(int16_t const *)(sc_arr + (size_t)sc * 0x50u + 0x36);
+
+											if (c_tag == list_tag_idx)
+												list_child_sc = sc;
+											if (c_name && (strstr(c_name, "pause_dialog_bkd") || strstr(c_name, "pausebox")))
 											{
-												*(int16_t *)(sc_arr + (size_t)sc * 0x50u + 0x36) =
-													(int16_t)(*(int16_t const *)(sc_arr + (size_t)sc * 0x50u + 0x36) - lift);
+												bkd_y = c_y;
+												has_bkd = 1;
+											}
+											if (c_name && strstr(c_name, "button_key"))
+											{
+												prompt_y = c_y;
+												has_key = 1;
+											}
+										}
+										if (list_child_sc >= 0)
+										{
+											int16_t *list_y_ptr = (int16_t *)(sc_arr + (size_t)list_child_sc * 0x50u + 0x36);
+											int16_t cur_list_y = *list_y_ptr;
+											if (has_bkd && has_key && prompt_y > bkd_y + 40)
+											{
+												int16_t inner_top = (int16_t)(bkd_y + 10);
+												int16_t inner_bot = (int16_t)(prompt_y - 8);
+												int16_t avail_h = (int16_t)(inner_bot - inner_top);
+												int16_t target_list_y = (int16_t)(inner_top + (avail_h - list_h) / 2);
+												if (target_list_y < (int16_t)(bkd_y + 9))
+													target_list_y = (int16_t)(bkd_y + 9);
+												*list_y_ptr = target_list_y;
+											}
+											else if (added_here > 0 && cur_list_y > 10)
+											{
+												int16_t safe_lift = (int16_t)(cur_list_y - 10);
+												if (safe_lift > 8)
+													safe_lift = 8;
+												*list_y_ptr = (int16_t)(cur_list_y - safe_lift);
 											}
 										}
 									}

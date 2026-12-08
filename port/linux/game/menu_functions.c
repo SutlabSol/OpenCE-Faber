@@ -98,6 +98,7 @@ their handlers open opens.
 
 #include "halo_menus.h"
 #include "halo_ui_theme.h"
+#include "hud_theme_bridge.h"
 #include "ui_live_editor.h"
 #include "halo_ui_pointer.h"
 #include "controller_remap.h"
@@ -144,6 +145,7 @@ their handlers open opens.
 #include "faber_events.h"
 #include "faber_armor.h"
 #include "faber_social.h"
+#include "faber_guide.h"
 #include "menu_chief.h"
 
 #include <ctype.h>
@@ -2303,6 +2305,14 @@ static void settings_help(struct widget_instance *list)
 		{
 			msg = "Reload active theme XMLs, HUD layout, fonts, cursor, and overlays\nimmediately without restarting (shortcut: [F8]).";
 		}
+		else if (row && !strcmp(row->name, "op_ui_theme_new"))
+		{
+			msg = "Create a fresh clean theme folder (Faber_data/themes/custom_theme_N/)\nand switch to it so your other themes stay untouched.";
+		}
+		else if (row && !strcmp(row->name, "op_ui_theme_reset"))
+		{
+			msg = "Revert UI THEME back to DEFAULT (FaberCE) immediately.\nYour custom theme folders remain saved in Faber_data/themes/.";
+		}
 		else
 		{
 			msg = "Press OK to save and immediately reload the main menu.\nDEFAULTS resets UI MAP, UI STYLE, and UI THEME.";
@@ -4387,9 +4397,9 @@ static void profile_list_update(struct widget_instance *list)
 	}
 	profile = profile_list.chosen < profile_list.count;
 	{
-		boolean use_large_spartan = (profile &&
-			(profile_list.step == PROFILE_STEP_COLOR || profile_list.step == PROFILE_STEP_EDIT_MENU));
-		boolean show_stats = (profile && profile_list.step == PROFILE_STEP_SELECT);
+		boolean use_large_spartan = profile;
+		boolean show_stats = FALSE;
+		(void)use_large_spartan;
 
 		text_set(named(description, "player_profile_right_name", 0),
 			profile ? profile_list.profiles[profile_list.chosen].player_name : L"");
@@ -13453,6 +13463,10 @@ static short sr_dossier_tab = 0;
 static short sr_dossier_scroll = 0;
 static boolean sr_mp_medals = FALSE;
 static short sr_selected_ach = 0;
+static short s_sr_hover_x = -32000;
+static short s_sr_hover_y = -32000;
+static short s_rp_hover_x = -32000;
+static short s_rp_hover_y = -32000;
 
 /* ---- Gamemode Select Screen ("Standard", "Ranked", "Firefight", "Forge") */
 
@@ -13932,6 +13946,23 @@ static void service_record_update(struct widget_instance *list)
 
 	if (!list || !desc)
 		return;
+
+	/* Hide legacy XML controls & right-hand box so background fonts never bleed behind the Dossier */
+	visible_set(desc, FALSE);
+	visible_set(named(list, "sr_tab_0", 0), FALSE);
+	visible_set(named(list, "sr_tab_1", 0), FALSE);
+	visible_set(named(list, "sr_tab_2", 0), FALSE);
+	visible_set(named(list, "sr_tab_3", 0), FALSE);
+	visible_set(named(list, "sr_tab_4", 0), FALSE);
+	visible_set(named(list, "sr_tab_5", 0), FALSE);
+	visible_set(named(list, "sr_tab_6", 0), FALSE);
+	visible_set(named(list, "sr_check_leaderboards", 0), FALSE);
+	visible_set(named(list, "service_record_button_bar", 0), FALSE);
+	{
+		struct widget_instance *sr_scr = screen_of(list);
+		visible_set(named(sr_scr, "header_service_record", 0), FALSE);
+		visible_set(named(sr_scr, "blueline", 0), FALSE);
+	}
 
 	if (list->focused_child && list->focused_child->name &&
 		!strncmp(list->focused_child->name, "sr_tab_", 7) &&
@@ -15234,6 +15265,45 @@ boolean pc_menu_event_function_invoke(
 			ui_live_editor_toggle();
 			return TRUE;
 		}
+		else if (!strcmp(name, "port ui theme new"))
+		{
+			char new_id[UI_THEME_ID_MAX];
+			char status[256];
+			struct widget_instance *screen = screen_of(widget);
+			struct widget_instance *help = named(screen, "help", 0);
+
+			ui_theme_create_new("custom_theme", new_id, sizeof(new_id), status, sizeof(status));
+			if (help)
+			{
+				wchar_t wide[256];
+				long i;
+
+				for (i = 0; i + 1 < (long)NUMBEROF(wide) && status[i]; i++)
+					wide[i] = (wchar_t)(unsigned char)status[i];
+				wide[i] = 0;
+				text_set_length(help, wide, (short)NUMBEROF(wide));
+			}
+			return TRUE;
+		}
+		else if (!strcmp(name, "port ui theme reset"))
+		{
+			char status[256];
+			struct widget_instance *screen = screen_of(widget);
+			struct widget_instance *help = named(screen, "help", 0);
+
+			ui_theme_reset_to_default(status, sizeof(status));
+			if (help)
+			{
+				wchar_t wide[256];
+				long i;
+
+				for (i = 0; i + 1 < (long)NUMBEROF(wide) && status[i]; i++)
+					wide[i] = (wchar_t)(unsigned char)status[i];
+				wide[i] = 0;
+				text_set_length(help, wide, (short)NUMBEROF(wide));
+			}
+			return TRUE;
+		}
 		else if (!strcmp(name, "port settings defaults"))
 		{
 			settings_each(screen_of(widget), setting_default_show);
@@ -15975,6 +16045,9 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 	if (!screen)
 		return;
 
+	if (at_main_menu)
+		hud_theme_frame_begin();
+
 	now_ms = system_milliseconds();
 	large_font = tag_loaded('font', "ui\\large_ui");
 	small_font = tag_loaded('font', "ui\\small_ui");
@@ -16028,6 +16101,9 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 		short card_x0 = (short)(screen_right - 6 - card_w);
 		short card_x1 = (short)(screen_right - 6);
 		short card_y0 = 6, card_y1 = 40;
+		short default_card_y1 = 40;
+		struct ui_theme_overlay_override const *ov_np = ui_theme_overlay_get("menu_nameplate");
+		struct ui_theme_overlay_override const *ov_logo = ui_theme_overlay_get("faber_logo");
 		long faber_tag;
 		struct bitmap_data *faber_bmp;
 
@@ -16052,8 +16128,40 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			card_y0 = (short)(474 - card_h);
 			card_y1 = 474;
 		}
+		default_card_y1 = card_y1;
+
+		if (ov_np)
+		{
+			short np_w = (ov_np->has_w && ov_np->w >= 120) ? ov_np->w : card_w;
+			short np_h = (ov_np->has_h && ov_np->h >= 24) ? ov_np->h : card_h;
+			if (np_corner == _np_corner_top_left || np_corner == _np_corner_bottom_left)
+				card_x1 = (short)(card_x0 + np_w);
+			else
+				card_x0 = (short)(card_x1 - np_w);
+			if (np_corner == _np_corner_bottom_left || np_corner == _np_corner_bottom_right)
+				card_y0 = (short)(card_y1 - np_h);
+			else
+				card_y1 = (short)(card_y0 + np_h);
+			if (ov_np->has_x)
+			{
+				card_x0 = (short)(card_x0 + ov_np->x);
+				card_x1 = (short)(card_x1 + ov_np->x);
+			}
+			if (ov_np->has_y)
+			{
+				card_y0 = (short)(card_y0 + ov_np->y);
+				card_y1 = (short)(card_y1 + ov_np->y);
+			}
+			card_w = np_w;
+			card_h = np_h;
+		}
 
 		if (np_enabled && cached_valid)
+		{
+			hud_theme_record_rect("menu_nameplate", 1, card_x0, card_y0, card_x1, card_y1);
+		}
+
+		if (np_enabled && cached_valid && !(ov_np && ov_np->hidden))
 		{
 			struct firefight_mcc_rank_info rank_info;
 			struct firefight_emblem_info emblem;
@@ -16064,6 +16172,14 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				((unsigned long)(PIN((long)(armor_rgb.green * 255.0f + 0.5f), 0L, 255L)) << 8) |
 				(unsigned long)(PIN((long)(armor_rgb.blue * 255.0f + 0.5f), 0L, 255L));
 			real_argb_color name_col = { 1.0f, 0.95f, 0.98f, 1.0f };
+
+			if (ov_np && ov_np->has_text)
+			{
+				name_col.alpha = (real)((ov_np->text_argb >> 24) & 0xFFu) / 255.0f;
+				name_col.red = (real)((ov_np->text_argb >> 16) & 0xFFu) / 255.0f;
+				name_col.green = (real)((ov_np->text_argb >> 8) & 0xFFu) / 255.0f;
+				name_col.blue = (real)(ov_np->text_argb & 0xFFu) / 255.0f;
+			}
 
 			if (cached_stats_index != cached_index || now_ms - cached_stats_time > 1500)
 			{
@@ -16091,7 +16207,10 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			}
 
 			{
-				short text_x0 = (short)(card_x0 + 100);
+				short icon_sz = (short)PIN((long)card_h - 8L, 14L, 48L);
+				short icon_y = (short)(card_y0 + (card_h - icon_sz) / 2);
+				short icon_step = (short)(icon_sz + 4);
+				short text_x0 = (short)(card_x0 + 8 + icon_step * 3);
 				short text_x1 = (short)(card_x1 - 8);
 				real card_mid_y = 0.5f * (real)(card_y0 + card_y1);
 
@@ -16099,21 +16218,24 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				firefight_draw_mcc_nameplate(card_x0, card_y0, card_x1, card_y1, emblem.nameplate, accent_col, 1.0f);
 
 				/* Custom Emblem (left) + MCC Shield & Level Icon (middle) + Halo 3 Ranked Emblem (right of shield) */
-				firefight_draw_player_emblem((short)(card_x0 + 8), (short)(card_y0 + 4), 26, &emblem, 1.0f);
-				firefight_draw_mcc_rank_icon((short)(card_x0 + 38), (short)(card_y0 + 4), 26,
+				firefight_draw_player_emblem((short)(card_x0 + 8), icon_y, icon_sz, &emblem, 1.0f);
+				firefight_draw_mcc_rank_icon((short)(card_x0 + 8 + icon_step), icon_y, icon_sz,
 					rank_info.tour_number, rank_info.rank_in_tour, 1.0f);
-				firefight_draw_h3_ranked_icon((short)(card_x0 + 68), (short)(card_y0 + 4), 26,
+				firefight_draw_h3_ranked_icon((short)(card_x0 + 8 + icon_step * 2), icon_y, icon_sz,
 					cached_h3_ranked.rank_index, 1.0f);
 
 				/* Player Name slightly smaller (0.80x) and vertically centered on the nameplate backdrop */
-				menu_draw_unicode_text_scaled_vcentered(
-					text_x0,
-					text_x1,
-					card_mid_y,
-					large_font,
-					0.80f,
-					&name_col,
-					cached_profile.player_name);
+				if (text_x1 > text_x0 + 8)
+				{
+					menu_draw_unicode_text_scaled_vcentered(
+						text_x0,
+						text_x1,
+						card_mid_y,
+						large_font,
+						0.80f,
+						&name_col,
+						cached_profile.player_name);
+				}
 			}
 		}
 
@@ -16122,24 +16244,43 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 		faber_bmp = (faber_tag != NONE) ? bitmap_group_try_and_get_bitmap(faber_tag, 0) : NULL;
 		if (faber_bmp)
 		{
-			short logo_w = 104;
-			short logo_h = 18;
+			short logo_w = (ov_logo && ov_logo->has_w && ov_logo->w >= 24) ? ov_logo->w : (short)104;
+			short logo_h = (ov_logo && ov_logo->has_h && ov_logo->h >= 8) ? ov_logo->h : (short)18;
 			rectangle2d logo_rect;
 			rectangle2d shadow_rect;
+			pixel32 logo_tint = (ov_logo && ov_logo->has_text) ? (pixel32)ov_logo->text_argb : 0xEBFFFFFFUL;
 
 			logo_rect.x1 = (short)(screen_right - 8);
 			logo_rect.x0 = (short)(logo_rect.x1 - logo_w);
 			logo_rect.y0 = (np_enabled && cached_valid && np_corner == _np_corner_top_right)
-				? (short)(card_y1 + 4)
+				? (short)(default_card_y1 + 4)
 				: (short)8;
 			logo_rect.y1 = (short)(logo_rect.y0 + logo_h);
+			if (ov_logo)
+			{
+				if (ov_logo->has_x)
+				{
+					logo_rect.x0 = (short)(logo_rect.x0 + ov_logo->x);
+					logo_rect.x1 = (short)(logo_rect.x1 + ov_logo->x);
+				}
+				if (ov_logo->has_y)
+				{
+					logo_rect.y0 = (short)(logo_rect.y0 + ov_logo->y);
+					logo_rect.y1 = (short)(logo_rect.y1 + ov_logo->y);
+				}
+			}
 
-			shadow_rect.x0 = (short)(logo_rect.x0 + 1);
-			shadow_rect.y0 = (short)(logo_rect.y0 + 1);
-			shadow_rect.x1 = (short)(logo_rect.x1 + 1);
-			shadow_rect.y1 = (short)(logo_rect.y1 + 1);
-			draw_bitmap_in_rect(faber_bmp, &shadow_rect, NULL, NULL, 0x80000000UL, NULL, TRUE);
-			draw_bitmap_in_rect(faber_bmp, &logo_rect, NULL, NULL, 0xEBFFFFFFUL, NULL, TRUE);
+			hud_theme_record_rect("faber_logo", 1, logo_rect.x0, logo_rect.y0, logo_rect.x1, logo_rect.y1);
+
+			if (!(ov_logo && ov_logo->hidden))
+			{
+				shadow_rect.x0 = (short)(logo_rect.x0 + 1);
+				shadow_rect.y0 = (short)(logo_rect.y0 + 1);
+				shadow_rect.x1 = (short)(logo_rect.x1 + 1);
+				shadow_rect.y1 = (short)(logo_rect.y1 + 1);
+				draw_bitmap_in_rect(faber_bmp, &shadow_rect, NULL, NULL, 0x80000000UL, NULL, TRUE);
+				draw_bitmap_in_rect(faber_bmp, &logo_rect, NULL, NULL, logo_tint, NULL, TRUE);
+			}
 		}
 		}
 	}
@@ -17032,25 +17173,12 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 					color_list.color : profile_list.profiles[profile_list.chosen].primary_color_index;
 				sp_color = (short)PIN(sp_color, 0, COLOR_COUNT - 1);
 				faber_armor_get_loadout(sel_index, &sel_ar);
-				if (profile_list.step == PROFILE_STEP_SELECT)
+				sel_ar.primary_color = (byte)sp_color;
+				if (!menu_chief_draw_loadout(436, 108, 586, 396, &sel_ar, (profile_list.step != PROFILE_STEP_SELECT)))
 				{
-					sel_ar.primary_color = (byte)sp_color;
-					if (!menu_chief_draw_loadout(454, 108, 566, 240, &sel_ar, FALSE))
-					{
-						real_argb_color load_col = { 1.0f, 0.45f, 0.78f, 1.0f };
-						menu_draw_unicode_text_scaled_vcentered(456, 564, 174.0f, small_font, 0.60f, &load_col,
-							L"LOADING 3D MODEL...");
-					}
-				}
-				else
-				{
-					sel_ar.primary_color = (byte)sp_color;
-					if (!menu_chief_draw_loadout(436, 108, 586, 396, &sel_ar, TRUE))
-					{
-						real_argb_color load_col = { 1.0f, 0.45f, 0.78f, 1.0f };
-						menu_draw_unicode_text_scaled_vcentered(438, 584, 252.0f, small_font, 0.64f, &load_col,
-							L"LOADING 3D MODEL...");
-					}
+					real_argb_color load_col = { 1.0f, 0.45f, 0.78f, 1.0f };
+					menu_draw_unicode_text_scaled_vcentered(438, 584, 252.0f, small_font, 0.64f, &load_col,
+						L"LOADING 3D MODEL...");
 				}
 				/* Draw Custom Emblem & MCC Rank Icon in the top corners of the Spartan preview box */
 				firefight_draw_player_emblem(435, 108, 28, &sel_emblem, 1.0f);
@@ -17468,13 +17596,19 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 		for (i = 0; i < 38; i++)
 			total_medals += career.medal_counts[i] + career.mp_medal_counts[i];
 
-		/* Full Dossier Backdrop */
-		firefight_draw_social_panel(18, 12, 604, 456, 0.97f);
-		firefight_draw_social_header(24, 15, 592, 34, FALSE, 0.94f);
+		/* Full-screen Social-style black cover + opaque Halo CE Dossier backdrop */
+		{
+			short screen_left = (short)(-(halo_screen_width() - 640) / 2);
+			short screen_right = (short)(640 + (halo_screen_width() - 640) / 2);
+			menu_draw_quad_rect(screen_left, 0, screen_right, 480, 0xE4020710UL);
+		}
+		menu_draw_quad_rect(20, 14, 620, 466, 0xF6040C18UL);
+		firefight_draw_social_box(18, 12, 604, 456, TRUE, 0.99f);
+		firefight_draw_social_divider(24, 49, 616, 2, 0.92f);
 
 		/* Top Identity Header (y=16..48) */
 		firefight_draw_mcc_nameplate(26, 16, 356, 48, emb.nameplate, 0xFF2896FFUL, 1.0f);
-		menu_draw_quad_rect(28, 18, 280, 46, 0x70050D1AUL);
+		menu_draw_quad_rect(28, 18, 280, 46, 0x84050D1AUL);
 		firefight_draw_player_emblem(30, 19, 26, &emb, 1.0f);
 		firefight_draw_mcc_rank_icon(60, 19, 26, rk.tour_number > 0 ? rk.tour_number : 1, rk.rank_in_tour > 0 ? rk.rank_in_tour : 1, 1.0f);
 		firefight_draw_h3_ranked_icon(90, 19, 26, h3.rank_index, 1.0f);
@@ -17486,25 +17620,28 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			wchar_t idw[64];
 			snprintf(idbuf, sizeof(idbuf), "[%s] CODE: %s", firefight_stats_country_code_str(c_idx), fcode);
 			text_widen(idw, NUMBEROF(idw), idbuf);
-			menu_draw_quad_rect(364, 18, 504, 46, 0xC809192CUL);
+			firefight_draw_social_pill(364, 18, 140, 28, TRUE, 0.98f);
 			menu_draw_unicode_text_scaled_vcentered(368, 500, 32.0f, small_font, 0.66f, &lbl_col, idw);
 
 			usnprintf(idw, NUMBEROF(idw) - 1, L"%d/%dG (%d/%d)", (int)ach_score, (int)ach_max, (int)unlocked_ach, (int)total_ach);
-			menu_draw_quad_rect(510, 18, 614, 46, 0xC8142A1CUL);
+			firefight_draw_social_pill(510, 18, 104, 28, TRUE, 0.98f);
 			menu_draw_unicode_text_scaled_vcentered(514, 610, 32.0f, small_font, 0.68f, &gold_col, idw);
 		}
 
-		/* 6 Tabs (y=52..72) */
+		/* 6 Halo CE Navigation Tabs (y=52..72) */
 		for (i = 0; i < 6; i++)
 		{
 			boolean act = (sr_dossier_tab == i);
-			firefight_draw_social_header(s_sr_x0[i], 52, (short)(s_sr_x1[i] - s_sr_x0[i]), 20, act, act ? 0.98f : 0.72f);
+			boolean hov = (s_sr_hover_x >= s_sr_x0[i] && s_sr_hover_x <= s_sr_x1[i] &&
+				s_sr_hover_y >= 52 && s_sr_hover_y <= 72);
+			firefight_draw_social_button(s_sr_x0[i], 52, (short)(s_sr_x1[i] - s_sr_x0[i]), 20, act || hov, 1.0f);
 			menu_draw_unicode_text_scaled_vcentered((short)(s_sr_x0[i] + 3), (short)(s_sr_x1[i] - 3), 62.0f,
-				small_font, 0.66f, act ? &white_col : &lbl_col, s_sr_tabs[i]);
+				small_font, 0.66f, act ? &white_col : (hov ? &gold_col : &lbl_col), s_sr_tabs[i]);
 		}
 
 		/* Content Frame (y=76..428) */
-		menu_draw_quad_rect(26, 76, 614, 428, 0xB0040B16UL);
+		menu_draw_quad_rect(26, 76, 614, 428, 0xE8040B16UL);
+		firefight_draw_social_box(26, 76, 588, 352, FALSE, 0.96f);
 
 		if (sr_dossier_tab == 0)
 		{
@@ -17525,7 +17662,8 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			firefight_stats_get_ed25519_pubkey(NONE, ed_pub, sizeof(ed_pub));
 
 			/* Top Left: Character & Armor Summary */
-			menu_draw_quad_rect(34, 84, 210, 304, 0xAA071324UL);
+			menu_draw_quad_rect(34, 84, 210, 304, 0xCC061120UL);
+			firefight_draw_social_box(34, 84, 176, 220, FALSE, 0.96f);
 			if (!menu_chief_draw_loadout(44, 88, 200, 248, &ar, FALSE))
 				menu_draw_unicode_text_scaled_vcentered(48, 196, 168.0f, small_font, 0.58f, &lbl_col, L"LOADING 3D MODEL...");
 			snprintf(line, sizeof(line), "%s (%s)",
@@ -17541,7 +17679,8 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			menu_draw_unicode_text_scaled_vcentered(38, 206, 292.0f, small_font, 0.55f, &green_col, wline);
 
 			/* Middle: Career Header + 3 Side-by-Side Mode K/D Cards */
-			menu_draw_quad_rect(218, 84, 606, 176, 0xAA071324UL);
+			menu_draw_quad_rect(218, 84, 606, 176, 0xCC061120UL);
+			firefight_draw_social_box(218, 84, 388, 92, FALSE, 0.96f);
 			snprintf(line, sizeof(line), "MCC: %s (%s)  |  XP: %ld  |  H3: %s (%ld PTS, %ldW-%ldL)",
 				rk.rank_name ? rk.rank_name : "Recruit",
 				rk.tour_name ? rk.tour_name : "Tour 1",
@@ -17594,7 +17733,8 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			menu_draw_unicode_text_scaled_vcentered(482, 598, 163.0f, small_font, 0.48f, &gold_col, wline);
 
 			/* Bottom Right: Pinned Achievements Showcase */
-			menu_draw_quad_rect(218, 182, 606, 304, 0xAA071324UL);
+			menu_draw_quad_rect(218, 182, 606, 304, 0xCC061120UL);
+			firefight_draw_social_box(218, 182, 388, 122, FALSE, 0.96f);
 			menu_draw_unicode_text_scaled_vcentered(226, 598, 196.0f, small_font, 0.70f, &lbl_col,
 				L"PINNED ACHIEVEMENTS SHOWCASE (PIN ANY IN ACHIEVEMENTS TAB)");
 			firefight_stats_get_pinned_achievements(NONE, pinned);
@@ -17602,24 +17742,35 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			{
 				short py0 = (short)(210 + i * 22);
 				short aid = pinned[i];
-				wchar_t const *atitle = L"Unset";
-				boolean aun = FALSE;
-				if (aid >= 0 && aid < HALO_ACHIEVEMENT_COUNT)
+				boolean valid_pin = (aid >= 0 && aid < HALO_ACHIEVEMENT_COUNT);
+				firefight_draw_social_pill(226, py0, 306, 19, valid_pin, 0.95f);
+				if (valid_pin)
 				{
+					wchar_t const *atitle = NULL;
+					boolean aun = firefight_stats_is_achievement_unlocked(NONE, aid);
+					boolean hov_u = (s_sr_hover_x >= 538 && s_sr_hover_x <= 594 &&
+						s_sr_hover_y >= (short)(py0 + 1) && s_sr_hover_y <= (short)(py0 + 18));
 					firefight_stats_get_achievement_info(aid, NULL, &atitle, NULL);
-					aun = firefight_stats_is_achievement_unlocked(NONE, aid);
+					usnprintf(wline, NUMBEROF(wline) - 1, L"%s  [%dG]", atitle ? atitle : L"Achievement",
+						(int)firefight_stats_get_achievement_points(aid));
+					menu_draw_unicode_text_scaled_vcentered(232, 470, (real)py0 + 9.5f, small_font, 0.64f,
+						aun ? &white_col : &muted_col, wline);
+					menu_draw_unicode_text_scaled_vcentered(474, 528, (real)py0 + 9.5f, small_font, 0.56f,
+						aun ? &green_col : &warn_col, aun ? L"UNLOCKED" : L"LOCKED");
+					firefight_draw_social_button(538, (short)(py0 + 1), 56, 17, hov_u, 1.0f);
+					menu_draw_unicode_text_scaled_vcentered(540, 592, (real)py0 + 9.5f, small_font, 0.56f,
+						hov_u ? &gold_col : &lbl_col, L"UNPIN");
 				}
-				menu_draw_quad_rect(226, py0, 598, (short)(py0 + 19), 0x88040A14UL);
-				usnprintf(wline, NUMBEROF(wline) - 1, L"%s  [%dG]", atitle ? atitle : L"Achievement",
-					(int)((aid >= 0 && aid < HALO_ACHIEVEMENT_COUNT) ? firefight_stats_get_achievement_points(aid) : 0));
-				menu_draw_unicode_text_scaled_vcentered(232, 520, (real)py0 + 9.5f, small_font, 0.66f,
-					aun ? &white_col : &muted_col, wline);
-				menu_draw_unicode_text_scaled_vcentered(524, 594, (real)py0 + 9.5f, small_font, 0.62f,
-					aun ? &green_col : &warn_col, aun ? L"UNLOCKED" : L"LOCKED");
+				else
+				{
+					menu_draw_unicode_text_scaled_vcentered(232, 528, (real)py0 + 9.5f, small_font, 0.60f,
+						&muted_col, L"EMPTY SLOT - PIN IN ACHIEVEMENTS TAB");
+				}
 			}
 
 			/* Bottom Full-Width Strip: Live Seasonal Event Summary */
-			menu_draw_quad_rect(34, 312, 606, 420, 0xAA071324UL);
+			menu_draw_quad_rect(34, 312, 606, 420, 0xCC061120UL);
+			firefight_draw_social_box(34, 312, 572, 108, FALSE, 0.96f);
 			menu_draw_unicode_text_scaled_vcentered(42, 600, 326.0f, small_font, 0.70f, &lbl_col,
 				L"LIMITED-TIME EVENTS & HALOSTATS.CC LIVE SYNC");
 			{
@@ -17630,7 +17781,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 					short ey0 = (short)(338 + i * 19);
 					if (!faber_events_get(i, &ev))
 						continue;
-					menu_draw_quad_rect(42, ey0, 598, (short)(ey0 + 17), 0x77050E1CUL);
+					firefight_draw_social_pill(42, ey0, 556, 17, ev.currently_active, 0.92f);
 					snprintf(line, sizeof(line), "%s  (%s -> %s UTC)", ev.title, ev.start_utc, ev.end_utc);
 					text_widen(wline, NUMBEROF(wline), line);
 					menu_draw_unicode_text_scaled_vcentered(48, 390, (real)ey0 + 8.5f, small_font, 0.62f,
@@ -17661,7 +17812,8 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				char buf[64];
 				wchar_t wbuf[64];
 
-				menu_draw_quad_rect(x0, y0, x1, y1, 0xAA071324UL);
+				menu_draw_quad_rect(x0, y0, x1, y1, 0xCC061120UL);
+				firefight_draw_social_box(x0, y0, (short)(x1 - x0), (short)(y1 - y0), FALSE, 0.96f);
 				menu_draw_quad_rect(x0, y0, x1, (short)(y0 + 2),
 					(k >= 500) ? 0xFF72E2FFUL : (k >= 200) ? 0xFFFFCC44UL : (k >= 100) ? 0xFFC8D4E2UL : (k >= 50) ? 0xFFCD7F32UL : 0xFF2896FFUL);
 				text_widen(wbuf, NUMBEROF(wbuf), s_weap_names[i]);
@@ -17683,11 +17835,13 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 		{
 			/* TAB 2: MEDALS (Toggle CAMP/FF vs MP + scrollable 2x10 grid of all 38) */
 			short max_sc = 9;
+			boolean hov_m_cf = (s_sr_hover_x >= 36 && s_sr_hover_x <= 224 && s_sr_hover_y >= 82 && s_sr_hover_y <= 102);
+			boolean hov_m_mp = (s_sr_hover_x >= 232 && s_sr_hover_x <= 412 && s_sr_hover_y >= 82 && s_sr_hover_y <= 102);
 			sr_dossier_scroll = (short)PIN(sr_dossier_scroll, 0, max_sc);
-			menu_draw_quad_rect(36, 82, 224, 102, !sr_mp_medals ? 0xD8144674UL : 0xAA091828UL);
-			menu_draw_unicode_text_scaled_vcentered(40, 220, 92.0f, small_font, 0.68f, !sr_mp_medals ? &white_col : &lbl_col, L"CAMP / FIREFIGHT MEDALS");
-			menu_draw_quad_rect(232, 82, 412, 102, sr_mp_medals ? 0xD8144674UL : 0xAA091828UL);
-			menu_draw_unicode_text_scaled_vcentered(236, 408, 92.0f, small_font, 0.68f, sr_mp_medals ? &white_col : &lbl_col, L"MULTIPLAYER MEDALS");
+			firefight_draw_social_button(36, 82, 188, 20, !sr_mp_medals || hov_m_cf, 1.0f);
+			menu_draw_unicode_text_scaled_vcentered(40, 220, 92.0f, small_font, 0.68f, !sr_mp_medals ? &white_col : (hov_m_cf ? &gold_col : &lbl_col), L"CAMP / FIREFIGHT MEDALS");
+			firefight_draw_social_button(232, 82, 180, 20, sr_mp_medals || hov_m_mp, 1.0f);
+			menu_draw_unicode_text_scaled_vcentered(236, 408, 92.0f, small_font, 0.68f, sr_mp_medals ? &white_col : (hov_m_mp ? &gold_col : &lbl_col), L"MULTIPLAYER MEDALS");
 
 			for (i = 0; i < 20; i++)
 			{
@@ -17702,7 +17856,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				if (idx >= 38)
 					break;
 				cnt = sr_mp_medals ? career.mp_medal_counts[idx] : career.medal_counts[idx];
-				menu_draw_quad_rect(x0, y0, x1, (short)(y0 + 27), (cnt > 0) ? 0xAA08182EUL : 0x66050D18UL);
+				firefight_draw_social_pill(x0, y0, (short)(x1 - x0), 27, (cnt > 0), (cnt > 0) ? 0.96f : 0.78f);
 				text_widen(ml, NUMBEROF(ml), s_medal_labels[idx]);
 				usnprintf(mv, NUMBEROF(mv) - 1, L"%ld", cnt);
 				menu_draw_unicode_text_scaled_vcentered((short)(x0 + 8), (short)(x1 - 56), (real)y0 + 13.5f, small_font, 0.68f,
@@ -17729,7 +17883,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				cm.best_difficulty = -1;
 				firefight_stats_get_campaign_mission(NONE, i, &cm);
 				cleared = (cm.best_difficulty >= 0 && cm.best_difficulty <= 3);
-				menu_draw_quad_rect(36, y0, 412, (short)(y0 + 28), cleared ? 0xAA091B2EUL : 0x77050D1AUL);
+				firefight_draw_social_pill(36, y0, 376, 28, cleared, cleared ? 0.96f : 0.80f);
 				text_widen(wname, NUMBEROF(wname), s_camp_names[i]);
 				menu_draw_unicode_text_scaled_vcentered(42, 200, (real)y0 + 14.0f, small_font, 0.64f,
 					cleared ? &white_col : &muted_col, wname);
@@ -17764,7 +17918,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 					if (frec.best_set <= 0)
 						continue;
 					y0 = (short)(100 + shown * 34);
-					menu_draw_quad_rect(422, y0, 606, (short)(y0 + 30), 0xAA071324UL);
+					firefight_draw_social_pill(422, y0, 184, 30, TRUE, 0.95f);
 					snprintf(mbuf, sizeof(mbuf), "%s: %ld (S%d R%d W%d)", mkey, frec.best_score,
 						(int)frec.best_set, (int)frec.best_round, (int)frec.best_wave);
 					text_widen(mw, NUMBEROF(mw), mbuf);
@@ -17785,7 +17939,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				short aid = (short)(sr_dossier_scroll + i);
 				wchar_t const *atitle = NULL;
 				wchar_t const *adesc = NULL;
-				boolean aun, is_pin = FALSE;
+				boolean aun, is_pin = FALSE, hov_pin;
 				short pts, k;
 				short y0 = (short)(84 + i * 37);
 				wchar_t hdr_w[80];
@@ -17799,17 +17953,21 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 					if (pinned[k] == aid)
 						is_pin = TRUE;
 				}
-				menu_draw_quad_rect(36, y0, 536, (short)(y0 + 33), aun ? 0xAA091B2EUL : 0x77050D1AUL);
+				hov_pin = (s_sr_hover_x >= 542 && s_sr_hover_x <= 606 &&
+					s_sr_hover_y >= y0 && s_sr_hover_y <= (short)(y0 + 33));
+				menu_draw_quad_rect(36, y0, 536, (short)(y0 + 33), aun ? 0xCC071528UL : 0xAA050D1AUL);
+				firefight_draw_social_box(36, y0, 500, 33, FALSE, 0.95f);
 				usnprintf(hdr_w, NUMBEROF(hdr_w) - 1, L"%s  (%dG)  -  %s",
 					atitle ? atitle : L"Achievement", (int)pts, aun ? L"UNLOCKED" : L"LOCKED");
-				menu_draw_unicode_text_scaled_vcentered(42, 530, (real)y0 + 10.0f, small_font, 0.66f,
+				menu_draw_unicode_text_scaled_vcentered(44, 530, (real)y0 + 10.0f, small_font, 0.66f,
 					aun ? &gold_col : &muted_col, hdr_w);
 				if (adesc)
-					menu_draw_unicode_text_scaled_vcentered(42, 530, (real)y0 + 24.0f, small_font, 0.58f, &white_col, adesc);
+					menu_draw_unicode_text_scaled_vcentered(44, 530, (real)y0 + 24.0f, small_font, 0.58f, &white_col, adesc);
 
-				menu_draw_quad_rect(542, y0, 606, (short)(y0 + 33), is_pin ? 0xD8144674UL : 0xB0091828UL);
-				menu_draw_unicode_text_scaled_vcentered(544, 604, (real)y0 + 16.5f, small_font, 0.64f,
-					is_pin ? &green_col : &lbl_col, is_pin ? L"PINNED" : L"PIN");
+				firefight_draw_social_button(542, (short)(y0 + 2), 64, 29, is_pin || hov_pin, 1.0f);
+				menu_draw_unicode_text_scaled_vcentered(544, 604, (real)y0 + 16.5f, small_font, 0.62f,
+					(is_pin && hov_pin) ? &gold_col : (is_pin ? &green_col : (hov_pin ? &white_col : &lbl_col)),
+					(is_pin && hov_pin) ? L"UNPIN" : (is_pin ? L"PINNED" : L"PIN"));
 			}
 		}
 		else
@@ -17829,7 +17987,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				short y0 = (short)(100 + i * 32);
 				char rbuf[96];
 				wchar_t rw[96];
-				menu_draw_quad_rect(36, y0, 606, (short)(y0 + 28), 0xAA071324UL);
+				firefight_draw_social_pill(36, y0, 570, 28, rms[i].won, 0.94f);
 				snprintf(rbuf, sizeof(rbuf), "%s  |  %s  |  %s  |  K:%d  D:%d  A:%d  |  SCORE: %ld",
 					rms[i].mode_name, rms[i].map_name,
 					rms[i].won ? "VICTORY" : "COMPLETED",
@@ -17840,7 +17998,8 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			}
 		}
 
-		/* Bottom Action Bar (y=434..458, 6 buttons) */
+		/* Bottom Halo CE Action Bar (y=434..458, 6 buttons) */
+		firefight_draw_social_divider(24, 430, 616, 2, 0.90f);
 		{
 			static wchar_t const *const s_act_lbl[6] =
 			{
@@ -17850,13 +18009,15 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			static short const s_act_x1[6] = { 130, 228, 322, 416, 522, 614 };
 			for (i = 0; i < 6; i++)
 			{
-				firefight_draw_social_header(s_act_x0[i], 434, (short)(s_act_x1[i] - s_act_x0[i]), 24, (i == 0 || i == 4), 0.92f);
+				boolean hov = (s_sr_hover_x >= s_act_x0[i] && s_sr_hover_x <= s_act_x1[i] &&
+					s_sr_hover_y >= 434 && s_sr_hover_y <= 458);
+				firefight_draw_social_button(s_act_x0[i], 434, (short)(s_act_x1[i] - s_act_x0[i]), 24, hov || (i == 0), 1.0f);
 				menu_draw_unicode_text_scaled_vcentered((short)(s_act_x0[i] + 3), (short)(s_act_x1[i] - 3), 446.0f,
-					small_font, 0.60f, (i == 4) ? &warn_col : &white_col, s_act_lbl[i]);
+					small_font, 0.60f, (i == 4) ? &warn_col : (hov ? &gold_col : &white_col), s_act_lbl[i]);
 			}
 			if (ff_stats_sync_time != 0 && now_ms - ff_stats_sync_time < 4500 && ff_stats_sync_status[0])
 			{
-				menu_draw_quad_rect(26, 406, 614, 426, 0xDD0B2438UL);
+				firefight_draw_social_pill(26, 406, 588, 20, TRUE, 0.98f);
 				menu_draw_unicode_text_scaled_vcentered(34, 606, 416.0f, small_font, 0.66f, &green_col, ff_stats_sync_status);
 			}
 		}
@@ -17873,7 +18034,13 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			real_argb_color green_col = { 1.0f, 0.35f, 0.92f, 0.55f };
 			real_argb_color muted_col = { 1.0f, 0.68f, 0.78f, 0.90f };
 
-			firefight_draw_social_panel(58, 42, 524, 396, 0.97f);
+			{
+				short screen_left = (short)(-(halo_screen_width() - 640) / 2);
+				short screen_right = (short)(640 + (halo_screen_width() - 640) / 2);
+				menu_draw_quad_rect(screen_left, 0, screen_right, 480, 0xE4020710UL);
+			}
+			menu_draw_quad_rect(60, 44, 580, 436, 0xF6040C18UL);
+			firefight_draw_social_box(58, 42, 524, 396, TRUE, 0.99f);
 
 			if (!rp->loaded)
 			{
@@ -17903,7 +18070,8 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				menu_draw_unicode_text_scaled_vcentered(436, 572, 78.0f, small_font, 0.62f, &lbl_col, wb);
 
 				/* Armor showcase */
-				menu_draw_quad_rect(70, 96, 214, 344, 0xAA081424UL);
+				menu_draw_quad_rect(70, 96, 214, 344, 0xCC061120UL);
+				firefight_draw_social_box(70, 96, 144, 248, FALSE, 0.96f);
 				if (!menu_chief_draw_loadout(76, 102, 208, 298, &rp->armor, FALSE))
 					menu_draw_unicode_text_scaled_vcentered(78, 206, 200.0f, small_font, 0.58f, &lbl_col, L"LOADING 3D MODEL...");
 				snprintf(buf, sizeof(buf), "%s", (rp->armor.species == _faber_species_elite) ? "SANGHEILI ELITE" : "SPARTAN-II");
@@ -17911,7 +18079,8 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				menu_draw_unicode_text_scaled_vcentered(74, 210, 320.0f, small_font, 0.64f, &lbl_col, wb);
 
 				/* Remote Positive Career Metrics (K/D & deaths omitted) */
-				menu_draw_quad_rect(222, 96, 570, 344, 0xAA081424UL);
+				menu_draw_quad_rect(222, 96, 570, 344, 0xCC061120UL);
+				firefight_draw_social_box(222, 96, 348, 248, FALSE, 0.96f);
 				snprintf(buf, sizeof(buf), "CAREER XP: %ld   |   ACHIEVEMENTS: %dG (%d UNLOCKED)",
 					rp->mcc_rank.total_xp, (int)rp->achievement_score, (int)rp->achievements_unlocked);
 				text_widen(wb, NUMBEROF(wb), buf);
@@ -17935,13 +18104,22 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				menu_draw_unicode_text_scaled_vcentered(232, 562, 236.0f, small_font, 0.62f, &white_col, wb);
 			}
 
-			/* Modal Action Buttons (y=396..424) */
-			menu_draw_quad_rect(100, 396, 236, 424, 0xD8144674UL);
-			menu_draw_unicode_text_scaled_vcentered(104, 232, 410.0f, small_font, 0.72f, &white_col, L"SEND DM");
-			menu_draw_quad_rect(252, 396, 388, 424, 0xD8104028UL);
-			menu_draw_unicode_text_scaled_vcentered(256, 384, 410.0f, small_font, 0.72f, &green_col, L"SEND INVITE");
-			menu_draw_quad_rect(404, 396, 540, 424, 0xC0201418UL);
-			menu_draw_unicode_text_scaled_vcentered(408, 536, 410.0f, small_font, 0.72f, &white_col, L"CLOSE");
+			/* Halo CE Modal Action Buttons (y=396..424) */
+			firefight_draw_social_divider(66, 388, 574, 2, 0.90f);
+			{
+				boolean h_dm  = (s_rp_hover_x >= 76  && s_rp_hover_x <= 190 && s_rp_hover_y >= 396 && s_rp_hover_y <= 424);
+				boolean h_inv = (s_rp_hover_x >= 198 && s_rp_hover_x <= 314 && s_rp_hover_y >= 396 && s_rp_hover_y <= 424);
+				boolean h_hs  = (s_rp_hover_x >= 322 && s_rp_hover_x <= 444 && s_rp_hover_y >= 396 && s_rp_hover_y <= 424);
+				boolean h_cls = (s_rp_hover_x >= 452 && s_rp_hover_x <= 564 && s_rp_hover_y >= 396 && s_rp_hover_y <= 424);
+				firefight_draw_social_button(76, 396, 114, 28, h_dm, 1.0f);
+				menu_draw_unicode_text_scaled_vcentered(80, 186, 410.0f, small_font, 0.68f, h_dm ? &gold_col : &white_col, L"SEND DM");
+				firefight_draw_social_button(198, 396, 116, 28, h_inv, 1.0f);
+				menu_draw_unicode_text_scaled_vcentered(202, 310, 410.0f, small_font, 0.68f, h_inv ? &white_col : &green_col, L"INVITE");
+				firefight_draw_social_button(322, 396, 122, 28, h_hs || TRUE, 1.0f);
+				menu_draw_unicode_text_scaled_vcentered(326, 440, 410.0f, small_font, 0.68f, h_hs ? &white_col : &gold_col, L"HALOSTATS");
+				firefight_draw_social_button(452, 396, 112, 28, h_cls, 1.0f);
+				menu_draw_unicode_text_scaled_vcentered(456, 560, 410.0f, small_font, 0.68f, h_cls ? &gold_col : &white_col, L"CLOSE");
+			}
 		}
 	}
 
@@ -18098,6 +18276,8 @@ boolean menu_functions_handle_pointer(struct halo_ui_pointer const *pointer)
 		struct faber_remote_profile const *rp_ptr = faber_social_get_cached_profile();
 		if (rp_ptr && (rp_ptr->loaded || rp_ptr->loading))
 		{
+			s_rp_hover_x = pointer->x;
+			s_rp_hover_y = pointer->y;
 			if (pointer->right_clicks > 0)
 			{
 				faber_social_close_remote_profile();
@@ -18110,18 +18290,27 @@ boolean menu_functions_handle_pointer(struct halo_ui_pointer const *pointer)
 				short cy = pointer->click_y;
 				if (cy >= 396 && cy <= 424)
 				{
-					if (cx >= 100 && cx <= 236 && rp_ptr->loaded)
+					if (cx >= 76 && cx <= 190 && rp_ptr->loaded)
 					{
 						faber_social_open_dm(rp_ptr->player_id, rp_ptr->gamertag);
 						faber_social_close_remote_profile();
 						ui_play_audio_feedback_sound(SOUND_FORWARD);
 					}
-					else if (cx >= 252 && cx <= 388 && rp_ptr->loaded)
+					else if (cx >= 198 && cx <= 314 && rp_ptr->loaded)
 					{
 						faber_social_send_invite(rp_ptr->player_id);
 						ui_play_audio_feedback_sound(SOUND_FORWARD);
 					}
-					else if (cx >= 404 && cx <= 540)
+					else if (cx >= 322 && cx <= 444 && rp_ptr->loaded)
+					{
+						char gt[32], pid[24];
+						snprintf(gt, sizeof(gt), "%s", rp_ptr->gamertag);
+						snprintf(pid, sizeof(pid), "%s", rp_ptr->player_id);
+						faber_social_close_remote_profile();
+						faber_guide_open_profile(gt, pid);
+						ui_play_audio_feedback_sound(SOUND_FORWARD);
+					}
+					else if (cx >= 452 && cx <= 564)
 					{
 						faber_social_close_remote_profile();
 						ui_play_audio_feedback_sound(SOUND_BACK);
@@ -18143,6 +18332,9 @@ boolean menu_functions_handle_pointer(struct halo_ui_pointer const *pointer)
 		static short const s_act_x1[6] = { 130, 228, 322, 416, 522, 614 };
 		static unsigned long s_sr_reset_arm_ms = 0;
 		short i;
+
+		s_sr_hover_x = pointer->x;
+		s_sr_hover_y = pointer->y;
 
 		if (pointer->wheel_steps != 0)
 		{
@@ -18170,6 +18362,22 @@ boolean menu_functions_handle_pointer(struct halo_ui_pointer const *pointer)
 						sr_dossier_tab = i;
 						sr_dossier_scroll = 0;
 						ui_play_audio_feedback_sound(SOUND_CURSOR);
+						return TRUE;
+					}
+				}
+			}
+			if (sr_dossier_tab == 0 && cx >= 538 && cx <= 594)
+			{
+				short pinned[4];
+				firefight_stats_get_pinned_achievements(NONE, pinned);
+				for (i = 0; i < 4; i++)
+				{
+					short py0 = (short)(210 + i * 22);
+					if (cy >= py0 && cy <= py0 + 19 &&
+						pinned[i] >= 0 && pinned[i] < HALO_ACHIEVEMENT_COUNT)
+					{
+						firefight_stats_toggle_pinned_achievement(NONE, pinned[i]);
+						ui_play_audio_feedback_sound(SOUND_BACK);
 						return TRUE;
 					}
 				}

@@ -885,6 +885,12 @@ static void render_object_list(
 							armor_regions,
 							armor_colors,
 							armor_nodes);
+						if (!data->shadow && draw_colors == armor_colors)
+						{
+							/* port: keep armor change colors alive for queued transparent geometry groups */
+							real_rgb_color *kept_colors = rasterizer_memory_alloc(armor_colors, sizeof(armor_colors));
+							draw_colors = kept_colors ? kept_colors : object->object.outgoing_change_colors;
+						}
 					}
 
 				if (!data->shadow)

@@ -29,6 +29,8 @@ union real_vector3d;
 
 /* port: apply native transparent part links once per loaded model. */
 void models_fix_transparent_part_links(void);
+/* port: verify a model tag has valid nodes, regions, shaders, and geometry buffers before rendering. */
+boolean model_port_ready_for_render(long model_index);
 
 void model_interpolate_node_orientations(
 	struct model const *model,

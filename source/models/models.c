@@ -1308,6 +1308,74 @@ void render_model(
 	return;
 }
 
+/* port: verify a model tag has valid nodes, regions, shaders, and buffers before swapping it into render_model. */
+boolean model_port_ready_for_render(
+	long model_index)
+{
+	struct model const *model;
+	short shader_index;
+	short geometry_index;
+	short part_index;
+
+	if (model_index == NONE || tag_get_group_tag(model_index) != MODELS_GROUP_TAG)
+		return FALSE;
+
+	model = model_definition_get(model_index);
+	if (!model ||
+		model->nodes.count <= 0 || model->nodes.count > MAXIMUM_NODES_PER_MODEL || !TAG_BLOCK_ADDRESS_AT(&model->nodes) ||
+		model->regions.count <= 0 || !TAG_BLOCK_ADDRESS_AT(&model->regions) ||
+		model->geometries.count <= 0 || !TAG_BLOCK_ADDRESS_AT(&model->geometries) ||
+		model->shaders.count <= 0 || !TAG_BLOCK_ADDRESS_AT(&model->shaders))
+		return FALSE;
+
+	for (shader_index = 0; shader_index < model->shaders.count; shader_index++)
+	{
+		struct model_shader_reference const *sr = TAG_BLOCK_GET_ELEMENT(
+			&model->shaders,
+			shader_index,
+			struct model_shader_reference);
+		if (!sr || sr->shader.index == NONE)
+			return FALSE;
+	}
+
+	for (geometry_index = 0; geometry_index < model->geometries.count; geometry_index++)
+	{
+		struct model_geometry const *geometry = TAG_BLOCK_GET_ELEMENT(
+			&model->geometries,
+			geometry_index,
+			struct model_geometry);
+		if (!geometry || geometry->parts.count < 0)
+			return FALSE;
+		if (geometry->parts.count > 0 && !TAG_BLOCK_ADDRESS_AT(&geometry->parts))
+			return FALSE;
+		for (part_index = 0; part_index < geometry->parts.count; part_index++)
+		{
+			struct model_geometry_part const *part = TAG_BLOCK_GET_ELEMENT(
+				&geometry->parts,
+				part_index,
+				struct model_geometry_part);
+			if (!part)
+				return FALSE;
+			if (!VALID_INDEX(part->shader_index, model->shaders.count))
+				return FALSE;
+			if (part->centroid_primary_node_index < 0 || part->centroid_primary_node_index >= model->nodes.count ||
+				part->centroid_secondary_node_index < 0 || part->centroid_secondary_node_index >= model->nodes.count)
+				return FALSE;
+			if (!TEST_FLAG(part->flags, _model_geometry_part_stripped_bit))
+			{
+				if (part->vertex_buffer.count <= 0 ||
+					(!VERTEX_BUFFER_BASE_ADDRESS(&part->vertex_buffer) && !VERTEX_BUFFER_HARDWARE_FORMAT(&part->vertex_buffer)))
+					return FALSE;
+				if (part->triangle_buffer.count <= 0 ||
+					(!TRIANGLE_BUFFER_BASE_ADDRESS(&part->triangle_buffer) && !TRIANGLE_BUFFER_HARDWARE_FORMAT(&part->triangle_buffer)))
+					return FALSE;
+			}
+		}
+	}
+
+	return TRUE;
+}
+
 /* port: TRUE the first time a map's model, animation or other tag data is
 found bad. The checks run every frame; the report goes out once. */
 boolean model_data_report_once(

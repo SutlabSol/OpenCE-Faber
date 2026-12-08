@@ -71,11 +71,11 @@ def _http_request(url: str, method: str = "GET", payload: dict | None = None) ->
 
 def test_source_invariants_and_version_bump():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.23.1"' in eng_h
+    assert '#define FORGE_VERSION_STRING "2.25.1"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
-    assert '\\"client_version\\": \\"2.23.1\\"' in stats_c or '"client_version": "2.23.1"' in stats_c
+    assert '\\"client_version\\": \\"2.25.1\\"' in stats_c or '"client_version": "2.25.1"' in stats_c
 
     png_h = (ROOT / "port/linux/src/png_decode.h").read_text(encoding="utf-8")
     png_c = (ROOT / "port/linux/src/png_decode.c").read_text(encoding="utf-8")
@@ -371,3 +371,46 @@ int main(int argc, char **argv) {
         out = subprocess.run([str(exe), str(p)], capture_output=True, text=True)
         assert out.returncode == 0, f"{name} failed: rc={out.returncode} stderr={out.stderr}"
         assert out.stdout.strip() == expected, f"{name}: got {out.stdout.strip()!r}, expected {expected!r}"
+
+
+def test_v2240_png_host_open_and_movable_menu_overlays():
+    live_c = (ROOT / "port/linux/game/ui_live_editor.c").read_text(encoding="utf-8")
+    assert "platform_fopen_host(" in live_c
+    assert "hud_hires_decode_png_rgba(" in live_c
+    assert "menu_nameplate" in live_c
+    assert "faber_logo" in live_c
+
+    mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
+    assert 'ui_theme_overlay_get("menu_nameplate")' in mf_c
+    assert 'ui_theme_overlay_get("faber_logo")' in mf_c
+
+
+def test_v2245_theme_reset_new_and_safe_reload_guards():
+    th_h = (ROOT / "port/linux/include/halo_ui_theme.h").read_text(encoding="utf-8")
+    th_c = (ROOT / "port/linux/src/ui_theme.c").read_text(encoding="utf-8")
+    assert "ui_theme_reset_to_default" in th_h and "ui_theme_reset_to_default" in th_c
+    assert "ui_theme_create_new" in th_h and "ui_theme_create_new" in th_c
+
+    live_h = (ROOT / "port/linux/game/ui_live_editor.h").read_text(encoding="utf-8")
+    live_c = (ROOT / "port/linux/game/ui_live_editor.c").read_text(encoding="utf-8")
+    assert "ui_live_editor_reset_widgets" in live_h and "ui_live_editor_reset_widgets" in live_c
+    assert '"NEW THEME"' in live_c
+    assert '"DEFAULT UI"' in live_c
+
+    ui_w = (ROOT / "source/interface/ui_widget.c").read_text(encoding="utf-8")
+    assert "ui_mouse_clear_targets" in ui_w
+    assert "ui_mouse_forget_widget" in ui_w
+    scroll_fn = ui_w.split("static boolean ui_mouse_scroll_row(", 1)[1].split("\n}", 1)[0]
+    assert "return FALSE;" in scroll_fn
+
+    main_c = (ROOT / "source/main/main.c").read_text(encoding="utf-8")
+    assert "s_menus_reload_deferred" in main_c
+    reload_blk = main_c.split("if (ui_theme_consume_reload_requested())", 1)[1].split("hud_hires_reload_theme();", 1)[0]
+    assert reload_blk.index("main_menu_unload()") < reload_blk.index("halo_menus_reload()")
+
+    hs_c = (ROOT / "source/hs/hs.c").read_text(encoding="utf-8")
+    assert '"ui_theme_reset"' in hs_c and '"ui_theme_new"' in hs_c
+
+    ui_xml = (ROOT / "port/assets/menus/ce/main_menu.settings_select.player_setup.player_profile_edit.ui.xml").read_text(encoding="utf-8")
+    assert "CREATE NEW THEME" in ui_xml
+    assert "RESET UI TO DEFAULT" in ui_xml

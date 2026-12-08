@@ -131,6 +131,9 @@ unsigned char *ui_theme_read_file(char const *rel_path, unsigned long *out_size)
 int ui_theme_write_file(char const *rel_path, void const *data, unsigned long size);
 int ui_theme_ensure_editable_active(char *out_id, unsigned long out_size);
 int ui_theme_export_starter(char const *theme_id, char *status_out, unsigned long status_size);
+int ui_theme_reset_to_default(char *status_out, unsigned long status_size);
+int ui_theme_create_new(char const *base_id, char *out_id, unsigned long out_size,
+	char *status_out, unsigned long status_size);
 
 /* Color overrides */
 int ui_theme_color_override(int slot, unsigned long *out_argb);

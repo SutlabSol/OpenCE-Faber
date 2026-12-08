@@ -36,6 +36,7 @@ Conventions carried over from the Xbox:
 #include "halo_ui_pointer.h"
 #include "port_config.h"
 #include "loading_widescreen.h"
+#include "loading_hologram.h"
 #include "posix.h"
 #include "main/console.h"
 #include "mantle_bitmap_override.h"
@@ -3684,6 +3685,54 @@ static void ui_point_from_window_on(float window_x, float window_y, int centered
 static void ui_point_from_window(float window_x, float window_y, short *x, short *y)
 {
 	ui_point_from_window_on(window_x, window_y, TRUE, x, y);
+}
+
+int halo_ui_rect_to_window(short x0, short y0, short x1, short y1, int *wx, int *wy, int *ww, int *wh)
+{
+	struct render_target_entry *back_buffer = render_target_get(&device.back_buffer);
+	int window_width, window_height, pixel_width, pixel_height, width, height, left, top;
+	float fx0, fy0, fx1, fy1;
+	int px0, py0, px1, py1;
+
+	if (!back_buffer || !wx || !wy || !ww || !wh)
+		return 0;
+	platform_video_window_size(&window_width, &window_height);
+	platform_video_drawable_size(&pixel_width, &pixel_height);
+	if (window_width <= 0 || window_height <= 0 || pixel_width <= 0 || pixel_height <= 0 ||
+		back_buffer->target.width == 0 || back_buffer->target.height == 0 ||
+		back_buffer->target.gl_width == 0 || back_buffer->target.gl_height == 0)
+		return 0;
+
+	width = pixel_width;
+	height = (int)((long)pixel_width * back_buffer->target.gl_height / back_buffer->target.gl_width);
+	if (height > pixel_height)
+	{
+		height = pixel_height;
+		width = (int)((long)pixel_height * back_buffer->target.gl_width / back_buffer->target.gl_height);
+	}
+	left = (pixel_width - width) / 2;
+	top = (pixel_height - height) / 2;
+
+	fx0 = ((float)left + ((float)x0 / (float)back_buffer->target.width) * (float)width) * ((float)window_width / (float)pixel_width);
+	fx1 = ((float)left + ((float)x1 / (float)back_buffer->target.width) * (float)width) * ((float)window_width / (float)pixel_width);
+	fy0 = ((float)top + ((float)y0 / (float)back_buffer->target.height) * (float)height) * ((float)window_height / (float)pixel_height);
+	fy1 = ((float)top + ((float)y1 / (float)back_buffer->target.height) * (float)height) * ((float)window_height / (float)pixel_height);
+
+	px0 = (int)floorf(fx0 + 0.5f);
+	py0 = (int)floorf(fy0 + 0.5f);
+	px1 = (int)floorf(fx1 + 0.5f);
+	py1 = (int)floorf(fy1 + 0.5f);
+
+	if (px0 < 0) px0 = 0;
+	if (py0 < 0) py0 = 0;
+	if (px1 > window_width) px1 = window_width;
+	if (py1 > window_height) py1 = window_height;
+
+	*wx = px0;
+	*wy = py0;
+	*ww = (px1 > px0) ? (px1 - px0) : 1;
+	*wh = (py1 > py0) ? (py1 - py0) : 1;
+	return 1;
 }
 
 #ifdef HALO_ANDROID
@@ -9919,6 +9968,7 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 			window[3] = height;
 			hdr_calibration_draw(back_buffer, window);
 		}
+		loading_hologram_present_overlay_if_active();
 		glBindVertexArray(device.vertex_array);
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
 		platform_video_swap();

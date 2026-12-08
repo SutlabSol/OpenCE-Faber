@@ -12,6 +12,7 @@ Supports dragging/resizing/recoloring/PNG-swapping menu widgets over the live
 struct halo_ui_pointer;
 
 void ui_live_editor_toggle(void);
+void ui_live_editor_reset_widgets(void);
 int ui_live_editor_active(void);
 void ui_live_editor_poll_hotkeys(void);
 int ui_live_editor_pointer(struct halo_ui_pointer const *pointer);

@@ -26,6 +26,7 @@
 #include "mcc_share_session.h"
 #include "mcc_share_package.h"
 #include "mcc_share_storage.h"
+#include "loading_hologram.h"
 #include "../src/mcc_share_metadata.h"
 #include "../src/posix.h"
 #include "tag_files/tag_groups.h"
@@ -1066,22 +1067,32 @@ void mcc_share_game_update(
 void mcc_share_game_render(
 	void)
 {
+	(void)mcc_share_game_render_ex();
+}
+
+int mcc_share_game_render_ex(
+	void)
+{
 	long font_tag_index;
 	real_argb_color color = { 1.0f, 1.0f, 1.0f, 1.0f };
 	rectangle2d bounds;
 	char const *name;
 	int percent;
+	float dl_prog;
 
 	/* The consent screen owns this space until the player accepts its offer. */
 	if (!mcc_share_ready || (!mcc_share_client_busy(&mcc_share_globals) && !mcc_share_installing) ||
         mcc_share_install_joining || mcc_share_prompt_pending || mcc_share_prompt_visible)
-		return;
-	font_tag_index = interface_get_tag_index(_interface_font_terminal);
-	if (font_tag_index == NONE)
-		return;
+		return 0;
 	name = strrchr(mcc_share_globals.level, '\\');
 	name = name ? name + 1 : mcc_share_globals.level;
+	if (!name || !name[0])
+	{
+		char const *fallback_leaf = strrchr(mcc_share_name, '\\');
+		name = fallback_leaf ? fallback_leaf + 1 : mcc_share_name;
+	}
 	percent = mcc_share_client_percent(&mcc_share_globals);
+	dl_prog = (float)percent * 0.01f;
 	if (mcc_share_installing)
 	{
 		/* (from the Workshop: its bytes and speed, in KB, once Steam has said how many) */
@@ -1098,6 +1109,8 @@ void mcc_share_game_render(
 			snprintf(speed, sizeof(speed), " %lu KB/s", (unsigned long)progress[2]);
 		if (progress[0] > progress[1])
 			progress[0] = progress[1];
+		if (progress[1] > 0)
+			dl_prog = (float)((double)progress[0] / (double)progress[1]);
 		if (!progress[1])
 			snprintf(mcc_share_text, sizeof(mcc_share_text), "Downloading %s from the Workshop...", name);
 		/* (in MB past 150 MB, where kilobytes are too many digits to read) */
@@ -1109,15 +1122,28 @@ void mcc_share_game_render(
 				(unsigned long)progress[0], (unsigned long)progress[1], speed);
 	}
 	else if (mcc_share_globals.state==MCC_SHARE_CLIENT_VERIFYING)
-        snprintf(mcc_share_text,sizeof(mcc_share_text),"Verifying the downloaded map %s...",name);
+	{
+		snprintf(mcc_share_text,sizeof(mcc_share_text),"Verifying the downloaded map %s...",name);
+		dl_prog = 0.99f;
+	}
 	else if (percent <= 0)
 		snprintf(mcc_share_text, sizeof(mcc_share_text), "Asking the host for the map %s...", name);
 	else
 		snprintf(mcc_share_text, sizeof(mcc_share_text), "Getting the map %s from the host: %d%%", name, percent);
+
+	loading_hologram_download_tick(1, name, mcc_share_text, dl_prog);
+	if (loading_hologram_is_active())
+		return 1;
+
+	font_tag_index = interface_get_tag_index(_interface_font_terminal);
+	if (font_tag_index == NONE)
+		return 0;
+
 	bounds = render.camera.window_bounds;
 	offset_rectangle2d(&bounds, -render.camera.viewport_bounds.x0, -render.camera.viewport_bounds.y0);
 	bounds.y0 = 24;
 	bounds.y1 = 42;
 	draw_string_set_draw_mode(font_tag_index, NONE, _mcc_share_text_centered, 0, &color);
 	rasterizer_draw_string(&bounds, NULL, NULL, 0, mcc_share_text);
+	return 1;
 }

@@ -696,6 +696,8 @@ struct widget_instance;
 #include "mcc_menu_text.h" /* port: port/linux/game/mcc_menu_text.c */
 #include "mcc_maps.h" /* port: port/linux/game/mcc_maps.h */
 #include "ui_live_editor.h" /* port: port/linux/game/ui_live_editor.c */
+#include "faber_guide.h" /* port: port/linux/game/faber_guide.c */
+#include "faber_social.h" /* port: port/linux/game/faber_social.c */
 /* port: port/linux/game/menu_functions.c: a text's colour in place of its
 own (the server browser's pings) */
 boolean pc_menu_text_color(struct widget_instance *widget, real_argb_color *color);
@@ -1547,6 +1549,8 @@ struct stack_memory_pool *widget_memory_pool = &__medium_widget_memory_pool.pool
 static boolean main_screen_shell_first_load = TRUE;
 /* port: the row of a map's own list that the pointer rests over: its text is drawn as focused, nothing else changes */
 static struct widget_instance *ui_mouse_hover_row = NULL;
+static void ui_mouse_clear_targets(void); /* port */
+static void ui_mouse_forget_widget(struct widget_instance const *widget); /* port */
 
 short dashboard_abort_error = NONE;
 
@@ -2426,8 +2430,10 @@ void ui_widget_delete(
 	/* port: release CE-owned rows and settings state at widget destruction. */
 	custom_edition_menu_widget_deleted(widget);
 	ui_widget_port_row_forget(widget);
-	if (widget == ui_mouse_hover_row)
-		ui_mouse_hover_row = NULL;
+	/* port: scrub deleted widgets from cached mouse targets and live UI editor state */
+	ui_mouse_forget_widget(widget);
+	if (ui_live_editor_active())
+		ui_live_editor_reset_widgets();
 	ui_widget_delete_children_recursive(widget);
 	if (widget->previous)
 		widget->previous->next = widget->next;
@@ -3086,7 +3092,9 @@ void ui_widgets_close_all(
 {
 	long local_player_index;
 
-	/* port: closing the UI discards an unconfirmed CE map selection. */
+	/* port: closing the UI discards an unconfirmed CE map selection and clears cached widget pointers. */
+	ui_mouse_clear_targets();
+	ui_live_editor_reset_widgets();
 	custom_edition_menu_cancel_draft();
 	/* port: the virtual keyboard goes with the widgets (while the widget
 	whose text it edits is still there): left open, it drew on after a game
@@ -3122,6 +3130,9 @@ void ui_widgets_close_all_for_local_player(
 		1154,
 		local_player_index>=0 && local_player_index<MAXIMUM_NUMBER_OF_LOCAL_PLAYERS,
 		"expected a valid local_player_index");
+	/* port: scrub cached mouse targets and live UI editor widget pointers before closing widgets */
+	ui_mouse_clear_targets();
+	ui_live_editor_reset_widgets();
 	for (widget_index = 0;
 		widget_index < MAXIMUM_NUMBER_OF_LOCAL_PLAYERS;
 		widget_index++)
@@ -6482,6 +6493,39 @@ areas, the merged setting rows and the widened values are for a finger only
 (render_ui_widgets); the desktop mouse keeps their original areas */
 static boolean ui_mouse_pointer_is_touch = FALSE;
 
+/* port: clear all cached mouse targets when menus close or reload so freed widget pointers are never dereferenced */
+static void ui_mouse_clear_targets(
+	void)
+{
+	ui_mouse_target_count = 0;
+	ui_mouse_dead_count = 0;
+	ui_mouse_targets_settled = FALSE;
+	ui_mouse_hover_row = NULL;
+	ui_mouse_hover_pending = FALSE;
+	ui_mouse_click_pending = FALSE;
+	ui_mouse_press_count = 0;
+}
+
+/* port: drop cached targets if a widget referenced by them is deleted */
+static void ui_mouse_forget_widget(
+	struct widget_instance const *widget)
+{
+	long index;
+
+	if (widget == ui_mouse_hover_row)
+		ui_mouse_hover_row = NULL;
+	for (index = 0; index < ui_mouse_target_count; index++)
+	{
+		if (ui_mouse_targets[index].widget == widget || ui_mouse_targets[index].label == widget)
+		{
+			ui_mouse_target_count = 0;
+			ui_mouse_dead_count = 0;
+			ui_mouse_targets_settled = FALSE;
+			break;
+		}
+	}
+}
+
 /* ---------- the debug view of the targets (debug.touch_targets)
 
 Drawn by render_ui_widgets in the pass that noted the targets: the list is
@@ -7556,15 +7600,19 @@ port/assets/menus) */
 static boolean ui_mouse_selection_row(
 	struct widget_instance *widget)
 {
+	if (!widget || !widget->name)
+		return FALSE;
 	if (custom_edition_menu_widget(widget) && pc_menu_gametype_scroll_row(widget))
 		return FALSE;
-	if (custom_edition_menu_widget(widget) && widget->parent && !strcmp(widget->parent->name, "select_screen_list_template") &&
+	if (custom_edition_menu_widget(widget) && widget->parent && widget->parent->name &&
+		!strcmp(widget->parent->name, "select_screen_list_template") &&
 		(!strcmp(widget->name, "list_item_0") || !strcmp(widget->name, "list_item_10")))
 		return FALSE;
-	return widget && widget->parent &&
+	return widget->parent && widget->parent->name &&
 		(pc_menu_tag(widget->parent->definition_tag_index) ||
 		(custom_edition_menu_widget(widget) && (!strcmp(widget->parent->name, "select_screen_list_template") ||
-		!strcmp(widget->parent->name, "gametype_select_list")))) &&		(!strncmp(widget->name, "list_item_", 10) || !strncmp(widget->name, "server_item_", 12) ||
+		!strcmp(widget->parent->name, "gametype_select_list")))) &&
+		(!strncmp(widget->name, "list_item_", 10) || !strncmp(widget->name, "server_item_", 12) ||
 			!strncmp(widget->name, "op_mod_", 7));
 }
 
@@ -7575,7 +7623,7 @@ static boolean ui_mouse_hover_only_row(
 {
 	struct widget_instance *parent = widget ? widget->parent : NULL;
 
-	if (!parent || !parent->name || !widget->name || strncmp(widget->name, "list_item_", 10))
+	if (!widget || !parent || !parent->name || !widget->name || strncmp(widget->name, "list_item_", 10))
 		return FALSE;
 	/* port: the gametype list's rows: row 0 is its category chooser, the rest are gametypes */
 	if (!strcmp(parent->name, "gametype_select_list"))
@@ -7595,6 +7643,7 @@ static boolean ui_mouse_scroll_row(
 		return TRUE;
 	if (!parent || !parent->name || !widget->name)
 		return FALSE;
+	return FALSE;
 }
 
 /* logs a tap the menus resolved: where it was and the target the click acts
@@ -7703,8 +7752,8 @@ static void ui_widgets_process_mouse(
 	struct widget_instance *previous_hover;
 
 	ui_debug_frame++;
-	/* port: the overlay menu or Live UI Forge Mode takes the pointer while open */
-	pointer_active = halo_ui_pointer_update(ui_mouse_menus_active() || overlay_menu_open() || ui_live_editor_active(), &pointer) != 0;
+	/* port: the overlay menu, Live UI Forge Mode, Faber Guide, or Social Drawer takes the pointer while open */
+	pointer_active = halo_ui_pointer_update(ui_mouse_menus_active() || overlay_menu_open() || ui_live_editor_active() || faber_guide_is_open() || faber_social_is_drawer_open(), &pointer) != 0;
 	if (overlay_menu_open())
 	{
 		if (pointer_active)
@@ -7715,6 +7764,12 @@ static void ui_widgets_process_mouse(
 	{
 		if (pointer_active)
 			ui_live_editor_pointer(&pointer);
+		pointer_active = FALSE;
+	}
+	else if (faber_guide_is_open())
+	{
+		if (pointer_active)
+			faber_guide_handle_pointer(&pointer);
 		pointer_active = FALSE;
 	}
 	else if (pointer_active)
@@ -8513,12 +8568,14 @@ void render_ui_widgets(
 		virtual_keyboard_render();
 	}
 	ui_debug_draw_targets(first_players_render);
-	/* port: In-Engine Live UI Forge Mode overlay in menu mode */
+	/* port: In-Engine Live UI Forge Mode & Faber Guide Blade in menu mode */
 	if (first_players_render)
 	{
 		ui_live_editor_poll_hotkeys();
 		if (ui_live_editor_active())
 			ui_live_editor_draw();
+		faber_guide_update();
+		faber_guide_draw(TRUE);
 	}
 
 	return;

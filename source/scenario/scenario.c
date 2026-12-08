@@ -1366,6 +1366,44 @@ boolean scenario_test_pas(
 	return bit_vector_and((short)structure_bsp->clusters.count, pvs0, pvs1, NULL);
 }
 
+boolean scenario_rebind_structure_bsp_zero(
+	void)
+{
+	struct scenario_structure_bsp_reference *reference;
+
+	if (!global_scenario || global_scenario->structure_bsp_references.count <= 0)
+		return FALSE;
+
+	reference = TAG_BLOCK_GET_ELEMENT(
+		&global_scenario->structure_bsp_references,
+		0,
+		struct scenario_structure_bsp_reference);
+	if (!scenario_structure_bsp_load(reference))
+		return FALSE;
+	if (!structure_bsp_port_verify(structure_bsp_definition_get(reference->structure_bsp.index)))
+	{
+		scenario_structure_bsp_unload(reference);
+		return FALSE;
+	}
+
+	global_structure_bsp = structure_bsp_definition_get(reference->structure_bsp.index);
+	global_collision_bsp = TAG_BLOCK_GET_ELEMENT(
+		&global_structure_bsp->collision_bsp,
+		0,
+		struct collision_bsp);
+	scenario_leaf_cache_clear();
+	global_bsp3d = (struct bsp3d *)TAG_BLOCK_GET_ELEMENT(
+		&global_structure_bsp->collision_bsp,
+		0,
+		struct collision_bsp);
+	if (scenario_globals)
+		scenario_globals->structure_bsp_index = 0;
+	global_structure_bsp_index = 0;
+	structure_culling_structure_bsp_loaded();
+	rasterizer_lights_reset_for_new_structure_bsp();
+	return TRUE;
+}
+
 void scenario_reload_structure_bsp_if_necessary(
 	void)
 {

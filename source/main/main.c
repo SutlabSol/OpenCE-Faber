@@ -419,6 +419,7 @@ symbols in this file:
 extern void text_hires_reload_theme(void); /* port: port/linux/src/text_hires.c */
 extern void hud_hires_reload_theme(void); /* port: port/linux/src/hud_hires.c */
 extern void platform_menu_cursor_reload(void); /* port: port/linux/src/sdl_platform.c */
+static boolean s_menus_reload_deferred = FALSE; /* port: defer halo_menus_reload() while in-game map still references s_menus_cached */
 
 #if defined(HALO_WINDOWS) || defined(HALO_ANDROID) || defined(__linux__)
 #define HALO_NATIVE_BUILD_INFO 1
@@ -1248,6 +1249,12 @@ void main_menu_unload(
 void main_menu_load(
 	void)
 {
+	/* port: apply any deferred menu XML reload before opening ui.map / menu_tags_loaded */
+	if (s_menus_reload_deferred)
+	{
+		halo_menus_reload();
+		s_menus_reload_deferred = FALSE;
+	}
 	if (!main_globals.main_menu_scenario_loaded)
 		main_load_ui_scenario(FALSE);
 	main_screen_shell_load();
@@ -2892,6 +2899,8 @@ void main_set_map_name(
 extern void mantle_bridge_initialize(void);
 extern void mantle_bridge_process(void);
 extern void mantle_bridge_dispose(void);
+extern void platform_webview_update(void);
+extern void platform_webview_close(void);
 
 static void main_exit(
 	void)
@@ -2912,6 +2921,7 @@ static void main_exit(
 	}
 
 	game_dispose_from_old_map();
+	platform_webview_close();
 	mantle_bridge_dispose();
 	game_dispose();
 	debug_keys_dispose();
@@ -3800,6 +3810,7 @@ void main_loop_of_death(
 		mantle_bridge_process();
 		overlay_menu_update();
 		link_page_update();
+		platform_webview_update();
 		/* port: the Theater's replay page (port/linux/game/network_replay_page.c) */
 		network_replay_page_update();
 		process_ui_widgets();
@@ -4057,13 +4068,6 @@ static boolean main_loop_iteration(
 			ui_theme_poll_external_trigger();
 			if (ui_theme_consume_reload_requested())
 			{
-				ui_theme_reload_all_configs();
-				halo_menus_reload();
-				hud_hires_reload_theme();
-				text_hires_reload_theme();
-				platform_menu_cursor_reload();
-				firefight_social_reload_theme();
-				forge_ui_theme_reload();
 				if (main_globals.main_menu_scenario_loaded)
 				{
 					ui_widgets_close_all();
@@ -4073,7 +4077,20 @@ static boolean main_loop_iteration(
 					game_unload();
 					main_menu_unload();
 					main_globals.want_to_be_at_main_menu = TRUE;
+					ui_theme_reload_all_configs();
+					halo_menus_reload();
+					s_menus_reload_deferred = FALSE;
 				}
+				else
+				{
+					ui_theme_reload_all_configs();
+					s_menus_reload_deferred = TRUE;
+				}
+				hud_hires_reload_theme();
+				text_hires_reload_theme();
+				platform_menu_cursor_reload();
+				firefight_social_reload_theme();
+				forge_ui_theme_reload();
 			}
 
 			/* port: hot-reload main menu when UI map or style changed (port/linux/game/ui_maps.c) */
@@ -4131,6 +4148,7 @@ static boolean main_loop_iteration(
 		mantle_bridge_process();
 		overlay_menu_update();
 		link_page_update();
+		platform_webview_update();
 		/* port: the Theater's replay page (port/linux/game/network_replay_page.c) */
 		network_replay_page_update();
 		profile_scope_exit(main_platform_events_section)

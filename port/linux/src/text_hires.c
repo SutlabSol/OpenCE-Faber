@@ -533,3 +533,200 @@ const unsigned char *text_hires_atlas_rows(unsigned long data, long *size, int a
 	return atlas;
 }
 #endif
+
+unsigned char *text_hires_rasterize_banner_ex(const char *text, int pixel_height, int use_ui_font, int *out_width, int *out_height)
+{
+	const unsigned char *font_data = NULL;
+	stbtt_fontinfo info;
+	unsigned long index;
+	float scale;
+	int ascent = 0, descent = 0, line_gap = 0;
+	int x0, y0, x1, y1;
+	int min_x = 0, max_x = 0, min_y = 0, max_y = 0;
+	int have_ink = 0;
+	int pad = 10;
+	int width, height;
+	float pen_x;
+	const char *p;
+	unsigned char *bitmap;
+	unsigned char *glyph_scratch = NULL;
+	int glyph_scratch_cap = 0;
+	int prev_glyph = 0;
+
+	if (out_width) *out_width = 0;
+	if (out_height) *out_height = 0;
+	if (!text || !*text || pixel_height < 8)
+		return NULL;
+
+	if (!use_ui_font)
+	{
+		for (index = 0; index < text_hires_embedded_count; index++)
+		{
+			const struct text_hires_embedded *e = &text_hires_embedded[index];
+			if (e->file && strstr(e->file, "OpenCE"))
+			{
+				font_data = (const unsigned char *)e->data;
+				break;
+			}
+		}
+	}
+	if (!font_data)
+	{
+		for (index = 0; index < text_hires_embedded_count; index++)
+		{
+			const struct text_hires_embedded *e = &text_hires_embedded[index];
+			if (e->file && strstr(e->file, "Overpass-900"))
+			{
+				font_data = (const unsigned char *)e->data;
+				break;
+			}
+		}
+	}
+	if (!font_data)
+	{
+		for (index = 0; index < text_hires_embedded_count; index++)
+		{
+			const struct text_hires_embedded *e = &text_hires_embedded[index];
+			if (e->file && strstr(e->file, "Overpass-750"))
+			{
+				font_data = (const unsigned char *)e->data;
+				break;
+			}
+		}
+	}
+	if (!font_data && text_hires_embedded_count > 0)
+		font_data = (const unsigned char *)text_hires_embedded[0].data;
+	if (!font_data)
+		return NULL;
+
+	if (!stbtt_InitFont(&info, font_data, stbtt_GetFontOffsetForIndex(font_data, 0)))
+		return NULL;
+	if (stbtt_GetCodepointBox(&info, 'H', &x0, &y0, &x1, &y1) && y1 > y0)
+		scale = (float)pixel_height / (float)(y1 - y0);
+	else
+		scale = stbtt_ScaleForPixelHeight(&info, (float)pixel_height);
+
+	stbtt_GetFontVMetrics(&info, &ascent, &descent, &line_gap);
+	(void)ascent;
+	(void)descent;
+	(void)line_gap;
+
+	/* Measure exact tight ink bounds (independent of non-standard font descent signs). */
+	for (;;)
+	{
+		pen_x = 0.0f;
+		prev_glyph = 0;
+		have_ink = 0;
+		min_x = 0; max_x = 0; min_y = 0; max_y = 0;
+		for (p = text; *p; p++)
+		{
+			unsigned int cp = (unsigned char)*p;
+			int g = stbtt_FindGlyphIndex(&info, (int)cp);
+			int adv = 0, lsb = 0;
+			int gx0 = 0, gy0 = 0, gx1 = 0, gy1 = 0;
+			if (!g) g = stbtt_FindGlyphIndex(&info, ' ');
+			if (prev_glyph && g)
+				pen_x += (float)stbtt_GetGlyphKernAdvance(&info, prev_glyph, g) * scale;
+			stbtt_GetGlyphBitmapBoxSubpixel(&info, g, scale, scale, 0.0f, 0.0f, &gx0, &gy0, &gx1, &gy1);
+			if (gx1 > gx0 && gy1 > gy0)
+			{
+				int x_lo = (int)floorf(pen_x) + gx0;
+				int x_hi = (int)floorf(pen_x) + gx1;
+				if (!have_ink)
+				{
+					min_x = x_lo; max_x = x_hi;
+					min_y = gy0;  max_y = gy1;
+					have_ink = 1;
+				}
+				else
+				{
+					if (x_lo < min_x) min_x = x_lo;
+					if (x_hi > max_x) max_x = x_hi;
+					if (gy0 < min_y) min_y = gy0;
+					if (gy1 > max_y) max_y = gy1;
+				}
+			}
+			stbtt_GetGlyphHMetrics(&info, g, &adv, &lsb);
+			pen_x += (float)adv * scale + (float)pixel_height * 0.04f;
+			prev_glyph = g;
+		}
+		if (!have_ink)
+			return NULL;
+
+		width = (max_x - min_x) + pad * 2;
+		height = (max_y - min_y) + pad * 2;
+		if (width <= 4096 || scale <= 0.005f)
+			break;
+		scale *= 3900.0f / (float)width;
+	}
+
+	if (width <= 0 || height <= 0 || width > 4096 || height > 512)
+		return NULL;
+
+	bitmap = (unsigned char *)calloc((size_t)width * (size_t)height, 1);
+	if (!bitmap)
+		return NULL;
+
+	pen_x = 0.0f;
+	prev_glyph = 0;
+	for (p = text; *p; p++)
+	{
+		unsigned int cp = (unsigned char)*p;
+		int g = stbtt_FindGlyphIndex(&info, (int)cp);
+		int adv = 0, lsb = 0;
+		int gx0 = 0, gy0 = 0, gx1 = 0, gy1 = 0;
+		if (!g) g = stbtt_FindGlyphIndex(&info, ' ');
+		if (prev_glyph && g)
+			pen_x += (float)stbtt_GetGlyphKernAdvance(&info, prev_glyph, g) * scale;
+		stbtt_GetGlyphBitmapBoxSubpixel(&info, g, scale, scale, 0.0f, 0.0f, &gx0, &gy0, &gx1, &gy1);
+		if (gx1 > gx0 && gy1 > gy0)
+		{
+			int dx = (int)floorf(pen_x) + gx0 - min_x + pad;
+			int dy = gy0 - min_y + pad;
+			int bw = gx1 - gx0;
+			int bh = gy1 - gy0;
+			int need = bw * bh;
+			if (dx >= 0 && dy >= 0 && dx + bw <= width && dy + bh <= height && need > 0)
+			{
+				if (need > glyph_scratch_cap)
+				{
+					unsigned char *grown = (unsigned char *)realloc(glyph_scratch, (size_t)need);
+					if (grown)
+					{
+						glyph_scratch = grown;
+						glyph_scratch_cap = need;
+					}
+				}
+				if (glyph_scratch && need <= glyph_scratch_cap)
+				{
+					int ry, rx;
+					memset(glyph_scratch, 0, (size_t)need);
+					stbtt_MakeGlyphBitmap(&info, glyph_scratch, bw, bh, bw, scale, scale, g);
+					for (ry = 0; ry < bh; ry++)
+					{
+						unsigned char *dst_row = bitmap + (dy + ry) * width + dx;
+						unsigned char const *src_row = glyph_scratch + ry * bw;
+						for (rx = 0; rx < bw; rx++)
+						{
+							if (src_row[rx] > dst_row[rx])
+								dst_row[rx] = src_row[rx];
+						}
+					}
+				}
+			}
+		}
+		stbtt_GetGlyphHMetrics(&info, g, &adv, &lsb);
+		pen_x += (float)adv * scale + (float)pixel_height * 0.04f;
+		prev_glyph = g;
+	}
+	free(glyph_scratch);
+
+	if (out_width) *out_width = width;
+	if (out_height) *out_height = height;
+	return bitmap;
+}
+
+unsigned char *text_hires_rasterize_banner(const char *text, int pixel_height, int *out_width, int *out_height)
+{
+	return text_hires_rasterize_banner_ex(text, pixel_height, 0, out_width, out_height);
+}

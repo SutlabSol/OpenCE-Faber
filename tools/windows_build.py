@@ -160,6 +160,13 @@ SDL_URL = (
 SDL_SHA256 = "1a784cb2a5c64d56fe7a62090fe9d242d9865f235e4ea9678f1a6ba4e693e7de"
 THIRD_PARTY = BUILD / "third_party"
 SDL_DIR = THIRD_PARTY / f"SDL3-{SDL_VERSION}"
+WEBVIEW2_VERSION = "1.0.4370.26"
+WEBVIEW2_URL = (
+    f"https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/{WEBVIEW2_VERSION}/"
+    f"microsoft.web.webview2.{WEBVIEW2_VERSION}.nupkg"
+)
+WEBVIEW2_SHA256 = "1c0dacac84b70109b3fd42f90c53a0ba942abc3a87590d7a4e0ccd86e4a06cf4"
+WEBVIEW2_DIR = THIRD_PARTY / f"WebView2-{WEBVIEW2_VERSION}"
 
 # Expat adds rand_s entropy on Windows.
 EXPAT_SOURCES = (*LINUX_EXPAT_SOURCES, "random_rand_s.c")
@@ -259,6 +266,34 @@ def fetch_sdl() -> None:
         raise SystemExit(f"{SDL_URL}: SHA-256 {digest}, not the pinned {SDL_SHA256}")
     with zipfile.ZipFile(archive) as z:
         z.extractall(THIRD_PARTY)
+    archive.unlink()
+
+
+def fetch_webview2() -> None:
+    """Downloads Microsoft Edge WebView2 SDK (WebView2.h + x86 WebView2Loader.dll + LICENSE) once."""
+    needed = (
+        "LICENSE.txt",
+        "build/native/include/WebView2.h",
+        "build/native/x86/WebView2Loader.dll",
+    )
+    if all((WEBVIEW2_DIR / p).is_file() for p in needed):
+        return
+    THIRD_PARTY.mkdir(parents=True, exist_ok=True)
+    archive = THIRD_PARTY / f"Microsoft.Web.WebView2.{WEBVIEW2_VERSION}.nupkg"
+    print(f"Downloading {WEBVIEW2_URL}")
+    with urllib.request.urlopen(WEBVIEW2_URL) as response, open(archive, "wb") as f:
+        shutil.copyfileobj(response, f)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if digest != WEBVIEW2_SHA256:
+        archive.unlink()
+        raise SystemExit(f"{WEBVIEW2_URL}: SHA-256 {digest}, not the pinned {WEBVIEW2_SHA256}")
+    WEBVIEW2_DIR.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive) as z:
+        for member in needed:
+            target = WEBVIEW2_DIR / member
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(member) as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst)
     archive.unlink()
 
 
@@ -395,8 +430,9 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         return
     try:
         fetch_sdl()
+        fetch_webview2()
     except OSError as error:
-        print(f"Windows build disabled: cannot fetch SDL3 ({error})", file=sys.stderr)
+        print(f"Windows build disabled: cannot fetch SDK dependencies ({error})", file=sys.stderr)
         return
     linux_config: Dict[str, Any] = json.loads((LINUX_DIR / "port.json").read_text(encoding="utf-8"))
     config = _load_config()
@@ -405,6 +441,8 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
     obj_dir = BUILD / "obj"
     output = BUILD / "FaberCE.exe"
     sdl_dll = BUILD / "SDL3.dll"
+    webview2_dll = BUILD / "WebView2Loader.dll"
+    webview2_lic = BUILD / "WebView2-LICENSE.txt"
     cc = getattr(sln, "windows_cc", None) or "clang"
     prefix_header = PORT_DIR / "include" / "halo_windows_prefix.h"
     crt_include = PORT_DIR / "include" / "crt"
@@ -610,12 +648,14 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
             f"-I{quote_path(sdl_include)}",
             f"-I{XDK_INCLUDE}",
         ])
+        webview2_include = WEBVIEW2_DIR / "build" / "native" / "include"
         win32_cflags = " ".join([
             abi,
             " ".join(WIN32_FLAGS),
             f"-I{posix_include}",
             f"-I{linux_platform}",
             f"-I{quote_path(sdl_include)}",
+            f"-I{quote_path(webview2_include)}",
         ])
         replaced = set(config.get("replaced_platform_sources", []))
         mbedtls_include = f"-I{MBEDTLS_DIR / 'include'}"
@@ -718,6 +758,8 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
     emit(obj_dir, output, lto_cflags + profile_use_flags(profile),
          lto_cflags + [OPTIMISATION] if lto_cflags else [], [], [profile] if profile else [])
     n.build(outputs=sdl_dll, rule="windows_copy", inputs=SDL_DIR / "lib" / "x86" / "SDL3.dll")
+    n.build(outputs=webview2_dll, rule="windows_copy", inputs=WEBVIEW2_DIR / "build" / "native" / "x86" / "WebView2Loader.dll")
+    n.build(outputs=webview2_lic, rule="windows_copy", inputs=WEBVIEW2_DIR / "LICENSE.txt")
     # internet play's MQTT brokers and Custom Edition master servers, files
     # beside the game (network.brokers_file, network.masters_file)
     brokers = BUILD / "brokers.txt"
@@ -734,8 +776,8 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         command="$python -m tools.windows_build --stage-package",
         description="WINDOWS FABER PACKAGE build/windows/FaberCE.exe + Faber_data/ + standalone files",
     )
-    n.build(outputs=faber_marker, rule="windows_faber_package", inputs=[output, sdl_dll, brokers, masters, timer])
-    n.build(outputs="windows", rule="phony", inputs=[output, sdl_dll, brokers, masters, timer, faber_marker])
+    n.build(outputs=faber_marker, rule="windows_faber_package", inputs=[output, sdl_dll, webview2_dll, webview2_lic, brokers, masters, timer])
+    n.build(outputs="windows", rule="phony", inputs=[output, sdl_dll, webview2_dll, webview2_lic, brokers, masters, timer, faber_marker])
     n.newline()
 
 
@@ -757,6 +799,7 @@ WINDOWS_COMPANION_FILES = (
     ("port/third_party/mbedtls/LICENSE", "mbedtls-LICENSE.txt"),
     ("port/third_party/miniupnpc/LICENSE", "miniupnpc-LICENSE.txt"),
     ("port/third_party/opus/COPYING", "opus-COPYING.txt"),
+    ("port/assets/fonts/OpenCE-OFL.txt", "OpenCE-OFL.txt"),
     ("port/assets/fonts/Overpass-OFL.txt", "Overpass-OFL.txt"),
     ("port/assets/menus/controllers/Gamepad-Asset-Pack-LICENSE.txt", "Gamepad-Asset-Pack-LICENSE.txt"),
     ("port/assets/sound/talking_timer/LICENSE", "talking-timer-voice-LICENSE.txt"),
@@ -777,6 +820,9 @@ def stage_windows_companion_files(target_dir: Path, root: Path = Path(".")) -> N
         if src.is_file():
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
+    wv_lic = root / WEBVIEW2_DIR / "LICENSE.txt"
+    if wv_lic.is_file():
+        shutil.copy2(wv_lic, target_dir / "WebView2-LICENSE.txt")
 
 
 def stage_windows_release_faber_data(target_dir: Path, root: Path = Path(".")) -> None:
@@ -880,10 +926,13 @@ def stage_windows_package(root: Path = Path(".")) -> None:
     stage_windows_companion_files(build, root)
     exe_src = build / "FaberCE.exe"
     sdl_src = build / "SDL3.dll"
+    wv_src = build / "WebView2Loader.dll"
     if exe_src.is_file():
         shutil.copyfile(exe_src, root / "FaberCE.exe")
     if sdl_src.is_file():
         shutil.copyfile(sdl_src, root / "SDL3.dll")
+    if wv_src.is_file():
+        shutil.copyfile(wv_src, root / "WebView2Loader.dll")
 
 
 if __name__ == "__main__" and "--stage-package" in sys.argv[1:]:

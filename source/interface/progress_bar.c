@@ -323,6 +323,10 @@ extern struct pixel_shader_definition blur_shader;
 extern struct pixel_shader_definition regular_shader;
 extern unsigned long current_time;
 
+/* port: holographic loading screen overrides legacy glowy progress bar */
+int loading_hologram_is_active(void);
+void loading_hologram_load_pulse(float real_progress, char const *status_text);
+
 static boolean progress_bar_rendering_enabled= TRUE;
 
 /* the compressed monk chant played behind the loading screen */
@@ -1866,6 +1870,9 @@ void progress_bar_display(
 #line 827 "c:\\halo\\SOURCE\\interface\\progress_bar.c"
 	match_assert(__FILE__, __LINE__, (progress>=0.f) && (progress<=1.f));
 
+	if (loading_hologram_is_active())
+		return;
+
 	if (progress_bar_mode.active && progress>0.f)
 	{
 		if (!progress_bar_mode.texture0)
@@ -1891,6 +1898,10 @@ int progress_bar_present_standalone(real progress)
     D3DVIEWPORT8 viewport;
     IDirect3DSurface8 *surface;
     D3DSURFACE_DESC description;
+    if (loading_hologram_is_active()) {
+        loading_hologram_load_pulse((float)progress, NULL);
+        return 1;
+    }
     if (!global_d3d_device) return 0;
     surface = NULL;
     if (IDirect3DDevice8_GetBackBuffer(global_d3d_device, 0, 0, &surface) < 0 || !surface) {

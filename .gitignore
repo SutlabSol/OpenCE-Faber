@@ -46,6 +46,7 @@ custom_maps/
 Faber_data/*
 !Faber_data/cosmetics/
 Faber_data/cosmetics/elites/
+Faber_data/hologram_cache/
 saves/
 replays/
 screenshots/

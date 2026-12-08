@@ -32,9 +32,22 @@ and the debug keyboard that the game's console reads.
 #include <string.h>
 #include <time.h>
 #ifdef HALO_WINDOWS
-/* port/windows/src/win32_window.c, compiled with the Windows SDK */
+/* port/windows/src/win32_window.c & win32_webview.c, compiled with the Windows SDK */
 void win32_window_borderless_apply(SDL_Window *window);
 int win32_window_open_web_overlay(SDL_Window *window, const char *url);
+int win32_webview_available(void);
+int win32_webview_open(SDL_Window *window, const char *data_root, const char *url,
+	int x, int y, int w, int h, unsigned long accent_argb, unsigned long panel_argb, unsigned long panel_bot_argb);
+void win32_webview_set_bounds(int x, int y, int w, int h, int visible);
+void win32_webview_navigate(const char *url);
+void win32_webview_go_back(void);
+void win32_webview_reload(void);
+void win32_webview_close(void);
+void win32_webview_update(void);
+int win32_webview_is_open(void);
+int win32_webview_is_loading(void);
+int win32_webview_poll_close_requested(void);
+void win32_webview_get_url(char *out, unsigned long cap);
 #endif
 #if !defined(_WIN32) && !defined(HALO_ANDROID)
 #include <signal.h>
@@ -67,6 +80,7 @@ static char screenshot_custom_bmp_path[512];
 quicker than a frame still counts */
 static unsigned char mouse_buttons_pressed[PLATFORM_MOUSE_BUTTON_COUNT];
 static unsigned int ui_editor_keys_pressed;
+static unsigned int guide_keys_pressed;
 #ifndef HALO_ANDROID
 /* the menus' pointer (platform_ui_pointer_set_active), under input_lock */
 static struct platform_ui_pointer ui_pointer;
@@ -1445,6 +1459,11 @@ unsigned int platform_ui_editor_poll_keys(unsigned int *pressed_out)
 	if (input_state.keys[SDL_SCANCODE_DOWN]) held |= PLATFORM_UI_ED_KEY_DOWN;
 	if (input_state.keys[SDL_SCANCODE_EQUALS] || input_state.keys[SDL_SCANCODE_KP_PLUS]) held |= PLATFORM_UI_ED_KEY_PLUS;
 	if (input_state.keys[SDL_SCANCODE_MINUS] || input_state.keys[SDL_SCANCODE_KP_MINUS]) held |= PLATFORM_UI_ED_KEY_MINUS;
+	if (input_state.keys[SDL_SCANCODE_SPACE]) held |= PLATFORM_UI_ED_KEY_SPACE;
+	if (input_state.keys[SDL_SCANCODE_RETURN] || input_state.keys[SDL_SCANCODE_KP_ENTER]) held |= PLATFORM_UI_ED_KEY_ENTER;
+	if (input_state.keys[SDL_SCANCODE_F9]) held |= PLATFORM_UI_ED_KEY_F9;
+	if (input_state.keys[SDL_SCANCODE_F10]) held |= PLATFORM_UI_ED_KEY_F10;
+	if (input_state.keys[SDL_SCANCODE_TAB]) held |= PLATFORM_UI_ED_KEY_TAB;
 	if (pressed_out)
 	{
 		*pressed_out = ui_editor_keys_pressed;
@@ -1452,6 +1471,130 @@ unsigned int platform_ui_editor_poll_keys(unsigned int *pressed_out)
 	}
 	pthread_mutex_unlock(&input_lock);
 	return held;
+}
+
+unsigned int platform_guide_poll_keys(unsigned int *pressed_out)
+{
+	unsigned int held = 0;
+
+	pthread_mutex_lock(&input_lock);
+	if (input_state.keys[SDL_SCANCODE_F9]) held |= PLATFORM_UI_ED_KEY_F9;
+	if (input_state.keys[SDL_SCANCODE_F10]) held |= PLATFORM_UI_ED_KEY_F10;
+	if (input_state.keys[SDL_SCANCODE_TAB]) held |= PLATFORM_UI_ED_KEY_TAB;
+	if (input_state.keys[SDL_SCANCODE_LSHIFT] || input_state.keys[SDL_SCANCODE_RSHIFT]) held |= PLATFORM_UI_ED_KEY_SHIFT;
+	if (input_state.keys[SDL_SCANCODE_ESCAPE]) held |= PLATFORM_UI_ED_KEY_ESC;
+	if (pressed_out)
+	{
+		*pressed_out = guide_keys_pressed;
+		guide_keys_pressed = 0;
+	}
+	pthread_mutex_unlock(&input_lock);
+	return held;
+}
+
+int platform_webview_available(void)
+{
+#ifdef HALO_WINDOWS
+	return win32_webview_available();
+#else
+	return 0;
+#endif
+}
+
+int platform_webview_open(const char *url, int x, int y, int w, int h,
+	unsigned long accent_argb, unsigned long panel_argb, unsigned long panel_bot_argb)
+{
+#ifdef HALO_WINDOWS
+	return win32_webview_open(platform_window, platform_data_root(), url, x, y, w, h,
+		accent_argb, panel_argb, panel_bot_argb);
+#else
+	(void)url; (void)x; (void)y; (void)w; (void)h;
+	(void)accent_argb; (void)panel_argb; (void)panel_bot_argb;
+	return 0;
+#endif
+}
+
+void platform_webview_set_bounds(int x, int y, int w, int h, int visible)
+{
+#ifdef HALO_WINDOWS
+	win32_webview_set_bounds(x, y, w, h, visible);
+#else
+	(void)x; (void)y; (void)w; (void)h; (void)visible;
+#endif
+}
+
+void platform_webview_navigate(const char *url)
+{
+#ifdef HALO_WINDOWS
+	win32_webview_navigate(url);
+#else
+	(void)url;
+#endif
+}
+
+void platform_webview_go_back(void)
+{
+#ifdef HALO_WINDOWS
+	win32_webview_go_back();
+#endif
+}
+
+void platform_webview_reload(void)
+{
+#ifdef HALO_WINDOWS
+	win32_webview_reload();
+#endif
+}
+
+void platform_webview_close(void)
+{
+#ifdef HALO_WINDOWS
+	win32_webview_close();
+#endif
+}
+
+void platform_webview_update(void)
+{
+#ifdef HALO_WINDOWS
+	win32_webview_update();
+#endif
+}
+
+int platform_webview_is_open(void)
+{
+#ifdef HALO_WINDOWS
+	return win32_webview_is_open();
+#else
+	return 0;
+#endif
+}
+
+int platform_webview_is_loading(void)
+{
+#ifdef HALO_WINDOWS
+	return win32_webview_is_loading();
+#else
+	return 0;
+#endif
+}
+
+int platform_webview_poll_close_requested(void)
+{
+#ifdef HALO_WINDOWS
+	return win32_webview_poll_close_requested();
+#else
+	return 0;
+#endif
+}
+
+void platform_webview_get_url(char *out, unsigned long cap)
+{
+#ifdef HALO_WINDOWS
+	win32_webview_get_url(out, cap);
+#else
+	if (out && cap)
+		out[0] = 0;
+#endif
 }
 
 /* the swap interval set, each change only (on the desktop
@@ -2651,6 +2794,7 @@ void platform_pump_events(void)
 		{
 		case SDL_EVENT_QUIT:
 			pthread_mutex_unlock(&input_lock);
+			platform_webview_close();
 			platform_log("window closed");
 			exit(EXIT_SUCCESS);
 		case SDL_EVENT_KEY_DOWN:
@@ -2666,7 +2810,10 @@ void platform_pump_events(void)
 					{
 					case SDL_SCANCODE_F7: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_F7; break;
 					case SDL_SCANCODE_F8: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_F8; break;
-					case SDL_SCANCODE_ESCAPE: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_ESC; break;
+					case SDL_SCANCODE_ESCAPE:
+						ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_ESC;
+						guide_keys_pressed |= PLATFORM_UI_ED_KEY_ESC;
+						break;
 					case SDL_SCANCODE_LEFT: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_LEFT; break;
 					case SDL_SCANCODE_RIGHT: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_RIGHT; break;
 					case SDL_SCANCODE_UP: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_UP; break;
@@ -2675,6 +2822,21 @@ void platform_pump_events(void)
 					case SDL_SCANCODE_KP_PLUS: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_PLUS; break;
 					case SDL_SCANCODE_MINUS:
 					case SDL_SCANCODE_KP_MINUS: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_MINUS; break;
+					case SDL_SCANCODE_SPACE: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_SPACE; break;
+					case SDL_SCANCODE_RETURN:
+					case SDL_SCANCODE_KP_ENTER: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_ENTER; break;
+					case SDL_SCANCODE_F9:
+						ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_F9;
+						guide_keys_pressed |= PLATFORM_UI_ED_KEY_F9;
+						break;
+					case SDL_SCANCODE_F10:
+						ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_F10;
+						guide_keys_pressed |= PLATFORM_UI_ED_KEY_F10;
+						break;
+					case SDL_SCANCODE_TAB:
+						ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_TAB;
+						guide_keys_pressed |= PLATFORM_UI_ED_KEY_TAB;
+						break;
 					default: break;
 					}
 				}
@@ -2867,6 +3029,7 @@ void platform_pump_events(void)
 		case SDL_EVENT_WINDOW_FOCUS_LOST:
 			memset(input_state.keys, 0, sizeof(input_state.keys));
 			ui_editor_keys_pressed = 0;
+			guide_keys_pressed = 0;
 			memset(input_state.mouse_buttons, 0, sizeof(input_state.mouse_buttons));
 			memset(mouse_buttons_pressed, 0, sizeof(mouse_buttons_pressed));
 			input_state.focused = FALSE;

@@ -20,6 +20,7 @@
 #include "game/players.h"
 #include "game/game.h"
 #include "models/model_definitions.h"
+#include "models/models.h"
 #include "objects/objects.h"
 #include "saved games/player_profile.h"
 #include "scenario/scenario.h"
@@ -60,6 +61,8 @@ static short s_peer_next = 0;
 static long s_cached_map_scenario = NONE;
 static long s_cached_elite_model = NONE;
 static long s_cached_specops_model = NONE;
+static boolean s_elite_resolve_attempted[2] = { FALSE, FALSE };
+static boolean s_elite_bad_logged[2] = { FALSE, FALSE };
 static short s_elite_to_cyborg_bone[MAXIMUM_NODES_PER_MODEL];
 static short s_specops_to_cyborg_bone[MAXIMUM_NODES_PER_MODEL];
 static boolean s_bone_map_built[2] = { FALSE, FALSE };
@@ -307,6 +310,84 @@ void faber_armor_initialize(void)
 	}
 }
 
+static long resolve_elite_model_outside_render(boolean specops)
+{
+	short which = specops ? 1 : 0;
+	long *cached = specops ? &s_cached_specops_model : &s_cached_elite_model;
+	char const *path = specops ? FABER_ELITE_SPECOPS_TAG_PATH : FABER_ELITE_TAG_PATH;
+
+	if (!s_elite_resolve_attempted[which])
+	{
+		long bipd;
+
+		s_elite_resolve_attempted[which] = TRUE;
+		bipd = tag_loaded(BIPED_DEFINITION_TAG, path);
+		if (bipd == NONE)
+			bipd = forge_resolve_engine_tag(BIPED_DEFINITION_TAG, path, NULL);
+		if (bipd != NONE)
+		{
+			struct biped_definition *bd = (struct biped_definition *)tag_get(BIPED_DEFINITION_TAG, bipd);
+			if (bd && bd->object.model.index != NONE)
+			{
+				if (model_port_ready_for_render(bd->object.model.index))
+					*cached = bd->object.model.index;
+				else if (!s_elite_bad_logged[which])
+				{
+					s_elite_bad_logged[which] = TRUE;
+					platform_log("faber_armor: ignoring incomplete Elite model for %s", path);
+				}
+			}
+		}
+	}
+	if (*cached != NONE)
+		return *cached;
+	return specops ? resolve_elite_model_outside_render(FALSE) : NONE;
+}
+
+void faber_armor_on_map_load(void)
+{
+	boolean need_std = FALSE;
+	boolean need_spec = FALSE;
+	int i;
+
+	faber_armor_initialize();
+	s_cached_map_scenario = global_scenario_index;
+	s_cached_elite_model = NONE;
+	s_cached_specops_model = NONE;
+	s_elite_resolve_attempted[0] = FALSE;
+	s_elite_resolve_attempted[1] = FALSE;
+	s_elite_bad_logged[0] = FALSE;
+	s_elite_bad_logged[1] = FALSE;
+	s_bone_map_built[0] = FALSE;
+	s_bone_map_built[1] = FALSE;
+
+	if (game_time_menu_scene())
+		return;
+
+	if (s_profile_loadout.species == _faber_species_elite)
+	{
+		if (s_profile_loadout.elite_preset == _elite_preset_specops)
+			need_spec = TRUE;
+		else
+			need_std = TRUE;
+	}
+	for (i = 0; i < MAX_PEER_COSMETICS; i++)
+	{
+		if (s_peers[i].valid && s_peers[i].loadout.species == _faber_species_elite)
+		{
+			if (s_peers[i].loadout.elite_preset == _elite_preset_specops)
+				need_spec = TRUE;
+			else
+				need_std = TRUE;
+		}
+	}
+	/* Pre-resolve before render_frame() starts so tag injection never runs mid-render (e.g., on death cam). */
+	if (need_std)
+		resolve_elite_model_outside_render(FALSE);
+	if (need_spec)
+		resolve_elite_model_outside_render(TRUE);
+}
+
 /* ---------- Getters/Setters & Unlocks */
 
 void faber_armor_get_loadout(long profile_index, struct faber_armor_loadout *out_loadout)
@@ -329,7 +410,11 @@ void faber_armor_set_loadout(long profile_index, struct faber_armor_loadout cons
 	s_profile_loadout.secondary_color = (byte)PIN(s_profile_loadout.secondary_color, 0, 17);
 	s_profile_loadout.visor_color = (byte)PIN(s_profile_loadout.visor_color, 0, 17);
 	if (s_profile_loadout.species == _faber_species_elite)
+	{
 		faber_armor_ensure_xbox_elites_extracted(FALSE);
+		if (game_in_progress() && !game_time_menu_scene())
+			resolve_elite_model_outside_render(s_profile_loadout.elite_preset == _elite_preset_specops);
+	}
 	firefight_stats_force_save(profile_index);
 }
 
@@ -509,6 +594,8 @@ void faber_armor_set_peer_cosmetics(char const *player_name, struct faber_armor_
 	s_peers[slot].valid = TRUE;
 	snprintf(s_peers[slot].key_upper, sizeof(s_peers[slot].key_upper), "%s", up);
 	s_peers[slot].loadout = *loadout;
+	if (loadout->species == _faber_species_elite && game_in_progress() && !game_time_menu_scene())
+		resolve_elite_model_outside_render(loadout->elite_preset == _elite_preset_specops);
 }
 
 static boolean resolve_unit_loadout(long object_index, struct faber_armor_loadout *out_lo)
@@ -569,53 +656,44 @@ long faber_armor_resolve_spawn_biped_tag(long player_index, long default_biped_t
 static long resolve_elite_model_for_current_map(boolean specops, long cyborg_model_idx)
 {
 	long scen = global_scenario_index;
+	long cached;
+
 	if (scen != s_cached_map_scenario)
 	{
 		s_cached_map_scenario = scen;
 		s_cached_elite_model = NONE;
 		s_cached_specops_model = NONE;
+		s_elite_resolve_attempted[0] = FALSE;
+		s_elite_resolve_attempted[1] = FALSE;
+		s_elite_bad_logged[0] = FALSE;
+		s_elite_bad_logged[1] = FALSE;
 		s_bone_map_built[0] = FALSE;
 		s_bone_map_built[1] = FALSE;
 	}
 	(void)cyborg_model_idx;
 
-	if (!specops)
+	/* Never call forge_resolve_engine_tag() mid-render; use pre-resolved cache or native resident tag only. */
+	cached = specops ? s_cached_specops_model : s_cached_elite_model;
+	if (cached == NONE)
 	{
-		if (s_cached_elite_model == NONE)
+		char const *path = specops ? FABER_ELITE_SPECOPS_TAG_PATH : FABER_ELITE_TAG_PATH;
+		long bipd = tag_loaded(BIPED_DEFINITION_TAG, path);
+		if (bipd != NONE)
 		{
-			long bipd = tag_loaded(BIPED_DEFINITION_TAG, FABER_ELITE_TAG_PATH);
-			if (bipd == NONE)
-				bipd = forge_resolve_engine_tag(BIPED_DEFINITION_TAG, FABER_ELITE_TAG_PATH, NULL);
-			if (bipd != NONE)
+			struct biped_definition *bd = (struct biped_definition *)tag_get(BIPED_DEFINITION_TAG, bipd);
+			if (bd && model_port_ready_for_render(bd->object.model.index))
 			{
-				struct biped_definition *bd = (struct biped_definition *)tag_get(BIPED_DEFINITION_TAG, bipd);
-				if (bd)
-					s_cached_elite_model = bd->object.model.index;
-			}
-			if (s_cached_elite_model == NONE)
-				s_cached_elite_model = -2L; /* negative cache for current map load */
-		}
-		return (s_cached_elite_model >= 0) ? s_cached_elite_model : NONE;
-	}
-	else
-	{
-		if (s_cached_specops_model == NONE)
-		{
-			long bipd = tag_loaded(BIPED_DEFINITION_TAG, FABER_ELITE_SPECOPS_TAG_PATH);
-			if (bipd == NONE)
-				bipd = forge_resolve_engine_tag(BIPED_DEFINITION_TAG, FABER_ELITE_SPECOPS_TAG_PATH, NULL);
-			if (bipd != NONE)
-			{
-				struct biped_definition *bd = (struct biped_definition *)tag_get(BIPED_DEFINITION_TAG, bipd);
-				if (bd)
+				if (specops)
 					s_cached_specops_model = bd->object.model.index;
+				else
+					s_cached_elite_model = bd->object.model.index;
+				cached = bd->object.model.index;
 			}
-			if (s_cached_specops_model == NONE)
-				s_cached_specops_model = -2L;
 		}
-		return (s_cached_specops_model >= 0) ? s_cached_specops_model :
-			resolve_elite_model_for_current_map(FALSE, cyborg_model_idx);
 	}
+	if (cached != NONE && model_port_ready_for_render(cached))
+		return cached;
+	return specops ? resolve_elite_model_for_current_map(FALSE, cyborg_model_idx) : NONE;
 }
 
 static short find_cyborg_bone_match(struct model const *cyborg_m, char const *elite_bone)
@@ -704,23 +782,26 @@ void faber_armor_render_override(
 	/* Optional Sangheili Elite visual model swap with safe 19->26 bone remapping */
 	if (lo.species == _faber_species_elite && *in_out_node_matrices && out_node_scratch)
 	{
+		struct object_datum const *obj = object_try_and_get(object_index);
+		long src_node_count = obj ? (obj->object.node_matrices.size / (long)sizeof(real_matrix4x3)) : 0;
 		boolean is_spec = (lo.elite_preset == _elite_preset_specops);
-		long elite_mod = resolve_elite_model_for_current_map(is_spec, base_model);
-		if (elite_mod != NONE)
+		long elite_mod = (src_node_count > 0) ? resolve_elite_model_for_current_map(is_spec, base_model) : NONE;
+		if (elite_mod != NONE && model_port_ready_for_render(elite_mod))
 		{
 			struct model const *em = (struct model const *)tag_get(MODELS_GROUP_TAG, elite_mod);
 			if (em && em->nodes.count > 0 && em->nodes.count <= MAXIMUM_NODES_PER_MODEL)
 			{
-				short which = is_spec ? 1 : 0;
-				short *bone_map = is_spec ? s_specops_to_cyborg_bone : s_elite_to_cyborg_bone;
+				short which = (elite_mod == s_cached_specops_model) ? 1 : 0;
+				short *bone_map = (which == 1) ? s_specops_to_cyborg_bone : s_elite_to_cyborg_bone;
 				real_matrix4x3 const *src_mats = (real_matrix4x3 const *)(*in_out_node_matrices);
 				real_matrix4x3 *dst_mats = (real_matrix4x3 *)out_node_scratch;
-				struct model_node const *enodes = (struct model_node const *)em->nodes.address;
+				struct model_node const *enodes = (struct model_node const *)TAG_BLOCK_ADDRESS_AT(&em->nodes);
+				short max_src_bone = (short)(src_node_count - 1);
 
 				build_bone_remap_if_needed(which, elite_mod, base_model);
 				for (i = 0; i < (short)em->nodes.count; i++)
 				{
-					short cb = (short)PIN(bone_map[i], 0, 18);
+					short cb = (short)PIN(bone_map[i], 0, max_src_bone);
 					dst_mats[i] = src_mats[cb];
 					if (enodes && strstr(enodes[i].name, "mandible"))
 					{
@@ -744,15 +825,25 @@ void faber_armor_render_override(
 	else
 		csmemset(out_region_scratch, 0, MAXIMUM_REGIONS_PER_OBJECT);
 
-	if (m && m->regions.count > 0 && m->regions.address)
+	if (m && m->regions.count > 0 && TAG_BLOCK_ADDRESS_AT(&m->regions))
 	{
-		struct model_region const *regs = (struct model_region const *)m->regions.address;
+		struct model_region const *regs = (struct model_region const *)TAG_BLOCK_ADDRESS_AT(&m->regions);
 		short rcnt = (short)MIN((long)m->regions.count, (long)MAXIMUM_REGIONS_PER_OBJECT);
+		boolean swapped_to_elite = (*in_out_model_index != base_model);
 		for (i = 0; i < rcnt; i++)
 		{
 			short pcnt = (short)regs[i].permutations.count;
 			if (pcnt <= 0)
 				out_region_scratch[i] = 0;
+			else if (swapped_to_elite)
+			{
+				long want = 0;
+				if (_stricmp(regs[i].name, "arms") == 0) want = lo.region_perms[0];
+				else if (_stricmp(regs[i].name, "head") == 0) want = lo.region_perms[1];
+				else if (_stricmp(regs[i].name, "legs") == 0) want = lo.region_perms[2];
+				else if (_stricmp(regs[i].name, "torso") == 0) want = lo.region_perms[3];
+				out_region_scratch[i] = (byte)PIN(want, 0L, (long)(pcnt - 1));
+			}
 			else
 				out_region_scratch[i] = (byte)PIN((int)lo.region_perms[i], 0, pcnt - 1);
 		}

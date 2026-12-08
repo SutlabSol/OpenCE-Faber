@@ -475,6 +475,7 @@ static char const *const port_function_names[] =
 	"port controller cancel",
 	"port team red", "port team blue",
 	"port ui theme export", "port ui theme reload", "port ui edit start",
+	"port ui theme new", "port ui theme reset",
 };
 
 /* the PC version's game data functions that the Xbox's have not, from

@@ -385,8 +385,7 @@ boolean firefight_apply_generator_damage(
 		if (!(vs_opts && vs_opts->firefight_submode == _ff_submode_versus && att_pl && att_pl->team_index == 1))
 			return TRUE;
 	}
-	else if (attacker_team_index == _game_team_player ||
-		(!ff_state.elite_player_mode && attacker_team_index == _game_team_human))
+	else if (!firefight_team_is_hostile_to_players(attacker_team_index))
 	{
 		return TRUE;
 	}

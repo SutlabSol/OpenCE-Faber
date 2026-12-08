@@ -39,4 +39,5 @@ int mcc_share_game_has_workshop(void);
 void mcc_share_game_prompt_text(wchar_t text[512]);
 void mcc_share_game_prompt_closed(void);
 void mcc_share_game_prompt_action(int action);
+int mcc_share_game_render_ex(void);
 #endif

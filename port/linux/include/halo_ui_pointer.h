@@ -38,6 +38,10 @@ drags go to the menus while menus_active); returns nonzero while menus are
 active and the pointer could be read */
 int halo_ui_pointer_update(int menus_active, struct halo_ui_pointer *pointer);
 
+/* converts a virtual full-screen rectangle [0..halo_screen_width()] x [0..480]
+into SDL window coordinates, accounting for letterbox/pillarbox scaling */
+int halo_ui_rect_to_window(short x0, short y0, short x1, short y1, int *wx, int *wy, int *ww, int *wh);
+
 /* the open scoreboard's pointer (game_engine.c), offered (a network game's)
 or not: 1 while a right click has freed it, with where it is and what it
 did since the last call, in the screen's coordinates (the game's drawing,

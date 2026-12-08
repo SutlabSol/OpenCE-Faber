@@ -68,6 +68,7 @@ what it says it has grows.
 #include "map_share.h"
 #include "tag_multiplayer.h"
 #include "mcc_share.h"
+#include "loading_hologram.h"
 #include "server_director.h"
 #include "../src/p2p.h"
 #include "../../third_party/zlib/zlib_prefixed.h"
@@ -4026,42 +4027,73 @@ void map_share_render(
 	char what[96];
 	char const *name;
 	short base_length;
+	char base_title[96];
 	long percent;
+	float dl_prog;
+	int mcc_active;
 
-	mcc_share_game_render();
+	mcc_active = mcc_share_game_render_ex();
+	if (mcc_active)
+		return;
 	if (download->state != _download_asking && download->state != _download_transferring)
+	{
+		loading_hologram_download_tick(0, NULL, NULL, 0.0f);
 		return;
-	font_tag_index = interface_get_tag_index(_interface_font_terminal);
-	if (font_tag_index == NONE)
-		return;
+	}
 	name = tag_name_strip_path(download->level_name);
 	base_length = map_share_name_base_length(name);
+	snprintf(base_title, sizeof(base_title), "%.*s", (int)base_length, name);
 	/* (the host's shared weapons, its Tag Injector profile's, or the map) */
 	if (download->wanted == FLAG(_map_share_file_tags))
 		snprintf(what, sizeof(what), "the host's tag profile");
 	else
-		snprintf(what, sizeof(what), "the map %.*s", (int)base_length, name);
-	if (download->state == _download_asking)
+		snprintf(what, sizeof(what), "the map %s", base_title);
+	dl_prog = 0.0f;
 	{
-		snprintf(text, sizeof(text), "Asking the host for %s...", what);
-	}
-	else
-	{
-		unsigned long rate = download_rate(download);
-		short sources = 0;
-		short index;
+		char dl_info[160];
 
-		for (index = 0; index < MAXIMUM_CONNECTIONS; index++)
+		if (download->state == _download_asking)
 		{
-			struct connection const *connection = &map_share_globals.connections[index];
-
-			sources += connection->used && connection->state == _connection_open && connection->hello_heard;
+			snprintf(text, sizeof(text), "Asking the host for %s...", what);
+			if (download->wanted == FLAG(_map_share_file_tags))
+				snprintf(dl_info, sizeof(dl_info), "ASKING HOST FOR TAG PROFILE...");
+			else
+				snprintf(dl_info, sizeof(dl_info), "ASKING HOST FOR MAP...");
 		}
-		percent = download->total_bytes ? (long)(download->done_bytes / (download->total_bytes / 100 + 1)) : 0;
-		snprintf(text, sizeof(text), "Downloading %s: %ld%% of %lu MB from %d player%s, %lu KB/s", what,
-			MIN(percent, 100), (download->total_bytes + 0x80000) >> 20, (int)sources, sources == 1 ? "" : "s",
-			rate >> 10);
+		else
+		{
+			unsigned long rate = download_rate(download);
+			short sources = 0;
+			short index;
+
+			for (index = 0; index < MAXIMUM_CONNECTIONS; index++)
+			{
+				struct connection const *connection = &map_share_globals.connections[index];
+
+				sources += connection->used && connection->state == _connection_open && connection->hello_heard;
+			}
+			percent = download->total_bytes ? (long)(download->done_bytes / (download->total_bytes / 100 + 1)) : 0;
+			if (percent < 0) percent = 0;
+			if (percent > 100) percent = 100;
+			dl_prog = (float)percent * 0.01f;
+			snprintf(text, sizeof(text), "Downloading %s: %ld%% of %lu MB from %d player%s, %lu KB/s", what,
+				percent, (download->total_bytes + 0x80000) >> 20, (int)sources, sources == 1 ? "" : "s",
+				rate >> 10);
+			snprintf(dl_info, sizeof(dl_info), "%ld%%  |  %lu MB  |  %d PLAYER%s  |  %lu KB/S",
+				percent, (download->total_bytes + 0x80000) >> 20,
+				(int)sources, sources == 1 ? "" : "S",
+				rate >> 10);
+		}
+
+		loading_hologram_download_tick(1, base_title[0] ? base_title : name, dl_info, dl_prog);
+		if (loading_hologram_is_active())
+			return;
 	}
+
+	font_tag_index = interface_get_tag_index(_interface_font_terminal);
+	if (font_tag_index == NONE)
+		return;
+
 	/* (at the top of the screen, above the menus' safe area, where the
 	lobby's title is) */
 	bounds = render.camera.window_bounds;

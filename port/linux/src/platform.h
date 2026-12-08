@@ -294,6 +294,27 @@ int platform_ui_pointer_left_down(void);
 #define PLATFORM_UI_ED_KEY_DOWN  (1u << 8)
 #define PLATFORM_UI_ED_KEY_PLUS  (1u << 9)
 #define PLATFORM_UI_ED_KEY_MINUS (1u << 10)
+#define PLATFORM_UI_ED_KEY_SPACE (1u << 11)
+#define PLATFORM_UI_ED_KEY_ENTER (1u << 12)
+#define PLATFORM_UI_ED_KEY_F9    (1u << 13)
+#define PLATFORM_UI_ED_KEY_F10   (1u << 14)
+#define PLATFORM_UI_ED_KEY_TAB   (1u << 15)
 unsigned int platform_ui_editor_poll_keys(unsigned int *pressed_out);
+unsigned int platform_guide_poll_keys(unsigned int *pressed_out);
+
+/* ---------- embedded in-game webview overlay (Edge WebView2 on Windows) */
+int platform_webview_available(void);
+int platform_webview_open(const char *url, int x, int y, int w, int h,
+	unsigned long accent_argb, unsigned long panel_argb, unsigned long panel_bot_argb);
+void platform_webview_set_bounds(int x, int y, int w, int h, int visible);
+void platform_webview_navigate(const char *url);
+void platform_webview_go_back(void);
+void platform_webview_reload(void);
+void platform_webview_close(void);
+void platform_webview_update(void);
+int platform_webview_is_open(void);
+int platform_webview_is_loading(void);
+int platform_webview_poll_close_requested(void);
+void platform_webview_get_url(char *out, unsigned long cap);
 
 #endif
