@@ -4780,6 +4780,48 @@ boolean ui_widget_live_info(
 	return TRUE;
 }
 
+/* port: track widgets whose bounds/png were customized so their bitmap scales cleanly */
+#define MAXIMUM_UI_FIT_BOUNDS_DEFS 256
+static struct ui_widget_definition const *s_fit_bounds_defs[MAXIMUM_UI_FIT_BOUNDS_DEFS];
+static long s_fit_bounds_count = 0;
+
+void ui_widget_fit_bounds_clear(
+	void)
+{
+	s_fit_bounds_count = 0;
+}
+
+void ui_widget_fit_bounds_mark(
+	struct ui_widget_definition const *def)
+{
+	long i;
+
+	if (!def)
+		return;
+	for (i = 0; i < s_fit_bounds_count; i++)
+	{
+		if (s_fit_bounds_defs[i] == def)
+			return;
+	}
+	if (s_fit_bounds_count < MAXIMUM_UI_FIT_BOUNDS_DEFS)
+		s_fit_bounds_defs[s_fit_bounds_count++] = def;
+}
+
+static boolean ui_widget_fit_bounds_enabled(
+	struct ui_widget_definition const *def)
+{
+	long i;
+
+	if (!def)
+		return FALSE;
+	for (i = 0; i < s_fit_bounds_count; i++)
+	{
+		if (s_fit_bounds_defs[i] == def)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 void ui_widget_live_apply(
 	struct widget_instance *w,
 	short x_off,
@@ -4801,7 +4843,10 @@ void ui_widget_live_apply(
 		if (def)
 		{
 			if (bounds)
+			{
 				def->bounds = *bounds;
+				ui_widget_fit_bounds_mark(def);
+			}
 			if (text_color)
 				def->text_color = *text_color;
 		}
@@ -8035,10 +8080,13 @@ static void widget_instance_render_recursive(
 		/* (a split screen's too: the pause menu's dim of a half screen,
 		640x240, and of a quarter, 320x240, whose right edge is already the
 		quarter's: the 640 columns are centred in the screen) */
+		boolean fit_bounds =
+			ui_widget_fit_bounds_enabled(definition) ||
+			(bitmap_group && TEST_FLAG(bitmap_group->flags, _bitmap_group_ui_fit_bounds_bit));
 		boolean widen_to_screen =
 			bounds.x0 <= 0 && bounds.y0 <= 0 &&
 			bounds.x1 >= 320 && bounds.y1 >= 240 &&
-			bitmap->width <= 16 &&
+			(bitmap->width <= 16 || (fit_bounds && bounds.x1 >= 638 && bounds.y1 >= 478)) &&
 			halo_screen_width() > 640;
 		/* (the view's margins: the centring shift, on either side of the
 		640 columns, or of a quarter's 320; declared here, before the first
@@ -8102,14 +8150,14 @@ static void widget_instance_render_recursive(
 			short frame_x, frame_y, frame_width, frame_height;
 			boolean shown = TRUE;
 			boolean frame_placed = FALSE;
-			boolean stretched = tag_preview_picture_shown || (custom_edition_picture &&
+			boolean stretched = fit_bounds || tag_preview_picture_shown || (custom_edition_picture &&
 				custom_edition_maps_campaign_level(widget->animation.current_frame_index) == NONE);
 
 			/* port: MCC art fits and clips to this style's authored thumbnail
 			 * rectangle; only the MCC module decodes or owns its texture. */
 			if (mcc_picture_index != NONE && mcc_menu_preview_draw(mcc_picture_index, &bounds, clip, color, &multitexture_params))
 				shown = FALSE;
-			if (shown && pc_menu_frame_placement(bitmap, &frame_x, &frame_y, &frame_width, &frame_height))
+			if (shown && !fit_bounds && pc_menu_frame_placement(bitmap, &frame_x, &frame_y, &frame_width, &frame_height))
 			{
 				long tx1, ty1;
 

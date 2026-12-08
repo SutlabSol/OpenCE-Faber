@@ -79,6 +79,9 @@ void cache_files_set_tag_instances(void *instances, long count);
 /* the game's (port) */
 char *tag_get_name(long tag_index);
 char const *ui_widget_event_handler_function_name(long function_index);
+struct ui_widget_definition;
+extern void ui_widget_fit_bounds_clear(void);
+extern void ui_widget_fit_bounds_mark(struct ui_widget_definition const *def);
 
 static struct
 {
@@ -1179,6 +1182,8 @@ static void *bitmap_build(struct halo_menu_bitmap const *source, long tag_index)
 	group->sequences.address = sequence;
 	group->bitmaps.count = source->frame_count;
 	group->bitmaps.address = bitmaps;
+	if (source->fit_bounds)
+		group->flags |= FLAG(5); /* _bitmap_group_ui_fit_bounds_bit */
 	for (frame = 0; frame < source->frame_count; frame++)
 	{
 		struct halo_menu_frame const *data = &build.menus->frames[source->first_frame + frame];
@@ -1773,6 +1778,8 @@ static void *widget_build(long widget_index)
 			}
 		}
 	}
+	if (source->fit_bounds)
+		ui_widget_fit_bounds_mark(definition);
 	return definition;
 }
 
@@ -1875,6 +1882,7 @@ static void menu_tags_release(void)
 	if (menu_tags.settings)
 		free(menu_tags.settings);
 	memset(&menu_tags, 0, sizeof(menu_tags));
+	ui_widget_fit_bounds_clear();
 }
 
 /* ---------- public code */
@@ -3489,6 +3497,7 @@ void menu_tags_loaded(
 		return;
 	}
 mcc_settings:
+	ui_widget_fit_bounds_clear();
 	menus = halo_menus_load();
 	if (!menus)
 		return;

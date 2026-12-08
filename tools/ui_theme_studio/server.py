@@ -352,9 +352,23 @@ class ThemeStudioService:
                     files[rel] = p
         return files
 
+    @staticmethod
+    def _categorize_bitmap(name: str) -> str:
+        low = name.lower()
+        if any(k in low for k in ("gradient", "alert_bkd", "list_field", "desc_bkd", "_border", "semi_transparent", "bitmaps/black", "bitmaps/blue")):
+            return "backdrop"
+        if any(k in low for k in ("grafix", "options", "_pic", "levels", "unknown", "preview", "halo_logo", "gametype")):
+            return "placeholder"
+        if "header_" in low:
+            return "header"
+        if any(k in low for k in ("item", "button", "bkd", "arrow", "spinner")):
+            return "button"
+        return "other"
+
     def get_menus(self, tid: str) -> dict:
         files = self._resolve_menus_files(tid)
-        overrides: dict[str, dict] = {}
+        widget_overrides: dict[str, dict] = {}
+        bitmap_overrides: dict[tuple[str, int], dict] = {}
         ov_raw = ""
         if tid.lower() != "default":
             ov_path = self.theme_dir(tid) / "menus/overrides.xml"
@@ -364,18 +378,56 @@ class ThemeStudioService:
                     root = ET.fromstring(ov_raw)
                     for el in root.findall("override"):
                         w = el.attrib.get("widget", "")
+                        b = el.attrib.get("bitmap", "")
                         if w:
-                            overrides[w] = dict(el.attrib)
-                except ET.ParseError:
+                            widget_overrides[w] = dict(el.attrib)
+                        elif el.attrib.get("parent") and el.attrib.get("child"):
+                            widget_overrides[f"{el.attrib['parent']}::{el.attrib['child']}"] = dict(el.attrib)
+                        elif b:
+                            fidx = int(el.attrib.get("frame", "0") or 0)
+                            bitmap_overrides[(b, fidx)] = {
+                                "bitmap": b,
+                                "frame": fidx,
+                                "png": el.attrib.get("png", ""),
+                            }
+                except (ET.ParseError, ValueError):
                     pass
 
-        screens = []
-        all_widgets_by_name: dict[str, dict] = {}
+        parsed_roots: list[tuple[str, ET.Element]] = []
+        bitmap_catalog: dict[str, dict] = {}
         for rel, path in files.items():
             try:
                 root = ET.fromstring(path.read_text(encoding="utf-8", errors="ignore"))
             except ET.ParseError:
                 continue
+            parsed_roots.append((rel, root))
+            for bm in root.findall("bitmap"):
+                bname = bm.attrib.get("name", "")
+                if not bname:
+                    continue
+                frames = []
+                for idx, fr in enumerate(bm.findall("frame")):
+                    ov_fr = bitmap_overrides.get((bname, idx))
+                    stock_png = fr.attrib.get("png", "")
+                    eff_png = ov_fr["png"] if (ov_fr and ov_fr.get("png")) else stock_png
+                    frames.append({
+                        "index": idx,
+                        "png": eff_png,
+                        "stock_png": stock_png,
+                        "override_png": ov_fr["png"] if ov_fr else "",
+                        "map": fr.attrib.get("map", ""),
+                        "width": int(fr.attrib.get("width", 0) or 0),
+                        "height": int(fr.attrib.get("height", 0) or 0),
+                    })
+                bitmap_catalog[bname] = {
+                    "name": bname,
+                    "category": self._categorize_bitmap(bname),
+                    "frames": frames,
+                }
+
+        screens = []
+        all_widgets_by_name: dict[str, dict] = {}
+        for rel, root in parsed_roots:
             widgets_in_file = []
             screen_name = ""
             for w in root.findall("widget"):
@@ -404,8 +456,8 @@ class ThemeStudioService:
                         "x": int(ch.attrib.get("x", 0) or 0),
                         "y": int(ch.attrib.get("y", 0) or 0),
                     })
-                if wname in overrides:
-                    ov = overrides[wname]
+                if wname in widget_overrides:
+                    ov = widget_overrides[wname]
                     for attr in ("left", "top", "width", "height"):
                         if attr in ov:
                             item[attr] = int(ov[attr])
@@ -419,6 +471,13 @@ class ThemeStudioService:
                     if "hidden" in ov:
                         item["hidden"] = ov["hidden"].lower() in ("true", "1")
                     item["overridden"] = True
+
+                preview_png = item["png"]
+                if not preview_png and item["bitmap"] in bitmap_catalog:
+                    frs = bitmap_catalog[item["bitmap"]]["frames"]
+                    if frs and frs[0].get("png"):
+                        preview_png = frs[0]["png"]
+                item["preview_png"] = preview_png
                 all_widgets_by_name[wname] = item
                 widgets_in_file.append(item)
             if widgets_in_file:
@@ -429,30 +488,61 @@ class ThemeStudioService:
                     "screen": screen_name,
                     "widgets": widgets_in_file,
                 })
-        return {"screens": screens, "overrides": list(overrides.values()), "overrides_xml": ov_raw}
+        map_placeholders = [
+            {"tag": "ui\\shell\\bitmaps\\sp_levels", "bitmap": 13, "label": "Unknown / Missing Map Placeholder (SP/UI)"},
+            {"tag": "ui\\shell\\bitmaps\\mp_levels", "bitmap": 13, "label": "Unknown / Custom Map Placeholder (MP/Lobby)"},
+        ]
+        return {
+            "screens": screens,
+            "overrides": list(widget_overrides.values()),
+            "bitmap_overrides": list(bitmap_overrides.values()),
+            "bitmaps": list(bitmap_catalog.values()),
+            "map_placeholders": map_placeholders,
+            "overrides_xml": ov_raw,
+        }
 
-    def save_menu_overrides(self, tid: str, overrides: list[dict]) -> dict:
+    def save_menu_overrides(self, tid: str, overrides: list[dict], bitmap_overrides: list[dict] | None = None) -> dict:
         if tid.lower() == "default":
             raise ValueError("Built-in default theme cannot be modified")
         tdir = self.theme_dir(tid)
         ov_path = tdir / "menus/overrides.xml"
         ov_path.parent.mkdir(parents=True, exist_ok=True)
         lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<!-- Generated by FaberCE UI Theme Studio -->', "<menus>"]
+        saved = 0
         for ov in overrides:
             w = (ov.get("widget") or "").strip()
-            if not w:
+            p = (ov.get("parent") or "").strip()
+            c = (ov.get("child") or "").strip()
+            attrs = []
+            if w:
+                attrs.append(f'widget="{html.escape(w, quote=True)}"')
+            elif p and c:
+                attrs.append(f'parent="{html.escape(p, quote=True)}"')
+                attrs.append(f'child="{html.escape(c, quote=True)}"')
+            else:
                 continue
-            attrs = [f'widget="{html.escape(w, quote=True)}"']
             for k in ("x", "y", "left", "top", "width", "height", "color", "bitmap", "png", "hidden"):
                 if k in ov and ov[k] != "" and ov[k] is not None:
                     val = str(ov[k]).lower() if k == "hidden" and isinstance(ov[k], bool) else str(ov[k])
                     attrs.append(f'{k}="{html.escape(val, quote=True)}"')
             lines.append("  <override " + " ".join(attrs) + "/>")
+            saved += 1
+        for bov in (bitmap_overrides or []):
+            b = (bov.get("bitmap") or "").strip()
+            png = (bov.get("png") or "").strip()
+            if not b or not png:
+                continue
+            frame = int(bov.get("frame", 0) or 0)
+            lines.append(
+                f'  <override bitmap="{html.escape(b, quote=True)}" '
+                f'frame="{frame}" png="{html.escape(png, quote=True)}"/>'
+            )
+            saved += 1
         lines.append("</menus>")
         xml_str = "\n".join(lines) + "\n"
         ov_path.write_text(xml_str, encoding="utf-8")
         self.touch_reload_trigger()
-        return {"saved": len(overrides), "xml": xml_str}
+        return {"saved": saved, "xml": xml_str}
 
     def get_hud(self, tid: str) -> dict:
         by_id = {e["id"]: dict(e) for e in DEFAULT_HUD_ELEMENTS}
@@ -826,7 +916,8 @@ def make_handler(service: ThemeStudioService):
                     if sub == "manifest":
                         return self._send_json(200, service.save_manifest(tid, body))
                     if sub == "menus/overrides":
-                        return self._send_json(200, service.save_menu_overrides(tid, body.get("overrides", [])))
+                        return self._send_json(200, service.save_menu_overrides(
+                            tid, body.get("overrides", []), body.get("bitmap_overrides", [])))
                     if sub == "hud":
                         return self._send_json(200, service.save_hud(tid, body))
                     if sub == "overlays":

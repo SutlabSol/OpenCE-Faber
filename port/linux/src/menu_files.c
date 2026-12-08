@@ -1024,9 +1024,9 @@ static void apply_overrides(struct reader *reader)
 					{
 						struct halo_menu_frame *fr = &menus->frames[menus->bitmaps[i].first_frame + fidx];
 
-						if (ov->png) { fr->png = ov->png; fr->map = NULL; }
-						if (ov->has_width && ov->width > 0) fr->width = ov->width;
-						if (ov->has_height && ov->height > 0) fr->height = ov->height;
+						if (ov->png) { fr->png = ov->png; fr->map = NULL; menus->bitmaps[i].fit_bounds = 1; }
+						if (ov->has_width && ov->width > 0) { fr->width = ov->width; menus->bitmaps[i].fit_bounds = 1; }
+						if (ov->has_height && ov->height > 0) { fr->height = ov->height; menus->bitmaps[i].fit_bounds = 1; }
 					}
 					break;
 				}
@@ -1074,8 +1074,8 @@ static void apply_overrides(struct reader *reader)
 					if (ov->has_y) w->y = ov->y;
 					if (ov->has_left) w->left = ov->left;
 					if (ov->has_top) w->top = ov->top;
-					if (ov->has_width) { w->width = ov->width; w->has_width = 1; }
-					if (ov->has_height) { w->height = ov->height; w->has_height = 1; }
+					if (ov->has_width) { w->width = ov->width; w->has_width = 1; w->fit_bounds = 1; }
+					if (ov->has_height) { w->height = ov->height; w->has_height = 1; w->fit_bounds = 1; }
 					if (ov->color) w->color = ov->color;
 					if (ov->font) w->font = ov->font;
 					if (ov->align) w->align = ov->align;
@@ -1090,6 +1090,7 @@ static void apply_overrides(struct reader *reader)
 						long bmatch = -1;
 						long bi;
 
+						w->fit_bounds = 1;
 						snprintf(bname, sizeof(bname), "custom/%s", ov->widget);
 						for (bi = 0; bi < menus->bitmap_count; bi++)
 						{
@@ -1111,6 +1112,7 @@ static void apply_overrides(struct reader *reader)
 							bmp.name = copy(bname);
 							bmp.first_frame = menus->frame_count;
 							bmp.frame_count = 1;
+							bmp.fit_bounds = 1;
 							bmp.file = ov->widget;
 							bmp.line = 1;
 							fr.png = ov->png;
@@ -1135,6 +1137,7 @@ static void apply_overrides(struct reader *reader)
 							struct halo_menu_frame *fr = &menus->frames[menus->bitmaps[bmatch].first_frame];
 							fr->png = ov->png;
 							fr->map = NULL;
+							menus->bitmaps[bmatch].fit_bounds = 1;
 							if (w->width > 0) fr->width = w->width;
 							if (w->height > 0) fr->height = w->height;
 							w->bitmap = menus->bitmaps[bmatch].name;

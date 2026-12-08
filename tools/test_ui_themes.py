@@ -71,11 +71,11 @@ def _http_request(url: str, method: str = "GET", payload: dict | None = None) ->
 
 def test_source_invariants_and_version_bump():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.23.0"' in eng_h
+    assert '#define FORGE_VERSION_STRING "2.23.1"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
-    assert '\\"client_version\\": \\"2.23.0\\"' in stats_c or '"client_version": "2.23.0"' in stats_c
+    assert '\\"client_version\\": \\"2.23.1\\"' in stats_c or '"client_version": "2.23.1"' in stats_c
 
     png_h = (ROOT / "port/linux/src/png_decode.h").read_text(encoding="utf-8")
     png_c = (ROOT / "port/linux/src/png_decode.c").read_text(encoding="utf-8")
@@ -111,6 +111,23 @@ def test_source_invariants_and_version_bump():
     assert "ui_theme_menu_edits_save_xml" in live_c
     assert "ui_theme_hud_save_xml" in live_c
     assert "ui_theme_overlays_save_xml" in live_c
+    assert "platform_ui_editor_poll_keys" in live_c
+    assert "ed_hit_corner_handle" in live_c
+
+    sdl_c = (ROOT / "port/linux/src/sdl_platform.c").read_text(encoding="utf-8")
+    assert "platform_ui_editor_poll_keys" in sdl_c
+    assert "SDL_SCANCODE_F7" in sdl_c
+
+    xin_c = (ROOT / "port/linux/src/xinput_sdl.c").read_text(encoding="utf-8")
+    assert "ui_live_editor_active" in xin_c
+
+    mf_c = (ROOT / "port/linux/src/menu_files.c").read_text(encoding="utf-8")
+    mt_c = (ROOT / "port/linux/game/menu_tags.c").read_text(encoding="utf-8")
+    uiw_c = (ROOT / "source/interface/ui_widget.c").read_text(encoding="utf-8")
+    assert "fit_bounds" in mf_c
+    assert "ui_widget_fit_bounds_mark" in mt_c
+    assert "ui_widget_fit_bounds_mark" in uiw_c
+    assert "ui_widget_fit_bounds_enabled" in uiw_c
 
     wb_py = (ROOT / "tools/windows_build.py").read_text(encoding="utf-8")
     assert "ui_theme_studio" in wb_py
@@ -169,12 +186,18 @@ def test_companion_studio_http_api():
             assert 'ui_theme = "neon_hud"' in (data_root / "config.toml").read_text(encoding="utf-8")
             assert (data_root / "Faber_data/themes/.reload_trigger").is_file()
 
-            # 5. Inspect all parsed CE menus (80+)
+            # 5. Inspect all parsed CE menus (80+) & bitmap catalog (backdrops/placeholders)
             st, menus = _http_request(f"{base}/api/theme/neon_hud/menus")
             assert st == 200
             assert len(menus["screens"]) >= 80
+            assert len(menus["bitmaps"]) >= 100
+            assert any(b["name"] == "bitmaps/gradient" and b["category"] == "backdrop" for b in menus["bitmaps"])
+            assert any("mp_levels" in mp["tag"] for mp in menus["map_placeholders"])
+            mp_sc = next(s for s in menus["screens"] if s["file"].endswith("main_menu.multiplayer_type_select.xml"))
+            opt_pic = next(w for w in mp_sc["widgets"] if w["name"].endswith("multiplayer_options_pic"))
+            assert opt_pic["preview_png"]
 
-            # 6. Save menu overrides XML
+            # 6. Save menu widget + bitmap backdrop overrides XML & verify round-trip
             st, ov_res = _http_request(
                 f"{base}/api/theme/neon_hud/menus/overrides",
                 "PUT",
@@ -189,14 +212,26 @@ def test_companion_studio_http_api():
                             "color": "#FF00E5FF",
                             "png": "menus/custom/neon_panel.png",
                         }
-                    ]
+                    ],
+                    "bitmap_overrides": [
+                        {
+                            "bitmap": "bitmaps/gradient",
+                            "frame": 0,
+                            "png": "custom/neon_backdrop.png",
+                        }
+                    ],
                 },
             )
             assert st == 200
             ov_xml = data_root / "Faber_data/themes/neon_hud/menus/overrides.xml"
             assert ov_xml.is_file()
             root = ET.fromstring(ov_xml.read_text(encoding="utf-8"))
-            assert root.find("override").attrib["x"] == "64"
+            ovs = root.findall("override")
+            assert ovs[0].attrib["x"] == "64"
+            assert any(o.attrib.get("bitmap") == "bitmaps/gradient" and o.attrib.get("png") == "custom/neon_backdrop.png" for o in ovs)
+            st, menus2 = _http_request(f"{base}/api/theme/neon_hud/menus")
+            assert st == 200
+            assert any(b["bitmap"] == "bitmaps/gradient" and b["png"] == "custom/neon_backdrop.png" for b in menus2["bitmap_overrides"])
 
             # 7. Save HUD layout XML
             st, hud_res = _http_request(

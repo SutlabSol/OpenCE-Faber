@@ -66,6 +66,7 @@ static char screenshot_custom_bmp_path[512];
 /* likewise the mouse buttons pressed since the last read, so that a click
 quicker than a frame still counts */
 static unsigned char mouse_buttons_pressed[PLATFORM_MOUSE_BUTTON_COUNT];
+static unsigned int ui_editor_keys_pressed;
 #ifndef HALO_ANDROID
 /* the menus' pointer (platform_ui_pointer_set_active), under input_lock */
 static struct platform_ui_pointer ui_pointer;
@@ -1428,6 +1429,31 @@ int platform_ui_pointer_left_down(void)
 }
 #endif
 
+unsigned int platform_ui_editor_poll_keys(unsigned int *pressed_out)
+{
+	unsigned int held = 0;
+
+	pthread_mutex_lock(&input_lock);
+	if (input_state.keys[SDL_SCANCODE_F7]) held |= PLATFORM_UI_ED_KEY_F7;
+	if (input_state.keys[SDL_SCANCODE_F8]) held |= PLATFORM_UI_ED_KEY_F8;
+	if (input_state.keys[SDL_SCANCODE_ESCAPE]) held |= PLATFORM_UI_ED_KEY_ESC;
+	if (input_state.keys[SDL_SCANCODE_LSHIFT] || input_state.keys[SDL_SCANCODE_RSHIFT]) held |= PLATFORM_UI_ED_KEY_SHIFT;
+	if (input_state.keys[SDL_SCANCODE_LCTRL] || input_state.keys[SDL_SCANCODE_RCTRL]) held |= PLATFORM_UI_ED_KEY_CTRL;
+	if (input_state.keys[SDL_SCANCODE_LEFT]) held |= PLATFORM_UI_ED_KEY_LEFT;
+	if (input_state.keys[SDL_SCANCODE_RIGHT]) held |= PLATFORM_UI_ED_KEY_RIGHT;
+	if (input_state.keys[SDL_SCANCODE_UP]) held |= PLATFORM_UI_ED_KEY_UP;
+	if (input_state.keys[SDL_SCANCODE_DOWN]) held |= PLATFORM_UI_ED_KEY_DOWN;
+	if (input_state.keys[SDL_SCANCODE_EQUALS] || input_state.keys[SDL_SCANCODE_KP_PLUS]) held |= PLATFORM_UI_ED_KEY_PLUS;
+	if (input_state.keys[SDL_SCANCODE_MINUS] || input_state.keys[SDL_SCANCODE_KP_MINUS]) held |= PLATFORM_UI_ED_KEY_MINUS;
+	if (pressed_out)
+	{
+		*pressed_out = ui_editor_keys_pressed;
+		ui_editor_keys_pressed = 0;
+	}
+	pthread_mutex_unlock(&input_lock);
+	return held;
+}
+
 /* the swap interval set, each change only (on the desktop
 platform_video_swap's: vsync while focused, none unfocused, its frames
 paced at the refresh instead) */
@@ -2634,6 +2660,24 @@ void platform_pump_events(void)
 				input_state.keys[event.key.scancode] = event.key.down;
 				if (event.key.down)
 					keys_pressed[event.key.scancode] = 1;
+				if (event.key.down && !event.key.repeat)
+				{
+					switch (event.key.scancode)
+					{
+					case SDL_SCANCODE_F7: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_F7; break;
+					case SDL_SCANCODE_F8: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_F8; break;
+					case SDL_SCANCODE_ESCAPE: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_ESC; break;
+					case SDL_SCANCODE_LEFT: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_LEFT; break;
+					case SDL_SCANCODE_RIGHT: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_RIGHT; break;
+					case SDL_SCANCODE_UP: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_UP; break;
+					case SDL_SCANCODE_DOWN: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_DOWN; break;
+					case SDL_SCANCODE_EQUALS:
+					case SDL_SCANCODE_KP_PLUS: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_PLUS; break;
+					case SDL_SCANCODE_MINUS:
+					case SDL_SCANCODE_KP_MINUS: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_MINUS; break;
+					default: break;
+					}
+				}
 			}
 			if (binding_capture == _binding_capture_waiting && event.key.down && !event.key.repeat &&
 				event.key.scancode != SDL_SCANCODE_F11 && event.key.scancode != SDL_SCANCODE_F12)
@@ -2822,6 +2866,7 @@ void platform_pump_events(void)
 			break;
 		case SDL_EVENT_WINDOW_FOCUS_LOST:
 			memset(input_state.keys, 0, sizeof(input_state.keys));
+			ui_editor_keys_pressed = 0;
 			memset(input_state.mouse_buttons, 0, sizeof(input_state.mouse_buttons));
 			memset(mouse_buttons_pressed, 0, sizeof(mouse_buttons_pressed));
 			input_state.focused = FALSE;

@@ -42,6 +42,7 @@ struct halo_menu_bitmap
 	char const *name;
 	/* its frames: frame_count from first_frame in the frames */
 	long first_frame, frame_count;
+	int fit_bounds;
 	char const *file;
 	long line;
 };
@@ -113,6 +114,7 @@ struct halo_menu_widget
 	/* (a text's size, a percentage of its font's: 0 for its own) */
 	long text_scale;
 	long has_width, has_height;
+	int fit_bounds;
 	/* indices in their arrays, or HALO_MENU_NONE */
 	long parent, first_child, first_handler, first_input, first_conditional, first_replace;
 	char const *file;

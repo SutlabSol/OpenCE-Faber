@@ -1,5 +1,10 @@
 # Changelog
 
+## FaberCE v2.23.1
+- Fixed `[F7]`, `[F8]`, `[Escape]`, arrow nudge/resize, and `+/-` hotkeys for In-Engine Live UI Forge Mode using live SDL key polling (`platform_ui_editor_poll_keys()`), bypassing `XInputDebugGetKeystroke()` filtering while locking underlying menu/player controls during editing.
+- Added 4-corner drag-to-resize handles (`TL`/`TR`/`BL`/`BR`), `Ctrl+Arrows` / `+/-` keyboard sizing, quick `BACKDROP` button, and real bitmap bound-fitting (`fit_bounds` + widescreen full-screen backdrop widening) in `ui_live_editor.c` and `ui_widget.c`.
+- Added smooth 8-handle resizing without canvas rebuild mid-drag, recursive child menu layout display, and a dedicated **Backdrops & Art** tab in the Companion Visual Theme Studio (`tools/ui_theme_studio/`) for editing shared menu backdrops (`bitmaps/gradient`, `list_field`, `alert_bkd`, gamemode panels) and Unknown/Custom Map placeholders (`<override bitmap="..." frame="..." png="..."/>`).
+
 ## FaberCE v2.23.0
 - Added full Client-Side UI & HUD Theme Customization (`Faber_data/themes/<id>/`) with `theme.toml`, `inherits` fallback layering, recursive menu XML/PNG `<override>` patches, `hud/hud_layout.xml` + custom HUD PNGs, `overlays/overlays.xml`, `social/*.png` + left/right social drawer alignment, `forge/forge_ui.xml`, `fonts/fonts.json` + `.ttf`, and `cursor/menu_cursor.png`.
 - Added `Settings -> UI` controls (`UI THEME`, `FORCE HUD THEME`, `LIVE UI EDIT MODE [F7]`, `EXPORT STARTER THEME PACK`, `RELOAD ACTIVE THEME [F8]`) plus `ui_theme_reload`, `ui_theme_export`, and `ui_edit` console commands and external `.reload_trigger` hot reload.

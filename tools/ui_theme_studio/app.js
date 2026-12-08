@@ -9,6 +9,12 @@
     screens: [],
     selectedScreenIdx: 0,
     menuOverrides: {}, // widgetName -> override dict
+    bitmapOverrides: [], // [{bitmap, frame, png}]
+    bitmaps: [], // [{name, category, frames}]
+    mapPlaceholders: [],
+    selectedBitmapName: null,
+    backdropCategory: "all",
+    backdropFilter: "",
     selectedWidget: null,
     hudData: { elements: [], textures: [] },
     selectedHudId: null,
@@ -89,6 +95,10 @@
     for (const ov of menus.overrides || []) {
       if (ov.widget) state.menuOverrides[ov.widget] = ov;
     }
+    state.bitmapOverrides = menus.bitmap_overrides || [];
+    state.bitmaps = menus.bitmaps || [];
+    state.mapPlaceholders = menus.map_placeholders || [];
+    if (!state.selectedBitmapName) state.selectedBitmapName = "__map_placeholders__";
     state.hudData = hud;
     state.overlayData = overlays;
     state.forgeData = forge;
@@ -123,8 +133,9 @@
       };
       list.appendChild(search);
       const q = state.menuFilter.trim().toLowerCase();
-      state.screens.forEach((sc, idx) => {
-        if (q && !sc.screen.toLowerCase().includes(q) && !sc.file.toLowerCase().includes(q)) return;
+      for (const sc_row of state.screens.map((sc, idx) => ({ sc, idx }))) {
+        const { sc, idx } = sc_row;
+        if (q && !sc.screen.toLowerCase().includes(q) && !sc.file.toLowerCase().includes(q)) continue;
         const item = document.createElement("div");
         item.className = "list-item" + (idx === state.selectedScreenIdx ? " active" : "");
         item.textContent = sc.file.replace(/^ce\//, "").replace(/\.xml$/, "");
@@ -134,7 +145,43 @@
           renderAll();
         };
         list.appendChild(item);
+      }
+    } else if (state.tab === "backdrops") {
+      const pills = document.createElement("div");
+      pills.className = "filter-pills";
+      [["all", "All"], ["backdrop", "Backdrops"], ["placeholder", "Placeholders"], ["button", "Buttons"], ["header", "Headers"]].forEach(([cat, lbl]) => {
+        const b = document.createElement("button");
+        b.className = "pill-btn" + (state.backdropCategory === cat ? " active" : "");
+        b.textContent = lbl;
+        b.onclick = () => { state.backdropCategory = cat; renderSidebar(); };
+        pills.appendChild(b);
       });
+      list.appendChild(pills);
+
+      const search = document.createElement("input");
+      search.className = "search-box";
+      search.placeholder = "Filter bitmaps (gradient, list_field, alert...)";
+      search.value = state.backdropFilter;
+      search.oninput = (e) => { state.backdropFilter = e.target.value; renderSidebar(); };
+      list.appendChild(search);
+
+      const mpItem = document.createElement("div");
+      mpItem.className = "list-item" + (state.selectedBitmapName === "__map_placeholders__" ? " active" : "");
+      mpItem.textContent = "★ Unknown / Custom Map Placeholders";
+      mpItem.onclick = () => { state.selectedBitmapName = "__map_placeholders__"; renderAll(); };
+      list.appendChild(mpItem);
+
+      const q = state.backdropFilter.trim().toLowerCase();
+      for (const bm of state.bitmaps) {
+        if (state.backdropCategory !== "all" && bm.category !== state.backdropCategory) continue;
+        if (q && !bm.name.toLowerCase().includes(q)) continue;
+        const ovCount = state.bitmapOverrides.filter((o) => o.bitmap === bm.name).length;
+        const item = document.createElement("div");
+        item.className = "list-item" + (state.selectedBitmapName === bm.name ? " active" : "");
+        item.innerHTML = `${bm.name} <span class="anchor-tag">${bm.frames.length}f${ovCount ? " *" : ""}</span>`;
+        item.onclick = () => { state.selectedBitmapName = bm.name; renderAll(); };
+        list.appendChild(item);
+      }
     } else if (state.tab === "hud") {
       for (const el of state.hudData.elements) {
         const item = document.createElement("div");
@@ -190,13 +237,59 @@
     }
   }
 
-  function makeBox({ id, x, y, w, h, label, imgUrl, selected, color, hidden, onSelect, onMove, onResize }) {
+  function attachResizeHandles(box, getRect, onResize) {
+    if (!onResize) return;
+    box.querySelectorAll(".rh").forEach((el) => el.remove());
+    ["nw", "n", "ne", "e", "se", "s", "sw", "w"].forEach((dir) => {
+      const hdl = document.createElement("div");
+      hdl.className = `rh ${dir}`;
+      hdl.onmousedown = (ev) => {
+        ev.stopPropagation();
+        const startX = ev.clientX;
+        const startY = ev.clientY;
+        const orig = getRect();
+        const moveFn = (mv) => {
+          const dx = mv.clientX - startX;
+          const dy = mv.clientY - startY;
+          let nx = orig.x, ny = orig.y, nw = orig.w, nh = orig.h;
+          if (dir.includes("e")) nw = Math.max(16, snap(orig.w + dx));
+          if (dir.includes("s")) nh = Math.max(12, snap(orig.h + dy));
+          if (dir.includes("w")) {
+            const right = orig.x + orig.w;
+            nx = Math.min(right - 16, snap(orig.x + dx));
+            nw = right - nx;
+          }
+          if (dir.includes("n")) {
+            const bottom = orig.y + orig.h;
+            ny = Math.min(bottom - 12, snap(orig.y + dy));
+            nh = bottom - ny;
+          }
+          box.style.left = `${nx}px`;
+          box.style.top = `${ny}px`;
+          box.style.width = `${nw}px`;
+          box.style.height = `${nh}px`;
+          onResize(nx, ny, nw, nh);
+        };
+        const upFn = () => {
+          window.removeEventListener("mousemove", moveFn);
+          window.removeEventListener("mouseup", upFn);
+          renderInspector();
+        };
+        window.addEventListener("mousemove", moveFn);
+        window.addEventListener("mouseup", upFn);
+      };
+      box.appendChild(hdl);
+    });
+  }
+
+  function makeBox({ id, x, y, w, h, label, imgUrl, selected, isBackdrop, color, hidden, onSelect, onMove, onResize }) {
     const box = document.createElement("div");
-    box.className = "widget-box" + (selected ? " selected" : "") + (state.showOutlines ? "" : " hide-outlines");
-    box.style.left = `${x}px`;
-    box.style.top = `${y}px`;
-    box.style.width = `${Math.max(12, w)}px`;
-    box.style.height = `${Math.max(12, h)}px`;
+    let cur = { x, y, w: Math.max(16, w), h: Math.max(12, h) };
+    box.className = "widget-box" + (isBackdrop ? " is-backdrop" : "") + (selected ? " selected" : "") + (state.showOutlines ? "" : " hide-outlines");
+    box.style.left = `${cur.x}px`;
+    box.style.top = `${cur.y}px`;
+    box.style.width = `${cur.w}px`;
+    box.style.height = `${cur.h}px`;
     if (hidden) box.style.opacity = "0.28";
     if (color) box.style.color = `#${color.replace(/^#/, "").slice(-6)}`;
     if (imgUrl) {
@@ -210,16 +303,32 @@
     lbl.textContent = label;
     box.appendChild(lbl);
 
+    const wrappedResize = onResize ? (nx, ny, nw, nh) => {
+      cur = { x: nx, y: ny, w: nw, h: nh };
+      onResize(nx, ny, nw, nh);
+    } : null;
+
     box.onmousedown = (ev) => {
       ev.stopPropagation();
-      onSelect();
+      if (!box.classList.contains("selected")) {
+        document.querySelectorAll("#stageCanvas .widget-box.selected").forEach((el) => {
+          el.classList.remove("selected");
+          el.querySelectorAll(".rh").forEach((r) => r.remove());
+        });
+        box.classList.add("selected");
+        attachResizeHandles(box, () => ({ ...cur }), wrappedResize);
+        onSelect();
+        renderInspector();
+      }
       const startX = ev.clientX;
       const startY = ev.clientY;
-      const origX = x;
-      const origY = y;
+      const origX = cur.x;
+      const origY = cur.y;
       const moveFn = (mv) => {
         const nx = snap(origX + (mv.clientX - startX));
         const ny = snap(origY + (mv.clientY - startY));
+        cur.x = nx;
+        cur.y = ny;
         box.style.left = `${nx}px`;
         box.style.top = `${ny}px`;
         onMove(nx, ny);
@@ -233,33 +342,31 @@
       window.addEventListener("mouseup", upFn);
     };
 
-    if (selected && onResize) {
-      const hdl = document.createElement("div");
-      hdl.className = "resize-handle";
-      hdl.onmousedown = (ev) => {
-        ev.stopPropagation();
-        const startX = ev.clientX;
-        const startY = ev.clientY;
-        const origW = w;
-        const origH = h;
-        const moveFn = (mv) => {
-          const nw = Math.max(12, snap(origW + (mv.clientX - startX)));
-          const nh = Math.max(12, snap(origH + (mv.clientY - startY)));
-          box.style.width = `${nw}px`;
-          box.style.height = `${nh}px`;
-          onResize(nw, nh);
-        };
-        const upFn = () => {
-          window.removeEventListener("mousemove", moveFn);
-          window.removeEventListener("mouseup", upFn);
-          renderInspector();
-        };
-        window.addEventListener("mousemove", moveFn);
-        window.addEventListener("mouseup", upFn);
-      };
-      box.appendChild(hdl);
+    if (selected && wrappedResize) {
+      attachResizeHandles(box, () => ({ ...cur }), wrappedResize);
     }
     return box;
+  }
+
+  function collectMenuPlacements(rootW, mapByName) {
+    const results = [{ w: rootW, baseX: 0, baseY: 0, isBackdrop: true }];
+    const visited = new Set([rootW.name]);
+    function walk(parentW, accX, accY, depth) {
+      if (depth > 4) return;
+      for (const ch of parentW.children || []) {
+        const cw = mapByName.get(ch.widget);
+        if (!cw) continue;
+        const bx = accX + (ch.x || 0);
+        const by = accY + (ch.y || 0);
+        if (!visited.has(cw.name)) {
+          visited.add(cw.name);
+          results.push({ w: cw, baseX: bx, baseY: by, isBackdrop: false });
+        }
+        walk(cw, bx + (cw.left || 0), by + (cw.top || 0), depth + 1);
+      }
+    }
+    walk(rootW, rootW.left || 0, rootW.top || 0, 0);
+    return results;
   }
 
   function renderCanvas() {
@@ -268,54 +375,103 @@
     stage.classList.toggle("grid-on", state.snapGrid);
 
     if (state.tab === "menus") {
-      $("canvasModeLabel").textContent = "MENU CANVAS (640 x 480)";
+      $("canvasModeLabel").textContent = "MENU CANVAS (640 x 480) - DRAG EDGES TO RESIZE";
       const sc = state.screens[state.selectedScreenIdx];
       if (!sc) return;
       const mapByName = new Map(sc.widgets.map((w) => [w.name, w]));
       const rootW = mapByName.get(sc.screen) || sc.widgets[0];
-      const childPlacements = [];
-      for (const ch of rootW.children || []) {
-        const w = mapByName.get(ch.widget);
-        if (w) childPlacements.push({ w, x: ch.x + (w.x_off || 0), y: ch.y + (w.y_off || 0) });
-      }
-      if (!childPlacements.length) {
-        for (const w of sc.widgets) {
-          if (w !== rootW) childPlacements.push({ w, x: w.left || 0, y: w.top || 0 });
-        }
-      }
-      for (const entry of childPlacements) {
+      const placements = collectMenuPlacements(rootW, mapByName);
+      for (const entry of placements) {
         const w = entry.w;
         const ov = state.menuOverrides[w.name] || {};
-        const x = ov.left !== undefined ? Number(ov.left) : entry.x;
-        const y = ov.top !== undefined ? Number(ov.top) : entry.y;
+        const leftVal = ov.left !== undefined ? Number(ov.left) : (w.left || 0);
+        const topVal = ov.top !== undefined ? Number(ov.top) : (w.top || 0);
+        const x = entry.baseX + leftVal;
+        const y = entry.baseY + topVal;
         const width = ov.width !== undefined ? Number(ov.width) : w.width;
         const height = ov.height !== undefined ? Number(ov.height) : w.height;
-        const png = ov.png || w.png || (w.bitmap ? `${w.bitmap}.png` : "");
+        const png = ov.png || w.preview_png || w.png || "";
         const imgUrl = png ? `/api/asset/${encodeURIComponent(state.currentTheme)}/menus/${png}` : "";
         const hidden = ov.hidden !== undefined ? String(ov.hidden) === "true" : w.hidden;
         stage.appendChild(makeBox({
           id: w.name,
           x, y, w: width, h: height,
-          label: w.text || w.name.split("/").pop(),
+          label: entry.isBackdrop ? `[BACKDROP] ${w.name.split("/").pop()}` : (w.text || w.name.split("/").pop()),
           imgUrl,
+          isBackdrop: entry.isBackdrop,
           color: ov.color || w.color,
           hidden,
           selected: state.selectedWidget === w.name,
-          onSelect: () => { state.selectedWidget = w.name; renderCanvas(); renderInspector(); },
+          onSelect: () => { state.selectedWidget = w.name; },
           onMove: (nx, ny) => {
             const cur = state.menuOverrides[w.name] || { widget: w.name };
-            cur.left = nx; cur.top = ny;
+            cur.left = nx - entry.baseX;
+            cur.top = ny - entry.baseY;
             state.menuOverrides[w.name] = cur;
           },
-          onResize: (nw, nh) => {
+          onResize: (nx, ny, nw, nh) => {
             const cur = state.menuOverrides[w.name] || { widget: w.name };
-            cur.width = nw; cur.height = nh;
+            cur.left = nx - entry.baseX;
+            cur.top = ny - entry.baseY;
+            cur.width = nw;
+            cur.height = nh;
             state.menuOverrides[w.name] = cur;
           },
         }));
       }
+    } else if (state.tab === "backdrops") {
+      $("canvasModeLabel").textContent = "BACKDROPS, PLACEHOLDERS & SHARED MENU ART";
+      const wrap = document.createElement("div");
+      wrap.style.cssText = "padding:14px;height:100%;overflow-y:auto;";
+      if (state.selectedBitmapName === "__map_placeholders__") {
+        wrap.innerHTML = `<h3 style="margin:0 0 8px;font-size:13px;color:#ffcc33">Unknown / Custom Map &amp; Level Placeholders</h3>`;
+        for (const mp of state.mapPlaceholders) {
+          const tex = (state.hudData.textures || []).find((t) => t.tag === mp.tag && Number(t.bitmap) === Number(mp.bitmap));
+          const card = document.createElement("div");
+          card.className = "frame-card";
+          card.innerHTML = `<div style="font-size:12px;font-weight:600">${mp.label}</div><div class="muted">${mp.tag} (frame ${mp.bitmap})</div>`;
+          if (tex && tex.png) {
+            const img = document.createElement("img");
+            img.src = `/api/asset/${encodeURIComponent(state.currentTheme)}/${tex.png}`;
+            card.appendChild(img);
+            const p = document.createElement("div");
+            p.className = "muted";
+            p.textContent = `Override PNG: ${tex.png}`;
+            card.appendChild(p);
+          } else {
+            const p = document.createElement("div");
+            p.className = "muted";
+            p.textContent = "Currently using stock placeholder image. Upload a PNG in the Inspector to replace it.";
+            card.appendChild(p);
+          }
+          wrap.appendChild(card);
+        }
+      } else {
+        const bm = state.bitmaps.find((b) => b.name === state.selectedBitmapName);
+        if (bm) {
+          wrap.innerHTML = `<h3 style="margin:0 0 8px;font-size:13px;color:#ffcc33">${bm.name} (${bm.frames.length} frames)</h3>`;
+          for (const fr of bm.frames) {
+            const ov = state.bitmapOverrides.find((o) => o.bitmap === bm.name && Number(o.frame) === Number(fr.index));
+            const effPng = (ov && ov.png) || fr.png;
+            const card = document.createElement("div");
+            card.className = "frame-card";
+            card.innerHTML = `<div style="font-size:12px;font-weight:600">Frame ${fr.index} (${fr.width}x${fr.height}) ${ov ? '<span class="anchor-tag">CUSTOM</span>' : ''}</div>`;
+            if (effPng) {
+              const img = document.createElement("img");
+              img.src = `/api/asset/${encodeURIComponent(state.currentTheme)}/menus/${effPng}`;
+              card.appendChild(img);
+            }
+            const cap = document.createElement("div");
+            cap.className = "muted";
+            cap.textContent = effPng || (fr.map ? `map tag: ${fr.map}[${fr.index}]` : "empty");
+            card.appendChild(cap);
+            wrap.appendChild(card);
+          }
+        }
+      }
+      stage.appendChild(wrap);
     } else if (state.tab === "hud") {
-      $("canvasModeLabel").textContent = "HUD LAYOUT CANVAS (640 x 480 SAFE ZONE)";
+      $("canvasModeLabel").textContent = "HUD LAYOUT CANVAS (640 x 480 SAFE ZONE) - DRAG EDGES TO RESIZE";
       for (const el of state.hudData.elements) {
         const r = el.default_rect || [40, 40, 120, 40];
         const x = r[0] + (el.offset_x || 0);
@@ -328,15 +484,21 @@
           color: el.tint,
           hidden: !el.visible,
           selected: state.selectedHudId === el.id,
-          onSelect: () => { state.selectedHudId = el.id; renderAll(); },
+          onSelect: () => { state.selectedHudId = el.id; },
           onMove: (nx, ny) => {
             el.offset_x = nx - r[0];
             el.offset_y = ny - r[1];
           },
+          onResize: (nx, ny, nw, nh) => {
+            el.offset_x = nx - r[0];
+            el.offset_y = ny - r[1];
+            const sc = Math.max(nw / r[2], nh / r[3]);
+            el.scale = Math.max(0.25, Math.min(3.0, Number(sc.toFixed(2))));
+          },
         }));
       }
     } else if (state.tab === "overlays") {
-      $("canvasModeLabel").textContent = "OVERLAYS & SOCIAL CANVAS (640 x 480)";
+      $("canvasModeLabel").textContent = "OVERLAYS & SOCIAL CANVAS (640 x 480) - DRAG EDGES TO RESIZE";
       for (const el of state.overlayData.elements) {
         stage.appendChild(makeBox({
           id: el.id,
@@ -345,13 +507,13 @@
           color: el.text_color,
           hidden: !el.visible,
           selected: state.selectedOverlayId === el.id,
-          onSelect: () => { state.selectedOverlayId = el.id; renderAll(); },
+          onSelect: () => { state.selectedOverlayId = el.id; },
           onMove: (nx, ny) => { el.x = nx; el.y = ny; },
-          onResize: (nw, nh) => { el.width = nw; el.height = nh; },
+          onResize: (nx, ny, nw, nh) => { el.x = nx; el.y = ny; el.width = nw; el.height = nh; },
         }));
       }
     } else if (state.tab === "forge") {
-      $("canvasModeLabel").textContent = "FORGE MODE UI CANVAS (640 x 480)";
+      $("canvasModeLabel").textContent = "FORGE MODE UI CANVAS (640 x 480) - DRAG EDGES TO RESIZE";
       for (const a of state.forgeData.areas) {
         stage.appendChild(makeBox({
           id: a.id,
@@ -361,9 +523,9 @@
           color: a.text_color,
           hidden: !a.visible,
           selected: state.selectedForgeId === a.id,
-          onSelect: () => { state.selectedForgeId = a.id; renderAll(); },
+          onSelect: () => { state.selectedForgeId = a.id; },
           onMove: (nx, ny) => { a.x = nx; a.y = ny; },
-          onResize: (nw, nh) => { a.width = nw; a.height = nh; },
+          onResize: (nx, ny, nw, nh) => { a.x = nx; a.y = ny; a.width = nw; a.height = nh; },
         }));
       }
     }
@@ -431,6 +593,63 @@
         cur.png = `custom/${fname}`;
         state.menuOverrides[state.selectedWidget] = cur;
       });
+    } else if (state.tab === "backdrops") {
+      if (state.selectedBitmapName === "__map_placeholders__") {
+        body.innerHTML = `<p class="muted">Upload custom PNGs for Unknown / Custom Map thumbnails:</p>`;
+        for (const mp of state.mapPlaceholders) {
+          const box = document.createElement("div");
+          box.className = "frame-card";
+          box.innerHTML = `<div class="field"><label>${mp.label}</label></div>`;
+          addUploadField(box, "hud/images", (_, fname) => {
+            state.hudData.textures = (state.hudData.textures || []).filter(
+              (t) => !(t.tag === mp.tag && Number(t.bitmap) === Number(mp.bitmap))
+            );
+            state.hudData.textures.push({
+              tag: mp.tag, bitmap: mp.bitmap, png: `hud/images/${fname}`, match_stock_only: false,
+            });
+          });
+          const rst = document.createElement("button");
+          rst.className = "btn";
+          rst.textContent = "Reset to Stock";
+          rst.onclick = () => {
+            state.hudData.textures = (state.hudData.textures || []).filter(
+              (t) => !(t.tag === mp.tag && Number(t.bitmap) === Number(mp.bitmap))
+            );
+            renderAll();
+          };
+          box.appendChild(rst);
+          body.appendChild(box);
+        }
+      } else {
+        const bm = state.bitmaps.find((b) => b.name === state.selectedBitmapName);
+        if (!bm) return;
+        body.innerHTML = `<div class="field"><label>Shared Bitmap</label><input value="${bm.name}" readonly /></div>`;
+        for (const fr of bm.frames) {
+          const card = document.createElement("div");
+          card.className = "frame-card";
+          const existing = state.bitmapOverrides.find((o) => o.bitmap === bm.name && Number(o.frame) === Number(fr.index));
+          card.innerHTML = `<div class="field"><label>Frame ${fr.index} (${fr.width}x${fr.height})</label><input value="${existing ? existing.png : fr.png}" readonly /></div>`;
+          addUploadField(card, "menus/custom", (_, fname) => {
+            state.bitmapOverrides = state.bitmapOverrides.filter(
+              (o) => !(o.bitmap === bm.name && Number(o.frame) === Number(fr.index))
+            );
+            state.bitmapOverrides.push({ bitmap: bm.name, frame: fr.index, png: `custom/${fname}` });
+          });
+          if (existing) {
+            const rst = document.createElement("button");
+            rst.className = "btn";
+            rst.textContent = "Reset Frame";
+            rst.onclick = () => {
+              state.bitmapOverrides = state.bitmapOverrides.filter(
+                (o) => !(o.bitmap === bm.name && Number(o.frame) === Number(fr.index))
+              );
+              renderAll();
+            };
+            card.appendChild(rst);
+          }
+          body.appendChild(card);
+        }
+      }
     } else if (state.tab === "hud" && state.selectedHudId) {
       const el = state.hudData.elements.find((e) => e.id === state.selectedHudId);
       if (!el) return;
@@ -541,7 +760,13 @@
     setStatus("Saving...");
     await Promise.all([
       api(`/api/theme/${tid}/manifest`, { method: "PUT", body: JSON.stringify(state.manifest) }),
-      api(`/api/theme/${tid}/menus/overrides`, { method: "PUT", body: JSON.stringify({ overrides: Object.values(state.menuOverrides) }) }),
+      api(`/api/theme/${tid}/menus/overrides`, {
+        method: "PUT",
+        body: JSON.stringify({
+          overrides: Object.values(state.menuOverrides),
+          bitmap_overrides: state.bitmapOverrides,
+        }),
+      }),
       api(`/api/theme/${tid}/hud`, { method: "PUT", body: JSON.stringify(state.hudData) }),
       api(`/api/theme/${tid}/overlays`, { method: "PUT", body: JSON.stringify(state.overlayData) }),
       api(`/api/theme/${tid}/forge`, { method: "PUT", body: JSON.stringify(state.forgeData) }),
@@ -584,6 +809,18 @@
     setStatus(`Activated '${state.currentTheme}' in config.toml & triggered FaberCE reload!`);
   };
   $("btnSaveReload").onclick = saveCurrentTab;
+  $("btnSelectBackdrop").onclick = () => {
+    if (state.tab !== "menus") {
+      document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === "menus"));
+      state.tab = "menus";
+    }
+    const sc = state.screens[state.selectedScreenIdx];
+    if (sc && sc.widgets.length) {
+      const rootW = sc.widgets.find((w) => w.name === sc.screen) || sc.widgets[0];
+      state.selectedWidget = rootW.name;
+      renderAll();
+    }
+  };
 
   loadThemes().catch((err) => setStatus(`Error: ${err.message}`));
 })();

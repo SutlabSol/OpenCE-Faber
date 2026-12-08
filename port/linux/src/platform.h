@@ -283,4 +283,17 @@ Returns 1 when a path was chosen, -1 if cancelled/unavailable, 0 while pending. 
 int platform_pick_png_file(int start_dialog, char *out_path, unsigned long out_size);
 int platform_ui_pointer_left_down(void);
 
+#define PLATFORM_UI_ED_KEY_F7    (1u << 0)
+#define PLATFORM_UI_ED_KEY_F8    (1u << 1)
+#define PLATFORM_UI_ED_KEY_ESC   (1u << 2)
+#define PLATFORM_UI_ED_KEY_SHIFT (1u << 3)
+#define PLATFORM_UI_ED_KEY_CTRL  (1u << 4)
+#define PLATFORM_UI_ED_KEY_LEFT  (1u << 5)
+#define PLATFORM_UI_ED_KEY_RIGHT (1u << 6)
+#define PLATFORM_UI_ED_KEY_UP    (1u << 7)
+#define PLATFORM_UI_ED_KEY_DOWN  (1u << 8)
+#define PLATFORM_UI_ED_KEY_PLUS  (1u << 9)
+#define PLATFORM_UI_ED_KEY_MINUS (1u << 10)
+unsigned int platform_ui_editor_poll_keys(unsigned int *pressed_out);
+
 #endif

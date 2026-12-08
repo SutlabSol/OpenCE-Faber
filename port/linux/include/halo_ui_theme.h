@@ -104,6 +104,8 @@ struct ui_theme_menu_widget_edit
 	char color[16];
 	int has_bitmap;
 	char bitmap[160];
+	int has_frame;
+	long frame;
 	int has_png;
 	char png[160];
 	int has_hidden;

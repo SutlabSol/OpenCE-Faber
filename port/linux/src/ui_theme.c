@@ -1297,6 +1297,9 @@ static void XMLCALL menu_edits_xml_start(void *userdata, const XML_Char *name, c
 	char const *widget = NULL;
 	char const *parent = NULL;
 	char const *child = NULL;
+	char const *bitmap = NULL;
+	long frame = 0;
+	int has_frame = 0;
 	struct ui_theme_menu_widget_edit *slot = NULL;
 	(void)userdata;
 
@@ -1307,10 +1310,35 @@ static void XMLCALL menu_edits_xml_start(void *userdata, const XML_Char *name, c
 		if (!strcmp(attrs[i], "widget")) widget = attrs[i + 1];
 		else if (!strcmp(attrs[i], "parent")) parent = attrs[i + 1];
 		else if (!strcmp(attrs[i], "child")) child = attrs[i + 1];
+		else if (!strcmp(attrs[i], "bitmap")) bitmap = attrs[i + 1];
+		else if (!strcmp(attrs[i], "frame")) { has_frame = 1; frame = strtol(attrs[i + 1], NULL, 10); }
 	}
 	if (widget && *widget)
 	{
 		slot = ui_theme_menu_edit_get_mut(widget);
+	}
+	else if (bitmap && *bitmap)
+	{
+		long j;
+		for (j = 0; j < s_menu_edit_count; j++)
+		{
+			if (!s_menu_edits[j].widget[0] && !s_menu_edits[j].parent[0] &&
+				!strcmp(s_menu_edits[j].bitmap, bitmap) &&
+				((!has_frame && !s_menu_edits[j].has_frame) ||
+					(has_frame && s_menu_edits[j].has_frame && s_menu_edits[j].frame == frame)))
+			{
+				slot = &s_menu_edits[j];
+				break;
+			}
+		}
+		if (!slot && s_menu_edit_count < UI_THEME_MAX_MENU_OVERRIDES)
+		{
+			slot = &s_menu_edits[s_menu_edit_count++];
+			memset(slot, 0, sizeof(*slot));
+			slot->has_bitmap = 1;
+			copy_str(slot->bitmap, sizeof(slot->bitmap), bitmap);
+			if (has_frame) { slot->has_frame = 1; slot->frame = frame; }
+		}
 	}
 	else if (parent && *parent && child && *child)
 	{
@@ -1348,6 +1376,7 @@ static void XMLCALL menu_edits_xml_start(void *userdata, const XML_Char *name, c
 		else if (!strcmp(k, "height")) { slot->has_height = 1; slot->height = strtol(v, NULL, 10); }
 		else if (!strcmp(k, "color")) { slot->has_color = 1; copy_str(slot->color, sizeof(slot->color), v); }
 		else if (!strcmp(k, "bitmap")) { slot->has_bitmap = 1; copy_str(slot->bitmap, sizeof(slot->bitmap), v); }
+		else if (!strcmp(k, "frame")) { slot->has_frame = 1; slot->frame = strtol(v, NULL, 10); }
 		else if (!strcmp(k, "png")) { slot->has_png = 1; copy_str(slot->png, sizeof(slot->png), v); }
 		else if (!strcmp(k, "hidden"))
 		{
@@ -1427,8 +1456,14 @@ int ui_theme_menu_edits_save_xml(void)
 
 		if (e->widget[0])
 			off += (size_t)snprintf(buf + off, cap - off, "  <override widget=\"%s\"", e->widget);
-		else
+		else if (e->parent[0] && e->child[0])
 			off += (size_t)snprintf(buf + off, cap - off, "  <override parent=\"%s\" child=\"%s\"", e->parent, e->child);
+		else if (e->bitmap[0])
+			off += (size_t)snprintf(buf + off, cap - off, "  <override bitmap=\"%s\"", e->bitmap);
+		else
+			continue;
+		if (e->has_frame)
+			off += (size_t)snprintf(buf + off, cap - off, " frame=\"%ld\"", e->frame);
 		if (e->has_x)
 			off += (size_t)snprintf(buf + off, cap - off, " x=\"%ld\"", e->x);
 		if (e->has_y)
@@ -1443,7 +1478,7 @@ int ui_theme_menu_edits_save_xml(void)
 			off += (size_t)snprintf(buf + off, cap - off, " height=\"%ld\"", e->height);
 		if (e->has_color)
 			off += (size_t)snprintf(buf + off, cap - off, " color=\"%s\"", e->color);
-		if (e->has_bitmap)
+		if (e->has_bitmap && e->widget[0])
 			off += (size_t)snprintf(buf + off, cap - off, " bitmap=\"%s\"", e->bitmap);
 		if (e->has_png)
 			off += (size_t)snprintf(buf + off, cap - off, " png=\"%s\"", e->png);
