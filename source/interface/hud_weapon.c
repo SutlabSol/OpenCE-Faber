@@ -83,6 +83,7 @@ symbols in this file:
 #include "cache_file_formats.h" /* port: CE ammo counter spacing */
 #include "hud_hires_crosshairs.h" /* port: port/linux/game/hud_hires_tags.c */
 #include "custom_edition_hud_scale.h" /* port: port/linux/game/custom_edition_hud_scale.c */
+#include "hud_theme_bridge.h" /* port: port/linux/game/hud_theme_bridge.c */
 
 #include <math.h>
 #include <string.h>
@@ -2139,16 +2140,19 @@ void hud_render_weapon_interface(
 			drawn (port/linux/game/skulls.c) */
 			if (!skulls_hud_broken(player->local_player_index, player->unit_index, _skull_malfunction_crosshair))
 			{
+				hud_theme_push("crosshair");
 				crosshairs_draw(
 					player,
 					weapon_index,
 					hud_index,
 					&weapon_state);
+				hud_theme_pop();
 			}
 			if (!skulls_hud_broken(player->local_player_index, player->unit_index, _skull_malfunction_weapon))
 			{
 				/* port: keep MCC child and inherited HUD components in one safe frame. */
 				mcc_hud_weapon_frame_begin(hud_index);
+				hud_theme_push("weapon_panel");
 				render_weapon_hud(
 					hud_index,
 					player->local_player_index,
@@ -2157,6 +2161,7 @@ void hud_render_weapon_interface(
 					NULL,
 					NULL,
 					NULL);
+				hud_theme_pop();
 				mcc_hud_weapon_frame_end(); /* port: do not affect later HUD draws. */
 			}
 			play_weapon_hud_sounds(
@@ -2170,18 +2175,22 @@ void hud_render_weapon_interface(
 	{
 		struct weapon_interface_state weapon_state = { 0 };
 
+		hud_theme_push("crosshair");
 		crosshairs_draw(
 			player,
 			NONE,
 			hud_globals->defaults.default_weapon_hud.index,
 			&weapon_state);
+		hud_theme_pop();
 	}
 
 	if (!skulls_hud_broken(player->local_player_index, player->unit_index, _skull_malfunction_grenades))
 	{
+		hud_theme_push("grenades");
 		render_grenade_hud(
 			player->local_player_index,
 			player->unit_index);
+		hud_theme_pop();
 	}
 	if (player->local_player_index != NONE)
 	{

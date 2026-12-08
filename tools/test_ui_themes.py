@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""
+Tests for FaberCE UI & HUD Theme Customization, Live UI Forge [F7],
+build staging, and the Companion Visual Theme Studio HTTP API.
+"""
+
+from __future__ import annotations
+
+import base64
+import importlib.util
+import json
+import socket
+import struct
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+import zlib
+from pathlib import Path
+import http.server
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_studio_server():
+    path = ROOT / "tools/ui_theme_studio/server.py"
+    spec = importlib.util.spec_from_file_location("ui_theme_studio_server", path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _make_minimal_png(width: int = 2, height: int = 2) -> bytes:
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    raw_rows = b"".join(b"\x00" + (b"\x28\x96\xff\xff" * width) for _ in range(height))
+    idat = zlib.compress(raw_rows)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+
+
+def _http_request(url: str, method: str = "GET", payload: dict | None = None) -> tuple[int, dict | bytes]:
+    data = None
+    headers = {}
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = resp.read()
+            ctype = resp.headers.get("Content-Type", "")
+            if "application/json" in ctype:
+                return resp.status, json.loads(raw.decode("utf-8"))
+            return resp.status, raw
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        try:
+            return e.code, json.loads(raw.decode("utf-8"))
+        except Exception:
+            return e.code, raw
+
+
+def test_source_invariants_and_version_bump():
+    eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
+    assert '#define FORGE_VERSION_STRING "2.23.0"' in eng_h
+    assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
+
+    stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
+    assert '\\"client_version\\": \\"2.23.0\\"' in stats_c or '"client_version": "2.23.0"' in stats_c
+
+    png_h = (ROOT / "port/linux/src/png_decode.h").read_text(encoding="utf-8")
+    png_c = (ROOT / "port/linux/src/png_decode.c").read_text(encoding="utf-8")
+    assert "png_decode_rgba_flexible" in png_h
+    assert "png_decode_rgba_flexible" in png_c
+    assert "color_type == 3" in png_c
+
+    upd_c = (ROOT / "port/linux/src/updater.c").read_text(encoding="utf-8")
+    assert "Faber_data/themes/" in upd_c
+
+    cfg_c = (ROOT / "port/linux/src/port_config.c").read_text(encoding="utf-8")
+    assert "ui_theme" in cfg_c
+    assert "ui_theme_hud_force" in cfg_c
+
+    ps_py = (ROOT / "tools/port_settings.py").read_text(encoding="utf-8")
+    for label in ("UI THEME:", "FORCE HUD THEME:", "LIVE UI EDIT MODE [F7]", "EXPORT STARTER THEME PACK", "RELOAD ACTIVE THEME [F8]"):
+        assert label in ps_py
+
+    hs_c = (ROOT / "source/hs/hs.c").read_text(encoding="utf-8")
+    for cmd in ("ui_theme_reload", "ui_theme_export", "ui_edit"):
+        assert cmd in hs_c
+
+    hud_h = (ROOT / "port/linux/src/hud_hires.h").read_text(encoding="utf-8")
+    hud_c = (ROOT / "port/linux/src/hud_hires.c").read_text(encoding="utf-8")
+    assert "MAXIMUM_TEXTURES 512" in hud_c
+    assert "hud_hires_reload_theme" in hud_h
+
+    live_h = (ROOT / "port/linux/game/ui_live_editor.h").read_text(encoding="utf-8")
+    live_c = (ROOT / "port/linux/game/ui_live_editor.c").read_text(encoding="utf-8")
+    for fn in ("ui_live_editor_toggle", "ui_live_editor_active", "ui_live_editor_poll_hotkeys", "ui_live_editor_pointer", "ui_live_editor_draw"):
+        assert fn in live_h
+        assert fn in live_c
+    assert "ui_theme_menu_edits_save_xml" in live_c
+    assert "ui_theme_hud_save_xml" in live_c
+    assert "ui_theme_overlays_save_xml" in live_c
+
+    wb_py = (ROOT / "tools/windows_build.py").read_text(encoding="utf-8")
+    assert "ui_theme_studio" in wb_py
+    assert "Launch_UI_Studio.bat" in wb_py
+
+
+def test_studio_files_exist():
+    studio = ROOT / "tools/ui_theme_studio"
+    for name in ("server.py", "Launch_UI_Studio.bat", "index.html", "style.css", "app.js"):
+        assert (studio / name).is_file(), f"Missing studio file: {name}"
+
+
+def test_companion_studio_http_api():
+    mod = _load_studio_server()
+    with tempfile.TemporaryDirectory() as tmp:
+        data_root = Path(tmp)
+        (data_root / "Faber_data/themes").mkdir(parents=True, exist_ok=True)
+        (data_root / "config.toml").write_text('[display]\nui_theme = "default"\n', encoding="utf-8")
+
+        service = mod.ThemeStudioService(data_root, ROOT / "port/assets")
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), mod.make_handler(service))
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            # 1. List themes
+            st, body = _http_request(f"{base}/api/themes")
+            assert st == 200
+            assert body["active"] == "default"
+            assert any(x["id"] == "default" for x in body["themes"])
+
+            # 2. Create custom theme
+            st, created = _http_request(
+                f"{base}/api/themes/create",
+                "POST",
+                {"id": "neon_hud", "name": "Neon HUD", "author": "Tester", "inherits": "default"},
+            )
+            assert st == 200
+            assert created["id"] == "neon_hud"
+            assert (data_root / "Faber_data/themes/neon_hud/theme.toml").is_file()
+
+            # 3. Clone custom theme
+            st, cloned = _http_request(
+                f"{base}/api/themes/clone",
+                "POST",
+                {"source_id": "neon_hud", "new_id": "neon_clone", "name": "Neon Clone"},
+            )
+            assert st == 200
+            assert cloned["id"] == "neon_clone"
+
+            # 4. Activate theme & verify config.toml + .reload_trigger
+            st, act = _http_request(f"{base}/api/themes/activate", "POST", {"id": "neon_hud"})
+            assert st == 200
+            assert act["active"] == "neon_hud"
+            assert 'ui_theme = "neon_hud"' in (data_root / "config.toml").read_text(encoding="utf-8")
+            assert (data_root / "Faber_data/themes/.reload_trigger").is_file()
+
+            # 5. Inspect all parsed CE menus (80+)
+            st, menus = _http_request(f"{base}/api/theme/neon_hud/menus")
+            assert st == 200
+            assert len(menus["screens"]) >= 80
+
+            # 6. Save menu overrides XML
+            st, ov_res = _http_request(
+                f"{base}/api/theme/neon_hud/menus/overrides",
+                "PUT",
+                {
+                    "overrides": [
+                        {
+                            "widget": "ui\\shell\\main_menu\\main_menu_list",
+                            "x": 64,
+                            "y": 140,
+                            "width": 250,
+                            "height": 220,
+                            "color": "#FF00E5FF",
+                            "png": "menus/custom/neon_panel.png",
+                        }
+                    ]
+                },
+            )
+            assert st == 200
+            ov_xml = data_root / "Faber_data/themes/neon_hud/menus/overrides.xml"
+            assert ov_xml.is_file()
+            root = ET.fromstring(ov_xml.read_text(encoding="utf-8"))
+            assert root.find("override").attrib["x"] == "64"
+
+            # 7. Save HUD layout XML
+            st, hud_res = _http_request(
+                f"{base}/api/theme/neon_hud/hud",
+                "PUT",
+                {
+                    "elements": [
+                        {"id": "shield_panel", "anchor": "top_left", "offset_x": 32, "offset_y": 24, "scale": 1.15, "tint": "#FF22EEFF", "visible": True}
+                    ],
+                    "textures": [
+                        {"tag": "ui\\hud\\bitmaps\\hud_shield_bar", "bitmap": 0, "png": "hud/images/shield_bar.png", "match_stock_only": False}
+                    ],
+                },
+            )
+            assert st == 200
+            hud_xml = data_root / "Faber_data/themes/neon_hud/hud/hud_layout.xml"
+            assert hud_xml.is_file()
+            assert ET.fromstring(hud_xml.read_text(encoding="utf-8")).find("element").attrib["offset_x"] == "32"
+
+            # 8. Save Overlays XML
+            st, ovl_res = _http_request(
+                f"{base}/api/theme/neon_hud/overlays",
+                "PUT",
+                {"elements": [{"id": "social_tab", "anchor": "top_left", "side": "left", "x": 0, "y": 40, "width": 28, "height": 152, "scale": 1.0, "visible": True}]},
+            )
+            assert st == 200
+            ovl_xml = data_root / "Faber_data/themes/neon_hud/overlays/overlays.xml"
+            assert ovl_xml.is_file()
+            assert ET.fromstring(ovl_xml.read_text(encoding="utf-8")).find("element").attrib["side"] == "left"
+
+            # 9. Save Forge UI XML
+            st, fg_res = _http_request(
+                f"{base}/api/theme/neon_hud/forge",
+                "PUT",
+                {"areas": [{"id": "spawn_menu", "font": "large", "size": 1.0, "x": 30, "y": 50, "width": 210, "height": 260, "visible": True}]},
+            )
+            assert st == 200
+            fg_xml = data_root / "Faber_data/themes/neon_hud/forge/forge_ui.xml"
+            assert fg_xml.is_file()
+            assert ET.fromstring(fg_xml.read_text(encoding="utf-8")).find("spawn_menu").attrib["x"] == "30"
+
+            # 10. Upload valid PNG & reject invalid bytes
+            png_bytes = _make_minimal_png()
+            st, up_ok = _http_request(
+                f"{base}/api/theme/neon_hud/assets/upload",
+                "POST",
+                {"category": "menus/custom", "filename": "neon_panel.png", "data_base64": base64.b64encode(png_bytes).decode("ascii")},
+            )
+            assert st == 200
+            assert up_ok["rel_path"] == "menus/custom/neon_panel.png"
+            st, got_png = _http_request(f"{base}/api/asset/neon_hud/menus/custom/neon_panel.png")
+            assert st == 200
+            assert got_png == png_bytes
+
+            st, up_bad = _http_request(
+                f"{base}/api/theme/neon_hud/assets/upload",
+                "POST",
+                {"category": "menus/custom", "filename": "fake.png", "data_base64": base64.b64encode(b"NOT_A_PNG").decode("ascii")},
+            )
+            assert st == 400
+
+            # 11. Reject path traversal
+            st, trav_1 = _http_request(f"{base}/api/asset/neon_hud/../../config.toml")
+            assert st == 400
+            st, trav_2 = _http_request(f"{base}/api/themes/create", "POST", {"id": "../evil", "name": "Evil"})
+            assert st == 400
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+
+def _make_png_color_type(color_type: int, scanline_bytes: bytes, extra_chunks: list[tuple[bytes, bytes]] | None = None) -> bytes:
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, color_type, 0, 0, 0)
+    parts = [b"\x89PNG\r\n\x1a\n", chunk(b"IHDR", ihdr)]
+    for tag, data in (extra_chunks or []):
+        parts.append(chunk(tag, data))
+    parts.append(chunk(b"IDAT", zlib.compress(b"\x00" + scanline_bytes)))
+    parts.append(chunk(b"IEND", b""))
+    return b"".join(parts)
+
+
+def test_png_decode_rgba_flexible_c_runtime(tmp_path):
+    cc = shutil.which("clang")
+    if not cc:
+        pytest.skip("clang required")
+
+    driver = r'''
+#include "png_decode.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+int main(int argc, char **argv) {
+    FILE *f;
+    long len;
+    unsigned char *buf, *rgba;
+    unsigned long w = 0, h = 0;
+    if (argc != 2) return 2;
+    f = fopen(argv[1], "rb");
+    if (!f || fseek(f, 0, SEEK_END) || (len = ftell(f)) <= 0 || fseek(f, 0, SEEK_SET)) return 3;
+    buf = (unsigned char *)malloc((size_t)len);
+    if (!buf || fread(buf, 1, (size_t)len, f) != (size_t)len) return 4;
+    fclose(f);
+    rgba = png_decode_rgba_flexible(buf, (unsigned long)len, 0, 4096, 0, &w, &h);
+    free(buf);
+    if (!rgba) return 5;
+    printf("%lu %lu %02x%02x%02x%02x\n", w, h, rgba[0], rgba[1], rgba[2], rgba[3]);
+    free(rgba);
+    return 0;
+}
+'''
+    (tmp_path / "driver.c").write_text(driver, encoding="utf-8")
+    src = ROOT / "port/linux/src"
+    zlib_dir = ROOT / "port/third_party/zlib"
+    exe = tmp_path / ("png_flex.exe" if sys.platform == "win32" else "png_flex")
+    flags = ["--target=i686-pc-windows-msvc", "-fuse-ld=lld", "-D_CRT_SECURE_NO_WARNINGS"] if sys.platform == "win32" else ["-D_GNU_SOURCE"]
+    sources = [tmp_path / "driver.c", src / "png_decode.c", *sorted(zlib_dir.glob("*.c"))]
+    res = subprocess.run(
+        [cc, *flags, "-std=gnu11", "-DZ_PREFIX", "-I", str(src), "-I", str(zlib_dir), *map(str, sources), "-o", str(exe)],
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stderr
+
+    cases = [
+        ("gray", _make_png_color_type(0, b"\x40"), "1 1 404040ff"),
+        ("rgb", _make_png_color_type(2, b"\x11\x22\x33"), "1 1 112233ff"),
+        ("indexed", _make_png_color_type(3, b"\x01", [(b"PLTE", b"\x00\x00\x00\xaa\xbb\xcc"), (b"tRNS", b"\xff\x80")]), "1 1 aabbcc80"),
+        ("gray_alpha", _make_png_color_type(4, b"\x7f\x99"), "1 1 7f7f7f99"),
+        ("rgba", _make_png_color_type(6, b"\xde\xad\xbe\xef"), "1 1 deadbeef"),
+    ]
+    for name, data, expected in cases:
+        p = tmp_path / f"{name}.png"
+        p.write_bytes(data)
+        out = subprocess.run([str(exe), str(p)], capture_output=True, text=True)
+        assert out.returncode == 0, f"{name} failed: rc={out.returncode} stderr={out.stderr}"
+        assert out.stdout.strip() == expected, f"{name}: got {out.stdout.strip()!r}, expected {expected!r}"

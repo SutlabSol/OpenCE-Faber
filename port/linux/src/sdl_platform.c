@@ -10,6 +10,8 @@ and the debug keyboard that the game's console reads.
 */
 
 #include "platform.h"
+#include "halo_ui_theme.h"
+#include "hud_hires.h"
 #include "sdl_platform.h"
 #include "gl.h"
 #include "port_config.h"
@@ -1300,7 +1302,130 @@ static void menu_cursor_mouse_used(BOOL in_menus)
 	if (in_menus && !SDL_CursorVisible())
 		SDL_ShowCursor();
 }
+
+static void menu_cursor_load_picture(void)
+{
+	unsigned long sz = 0;
+	unsigned char *theme_png = ui_theme_read_file("cursor/menu_cursor.png", &sz);
+
+	if (theme_png && sz)
+	{
+		SDL_IOStream *io = SDL_IOFromConstMem(theme_png, sz);
+		menu_cursor_picture = io ? SDL_LoadPNG_IO(io, true) : NULL;
+		free(theme_png);
+		if (menu_cursor_picture)
+			return;
+		platform_log("ui_theme: cannot read cursor/menu_cursor.png: %s", SDL_GetError());
+	}
+	else if (theme_png)
+	{
+		free(theme_png);
+	}
+	if (platform_menu_cursor_size)
+	{
+		menu_cursor_picture = SDL_LoadPNG_IO(SDL_IOFromConstMem(platform_menu_cursor, platform_menu_cursor_size), true);
+		if (!menu_cursor_picture)
+			platform_log("cannot read the menus' cursor: %s", SDL_GetError());
+	}
+}
+
+void platform_menu_cursor_reload(void)
+{
+	if (menu_cursor)
+	{
+		SDL_SetCursor(NULL);
+		SDL_DestroyCursor(menu_cursor);
+		menu_cursor = NULL;
+	}
+	if (menu_cursor_picture)
+	{
+		SDL_DestroySurface(menu_cursor_picture);
+		menu_cursor_picture = NULL;
+	}
+	menu_cursor_height = 0;
+	menu_cursor_load_picture();
+	if (platform_window)
+		menu_cursor_fit();
+}
 #endif
+#else
+void platform_menu_cursor_reload(void)
+{
+}
+#endif
+
+#if !defined(HALO_ANDROID) && !defined(HALO_WEB) && !defined(HALO_GLES)
+static struct
+{
+	SDL_AtomicInt state; /* 0 = idle, 1 = waiting, 2 = picked, 3 = cancelled */
+	char path[1024];
+} s_png_picker;
+
+static void SDLCALL ui_png_file_chosen(void *userdata, const char * const *files, int filter)
+{
+	(void)userdata;
+	(void)filter;
+	if (files && files[0])
+	{
+		snprintf(s_png_picker.path, sizeof(s_png_picker.path), "%s", files[0]);
+		SDL_SetAtomicInt(&s_png_picker.state, 2);
+	}
+	else
+	{
+		s_png_picker.path[0] = 0;
+		SDL_SetAtomicInt(&s_png_picker.state, 3);
+	}
+}
+
+int platform_pick_png_file(int start_dialog, char *out_path, unsigned long out_size)
+{
+	static const SDL_DialogFileFilter filters[] =
+	{
+		{ "PNG images", "png" },
+		{ "All files", "*" },
+	};
+	int st;
+
+	if (start_dialog)
+	{
+		s_png_picker.path[0] = 0;
+		SDL_SetAtomicInt(&s_png_picker.state, 1);
+		SDL_ShowOpenFileDialog(ui_png_file_chosen, NULL, platform_window, filters, 2, NULL, false);
+		return 0;
+	}
+	st = SDL_GetAtomicInt(&s_png_picker.state);
+	if (st == 2)
+	{
+		if (out_path && out_size)
+			snprintf(out_path, (size_t)out_size, "%s", s_png_picker.path);
+		SDL_SetAtomicInt(&s_png_picker.state, 0);
+		return 1;
+	}
+	if (st == 3)
+	{
+		SDL_SetAtomicInt(&s_png_picker.state, 0);
+		return -1;
+	}
+	return 0;
+}
+
+int platform_ui_pointer_left_down(void)
+{
+	return (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK) != 0 ? 1 : 0;
+}
+#else
+int platform_pick_png_file(int start_dialog, char *out_path, unsigned long out_size)
+{
+	(void)start_dialog;
+	if (out_path && out_size)
+		out_path[0] = 0;
+	return -1;
+}
+
+int platform_ui_pointer_left_down(void)
+{
+	return 0;
+}
 #endif
 
 /* the swap interval set, each change only (on the desktop
@@ -1409,12 +1534,8 @@ BOOL platform_video_initialize(unsigned long width, unsigned long height)
 	}
 	/* the pointer the menus show (platform_ui_pointer_set_active), in place
 	of the system's, at the window's size */
-	if (platform_menu_cursor_size && !menu_cursor_picture)
-	{
-		menu_cursor_picture = SDL_LoadPNG_IO(SDL_IOFromConstMem(platform_menu_cursor, platform_menu_cursor_size), true);
-		if (!menu_cursor_picture)
-			platform_log("cannot read the menus' cursor: %s", SDL_GetError());
-	}
+	if (!menu_cursor_picture)
+		menu_cursor_load_picture();
 	menu_cursor_height = 0;
 	menu_cursor_fit();
 #endif

@@ -695,6 +695,7 @@ struct widget_instance;
 #include "mcc_menu_preview.h" /* port: port/linux/game/mcc_menu_preview.c */
 #include "mcc_menu_text.h" /* port: port/linux/game/mcc_menu_text.c */
 #include "mcc_maps.h" /* port: port/linux/game/mcc_maps.h */
+#include "ui_live_editor.h" /* port: port/linux/game/ui_live_editor.c */
 /* port: port/linux/game/menu_functions.c: a text's colour in place of its
 own (the server browser's pings) */
 boolean pc_menu_text_color(struct widget_instance *widget, real_argb_color *color);
@@ -4737,6 +4738,76 @@ struct widget_instance *ui_widget_port_active_screen(
 	return widget_globals.active_widgets[0];
 }
 
+/* port: inspect and live-edit a runtime widget & its definition for [F7] UI Forge Mode */
+boolean ui_widget_live_info(
+	struct widget_instance *w,
+	long *def_tag,
+	char const **name_out,
+	short *x_off,
+	short *y_off,
+	boolean *visible_out,
+	rectangle2d *bounds_out,
+	real_argb_color *text_color_out,
+	struct widget_instance **child_out,
+	struct widget_instance **next_out)
+{
+	struct ui_widget_definition *def;
+
+	if (!w)
+		return FALSE;
+	def = (w->definition_tag_index != NONE) ? ui_widget_definition_get(w->definition_tag_index) : NULL;
+	if (def_tag) *def_tag = w->definition_tag_index;
+	if (name_out) *name_out = (w->definition_tag_index != NONE) ? tag_get_name(w->definition_tag_index) : w->name;
+	if (x_off) *x_off = w->horizontal_offset;
+	if (y_off) *y_off = w->vertical_offset;
+	if (visible_out) *visible_out = w->visible;
+	if (bounds_out)
+	{
+		if (def)
+			*bounds_out = def->bounds;
+		else
+			csmemset(bounds_out, 0, sizeof(*bounds_out));
+	}
+	if (text_color_out)
+	{
+		if (def)
+			*text_color_out = def->text_color;
+		else
+			csmemset(text_color_out, 0, sizeof(*text_color_out));
+	}
+	if (child_out) *child_out = w->child;
+	if (next_out) *next_out = w->next;
+	return TRUE;
+}
+
+void ui_widget_live_apply(
+	struct widget_instance *w,
+	short x_off,
+	short y_off,
+	boolean visible,
+	rectangle2d const *bounds,
+	real_argb_color const *text_color)
+{
+	struct ui_widget_definition *def;
+
+	if (!w)
+		return;
+	w->horizontal_offset = x_off;
+	w->vertical_offset = y_off;
+	w->visible = visible;
+	if (w->definition_tag_index != NONE)
+	{
+		def = ui_widget_definition_get(w->definition_tag_index);
+		if (def)
+		{
+			if (bounds)
+				def->bounds = *bounds;
+			if (text_color)
+				def->text_color = *text_color;
+		}
+	}
+}
+
 void display_errors_deferred_until_cinematic_stop(
 	void)
 {
@@ -7587,13 +7658,18 @@ static void ui_widgets_process_mouse(
 	struct widget_instance *previous_hover;
 
 	ui_debug_frame++;
-	/* port: the overlay menu takes the pointer while it is open, over the
-	menus or the game (port/linux/game/overlay_menu.c) */
-	pointer_active = halo_ui_pointer_update(ui_mouse_menus_active() || overlay_menu_open(), &pointer) != 0;
+	/* port: the overlay menu or Live UI Forge Mode takes the pointer while open */
+	pointer_active = halo_ui_pointer_update(ui_mouse_menus_active() || overlay_menu_open() || ui_live_editor_active(), &pointer) != 0;
 	if (overlay_menu_open())
 	{
 		if (pointer_active)
 			overlay_menu_pointer(&pointer);
+		pointer_active = FALSE;
+	}
+	else if (ui_live_editor_active())
+	{
+		if (pointer_active)
+			ui_live_editor_pointer(&pointer);
 		pointer_active = FALSE;
 	}
 	else if (pointer_active)
@@ -8389,6 +8465,13 @@ void render_ui_widgets(
 		virtual_keyboard_render();
 	}
 	ui_debug_draw_targets(first_players_render);
+	/* port: In-Engine Live UI Forge Mode overlay in menu mode */
+	if (first_players_render)
+	{
+		ui_live_editor_poll_hotkeys();
+		if (ui_live_editor_active())
+			ui_live_editor_draw();
+	}
 
 	return;
 }

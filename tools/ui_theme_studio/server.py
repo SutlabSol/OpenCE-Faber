@@ -1,0 +1,884 @@
+#!/usr/bin/env python3
+"""
+FaberCE Visual UI & HUD Theme Studio Server (stdlib-only HTTP + JSON API).
+Runs locally on 127.0.0.1 and edits Faber_data/themes/<id>/ live, touching
+Faber_data/themes/.reload_trigger so FaberCE hot-reloads on the next frame.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import html
+import http.server
+import json
+import os
+import pathlib
+import re
+import shutil
+import socket
+import threading
+import time
+import urllib.parse
+import webbrowser
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+STUDIO_DIR = Path(__file__).resolve().parent
+SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,60}$")
+VALID_UPLOAD_CATEGORIES = {"menus", "menus/custom", "hud/images", "social", "forge", "cursor"}
+
+DEFAULT_HUD_ELEMENTS = [
+    {"id": "shield_panel", "anchor": "top_right", "offset_x": 20, "offset_y": 18, "scale": 1.0, "tint": "", "visible": True, "default_rect": [430, 14, 190, 42]},
+    {"id": "health_panel", "anchor": "top_right", "offset_x": 20, "offset_y": 58, "scale": 1.0, "tint": "", "visible": True, "default_rect": [470, 56, 150, 26]},
+    {"id": "motion_sensor", "anchor": "bottom_left", "offset_x": 22, "offset_y": 22, "scale": 1.0, "tint": "", "visible": True, "default_rect": [22, 356, 102, 102]},
+    {"id": "weapon_panel", "anchor": "top_left", "offset_x": 20, "offset_y": 18, "scale": 1.0, "tint": "", "visible": True, "default_rect": [20, 18, 170, 46]},
+    {"id": "grenades", "anchor": "top_left", "offset_x": 20, "offset_y": 68, "scale": 1.0, "tint": "", "visible": True, "default_rect": [20, 68, 118, 28]},
+    {"id": "crosshair", "anchor": "center", "offset_x": 0, "offset_y": 0, "scale": 1.0, "tint": "", "visible": True, "default_rect": [296, 216, 48, 48]},
+    {"id": "timer", "anchor": "top_left", "offset_x": 260, "offset_y": 18, "scale": 1.0, "tint": "", "visible": True, "default_rect": [265, 16, 110, 26]},
+    {"id": "nav_points", "anchor": "center", "offset_x": 0, "offset_y": 0, "scale": 1.0, "tint": "", "visible": True, "default_rect": [290, 150, 60, 32]},
+    {"id": "damage_indicators", "anchor": "center", "offset_x": 0, "offset_y": 0, "scale": 1.0, "tint": "", "visible": True, "default_rect": [240, 160, 160, 160]},
+    {"id": "flashlight", "anchor": "top_right", "offset_x": 20, "offset_y": 90, "scale": 1.0, "tint": "", "visible": True, "default_rect": [556, 90, 64, 22]},
+]
+
+DEFAULT_OVERLAY_ELEMENTS = [
+    {"id": "firefight_status", "anchor": "bottom_left", "x": 14, "y": 284, "width": 196, "height": 56, "scale": 1.0, "side": "", "bg_color": "", "border_color": "", "text_color": "", "visible": True},
+    {"id": "firefight_generators", "anchor": "top_left", "x": 14, "y": 106, "width": 136, "height": 80, "scale": 1.0, "side": "", "bg_color": "", "border_color": "", "text_color": "", "visible": True},
+    {"id": "medals_popup", "anchor": "bottom_left", "x": 20, "y": 210, "width": 144, "height": 56, "scale": 1.0, "side": "", "bg_color": "", "border_color": "", "text_color": "", "visible": True},
+    {"id": "campaign_score", "anchor": "center", "x": 170, "y": 110, "width": 300, "height": 220, "scale": 1.0, "side": "", "bg_color": "", "border_color": "", "text_color": "", "visible": True},
+    {"id": "social_tab", "anchor": "top_right", "x": 0, "y": 0, "width": 24, "height": 152, "scale": 1.0, "side": "right", "bg_color": "", "border_color": "", "text_color": "", "visible": True},
+    {"id": "social_drawer", "anchor": "top_right", "x": 0, "y": 0, "width": 248, "height": 340, "scale": 1.0, "side": "right", "bg_color": "", "border_color": "", "text_color": "", "visible": True},
+    {"id": "social_chat", "anchor": "bottom_left", "x": 8, "y": 446, "width": 106, "height": 23, "scale": 1.0, "side": "", "bg_color": "", "border_color": "", "text_color": "", "visible": True},
+    {"id": "social_feed", "anchor": "bottom_left", "x": 8, "y": 350, "width": 316, "height": 76, "scale": 1.0, "side": "", "bg_color": "", "border_color": "", "text_color": "", "visible": True},
+    {"id": "fps_counter", "anchor": "bottom_right", "x": 560, "y": 456, "width": 76, "height": 20, "scale": 1.0, "side": "", "bg_color": "", "border_color": "", "text_color": "", "visible": True},
+    {"id": "theater_bar", "anchor": "center", "x": 160, "y": 16, "width": 320, "height": 28, "scale": 1.0, "side": "", "bg_color": "", "border_color": "", "text_color": "", "visible": True},
+    {"id": "armor_showcase", "anchor": "center", "x": 360, "y": 80, "width": 220, "height": 340, "scale": 1.0, "side": "", "bg_color": "", "border_color": "", "text_color": "", "visible": True},
+    {"id": "overlay_menu", "anchor": "top_left", "x": 0, "y": 0, "width": 200, "height": 480, "scale": 1.0, "side": "left", "bg_color": "", "border_color": "", "text_color": "", "visible": True},
+]
+
+FORGE_AREAS = [
+    ("spawn_menu", "escape_menu_background.png", [16, 44, 210, 260]),
+    ("preview_panel", "escape_menu_background.png", [16, 312, 210, 124]),
+    ("properties_menu", "escape_menu_background.png", [410, 60, 214, 290]),
+    ("top_bar", "panel_top_bar.png", [0, 0, 640, 28]),
+    ("bottom_bar", "panel_bottom_bar.png", [0, 448, 640, 32]),
+    ("save_modal", "escape_menu_background.png", [170, 130, 300, 180]),
+    ("maps_modal", "panel_modal.png", [150, 110, 340, 240]),
+    ("toast_bar", "panel_bottom_bar.png", [180, 408, 280, 28]),
+    ("markers", "none", [240, 180, 160, 40]),
+]
+
+
+def discover_roots(explicit_data_root: str | None) -> tuple[Path, Path | None]:
+    if explicit_data_root:
+        dr = Path(explicit_data_root).resolve()
+    else:
+        dr = None
+        for parent in [STUDIO_DIR, *STUDIO_DIR.parents]:
+            if (parent / "FaberCE.exe").is_file() or (parent / "config.toml").is_file() or (parent / "port/assets").is_dir():
+                dr = parent
+                break
+        if dr is None:
+            dr = STUDIO_DIR.parent
+    assets = (dr / "port/assets") if (dr / "port/assets").is_dir() else None
+    if assets is None:
+        for parent in [STUDIO_DIR, *STUDIO_DIR.parents]:
+            if (parent / "port/assets").is_dir():
+                assets = parent / "port/assets"
+                break
+    return dr, assets
+
+
+def safe_rel_path(rel: str) -> str:
+    clean = rel.replace("\\", "/").strip()
+    if not clean or clean.startswith("/") or ":" in clean or "\x00" in clean:
+        raise ValueError("Invalid relative path")
+    parts = [p for p in clean.split("/") if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        raise ValueError("Path traversal rejected")
+    return "/".join(parts)
+
+
+def safe_theme_id(tid: str) -> str:
+    if not tid or not SAFE_ID_RE.match(tid):
+        raise ValueError("Invalid theme id (use A-Z, 0-9, _, -)")
+    return tid
+
+
+def parse_simple_toml(text: str) -> dict:
+    data: dict = {"name": "", "author": "", "version": "1.0", "inherits": "default", "description": "", "colors": {}}
+    section = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip().lower()
+            continue
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        v = v.split("#", 1)[0].strip()
+        if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
+            v = v[1:-1]
+        if section == "colors":
+            data["colors"][k] = v
+        elif section == "":
+            data[k] = v
+    return data
+
+
+def format_theme_toml(meta: dict) -> str:
+    def esc(val: str) -> str:
+        return str(val or "").replace("\\", "\\\\").replace('"', '\\"')
+
+    lines = [
+        f'name = "{esc(meta.get("name", meta.get("id", "")))}"',
+        f'id = "{esc(meta.get("id", ""))}"',
+        f'author = "{esc(meta.get("author", "User"))}"',
+        f'version = "{esc(meta.get("version", "1.0"))}"',
+        f'inherits = "{esc(meta.get("inherits", "default") or "default")}"',
+        f'description = "{esc(meta.get("description", "Custom FaberCE UI & HUD theme pack."))}"',
+        "",
+        "[colors]",
+    ]
+    colors = meta.get("colors") or {}
+    for slot in ("accent", "panel_fill", "panel_bottom", "text", "selected", "border"):
+        val = (colors.get(slot) or "").strip()
+        if val:
+            lines.append(f'{slot} = "{esc(val)}"')
+        else:
+            lines.append(f'# {slot} = ""')
+    return "\n".join(lines) + "\n"
+
+
+def read_config_ui_theme(data_root: Path) -> tuple[str, bool]:
+    cfg = data_root / "config.toml"
+    active = "default"
+    hud_force = False
+    if cfg.is_file():
+        for raw in cfg.read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = raw.strip()
+            if s.startswith("ui_theme ") or s.startswith("ui_theme="):
+                v = s.split("=", 1)[1].split("#", 1)[0].strip().strip('"').strip("'")
+                if v:
+                    active = v
+            elif s.startswith("ui_theme_hud_force"):
+                v = s.split("=", 1)[1].split("#", 1)[0].strip().lower()
+                hud_force = (v == "true")
+    return active, hud_force
+
+
+def write_config_ui_theme(data_root: Path, theme_id: str) -> None:
+    cfg = data_root / "config.toml"
+    if not cfg.is_file():
+        cfg.write_text(f'[display]\nui_theme = "{theme_id}"\n', encoding="utf-8")
+        return
+    lines = cfg.read_text(encoding="utf-8", errors="ignore").splitlines()
+    out = []
+    in_display = False
+    replaced = False
+    for line in lines:
+        s = line.strip()
+        if s.startswith("[") and s.endswith("]"):
+            if in_display and not replaced:
+                out.append(f'ui_theme = "{theme_id}"')
+                replaced = True
+            in_display = (s[1:-1].strip().lower() == "display")
+            out.append(line)
+            continue
+        if in_display and (s.startswith("ui_theme ") or s.startswith("ui_theme=")):
+            out.append(f'ui_theme = "{theme_id}"')
+            replaced = True
+        else:
+            out.append(line)
+    if not replaced:
+        if in_display:
+            out.append(f'ui_theme = "{theme_id}"')
+        else:
+            out.extend(["", "[display]", f'ui_theme = "{theme_id}"'])
+    cfg.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+
+class ThemeStudioService:
+    def __init__(self, data_root: Path, assets_root: Path | None):
+        self.data_root = data_root
+        self.assets_root = assets_root
+        self.themes_root = data_root / "Faber_data/themes"
+        self.themes_root.mkdir(parents=True, exist_ok=True)
+
+    def touch_reload_trigger(self) -> float:
+        trig = self.themes_root / ".reload_trigger"
+        ts = time.time()
+        trig.write_text(f"{ts:.6f}\n", encoding="utf-8")
+        return ts
+
+    def list_themes(self) -> dict:
+        active, hud_force = read_config_ui_theme(self.data_root)
+        items = [{
+            "id": "default",
+            "name": "DEFAULT (FABERCE)",
+            "author": "FaberCE",
+            "version": "1.0",
+            "inherits": "",
+            "description": "Built-in FaberCE PC menus, high-res HUD redraws, and Overpass fonts.",
+            "colors": {"accent": "#FF2896FF", "panel_fill": "#BF0A2649", "panel_bottom": "#BF050D1C"},
+            "builtin": True,
+        }]
+        if self.themes_root.is_dir():
+            for child in sorted(self.themes_root.iterdir(), key=lambda p: p.name.lower()):
+                if not child.is_dir() or child.name.startswith(".") or child.name.lower() == "default":
+                    continue
+                if not SAFE_ID_RE.match(child.name):
+                    continue
+                meta = {"id": child.name, "name": child.name, "author": "User", "version": "1.0",
+                        "inherits": "default", "description": "Custom UI/HUD theme pack.", "colors": {}}
+                toml_file = child / "theme.toml"
+                if toml_file.is_file():
+                    parsed = parse_simple_toml(toml_file.read_text(encoding="utf-8", errors="ignore"))
+                    for k, v in parsed.items():
+                        if k == "colors":
+                            meta["colors"] = v
+                        elif v:
+                            meta[k] = v
+                meta["id"] = child.name
+                meta["builtin"] = False
+                items.append(meta)
+        return {"active": active, "hud_force": hud_force, "themes_root": str(self.themes_root), "themes": items}
+
+    def theme_dir(self, tid: str) -> Path:
+        clean = safe_theme_id(tid)
+        return self.themes_root / clean
+
+    def create_theme(self, tid: str, name: str = "", author: str = "Player", inherits: str = "default", description: str = "") -> dict:
+        clean = safe_theme_id(tid)
+        if clean.lower() == "default":
+            raise ValueError("Cannot overwrite built-in default theme")
+        tdir = self.themes_root / clean
+        if tdir.exists():
+            raise ValueError(f"Theme '{clean}' already exists")
+        for sub in ("menus", "menus/custom", "hud/images", "overlays", "social", "forge", "fonts", "cursor"):
+            (tdir / sub).mkdir(parents=True, exist_ok=True)
+        meta = {
+            "id": clean,
+            "name": name or clean,
+            "author": author or "Player",
+            "version": "1.0",
+            "inherits": inherits or "default",
+            "description": description or "Custom UI & HUD theme created with FaberCE Studio.",
+            "colors": {},
+        }
+        (tdir / "theme.toml").write_text(format_theme_toml(meta), encoding="utf-8")
+        (tdir / "menus/overrides.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<menus>\n</menus>\n', encoding="utf-8")
+        (tdir / "hud/hud_layout.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<hud_layout>\n</hud_layout>\n', encoding="utf-8")
+        (tdir / "overlays/overlays.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<overlays>\n</overlays>\n', encoding="utf-8")
+        (tdir / "fonts/fonts.json").write_text('{\n  "fonts": []\n}\n', encoding="utf-8")
+        return meta
+
+    def clone_theme(self, source_id: str, new_id: str, name: str = "") -> dict:
+        clean_src = safe_theme_id(source_id)
+        clean_dst = safe_theme_id(new_id)
+        if clean_dst.lower() == "default":
+            raise ValueError("Cannot overwrite built-in default theme")
+        dst_dir = self.themes_root / clean_dst
+        if dst_dir.exists():
+            raise ValueError(f"Theme '{clean_dst}' already exists")
+        if clean_src.lower() == "default":
+            meta = self.create_theme(clean_dst, name=name or clean_dst, inherits="default",
+                                     description="Cloned from FaberCE default UI & HUD templates.")
+            if self.assets_root and (self.assets_root / "menus").is_dir():
+                for xml_file in sorted((self.assets_root / "menus").rglob("*.xml")):
+                    rel = xml_file.relative_to(self.assets_root / "menus")
+                    out_f = dst_dir / "menus" / rel
+                    out_f.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(xml_file, out_f)
+            return meta
+        src_dir = self.themes_root / clean_src
+        if not src_dir.is_dir():
+            raise ValueError(f"Source theme '{clean_src}' not found")
+        shutil.copytree(src_dir, dst_dir)
+        meta = parse_simple_toml((dst_dir / "theme.toml").read_text(encoding="utf-8", errors="ignore")) if (dst_dir / "theme.toml").is_file() else {}
+        meta["id"] = clean_dst
+        meta["name"] = name or f"{meta.get('name', clean_src)} (Copy)"
+        (dst_dir / "theme.toml").write_text(format_theme_toml(meta), encoding="utf-8")
+        return meta
+
+    def get_manifest(self, tid: str) -> dict:
+        if tid.lower() == "default":
+            return self.list_themes()["themes"][0]
+        tdir = self.theme_dir(tid)
+        if not tdir.is_dir():
+            raise ValueError(f"Theme '{tid}' not found")
+        meta = {"id": tid, "name": tid, "author": "User", "version": "1.0", "inherits": "default", "description": "", "colors": {}}
+        tf = tdir / "theme.toml"
+        if tf.is_file():
+            meta.update(parse_simple_toml(tf.read_text(encoding="utf-8", errors="ignore")))
+        meta["id"] = tid
+        return meta
+
+    def save_manifest(self, tid: str, payload: dict) -> dict:
+        if tid.lower() == "default":
+            raise ValueError("Built-in default theme cannot be modified; create or clone a theme first")
+        tdir = self.theme_dir(tid)
+        tdir.mkdir(parents=True, exist_ok=True)
+        meta = {
+            "id": tid,
+            "name": payload.get("name", tid),
+            "author": payload.get("author", "User"),
+            "version": payload.get("version", "1.0"),
+            "inherits": payload.get("inherits", "default"),
+            "description": payload.get("description", ""),
+            "colors": payload.get("colors", {}),
+        }
+        (tdir / "theme.toml").write_text(format_theme_toml(meta), encoding="utf-8")
+        self.touch_reload_trigger()
+        return meta
+
+    def _resolve_menus_files(self, tid: str) -> dict[str, Path]:
+        files: dict[str, Path] = {}
+        if self.assets_root and (self.assets_root / "menus").is_dir():
+            for p in sorted((self.assets_root / "menus").rglob("*.xml")):
+                rel = p.relative_to(self.assets_root / "menus").as_posix()
+                files[rel] = p
+        if tid.lower() != "default":
+            tdir = self.theme_dir(tid)
+            mdir = tdir / "menus"
+            if mdir.is_dir():
+                for p in sorted(mdir.rglob("*.xml")):
+                    rel = p.relative_to(mdir).as_posix()
+                    if rel.lower() == "overrides.xml":
+                        continue
+                    files[rel] = p
+        return files
+
+    def get_menus(self, tid: str) -> dict:
+        files = self._resolve_menus_files(tid)
+        overrides: dict[str, dict] = {}
+        ov_raw = ""
+        if tid.lower() != "default":
+            ov_path = self.theme_dir(tid) / "menus/overrides.xml"
+            if ov_path.is_file():
+                ov_raw = ov_path.read_text(encoding="utf-8", errors="ignore")
+                try:
+                    root = ET.fromstring(ov_raw)
+                    for el in root.findall("override"):
+                        w = el.attrib.get("widget", "")
+                        if w:
+                            overrides[w] = dict(el.attrib)
+                except ET.ParseError:
+                    pass
+
+        screens = []
+        all_widgets_by_name: dict[str, dict] = {}
+        for rel, path in files.items():
+            try:
+                root = ET.fromstring(path.read_text(encoding="utf-8", errors="ignore"))
+            except ET.ParseError:
+                continue
+            widgets_in_file = []
+            screen_name = ""
+            for w in root.findall("widget"):
+                wname = w.attrib.get("name", "")
+                if not wname:
+                    continue
+                if wname.endswith("_screen") or wname.endswith("main_menu"):
+                    screen_name = wname
+                item = {
+                    "name": wname,
+                    "type": w.attrib.get("type", "container"),
+                    "left": int(w.attrib.get("left", 0) or 0),
+                    "top": int(w.attrib.get("top", 0) or 0),
+                    "width": int(w.attrib.get("width", 640) or 640),
+                    "height": int(w.attrib.get("height", 480) or 480),
+                    "bitmap": w.attrib.get("bitmap", ""),
+                    "png": w.attrib.get("png", ""),
+                    "color": w.attrib.get("color", "#FF2896FF"),
+                    "text": w.attrib.get("text", ""),
+                    "hidden": w.attrib.get("hidden", "false").lower() in ("true", "1"),
+                    "children": [],
+                }
+                for ch in w.findall("child"):
+                    item["children"].append({
+                        "widget": ch.attrib.get("widget", ""),
+                        "x": int(ch.attrib.get("x", 0) or 0),
+                        "y": int(ch.attrib.get("y", 0) or 0),
+                    })
+                if wname in overrides:
+                    ov = overrides[wname]
+                    for attr in ("left", "top", "width", "height"):
+                        if attr in ov:
+                            item[attr] = int(ov[attr])
+                    if "x" in ov:
+                        item["x_off"] = int(ov["x"])
+                    if "y" in ov:
+                        item["y_off"] = int(ov["y"])
+                    for s_attr in ("bitmap", "png", "color"):
+                        if s_attr in ov:
+                            item[s_attr] = ov[s_attr]
+                    if "hidden" in ov:
+                        item["hidden"] = ov["hidden"].lower() in ("true", "1")
+                    item["overridden"] = True
+                all_widgets_by_name[wname] = item
+                widgets_in_file.append(item)
+            if widgets_in_file:
+                if not screen_name:
+                    screen_name = widgets_in_file[0]["name"]
+                screens.append({
+                    "file": rel,
+                    "screen": screen_name,
+                    "widgets": widgets_in_file,
+                })
+        return {"screens": screens, "overrides": list(overrides.values()), "overrides_xml": ov_raw}
+
+    def save_menu_overrides(self, tid: str, overrides: list[dict]) -> dict:
+        if tid.lower() == "default":
+            raise ValueError("Built-in default theme cannot be modified")
+        tdir = self.theme_dir(tid)
+        ov_path = tdir / "menus/overrides.xml"
+        ov_path.parent.mkdir(parents=True, exist_ok=True)
+        lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<!-- Generated by FaberCE UI Theme Studio -->', "<menus>"]
+        for ov in overrides:
+            w = (ov.get("widget") or "").strip()
+            if not w:
+                continue
+            attrs = [f'widget="{html.escape(w, quote=True)}"']
+            for k in ("x", "y", "left", "top", "width", "height", "color", "bitmap", "png", "hidden"):
+                if k in ov and ov[k] != "" and ov[k] is not None:
+                    val = str(ov[k]).lower() if k == "hidden" and isinstance(ov[k], bool) else str(ov[k])
+                    attrs.append(f'{k}="{html.escape(val, quote=True)}"')
+            lines.append("  <override " + " ".join(attrs) + "/>")
+        lines.append("</menus>")
+        xml_str = "\n".join(lines) + "\n"
+        ov_path.write_text(xml_str, encoding="utf-8")
+        self.touch_reload_trigger()
+        return {"saved": len(overrides), "xml": xml_str}
+
+    def get_hud(self, tid: str) -> dict:
+        by_id = {e["id"]: dict(e) for e in DEFAULT_HUD_ELEMENTS}
+        textures = []
+        raw_xml = ""
+        if tid.lower() != "default":
+            hp = self.theme_dir(tid) / "hud/hud_layout.xml"
+            if hp.is_file():
+                raw_xml = hp.read_text(encoding="utf-8", errors="ignore")
+                try:
+                    root = ET.fromstring(raw_xml)
+                    for el in root.findall("element"):
+                        eid = el.attrib.get("id", "")
+                        if not eid:
+                            continue
+                        cur = by_id.setdefault(eid, {"id": eid, "anchor": "top_left", "offset_x": 0, "offset_y": 0, "scale": 1.0, "tint": "", "visible": True, "default_rect": [40, 40, 120, 40]})
+                        if "anchor" in el.attrib: cur["anchor"] = el.attrib["anchor"]
+                        if "offset_x" in el.attrib: cur["offset_x"] = int(el.attrib["offset_x"])
+                        if "offset_y" in el.attrib: cur["offset_y"] = int(el.attrib["offset_y"])
+                        if "scale" in el.attrib: cur["scale"] = float(el.attrib["scale"])
+                        if "tint" in el.attrib: cur["tint"] = el.attrib["tint"]
+                        if "visible" in el.attrib: cur["visible"] = el.attrib["visible"].lower() not in ("false", "0")
+                        if "png" in el.attrib: cur["png"] = el.attrib["png"]
+                    for tx in root.findall("texture"):
+                        textures.append({
+                            "tag": tx.attrib.get("tag", ""),
+                            "bitmap": int(tx.attrib.get("bitmap", 0) or 0),
+                            "png": tx.attrib.get("png", ""),
+                            "match_stock_only": tx.attrib.get("match_stock_only", "false").lower() in ("true", "1"),
+                        })
+                except ET.ParseError:
+                    pass
+        return {"elements": list(by_id.values()), "textures": textures, "xml": raw_xml}
+
+    def save_hud(self, tid: str, payload: dict) -> dict:
+        if tid.lower() == "default":
+            raise ValueError("Built-in default theme cannot be modified")
+        hp = self.theme_dir(tid) / "hud/hud_layout.xml"
+        hp.parent.mkdir(parents=True, exist_ok=True)
+        lines = ['<?xml version="1.0" encoding="UTF-8"?>', "<hud_layout>"]
+        for el in payload.get("elements", []):
+            eid = (el.get("id") or "").strip()
+            if not eid:
+                continue
+            attrs = [f'id="{html.escape(eid, quote=True)}"']
+            if el.get("anchor"): attrs.append(f'anchor="{html.escape(el["anchor"], quote=True)}"')
+            if "offset_x" in el: attrs.append(f'offset_x="{int(el["offset_x"])}"')
+            if "offset_y" in el: attrs.append(f'offset_y="{int(el["offset_y"])}"')
+            if "scale" in el: attrs.append(f'scale="{float(el["scale"]):.2f}"')
+            if el.get("tint"): attrs.append(f'tint="{html.escape(el["tint"], quote=True)}"')
+            if not el.get("visible", True): attrs.append('visible="false"')
+            if el.get("png"): attrs.append(f'png="{html.escape(el["png"], quote=True)}"')
+            lines.append("  <element " + " ".join(attrs) + "/>")
+        for tx in payload.get("textures", []):
+            tag = (tx.get("tag") or "").strip()
+            png = (tx.get("png") or "").strip()
+            if not tag or not png:
+                continue
+            mso = "true" if tx.get("match_stock_only") else "false"
+            lines.append(f'  <texture tag="{html.escape(tag, quote=True)}" bitmap="{int(tx.get("bitmap", 0))}" png="{html.escape(png, quote=True)}" match_stock_only="{mso}"/>')
+        lines.append("</hud_layout>")
+        xml_str = "\n".join(lines) + "\n"
+        hp.write_text(xml_str, encoding="utf-8")
+        self.touch_reload_trigger()
+        return {"xml": xml_str}
+
+    def get_overlays(self, tid: str) -> dict:
+        by_id = {e["id"]: dict(e) for e in DEFAULT_OVERLAY_ELEMENTS}
+        raw_xml = ""
+        if tid.lower() != "default":
+            op = self.theme_dir(tid) / "overlays/overlays.xml"
+            if op.is_file():
+                raw_xml = op.read_text(encoding="utf-8", errors="ignore")
+                try:
+                    root = ET.fromstring(raw_xml)
+                    for el in root.findall("element"):
+                        oid = el.attrib.get("id", "")
+                        if not oid:
+                            continue
+                        cur = by_id.setdefault(oid, {"id": oid, "anchor": "top_left", "x": 20, "y": 20, "width": 160, "height": 60, "scale": 1.0, "side": "", "bg_color": "", "border_color": "", "text_color": "", "visible": True})
+                        for a in ("anchor", "side", "bg_color", "border_color", "text_color", "png"):
+                            if a in el.attrib: cur[a] = el.attrib[a]
+                        for ia in ("x", "y", "width", "height"):
+                            if ia in el.attrib: cur[ia] = int(el.attrib[ia])
+                        if "scale" in el.attrib: cur["scale"] = float(el.attrib["scale"])
+                        if "visible" in el.attrib: cur["visible"] = el.attrib["visible"].lower() not in ("false", "0")
+                except ET.ParseError:
+                    pass
+        return {"elements": list(by_id.values()), "xml": raw_xml}
+
+    def save_overlays(self, tid: str, payload: dict) -> dict:
+        if tid.lower() == "default":
+            raise ValueError("Built-in default theme cannot be modified")
+        op = self.theme_dir(tid) / "overlays/overlays.xml"
+        op.parent.mkdir(parents=True, exist_ok=True)
+        lines = ['<?xml version="1.0" encoding="UTF-8"?>', "<overlays>"]
+        for el in payload.get("elements", []):
+            oid = (el.get("id") or "").strip()
+            if not oid:
+                continue
+            attrs = [f'id="{html.escape(oid, quote=True)}"']
+            for a in ("anchor", "side", "bg_color", "border_color", "text_color", "png"):
+                if el.get(a): attrs.append(f'{a}="{html.escape(str(el[a]), quote=True)}"')
+            for ia in ("x", "y", "width", "height"):
+                if ia in el and el[ia] is not None: attrs.append(f'{ia}="{int(el[ia])}"')
+            if "scale" in el and el["scale"] is not None: attrs.append(f'scale="{float(el["scale"]):.2f}"')
+            if not el.get("visible", True): attrs.append('visible="false"')
+            lines.append("  <element " + " ".join(attrs) + "/>")
+        lines.append("</overlays>")
+        xml_str = "\n".join(lines) + "\n"
+        op.write_text(xml_str, encoding="utf-8")
+        self.touch_reload_trigger()
+        return {"xml": xml_str}
+
+    def get_forge(self, tid: str) -> dict:
+        areas = {aid: {"id": aid, "font": "large", "size": 1.0, "title_color": "#FFFFFFFF", "text_color": "#FF2896FF",
+                       "selected_color": "#FFFFFFFF", "bg_color": "#E805132C", "border_color": "#FF2896FF",
+                       "background": png, "use_image": png != "none", "visible": True,
+                       "x": rect[0], "y": rect[1], "width": rect[2], "height": rect[3]}
+                 for aid, png, rect in FORGE_AREAS}
+        xml_candidates = []
+        if tid.lower() != "default":
+            xml_candidates.append(self.theme_dir(tid) / "forge/forge_ui.xml")
+        xml_candidates.append(self.data_root / "Faber_data/ui/forge_ui.xml")
+        xml_candidates.append(self.data_root / "port/forge/assets/ui/forge_ui.xml")
+        raw_xml = ""
+        for cand in xml_candidates:
+            if cand.is_file():
+                raw_xml = cand.read_text(encoding="utf-8", errors="ignore")
+                try:
+                    root = ET.fromstring(raw_xml)
+                    for aid, _, _ in FORGE_AREAS:
+                        el = root.find(aid)
+                        if el is not None:
+                            for k in ("font", "title_color", "text_color", "selected_color", "bg_color", "border_color", "background"):
+                                if k in el.attrib: areas[aid][k] = el.attrib[k]
+                            if "size" in el.attrib: areas[aid]["size"] = float(el.attrib["size"])
+                            if "use_image" in el.attrib: areas[aid]["use_image"] = el.attrib["use_image"].lower() in ("true", "1")
+                            if "visible" in el.attrib: areas[aid]["visible"] = el.attrib["visible"].lower() not in ("false", "0")
+                            for ik in ("x", "y", "width", "height"):
+                                if ik in el.attrib: areas[aid][ik] = int(el.attrib[ik])
+                except ET.ParseError:
+                    pass
+                break
+        return {"areas": list(areas.values()), "xml": raw_xml}
+
+    def save_forge(self, tid: str, payload: dict) -> dict:
+        if tid.lower() == "default":
+            raise ValueError("Built-in default theme cannot be modified")
+        fp = self.theme_dir(tid) / "forge/forge_ui.xml"
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        lines = ['<?xml version="1.0" encoding="UTF-8"?>', "<forge_ui>"]
+        for a in payload.get("areas", []):
+            aid = safe_theme_id(a.get("id", ""))
+            lines.append(
+                f'  <{aid} font="{html.escape(str(a.get("font", "large")), quote=True)}" '
+                f'size="{float(a.get("size", 1.0)):.2f}" '
+                f'title_color="{html.escape(str(a.get("title_color", "#FFFFFFFF")), quote=True)}" '
+                f'text_color="{html.escape(str(a.get("text_color", "#FF2896FF")), quote=True)}" '
+                f'selected_color="{html.escape(str(a.get("selected_color", "#FFFFFFFF")), quote=True)}" '
+                f'bg_color="{html.escape(str(a.get("bg_color", "#E805132C")), quote=True)}" '
+                f'border_color="{html.escape(str(a.get("border_color", "#FF2896FF")), quote=True)}" '
+                f'background="{html.escape(str(a.get("background", "none")), quote=True)}" '
+                f'use_image="{"true" if a.get("use_image") else "false"}" '
+                f'visible="{"true" if a.get("visible", True) else "false"}" '
+                f'x="{int(a.get("x", 0))}" y="{int(a.get("y", 0))}" '
+                f'width="{int(a.get("width", 200))}" height="{int(a.get("height", 120))}" />'
+            )
+        lines.append("</forge_ui>")
+        xml_str = "\n".join(lines) + "\n"
+        fp.write_text(xml_str, encoding="utf-8")
+        self.touch_reload_trigger()
+        return {"xml": xml_str}
+
+    def get_fonts(self, tid: str) -> dict:
+        tdir = self.theme_dir(tid) if tid.lower() != "default" else None
+        fonts_list = []
+        ttfs = []
+        fjson = (tdir / "fonts/fonts.json") if tdir else (self.assets_root / "fonts/fonts.json" if self.assets_root else None)
+        if fjson and fjson.is_file():
+            try:
+                fonts_list = json.loads(fjson.read_text(encoding="utf-8")).get("fonts", [])
+            except Exception:
+                pass
+        if tdir and (tdir / "fonts").is_dir():
+            ttfs.extend(p.name for p in sorted((tdir / "fonts").glob("*.ttf")))
+        if self.assets_root and (self.assets_root / "fonts").is_dir():
+            for p in sorted((self.assets_root / "fonts").glob("*.ttf")):
+                if p.name not in ttfs:
+                    ttfs.append(p.name)
+        return {"fonts": fonts_list, "available_ttf": ttfs}
+
+    def save_fonts(self, tid: str, payload: dict) -> dict:
+        if tid.lower() == "default":
+            raise ValueError("Built-in default theme cannot be modified")
+        fp = self.theme_dir(tid) / "fonts/fonts.json"
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        out = {"fonts": payload.get("fonts", [])}
+        fp.write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+        self.touch_reload_trigger()
+        return out
+
+    def list_assets(self, tid: str) -> dict:
+        res = {"theme_pngs": [], "stock_pngs": []}
+        if tid.lower() != "default":
+            tdir = self.theme_dir(tid)
+            if tdir.is_dir():
+                for p in sorted(tdir.rglob("*.png")):
+                    res["theme_pngs"].append(p.relative_to(tdir).as_posix())
+        if self.assets_root and self.assets_root.is_dir():
+            for p in sorted(self.assets_root.rglob("*.png")):
+                res["stock_pngs"].append(p.relative_to(self.assets_root).as_posix())
+        return res
+
+    def upload_asset(self, tid: str, category: str, filename: str, data_b64: str) -> dict:
+        if tid.lower() == "default":
+            raise ValueError("Built-in default theme cannot be modified")
+        cat = category.replace("\\", "/").strip("/")
+        if cat not in VALID_UPLOAD_CATEGORIES:
+            raise ValueError(f"Invalid category '{category}'")
+        fname = Path(filename).name
+        if not fname.lower().endswith(".png") or "/" in fname or "\\" in fname or ".." in fname:
+            raise ValueError("Filename must be a single .png file")
+        raw = base64.b64decode(data_b64, validate=True)
+        if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("Uploaded data is not a valid PNG file")
+        dst = self.theme_dir(tid) / cat / fname
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(raw)
+        self.touch_reload_trigger()
+        return {"rel_path": f"{cat}/{fname}", "bytes": len(raw)}
+
+    def resolve_asset_bytes(self, tid: str, rel_path: str) -> bytes | None:
+        clean = safe_rel_path(rel_path)
+        if tid.lower() != "default":
+            cand = self.theme_dir(tid) / clean
+            if cand.is_file():
+                return cand.read_bytes()
+        for prefix in ("", "menus/", "hud/", "forge/"):
+            p_str = clean[len(prefix):] if prefix and clean.startswith(prefix) else clean
+            if self.assets_root:
+                for root_sub in (self.assets_root, self.assets_root / "menus", self.assets_root / "hud"):
+                    c = root_sub / p_str
+                    if c.is_file():
+                        return c.read_bytes()
+            ui_c = self.data_root / "Faber_data/ui" / p_str
+            if ui_c.is_file():
+                return ui_c.read_bytes()
+        return None
+
+
+def make_handler(service: ThemeStudioService):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def _send_json(self, code: int, obj: dict | list) -> None:
+            raw = json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _send_file(self, path: Path, ctype: str) -> None:
+            raw = path.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json_body(self) -> dict:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length <= 0 or length > (20 << 20):
+                raise ValueError("Invalid request body length")
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+
+        def do_GET(self):
+            parsed = urllib.parse.urlparse(self.path)
+            path = urllib.parse.unquote(parsed.path)
+            try:
+                if path in ("/", "/index.html"):
+                    return self._send_file(STUDIO_DIR / "index.html", "text/html; charset=utf-8")
+                if path == "/style.css":
+                    return self._send_file(STUDIO_DIR / "style.css", "text/css; charset=utf-8")
+                if path == "/app.js":
+                    return self._send_file(STUDIO_DIR / "app.js", "application/javascript; charset=utf-8")
+                if path == "/api/themes":
+                    return self._send_json(200, service.list_themes())
+                if path.startswith("/api/theme/"):
+                    parts = path.split("/", 4)
+                    if len(parts) < 5:
+                        return self._send_json(404, {"error": "Not found"})
+                    tid = safe_theme_id(parts[3])
+                    sub = parts[4]
+                    if sub == "manifest":
+                        return self._send_json(200, service.get_manifest(tid))
+                    if sub == "menus":
+                        return self._send_json(200, service.get_menus(tid))
+                    if sub == "hud":
+                        return self._send_json(200, service.get_hud(tid))
+                    if sub == "overlays":
+                        return self._send_json(200, service.get_overlays(tid))
+                    if sub == "forge":
+                        return self._send_json(200, service.get_forge(tid))
+                    if sub == "fonts":
+                        return self._send_json(200, service.get_fonts(tid))
+                    if sub == "assets":
+                        return self._send_json(200, service.list_assets(tid))
+                if path.startswith("/api/asset/"):
+                    rest = path[len("/api/asset/"):]
+                    tid, _, rel = rest.partition("/")
+                    tid = safe_theme_id(tid)
+                    data = service.resolve_asset_bytes(tid, rel)
+                    if data is None:
+                        return self._send_json(404, {"error": "Asset not found"})
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                return self._send_json(404, {"error": "Unknown route"})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        def do_POST(self):
+            parsed = urllib.parse.urlparse(self.path)
+            path = urllib.parse.unquote(parsed.path)
+            try:
+                body = self._read_json_body() if int(self.headers.get("Content-Length", "0") or "0") > 0 else {}
+                if path == "/api/themes/create":
+                    return self._send_json(200, service.create_theme(
+                        body.get("id", ""), body.get("name", ""), body.get("author", "Player"),
+                        body.get("inherits", "default"), body.get("description", "")))
+                if path == "/api/themes/clone":
+                    return self._send_json(200, service.clone_theme(
+                        body.get("source_id", "default"), body.get("new_id", ""), body.get("name", "")))
+                if path == "/api/themes/activate":
+                    tid = safe_theme_id(body.get("id", "default"))
+                    write_config_ui_theme(service.data_root, tid)
+                    ts = service.touch_reload_trigger()
+                    return self._send_json(200, {"active": tid, "trigger": ts})
+                if path == "/api/reload":
+                    return self._send_json(200, {"trigger": service.touch_reload_trigger()})
+                if path.startswith("/api/theme/") and path.endswith("/assets/upload"):
+                    parts = path.split("/")
+                    tid = safe_theme_id(parts[3])
+                    return self._send_json(200, service.upload_asset(
+                        tid, body.get("category", "menus/custom"),
+                        body.get("filename", ""), body.get("data_base64", "")))
+                return self._send_json(404, {"error": "Unknown route"})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        def do_PUT(self):
+            parsed = urllib.parse.urlparse(self.path)
+            path = urllib.parse.unquote(parsed.path)
+            try:
+                body = self._read_json_body()
+                if path.startswith("/api/theme/"):
+                    parts = path.split("/", 4)
+                    tid = safe_theme_id(parts[3])
+                    sub = parts[4]
+                    if sub == "manifest":
+                        return self._send_json(200, service.save_manifest(tid, body))
+                    if sub == "menus/overrides":
+                        return self._send_json(200, service.save_menu_overrides(tid, body.get("overrides", [])))
+                    if sub == "hud":
+                        return self._send_json(200, service.save_hud(tid, body))
+                    if sub == "overlays":
+                        return self._send_json(200, service.save_overlays(tid, body))
+                    if sub == "forge":
+                        return self._send_json(200, service.save_forge(tid, body))
+                    if sub == "fonts":
+                        return self._send_json(200, service.save_fonts(tid, body))
+                return self._send_json(404, {"error": "Unknown route"})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+    return Handler
+
+
+def pick_port(preferred: int) -> int:
+    for p in range(preferred, preferred + 32):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", p))
+                return p
+            except OSError:
+                continue
+    return 0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="FaberCE Visual UI & HUD Theme Studio")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--data-root", type=str, default=None)
+    parser.add_argument("--no-browser", action="store_true")
+    args = parser.parse_args()
+
+    data_root, assets_root = discover_roots(args.data_root)
+    service = ThemeStudioService(data_root, assets_root)
+    port = pick_port(args.port)
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), make_handler(service))
+    actual_port = httpd.server_address[1]
+    url = f"http://127.0.0.1:{actual_port}/"
+    print(f"FaberCE UI Theme Studio listening on {url}")
+    print(f"Themes folder: {service.themes_root}")
+    if not args.no_browser:
+        threading.Timer(0.35, lambda: webbrowser.open(url)).start()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nShutting down UI Theme Studio.")
+    finally:
+        httpd.server_close()
+
+
+if __name__ == "__main__":
+    main()

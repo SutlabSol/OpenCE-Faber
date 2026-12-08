@@ -42,6 +42,7 @@ menu gets FRIENDLY FIRE too.
 #include "rasterizer/xbox/rasterizer_xbox_hardware_bitmaps.h"
 
 #include "halo_menus.h"
+#include "halo_ui_theme.h"
 #include "mcc_ui.h"
 #include "mcc_cache.h"
 #include "mcc_menu_preview.h"
@@ -470,6 +471,7 @@ static char const *const port_function_names[] =
 	"port controller bind", "port controller left", "port controller right", "port controller clear",
 	"port controller cancel",
 	"port team red", "port team blue",
+	"port ui theme export", "port ui theme reload", "port ui edit start",
 };
 
 /* the PC version's game data functions that the Xbox's have not, from
@@ -929,6 +931,41 @@ static long spinner_split(struct halo_menu_widget const *widget, boolean values,
 
 	if (widget->setting && !strcmp(widget->setting, "display.ui_map"))
 		return ui_maps_spinner_populate(values, pieces, MAXIMUM_STRINGS, spinner_alloc_bytes);
+
+	if (widget->setting && !strcmp(widget->setting, "display.ui_theme"))
+	{
+		long theme_total;
+		long ti;
+
+		ui_theme_scan();
+		theme_total = ui_theme_count();
+		if (theme_total > MAXIMUM_STRINGS)
+			theme_total = MAXIMUM_STRINGS;
+		for (ti = 0; ti < theme_total; ti++)
+		{
+			char const *src = values ? ui_theme_id(ti) : ui_theme_name(ti);
+			size_t len = src ? strlen(src) : 0;
+			char *buf = spinner_alloc_bytes((long)len + 1);
+
+			if (!buf)
+				break;
+			if (src && len)
+				memcpy(buf, src, len);
+			if (!values)
+			{
+				size_t k;
+				for (k = 0; k < len; k++)
+				{
+					unsigned char ch = (unsigned char)buf[k];
+					if (ch >= 'a' && ch <= 'z')
+						buf[k] = (char)(ch - 'a' + 'A');
+				}
+			}
+			buf[len] = 0;
+			pieces[ti] = buf;
+		}
+		return ti;
+	}
 
 	count = split(values ? widget->values : widget->strings, pieces);
 
@@ -3362,6 +3399,10 @@ static void menu_theme_sample(
 
 pixel32 ui_theme_accent_color(void)
 {
+	unsigned long argb = 0;
+
+	if (ui_theme_color_override(UI_THEME_COLOR_ACCENT, &argb))
+		return (pixel32)argb;
 	if (s_ui_theme_cache.has_custom_accent && ui_maps_use_map_style())
 		return s_ui_theme_cache.accent;
 	return 0xFF2896FFu;
@@ -3369,6 +3410,10 @@ pixel32 ui_theme_accent_color(void)
 
 pixel32 ui_theme_panel_fill(void)
 {
+	unsigned long argb = 0;
+
+	if (ui_theme_color_override(UI_THEME_COLOR_PANEL_FILL, &argb))
+		return (pixel32)argb;
 	if (s_ui_theme_cache.has_custom_accent && ui_maps_use_map_style())
 		return s_ui_theme_cache.panel_fill;
 	return 0xBF0A2649u;
@@ -3376,6 +3421,10 @@ pixel32 ui_theme_panel_fill(void)
 
 pixel32 ui_theme_panel_bottom(void)
 {
+	unsigned long argb = 0;
+
+	if (ui_theme_color_override(UI_THEME_COLOR_PANEL_BOTTOM, &argb))
+		return (pixel32)argb;
 	if (s_ui_theme_cache.has_custom_accent && ui_maps_use_map_style())
 		return s_ui_theme_cache.panel_bottom;
 	return 0xBF050D1Cu;

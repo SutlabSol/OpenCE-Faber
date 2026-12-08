@@ -127,6 +127,7 @@ symbols in this file:
 #include "units/units.h"
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
 #include "mcc_campaign.h" /* port: port/linux/game/mcc_campaign.c */
+#include "hud_theme_bridge.h" /* port: port/linux/game/hud_theme_bridge.c */
 
 /* ---------- constants */
 
@@ -818,6 +819,7 @@ void custom_render_nav_point(
 void hud_render_nav_points(
 	short local_player_index)
 {
+	hud_theme_push("nav_points");
 	if (local_player_index!=NONE &&
 		(local_player_get_player_index(local_player_index)==NONE ?
 			NONE :
@@ -915,6 +917,7 @@ void hud_render_nav_points(
 	game_engine_render_nav_points(local_player_index);
 	/* port: MCC campaign markers have separate state (mcc_campaign.c) */
 	mcc_campaign_render(local_player_index);
+	hud_theme_pop();
 
 	return;
 }

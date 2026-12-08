@@ -150,6 +150,7 @@ symbols in this file:
 #include "text/unicode.h"
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
 #include "controller_remap.h" /* port: port/linux/game/controller_remap_game.c */
+#include "hud_theme_bridge.h" /* port: port/linux/game/hud_theme_bridge.c */
 
 #include <stddef.h>
 
@@ -1019,6 +1020,7 @@ void hud_render_timer(
 			short total_seconds = clamped_ticks / TICKS_PER_SECOND;
 			double offset_advance;
 
+			hud_theme_push("timer");
 			hud_draw_numbers(
 				render.local_player_index,
 				&placement,
@@ -1053,6 +1055,7 @@ void hud_render_timer(
 				flash,
 				timer->reference_time,
 				2.0f);
+			hud_theme_pop();
 		}
 	}
 

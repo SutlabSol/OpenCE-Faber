@@ -110,6 +110,7 @@ symbols in this file:
 #include "units/units.h"
 #include "cache_file_formats.h" /* port: port/linux/game/cache_file_formats.c */
 #include "custom_edition_cache.h"
+#include "hud_theme_bridge.h" /* port: port/linux/game/hud_theme_bridge.c */
 #include "view_fov.h" /* port: port/linux/game/view_fov.c */
 
 /* ---------- constants */
@@ -1035,6 +1036,8 @@ void hud_calculate_point(
 	real_point2d point;
 	real scale;
 	short corner;
+	struct hud_placement_definition themed_placement;
+	int anchor_overridden;
 
 	csmemset(stack_buffer, 0x62, sizeof(stack_buffer));
 
@@ -1060,21 +1063,25 @@ void hud_calculate_point(
 		127,
 		placement);
 
+	corner = absolute_placement->corner;
+	themed_placement = *placement;
+	anchor_overridden = hud_theme_apply_placement(&corner, &themed_placement.offset);
+
 	/* port: MCC edge-center anchors use the current player's viewport. */
-	if (mcc_hud_anchor_point(absolute_placement->corner, placement, bitmap_data,
-		scale, &render.camera.window_bounds, &render.camera.viewport_bounds, result))
+	if (!anchor_overridden &&
+		mcc_hud_anchor_point(corner, &themed_placement, bitmap_data,
+			scale, &render.camera.window_bounds, &render.camera.viewport_bounds, result))
 		return;
 
-	corner = absolute_placement->corner;
 	if (corner < _hud_anchor_center)
 	{
-		point.x = placement->offset.x *
+		point.x = themed_placement.offset.x *
 			(TEST_FLAG(corner, _hud_anchor_right_bit) ? -1 : 1) * scale +
 			render.camera.window_bounds.v[
 				((corner & FLAG(_hud_anchor_right_bit)) << 1) |
 					FLAG(_hud_anchor_right_bit)] -
 			render.camera.viewport_bounds.x0;
-		point.y = placement->offset.y *
+		point.y = themed_placement.offset.y *
 			(TEST_FLAG(corner, _hud_anchor_bottom_bit) ? -1 : 1) * scale +
 			render.camera.window_bounds.v[corner & FLAG(_hud_anchor_bottom_bit)] -
 			render.camera.viewport_bounds.y0;
@@ -1089,9 +1096,9 @@ void hud_calculate_point(
 			(render.camera.window_bounds.y1 + render.camera.window_bounds.y0) / 2);
 
 		point.x = window_center.x - render.camera.viewport_bounds.x0 +
-			placement->offset.x * scale;
+			themed_placement.offset.x * scale;
 		point.y = window_center.y - render.camera.viewport_bounds.y0 +
-			placement->offset.y * scale;
+			themed_placement.offset.y * scale;
 	}
 
 	if (bitmap_data)
@@ -1610,7 +1617,7 @@ static void hud_draw_bitmap_internal(
 			(bound_y*cos_theta+bound_x*sin_theta)*xy_scale->j));
 		vertices[vertex_index].texture_coordinates.x = texture_x;
 		vertices[vertex_index].texture_coordinates.y = texture_y;
-		vertices[vertex_index].color = color;
+		vertices[vertex_index].color = hud_theme_apply_tint(color);
 	}
 
 	/* port: where it is drawn (hud_draw_last_left) */
@@ -1638,22 +1645,39 @@ static void hud_draw_bitmap_internal(
 		}
 	}
 
-	csmemset(&parameters, 0, sizeof(parameters));
-	parameters.map_texture_scale[0].j = 1.0f;
-	parameters.map_texture_scale[0].i = 1.0f;
-	parameters.map_scale[0].j = 1.0f;
-	parameters.map_scale[0].i = 1.0f;
-	parameters.meter_parameters = meter_parameters;
-	parameters.point_sampled = meter_parameters && local_player_count()==1;
-	parameters.framebuffer_blend_function =
-		_shader_framebuffer_blend_function_alpha_multiply_add;
-	parameters.map[0] = (struct bitmap_data *)bitmap;
+	/* port: record screen bounds & honor theme visibility for Live UI Forge Mode [F7] */
+	{
+		real min_x = vertices[0].position.x, max_x = vertices[0].position.x;
+		real min_y = vertices[0].position.y, max_y = vertices[0].position.y;
+		for (vertex_index = 1; vertex_index < 4; vertex_index++)
+		{
+			if (vertices[vertex_index].position.x < min_x) min_x = vertices[vertex_index].position.x;
+			if (vertices[vertex_index].position.x > max_x) max_x = vertices[vertex_index].position.x;
+			if (vertices[vertex_index].position.y < min_y) min_y = vertices[vertex_index].position.y;
+			if (vertices[vertex_index].position.y > max_y) max_y = vertices[vertex_index].position.y;
+		}
+		hud_theme_record_quad(min_x, min_y, max_x, max_y);
+	}
 
-	/* port: shared CE HUD sheets need meter channels only for this draw
-	(port/linux/src/xbox_textures.c), leaving their static artwork intact. */
-	halo_custom_edition_hud_meter(meter_parameters && custom_edition_cache_tags_loaded());
-	rasterizer_psuedo_dynamic_screen_quad_draw(&parameters, vertices);
-	halo_custom_edition_hud_meter(FALSE); /* port: end the CE meter draw scope */
+	if (!hud_theme_current_hidden())
+	{
+		csmemset(&parameters, 0, sizeof(parameters));
+		parameters.map_texture_scale[0].j = 1.0f;
+		parameters.map_texture_scale[0].i = 1.0f;
+		parameters.map_scale[0].j = 1.0f;
+		parameters.map_scale[0].i = 1.0f;
+		parameters.meter_parameters = meter_parameters;
+		parameters.point_sampled = meter_parameters && local_player_count()==1;
+		parameters.framebuffer_blend_function =
+			_shader_framebuffer_blend_function_alpha_multiply_add;
+		parameters.map[0] = (struct bitmap_data *)bitmap;
+
+		/* port: shared CE HUD sheets need meter channels only for this draw
+		(port/linux/src/xbox_textures.c), leaving their static artwork intact. */
+		halo_custom_edition_hud_meter(meter_parameters && custom_edition_cache_tags_loaded());
+		rasterizer_psuedo_dynamic_screen_quad_draw(&parameters, vertices);
+		halo_custom_edition_hud_meter(FALSE); /* port: end the CE meter draw scope */
+	}
 
 	match_assert_stack_frame("c:\\halo\\SOURCE\\interface\\hud_draw.c", 985);
 
@@ -1700,6 +1724,7 @@ static void hud_draw_bitmap_with_meter(
 
 	xy_scale.i = placement->scale.i*scale;
 	xy_scale.j = placement->scale.j*scale;
+	hud_theme_apply_scale(&xy_scale);
 
 	hud_calculate_point(
 		render.local_player_index,
@@ -1716,7 +1741,7 @@ static void hud_draw_bitmap_with_meter(
 		passenger_camera_reticle_offset(&point);
 	hud_calculate_bitmap_bounds(
 		bitmap,
-		absolute_placement->corner,
+		hud_theme_effective_corner(absolute_placement->corner),
 		clip,
 		&bounds,
 		is_interface_bitmap);

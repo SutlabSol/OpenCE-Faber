@@ -36,6 +36,7 @@ of its bitmap's group (a bit each) whose sprites it is drawn for, through a
 placeholder, or 0: the whole bitmap, in its place */
 struct hud_hires_embedded
 {
+	const char *name;
 	const char *tag;
 	int bitmap;
 	unsigned int width, height;
@@ -95,9 +96,15 @@ long hud_hires_override_find(unsigned long address, unsigned long width, unsigne
 /* its GL texture (decoded and uploaded, mipmapped, on first use; 0 if it
 could not be), and the number of its mip levels */
 unsigned int hud_hires_override_texture(long asset, unsigned long *levels);
-/* a GL texture drawn from an 8-bit RGB/RGBA PNG (as the tools write them), with
+/* invalidate cached decoded HUD textures & reload theme overrides */
+void hud_hires_reload_theme(void);
+int hud_hires_asset_has_theme_override(long asset);
+/* a GL texture drawn from an 8-bit RGB/RGBA/Gray/Indexed PNG, with
 all its mip levels, and their number; 0 if it could not be */
 unsigned int hud_hires_png_texture(const void *png, unsigned long size, unsigned long *levels);
+/* decode any standard 8-bit non-interlaced PNG to malloc'd RGBA bytes */
+unsigned char *hud_hires_decode_png_rgba(const unsigned char *data, unsigned long size,
+	unsigned long *out_w, unsigned long *out_h);
 /* the HUD's textures for a map's bitmaps (port/linux/game/hud_hires_tags.c),
 decoded from their PNGs as it loads, on a thread of their own, so that they
 are only uploaded when first drawn; and, as it is unloaded, that stopped and

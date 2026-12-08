@@ -1,5 +1,11 @@
 # Changelog
 
+## FaberCE v2.23.0
+- Added full Client-Side UI & HUD Theme Customization (`Faber_data/themes/<id>/`) with `theme.toml`, `inherits` fallback layering, recursive menu XML/PNG `<override>` patches, `hud/hud_layout.xml` + custom HUD PNGs, `overlays/overlays.xml`, `social/*.png` + left/right social drawer alignment, `forge/forge_ui.xml`, `fonts/fonts.json` + `.ttf`, and `cursor/menu_cursor.png`.
+- Added `Settings -> UI` controls (`UI THEME`, `FORCE HUD THEME`, `LIVE UI EDIT MODE [F7]`, `EXPORT STARTER THEME PACK`, `RELOAD ACTIVE THEME [F8]`) plus `ui_theme_reload`, `ui_theme_export`, and `ui_edit` console commands and external `.reload_trigger` hot reload.
+- Added In-Engine Live UI Forge Mode (`[F7]` / `Shift+F7` in Forge) for interactive live dragging, resizing, recoloring, PNG swapping, element hiding, and direct XML saving across menus, HUD, overlays, and Forge.
+- Added standalone Companion Visual Theme Studio (`tools/ui_theme_studio/` + `Launch_UI_Studio.bat`) staged in Windows builds and packages, protected `Faber_data/themes/` in the updater, and enabled flexible PNG color-type decoding (`png_decode_rgba_flexible`).
+
 ## FaberCE v2.22.0
 - Fixed custom UI main menu maps breaking the 3D animated Spartan-II & Sangheili Elite showcase (`menu_chief.c` now checks `cache_files_loaded_scenario_type()` and loads after `mods_tags_loaded()` in `cache_files.c`).
 - Deleted legacy 2D Spartan sprite fallback (`hd_spartan_data.h`, `bake_hd_spartan_asset.py`, `hd_spartan_mk5_source.jpg`, `firefight_draw_hd_spartan*`) and fixed the 5x duplicate `04. CHEST / TORSO` row bug on the Armor Hall Sangheili Elite tab (`menu_functions.c`).

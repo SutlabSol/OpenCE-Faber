@@ -32,6 +32,8 @@
 #include "faber_social.h"
 #include "faber_armor.h"
 #include "halo_firefight.h"
+#include "halo_ui_theme.h"
+#include "hud_theme_bridge.h"
 #include "text_filter.h"
 #include "../src/community_net.h"
 #include "../src/p2p.h"
@@ -291,18 +293,33 @@ static void faber_social_get_drawer_layout(
 	short *dx0, short *dy0, short *dx1, short *dy1,
 	short *tab_x0, short *tab_y0, short *tab_x1, short *tab_y1)
 {
-	short drawer_w = 248;
-	short tab_w = 24;
-	short tab_h = 152;
-	short top_y = faber_social_drawer_top_y(is_menu);
-	short bot_y = 442;
+	struct ui_theme_overlay_override const *ov_tab = ui_theme_overlay_get("social_tab");
+	struct ui_theme_overlay_override const *ov_drw = ui_theme_overlay_get("social_drawer");
+	short drawer_w = (ov_drw && ov_drw->has_w && ov_drw->w > 120) ? ov_drw->w : 248;
+	short tab_w = (ov_tab && ov_tab->has_w && ov_tab->w >= 16) ? ov_tab->w : 24;
+	short tab_h = (ov_tab && ov_tab->has_h && ov_tab->h >= 40) ? ov_tab->h : 152;
+	short top_y = (short)(faber_social_drawer_top_y(is_menu) + ((ov_drw && ov_drw->has_y) ? ov_drw->y : 0));
+	short bot_y = (short)(442 + ((ov_drw && ov_drw->has_y) ? ov_drw->y : 0));
 	short slide_px = (short)(s_drawer_slide * (real)drawer_w + 0.5f);
-	short rx0 = (short)(screen_w - slide_px);
-	short rx1 = (short)(rx0 + drawer_w);
-	short tx1 = rx0;
-	short tx0 = (short)(tx1 - tab_w);
-	short ty0 = (short)(top_y + ((bot_y - top_y) - tab_h) / 2);
-	short ty1 = (short)(ty0 + tab_h);
+	boolean on_left = (ov_tab && ov_tab->side == 1);
+	short rx0, rx1, tx0, tx1, ty0, ty1;
+
+	if (on_left)
+	{
+		rx1 = slide_px;
+		rx0 = (short)(rx1 - drawer_w);
+		tx0 = (short)(rx1 + ((ov_tab && ov_tab->has_x) ? ov_tab->x : 0));
+		tx1 = (short)(tx0 + tab_w);
+	}
+	else
+	{
+		rx0 = (short)(screen_w - slide_px + ((ov_drw && ov_drw->has_x) ? ov_drw->x : 0));
+		rx1 = (short)(rx0 + drawer_w);
+		tx1 = (short)(rx0 + ((ov_tab && ov_tab->has_x) ? ov_tab->x : 0));
+		tx0 = (short)(tx1 - tab_w);
+	}
+	ty0 = (short)(top_y + ((bot_y - top_y) - tab_h) / 2 + ((ov_tab && ov_tab->has_y) ? ov_tab->y : 0));
+	ty1 = (short)(ty0 + tab_h);
 
 	if (dx0) *dx0 = rx0;
 	if (dy0) *dy0 = top_y;
@@ -1726,11 +1743,15 @@ void faber_social_draw(boolean in_main_menu)
 	/* 1. Forge-Themed Bottom-Left Chat Trigger & Live Fading Multi-Channel Feed */
 	if (!s_chat_open)
 	{
-		if (s_live_feed_enabled && config_boolean("social.global_chat"))
+		struct ui_theme_overlay_override const *ov_feed = ui_theme_overlay_get("social_feed");
+		struct ui_theme_overlay_override const *ov_chat = ui_theme_overlay_get("social_chat");
+
+		if (s_live_feed_enabled && config_boolean("social.global_chat") && !(ov_feed && ov_feed->hidden))
 		{
 			short feed_shown = 0;
-			short base_y = is_menu ? 424 : 96;
+			short base_y = (short)((is_menu ? 424 : 96) + (ov_feed && ov_feed->has_y ? ov_feed->y : 0));
 			short step_y = is_menu ? -19 : 18;
+			short feed_x = (short)(screen_left + 8 + (ov_feed && ov_feed->has_x ? ov_feed->x : 0));
 			for (i = (short)(s_message_count - 1); i >= 0 && feed_shown < 4; i--)
 			{
 				struct faber_social_message const *m = &s_messages[i];
@@ -1767,41 +1788,49 @@ void faber_social_draw(boolean in_main_menu)
 				}
 				snprintf(line, sizeof(line), "[%s] %s: %s", tag_lbl, m->sender_name, body_clean);
 				ly = (short)(base_y + feed_shown * step_y);
-				firefight_draw_social_pill((short)(screen_left + 8), ly, 316, 17, FALSE, feed_a);
-				soc_draw_text((short)(screen_left + 16), (short)(screen_left + 318), (real)(ly + 8), small_font, 0.66f, 0, &ch_col, line);
+				firefight_draw_social_pill(feed_x, ly, 316, 17, FALSE, feed_a);
+				soc_draw_text((short)(feed_x + 8), (short)(feed_x + 310), (real)(ly + 8), small_font, 0.66f, 0, &ch_col, line);
+				hud_theme_record_rect("social_feed", 1, feed_x, ly, (short)(feed_x + 316), (short)(ly + 17));
 				feed_shown++;
 			}
 		}
 
-		if (is_menu)
+		if (is_menu && !(ov_chat && ov_chat->hidden))
 		{
 			/* Bottom-left Forge text button: [T] CHAT (Social toggle moved to right-edge vertical tab) */
-			short bx0 = (short)(screen_left + 8), bx1 = (short)(screen_left + 114);
-			short py0 = 446, py1 = 469;
+			short off_x = (ov_chat && ov_chat->has_x) ? ov_chat->x : 0;
+			short off_y = (ov_chat && ov_chat->has_y) ? ov_chat->y : 0;
+			short bx0 = (short)(screen_left + 8 + off_x), bx1 = (short)(bx0 + 106);
+			short py0 = (short)(446 + off_y), py1 = (short)(py0 + 23);
 			boolean chat_hov = (s_hover_x >= bx0 && s_hover_x <= bx1 && s_hover_y >= py0 && s_hover_y <= py1);
 
 			firefight_draw_social_button(bx0, py0, (short)(bx1 - bx0), (short)(py1 - py0),
 				(chat_hov || s_unread_dm_count > 0), 0.98f);
-			soc_draw_text((short)(bx0 + 6), (short)(bx1 - 6), 457.5f, small_font, 0.74f, 2,
+			soc_draw_text((short)(bx0 + 6), (short)(bx1 - 6), (real)((py0 + py1) * 0.5f), small_font, 0.74f, 2,
 				(s_unread_dm_count > 0) ? &gold : (chat_hov ? &white : &ice_cyan),
 				(s_unread_dm_count > 0) ? "[T] CHAT *" : "[T] CHAT");
+			hud_theme_record_rect("social_chat", 1, bx0, py0, bx1, py1);
 		}
-		else if (config_boolean("social.global_chat"))
+		else if (!is_menu && config_boolean("social.global_chat") && !(ov_chat && ov_chat->hidden))
 		{
 			char pill[48];
-			short cx0 = (short)(screen_left + 8), cy0 = 70, cx1 = (short)(cx0 + 108), cy1 = 91;
+			short off_x = (ov_chat && ov_chat->has_x) ? ov_chat->x : 0;
+			short off_y = (ov_chat && ov_chat->has_y) ? ov_chat->y : 0;
+			short cx0 = (short)(screen_left + 8 + off_x), cy0 = (short)(70 + off_y), cx1 = (short)(cx0 + 108), cy1 = (short)(cy0 + 21);
 			boolean p_hov = (s_hover_x >= cx0 && s_hover_x <= cx1 && s_hover_y >= cy0 && s_hover_y <= cy1);
 			firefight_draw_social_pill(cx0, cy0, (short)(cx1 - cx0), (short)(cy1 - cy0), TRUE, 0.94f);
 			snprintf(pill, sizeof(pill), "[U] CHAT%s", (s_unread_dm_count > 0) ? " *" : "");
-			soc_draw_text((short)(cx0 + 8), (short)(cx1 - 8), 80.5f, small_font, 0.70f, 2,
+			soc_draw_text((short)(cx0 + 8), (short)(cx1 - 8), (real)((cy0 + cy1) * 0.5f), small_font, 0.70f, 2,
 				(s_unread_dm_count > 0) ? &gold : (p_hov ? &white : &ice_cyan), pill);
+			hud_theme_record_rect("social_chat", 1, cx0, cy0, cx1, cy1);
 		}
 	}
 
-	/* 2. Vertical Right-Edge Center-Justified S O C I A L Handle & Sliding Drawer */
+	/* 2. Vertical Side S O C I A L Handle & Sliding Drawer */
 	if (is_menu || s_drawer_open || s_drawer_slide > 0.01f || s_chat_open)
 	{
 		static char const *const s_vert[6] = { "S", "O", "C", "I", "A", "L" };
+		struct ui_theme_overlay_override const *ov_tab = ui_theme_overlay_get("social_tab");
 		short tx0, ty0, tx1, ty1;
 		boolean tab_hov;
 		short disp_on = MAX(s_online_total, online_friends);
@@ -1810,33 +1839,37 @@ void faber_social_draw(boolean in_main_menu)
 		short k;
 		char badge[12];
 
-		if (s_request_count > 0)
-			tab_dot_col = 0xFFFFD040UL;
-		else if (s_local_status == _social_status_offline)
-			tab_dot_col = 0xFF6B84A0UL;
-		else if (s_local_status == _social_status_away)
-			tab_dot_col = 0xFFFFC038UL;
-		else
-			tab_dot_col = any_on ? 0xFF3CE07AUL : 0xFF3CE07AUL;
-
-		faber_social_get_drawer_layout(is_menu, screen_right, NULL, NULL, NULL, NULL, &tx0, &ty0, &tx1, &ty1);
-		tab_hov = (s_hover_x >= tx0 && s_hover_x <= tx1 && s_hover_y >= ty0 && s_hover_y <= ty1);
-		firefight_draw_social_side_tab(tx0, ty0, 24, 152, (s_drawer_open || tab_hov), 0.98f);
-
-		soc_quad((short)(tx0 + 10), (short)(ty0 + 10), (short)(tx0 + 14), (short)(ty0 + 14), tab_dot_col);
-		soc_draw_text((short)(tx0 + 2), (short)(tx1 - 2), (real)(ty0 + 23), small_font, 0.64f, 2,
-			(s_drawer_open || tab_hov) ? &white : &ice_cyan, s_drawer_open ? ">" : "<");
-		for (k = 0; k < 6; k++)
+		if (!(ov_tab && ov_tab->hidden && !s_drawer_open))
 		{
-			soc_draw_text((short)(tx0 + 2), (short)(tx1 - 2), (real)(ty0 + 40 + k * 15),
-				small_font, 0.72f, 2, (s_drawer_open || tab_hov) ? &white : &ice_cyan, s_vert[k]);
+			if (s_request_count > 0)
+				tab_dot_col = 0xFFFFD040UL;
+			else if (s_local_status == _social_status_offline)
+				tab_dot_col = 0xFF6B84A0UL;
+			else if (s_local_status == _social_status_away)
+				tab_dot_col = 0xFFFFC038UL;
+			else
+				tab_dot_col = any_on ? 0xFF3CE07AUL : 0xFF3CE07AUL;
+
+			faber_social_get_drawer_layout(is_menu, screen_right, NULL, NULL, NULL, NULL, &tx0, &ty0, &tx1, &ty1);
+			tab_hov = (s_hover_x >= tx0 && s_hover_x <= tx1 && s_hover_y >= ty0 && s_hover_y <= ty1);
+			firefight_draw_social_side_tab(tx0, ty0, (short)(tx1 - tx0), (short)(ty1 - ty0), (s_drawer_open || tab_hov), 0.98f);
+			hud_theme_record_rect("social_tab", 1, tx0, ty0, tx1, ty1);
+
+			soc_quad((short)(tx0 + 10), (short)(ty0 + 10), (short)(tx0 + 14), (short)(ty0 + 14), tab_dot_col);
+			soc_draw_text((short)(tx0 + 2), (short)(tx1 - 2), (real)(ty0 + 23), small_font, 0.64f, 2,
+				(s_drawer_open || tab_hov) ? &white : &ice_cyan, s_drawer_open ? ">" : "<");
+			for (k = 0; k < 6; k++)
+			{
+				soc_draw_text((short)(tx0 + 2), (short)(tx1 - 2), (real)(ty0 + 40 + k * 15),
+					small_font, 0.72f, 2, (s_drawer_open || tab_hov) ? &white : &ice_cyan, s_vert[k]);
+			}
+			if (s_request_count > 0)
+				snprintf(badge, sizeof(badge), "+%d", (int)s_request_count);
+			else
+				snprintf(badge, sizeof(badge), "(%d)", (int)disp_on);
+			soc_draw_text((short)(tx0 + 1), (short)(tx1 - 1), (real)(ty1 - 15), small_font, 0.56f, 2,
+				(s_request_count > 0) ? &gold : (any_on ? &green : &accent), badge);
 		}
-		if (s_request_count > 0)
-			snprintf(badge, sizeof(badge), "+%d", (int)s_request_count);
-		else
-			snprintf(badge, sizeof(badge), "(%d)", (int)disp_on);
-		soc_draw_text((short)(tx0 + 1), (short)(tx1 - 1), (real)(ty1 - 15), small_font, 0.56f, 2,
-			(s_request_count > 0) ? &gold : (any_on ? &green : &accent), badge);
 	}
 
 	if (s_drawer_slide > 0.01f)

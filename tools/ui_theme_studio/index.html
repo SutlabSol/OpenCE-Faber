@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FaberCE UI &amp; HUD Theme Studio</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="badge">FABERCE</span>
+      <h1>Visual UI &amp; HUD Theme Studio</h1>
+    </div>
+    <div class="theme-controls">
+      <label for="themeSelect">Theme:</label>
+      <select id="themeSelect"></select>
+      <button id="btnNewTheme" class="btn">+ New</button>
+      <button id="btnCloneTheme" class="btn">Clone</button>
+      <button id="btnActivateTheme" class="btn btn-accent">Activate in FaberCE</button>
+      <button id="btnSaveReload" class="btn btn-gold">Save &amp; Live Reload</button>
+    </div>
+  </header>
+
+  <main class="studio-grid">
+    <aside class="sidebar">
+      <nav class="tabs">
+        <button class="tab active" data-tab="menus">Menus (All Screens)</button>
+        <button class="tab" data-tab="hud">In-Game HUD</button>
+        <button class="tab" data-tab="overlays">Overlays &amp; Social</button>
+        <button class="tab" data-tab="forge">Forge Mode UI</button>
+        <button class="tab" data-tab="colors">Colors &amp; Fonts</button>
+        <button class="tab" data-tab="assets">PNG Asset Library</button>
+      </nav>
+      <div id="sidebarList" class="sidebar-list"></div>
+    </aside>
+
+    <section class="viewport-area">
+      <div class="viewport-toolbar">
+        <span id="canvasModeLabel" class="mode-pill">MENU CANVAS (640 &times; 480)</span>
+        <label class="toggle"><input type="checkbox" id="chkSnapGrid" checked /> Snap 8px Grid</label>
+        <label class="toggle"><input type="checkbox" id="chkShowBoxes" checked /> Show Outlines</label>
+        <span id="statusBanner" class="status">Ready</span>
+      </div>
+      <div id="canvasHost" class="canvas-host">
+        <div id="stageCanvas" class="stage-canvas"></div>
+      </div>
+    </section>
+
+    <aside class="inspector">
+      <h2>Inspector</h2>
+      <div id="inspectorBody" class="inspector-body">
+        <p class="muted">Select any widget, HUD element, or overlay on the canvas to edit its position, anchor, scale, colors, or PNG artwork.</p>
+      </div>
+    </aside>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

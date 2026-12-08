@@ -17,9 +17,12 @@ scale (a window made fullscreen) or a full atlas starts it over.
 */
 
 #include "text_hires.h"
+#include "halo_ui_theme.h"
 #include "platform.h"
 #include "port_config.h"
 #include "xgpu.h"
+
+#include "../../third_party/jsmn/jsmn.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -54,6 +57,122 @@ static struct
 	float oversample;
 } fonts[MAXIMUM_FONTS];
 static long font_count;
+
+struct custom_theme_font
+{
+	char tag[64];
+	char file[128];
+	unsigned char *ttf_data;
+	unsigned long ttf_size;
+};
+static struct custom_theme_font s_theme_fonts[MAXIMUM_FONTS];
+static long s_theme_font_count;
+static int s_theme_fonts_loaded;
+
+static void theme_fonts_free(void)
+{
+	long i;
+
+	for (i = 0; i < s_theme_font_count; i++)
+		free(s_theme_fonts[i].ttf_data);
+	memset(s_theme_fonts, 0, sizeof(s_theme_fonts));
+	s_theme_font_count = 0;
+	s_theme_fonts_loaded = 0;
+}
+
+static int jsmn_eq(const char *json, const jsmntok_t *tok, const char *s)
+{
+	size_t len = strlen(s);
+
+	return tok->type == JSMN_STRING && (size_t)(tok->end - tok->start) == len &&
+		strncmp(json + tok->start, s, len) == 0;
+}
+
+static void theme_fonts_ensure_loaded(void)
+{
+	unsigned long json_sz = 0;
+	unsigned char *json_raw;
+	jsmn_parser p;
+	jsmntok_t toks[256];
+	int r, i;
+
+	if (s_theme_fonts_loaded)
+		return;
+	s_theme_fonts_loaded = 1;
+	json_raw = ui_theme_read_file("fonts/fonts.json", &json_sz);
+	if (!json_raw)
+		return;
+	jsmn_init(&p);
+	r = jsmn_parse(&p, (const char *)json_raw, json_sz, toks, 256);
+	if (r > 0 && toks[0].type == JSMN_OBJECT)
+	{
+		for (i = 1; i < r - 1; i++)
+		{
+			if (jsmn_eq((const char *)json_raw, &toks[i], "fonts") && toks[i + 1].type == JSMN_ARRAY)
+			{
+				int arr_end = toks[i + 1].end;
+				int j = i + 2;
+
+				while (j < r && toks[j].start < arr_end && s_theme_font_count < MAXIMUM_FONTS)
+				{
+					if (toks[j].type == JSMN_OBJECT)
+					{
+						int obj_end = toks[j].end;
+						int k = j + 1;
+						char tag[64] = "";
+						char file[128] = "";
+
+						while (k + 1 < r && toks[k].start < obj_end)
+						{
+							if (jsmn_eq((const char *)json_raw, &toks[k], "tag") && toks[k + 1].type == JSMN_STRING)
+							{
+								int len = toks[k + 1].end - toks[k + 1].start;
+								if (len > 0 && len < (int)sizeof(tag))
+								{
+									memcpy(tag, json_raw + toks[k + 1].start, (size_t)len);
+									tag[len] = 0;
+								}
+							}
+							else if (jsmn_eq((const char *)json_raw, &toks[k], "file") && toks[k + 1].type == JSMN_STRING)
+							{
+								int len = toks[k + 1].end - toks[k + 1].start;
+								if (len > 0 && len < (int)sizeof(file))
+								{
+									memcpy(file, json_raw + toks[k + 1].start, (size_t)len);
+									file[len] = 0;
+								}
+							}
+							k += 2;
+						}
+						if (tag[0] && file[0])
+						{
+							char rel[256];
+							unsigned long ttf_sz = 0;
+							unsigned char *ttf_data;
+
+							snprintf(rel, sizeof(rel), "fonts/%s", file);
+							ttf_data = ui_theme_read_file(rel, &ttf_sz);
+							if (ttf_data)
+							{
+								struct custom_theme_font *cf = &s_theme_fonts[s_theme_font_count++];
+								snprintf(cf->tag, sizeof(cf->tag), "%s", tag);
+								snprintf(cf->file, sizeof(cf->file), "%s", file);
+								cf->ttf_data = ttf_data;
+								cf->ttf_size = ttf_sz;
+							}
+						}
+						while (j < r && toks[j].start < obj_end)
+							j++;
+						continue;
+					}
+					j++;
+				}
+				break;
+			}
+		}
+	}
+	free(json_raw);
+}
 
 static struct
 {
@@ -155,6 +274,42 @@ long text_hires_font(char const *tag_name, float cap_height, short const *letter
 	fonts[font].scale = 0.0f;
 	fonts[font].narrowing = 1.0f;
 	fonts[font].oversample = oversample;
+	theme_fonts_ensure_loaded();
+	for (index = 0; (long)index < s_theme_font_count; index++)
+	{
+		const unsigned char *data = s_theme_fonts[index].ttf_data;
+
+		if (!data || names_differ(s_theme_fonts[index].tag, tag_name))
+			continue;
+		if (!stbtt_InitFont(&fonts[font].info, data, stbtt_GetFontOffsetForIndex(data, 0)) ||
+			!stbtt_GetCodepointBox(&fonts[font].info, 'H', &x0, &y0, &x1, &y1) || y1 <= y0)
+		{
+			platform_log("high-res text: could not read theme font %s for %s", s_theme_fonts[index].file, tag_name);
+			continue;
+		}
+		fonts[font].scale = cap_height / (float)(y1 - y0);
+		{
+			float tag_width = 0.0f;
+			float font_width = 0.0f;
+
+			for (letter = 0; letter < TEXT_HIRES_FIT_LETTERS; letter++)
+			{
+				int glyph = stbtt_FindGlyphIndex(&fonts[font].info, letter < 26 ? 'A' + letter : 'a' + letter - 26);
+				int advance = 0, bearing = 0;
+
+				if (letter_widths[letter] <= 0 || !glyph)
+					continue;
+				stbtt_GetGlyphHMetrics(&fonts[font].info, glyph, &advance, &bearing);
+				tag_width += letter_widths[letter];
+				font_width += advance * fonts[font].scale;
+			}
+			if (tag_width > 0.0f && font_width > tag_width)
+				fonts[font].narrowing = tag_width / font_width;
+		}
+		platform_log("high-res text: %s (capitals %.0f units) drawn with theme font %s, %.0f%% wide",
+			tag_name, cap_height, s_theme_fonts[index].file, fonts[font].narrowing * 100.0f);
+		return fonts[font].scale > 0.0f ? font : -1;
+	}
 	for (index = 0; index < text_hires_embedded_count; index++)
 	{
 		const struct text_hires_embedded *embedded = &text_hires_embedded[index];
@@ -344,6 +499,25 @@ unsigned int text_hires_atlas_texture(unsigned long data)
 		}
 	}
 	return atlas_texture;
+}
+
+void text_hires_reload_theme(void)
+{
+	if (reset_hook && atlas)
+		reset_hook();
+	font_count = 0;
+	theme_fonts_free();
+	if (atlas_scale > 0.0f)
+		atlas_reset(atlas_scale);
+	else
+	{
+		long index;
+		for (index = 0; index < GLYPH_CACHE_SIZE; index++)
+			glyphs[index].font = -1;
+		pack_x = pack_y = pack_row_height = 0;
+		dirty_top = 0;
+		dirty_bottom = ATLAS_SIZE;
+	}
 }
 
 #if defined(HALO_SWITCH) || defined(HALO_ANDROID) || defined(HALO_PS5)

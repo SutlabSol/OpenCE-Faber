@@ -73,6 +73,8 @@ extern struct game_variant global_variant;
 #include "bots.h"
 #include "custom_edition_maps.h"
 #include "campaign_score_values.h"
+#include "halo_ui_theme.h"
+#include "hud_theme_bridge.h"
 #include "campaign_medals.h"
 #include "community.h"
 #include "halo_firefight.h"
@@ -2735,9 +2737,24 @@ void campaign_score_draw(
 	panel.scale = (real)(screen.y1 - screen.y0) / 480.0f;
 	if (panel.scale <= 0.0f)
 		return;
-	height = campaign_score_card_layout(&panel, summary, FALSE);
-	panel.left = screen.x0 + ((screen.x1 - screen.x0) - CAMPAIGN_SCORE_CARD_WIDTH * panel.scale) / 2.0f;
-	panel.top = screen.y0 + ((screen.y1 - screen.y0) - (height + panel.line_height * 2.0f) * panel.scale) / 2.0f;
+	{
+		struct ui_theme_overlay_override const *ov = ui_theme_overlay_get("campaign_score");
+		if (ov && ov->hidden)
+			return;
+		if (ov && ov->has_scale)
+			panel.scale *= ov->scale;
+		height = campaign_score_card_layout(&panel, summary, FALSE);
+		panel.left = screen.x0 + ((screen.x1 - screen.x0) - CAMPAIGN_SCORE_CARD_WIDTH * panel.scale) / 2.0f;
+		panel.top = screen.y0 + ((screen.y1 - screen.y0) - (height + panel.line_height * 2.0f) * panel.scale) / 2.0f;
+		if (ov)
+		{
+			if (ov->has_x) panel.left += (real)ov->x;
+			if (ov->has_y) panel.top += (real)ov->y;
+		}
+		hud_theme_record_rect("campaign_score", 1, (short)panel.left, (short)panel.top,
+			(short)(panel.left + CAMPAIGN_SCORE_CARD_WIDTH * panel.scale),
+			(short)(panel.top + height * panel.scale));
+	}
 	draw_score_hud_box(&panel, 0.0f, 0.0f, CAMPAIGN_SCORE_CARD_WIDTH, height,
 		CAMPAIGN_SCORE_CARD_PADDING + panel.line_height * CAMPAIGN_SCORE_MAIN_SIZE * 2.0f + 4.0f);
 	campaign_score_card_layout(&panel, summary, TRUE);

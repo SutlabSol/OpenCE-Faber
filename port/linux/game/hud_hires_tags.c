@@ -270,18 +270,19 @@ void hud_hires_tags_loaded(
 		struct bitmap_data *bitmap = group_index == NONE ? NULL :
 			bitmap_group_try_and_get_bitmap(group_index, (short)hud_hires_asset_bitmap(asset));
 
-		/* Only the verified compatible resource sheets have CE redraws.
-		Embedded custom art keeps its own pixels, even under a stock name. */
+		/* Only the verified compatible resource sheets have CE redraws, unless user force-enabled HUD theme. */
 		if (custom_edition_cache_tags_loaded() &&
-			(!hud_hires_asset_custom_edition(asset) || !custom_edition_cache_stock_tag(group_index)))
+			(!hud_hires_asset_custom_edition(asset) || !custom_edition_cache_stock_tag(group_index)) &&
+			!(config_boolean("display.ui_theme_hud_force") && hud_hires_asset_has_theme_override(asset)))
 			continue;
 		if (!custom_edition_cache_tags_loaded() && hud_hires_asset_ce_only(asset))
 			continue;
 		/* (a port's button art drawn twice, for the Switch's menus with their A and B swapped and without: the one
 		right where this map draws it, the menus'; the message icons, in a game's text and its carnage report's,
 		both, chosen as each is drawn: hud_hires_sprite_bitmap) */
-		/* Preserve custom ui.map main-menu title bitmaps when map style is active */
-		if (main_menu && ui_maps_use_map_style() && hud_hires_asset_is_title(asset))
+		/* Preserve custom ui.map main-menu title bitmaps when map style is active unless theme overrides it */
+		if (main_menu && ui_maps_use_map_style() && hud_hires_asset_is_title(asset) &&
+			!hud_hires_asset_has_theme_override(asset))
 			continue;
 		if (!hud_hires_asset_sprites(asset) && !hud_hires_asset_applies(asset, FALSE))
 			continue;

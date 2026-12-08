@@ -114,6 +114,7 @@ symbols in this file:
 #include "stats_log.h" /* port: port/linux/game/stats_log.c */
 #include "frame_rate_display.h" /* port: port/linux/game/frame_rate_display.c */
 #include "touch_cinematic.h" /* port: port/linux/game/touch_cinematic.c */
+#include "ui_live_editor.h" /* port: port/linux/game/ui_live_editor.c */
 
 /* ---------- constants */
 
@@ -418,6 +419,16 @@ void interface_draw_fullscreen_overlays(
 	terminal_draw();
 	main_framerate_render();
 	render_debug_profile();
+	/* port: hotkey polling & in-game HUD Live UI Forge Mode [F7] */
+	{
+		extern struct widget_instance *ui_widget_port_active_screen(void);
+		if (!ui_widget_port_active_screen())
+		{
+			ui_live_editor_poll_hotkeys();
+			if (ui_live_editor_active())
+				ui_live_editor_draw();
+		}
+	}
 	/* port: the overlay menu, over everything (port/linux/game/overlay_menu.c) */
 	overlay_menu_draw();
 

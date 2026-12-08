@@ -22,7 +22,7 @@
 
 ## Expanding on OpenCE & Continued Compatibility
 
-**OpenCE : Faber (`FaberCE v2.22.0`)** builds directly on the native C decompilation and cross-platform architecture of **OpenCE** (`build-486` / `cda675c8`, based on Xbox build `01.01.14.2342`), transforming Halo: Combat Evolved into a connected Firefight, Forge, Theater, and Competitive Sandbox suite while preserving **100% compatibility** with standard OpenCE installations:
+**OpenCE : Faber (`FaberCE v2.23.0`)** builds directly on the native C decompilation and cross-platform architecture of **OpenCE** (`build-486` / `cda675c8`, based on Xbox build `01.01.14.2342`), transforming Halo: Combat Evolved into a connected Firefight, Forge, Theater, and Competitive Sandbox suite while preserving **100% compatibility** with standard OpenCE installations:
 
 - **Shared Root & Zero Conflicts:** OpenCE : Faber reads your existing `maps/`, `custom_maps/`, `mcc_maps/`, `saves/`, `config.toml`, `brokers.txt`, and `masters.txt` directly. All Faber-exclusive tag caches, custom UI panels, marker bundles, cosmetics, and creator attributions live cleanly inside `Faber_data/`.
 - **Network Cross-Play & Forge Isolation:** Standard Multiplayer supports OpenCE protocol version `44` with `43–44` cross-play compatibility, while live Forge Multiplayer sessions isolate into `FORGE_NETWORK_VERSION` (`0x4631`) so stock lobbies are never disrupted.
@@ -183,7 +183,13 @@ This builds:
 - `build/windows/FaberCE.exe`
 - `build/windows/SDL3.dll`
 - `build/windows/brokers.txt`, `masters.txt`, `init.txt.example`, `gametypes/`, and license notices
-- `build/windows/Faber_data/`
+- `build/windows/Faber_data/` (including `themes/` & `tools/ui_theme_studio/`)
+- `build/windows/Launch_UI_Studio.bat` — Companion Visual UI & HUD Theme Studio launcher
+
+### UI & HUD Theme Customization, Live UI Forge `[F7]`, and Companion Studio
+- **Theme Packs (`Faber_data/themes/<id>/`)**: Customize all 88+ menus (`menus/` + `<override>` patches), HUD elements (`hud/hud_layout.xml` & `hud/images/*.png`), overlays (`overlays/overlays.xml`), Social/Firefight icons (`social/*.png`), Forge 3D overlay (`forge/forge_ui.xml`), fonts (`fonts/fonts.json` + `.ttf`), and cursor (`cursor/menu_cursor.png`), with `theme.toml` inheritance and `Settings -> UI` switching.
+- **In-Engine Live UI Forge Mode (`[F7]`, or `Shift+F7` in Forge)**: Drag, resize, recolor, swap PNGs, toggle visibility, and save changes live over menus and HUD (`[F8]` or `ui_theme_reload` for instant reload).
+- **Companion Visual Theme Studio (`Launch_UI_Studio.bat`)**: Browser-based drag-and-drop XML/PNG editor for themes, menus, HUD, overlays, and Forge UI with live game reload triggers.
 
 ### Other platforms
 The Linux, Android and web builds (`ninja linux`, `ninja android`, `ninja web`; see [AGENTS.md](AGENTS.md) and the READMEs under `port/`) compile everything in `port/linux/game/`, including Firefight, Theater, the firing range, the tag editor and the server director, but **not Forge** (`port/forge/`), which is Windows-only for now. See [port/forge/assets/README.md](port/forge/assets/README.md).

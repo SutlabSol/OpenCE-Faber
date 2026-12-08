@@ -18,10 +18,12 @@ high-res HUD's are (hud_hires.c).
 */
 
 #include "halo_menus.h"
+#include "halo_ui_theme.h"
 #include "hud_hires.h"
 #include "menu_files.h"
 #include "platform.h"
 #include "port_config.h"
+#include "posix.h"
 #include "xgpu.h"
 
 #include "expat.h"
@@ -34,7 +36,16 @@ high-res HUD's are (hud_hires.c).
 #include <string.h>
 
 #define MAXIMUM_DEPTH 32
-#define MAXIMUM_ART 1024
+#define MAXIMUM_ART 2048
+
+/* tracked string allocations for clean zero-leak halo_menus_reload() */
+static char **tracked_strings;
+static long tracked_string_count;
+static long tracked_string_cap;
+static int s_menus_read;
+static struct halo_menus s_menus_cached;
+static int s_menus_succeeded;
+static int s_force_embedded;
 
 /* ---------- the files */
 
@@ -137,35 +148,127 @@ static unsigned char *file_read(const char *path, unsigned long *size)
 #endif
 }
 
-/* the embedded files, then those of the menus folder: one of the same name
-replaces an embedded one, and (on the desktop, where the folder can be
-listed) another .xml file is added */
+static void files_clear(void)
+{
+	long index;
+
+	for (index = 0; index < file_count; index++)
+	{
+		free(files[index].path);
+		if (files[index].loaded)
+			free((void *)files[index].data);
+	}
+	free(files);
+	files = NULL;
+	file_count = 0;
+}
+
+static void theme_scan_menus_dir(char const *root_dir, char const *sub_rel, int depth)
+{
+	char dir_path[1200];
+	void *dir;
+	char entry[256];
+
+	if (depth > 3)
+		return;
+	if (sub_rel[0])
+		snprintf(dir_path, sizeof(dir_path), "%s/%s", root_dir, sub_rel);
+	else
+		snprintf(dir_path, sizeof(dir_path), "%s", root_dir);
+	dir = posix_directory_open(dir_path);
+	if (!dir)
+		return;
+	while (posix_directory_next(dir, entry, sizeof(entry)))
+	{
+		char rel[1024];
+		char full[1200];
+		struct posix_file_information info;
+		size_t len;
+
+		if (entry[0] == '.')
+			continue;
+		if (sub_rel[0])
+			snprintf(rel, sizeof(rel), "%s/%s", sub_rel, entry);
+		else
+			snprintf(rel, sizeof(rel), "%s", entry);
+		snprintf(full, sizeof(full), "%s/%s", root_dir, rel);
+		if (posix_stat(full, &info) != 0)
+			continue;
+		if (info.flags & _posix_file_is_directory)
+		{
+			theme_scan_menus_dir(root_dir, rel, depth + 1);
+			continue;
+		}
+		len = strlen(entry);
+		if (len > 4 && !strcmp(entry + len - 4, ".xml") && file_find(rel) < 0)
+		{
+			unsigned long size = 0;
+			unsigned char *data = file_read(full, &size);
+
+			if (data)
+			{
+				platform_log("menus: theme adds %s", full);
+				file_add(rel, data, size, 1);
+			}
+		}
+	}
+	posix_directory_close(dir);
+}
+
+/* the embedded files, then active theme's, then legacy menus folder: one of
+the same name replaces an embedded one, and additional .xml files are added */
 static void files_gather(void)
 {
 	unsigned int index;
 	char path[1200];
+	char theme_menus_dir[1200];
 
+	ui_theme_init();
+	files_clear();
 	config_folder(folder, sizeof(folder));
 	snprintf(folder + strlen(folder), sizeof(folder) - strlen(folder), "menus");
 	for (index = 0; index < menu_files_embedded_count; index++)
 	{
 		const struct menu_file_embedded *embedded = &menu_files_embedded[index];
 		unsigned long size = 0;
-		unsigned char *data;
+		unsigned char *data = NULL;
 
-		snprintf(path, sizeof(path), "%s/%s", folder, embedded->path);
-		data = file_read(path, &size);
-		if (data)
+		if (!s_force_embedded)
 		{
-			platform_log("menus: %s replaces the built-in one", path);
-			file_add(embedded->path, data, size, 1);
+			char rel_theme[1100];
+
+			snprintf(rel_theme, sizeof(rel_theme), "menus/%s", embedded->path);
+			data = ui_theme_read_file(rel_theme, &size);
+			if (data)
+			{
+				platform_log("menus: theme replaces %s", embedded->path);
+				file_add(embedded->path, data, size, 1);
+				continue;
+			}
+			snprintf(path, sizeof(path), "%s/%s", folder, embedded->path);
+			data = file_read(path, &size);
+			if (data)
+			{
+				platform_log("menus: %s replaces the built-in one", path);
+				file_add(embedded->path, data, size, 1);
+				continue;
+			}
 		}
-		else
+		file_add(embedded->path, (const unsigned char *)embedded->data, embedded->size, 0);
+	}
+	if (!s_force_embedded && !ui_theme_is_default_active())
+	{
+		char const *root = platform_data_root();
+
+		if (root && *root)
 		{
-			file_add(embedded->path, (const unsigned char *)embedded->data, embedded->size, 0);
+			snprintf(theme_menus_dir, sizeof(theme_menus_dir), "%s/Faber_data/themes/%s/menus",
+				root, ui_theme_active_id());
+			theme_scan_menus_dir(theme_menus_dir, "", 0);
 		}
 	}
 #ifndef HALO_ANDROID
+	if (!s_force_embedded)
 	{
 		/* (the folder's own and its folders': SDL's * does not cross a /) */
 		static const char *const patterns[] = { "*.xml", "*/*.xml" };
@@ -234,14 +337,29 @@ static const unsigned char *file_data(const char *path, unsigned long *size)
 	if (index < 0)
 	{
 		char full[1200];
-		unsigned char *data;
+		unsigned char *data = NULL;
+		char rel_theme[1100];
 
-		snprintf(full, sizeof(full), "%s/%s", folder, path);
-		data = file_read(full, size);
+		snprintf(rel_theme, sizeof(rel_theme), "menus/%s", path);
+		data = ui_theme_read_file(rel_theme, size);
+		if (!data)
+		{
+			snprintf(full, sizeof(full), "%s/%s", folder, path);
+			data = file_read(full, size);
+		}
 		if (!data && strncmp(path, "ui/", 3) == 0)
 		{
-			snprintf(full, sizeof(full), "Faber_data/%s", path);
-			data = file_read(full, size);
+			char forge_rel[1100];
+
+			snprintf(forge_rel, sizeof(forge_rel), "forge/%s", path + 3);
+			data = ui_theme_read_file(forge_rel, size);
+			if (!data)
+				data = ui_theme_read_file(path, size);
+			if (!data)
+			{
+				snprintf(full, sizeof(full), "Faber_data/%s", path);
+				data = file_read(full, size);
+			}
 		}
 		if (!data)
 			return NULL;
@@ -269,7 +387,35 @@ enum element
 	_element_data,
 	_element_conditional,
 	_element_replace,
+	_element_override,
 };
+
+struct menu_override_entry
+{
+	char const *widget;
+	char const *parent;
+	char const *child;
+	char const *bitmap;
+	char const *color;
+	char const *font;
+	char const *align;
+	char const *text;
+	char const *png;
+	char const *hidden;
+	long x, has_x;
+	long y, has_y;
+	long left, has_left;
+	long top, has_top;
+	long width, has_width;
+	long height, has_height;
+	long text_x, has_text_x;
+	long text_y, has_text_y;
+	long text_scale, has_text_scale;
+	long frame, has_frame;
+};
+
+static struct menu_override_entry *s_overrides;
+static long s_override_count;
 
 /* an attribute an element may have: its text (text) or number (number,
 with given set when it is there) */
@@ -325,6 +471,19 @@ static char *copy_length(const char *text, size_t length)
 	{
 		memcpy(result, text, length);
 		result[length] = 0;
+		if (tracked_string_count == tracked_string_cap)
+		{
+			long new_cap = tracked_string_cap ? tracked_string_cap * 2 : 1024;
+			char **grown = realloc(tracked_strings, (size_t)new_cap * sizeof(*tracked_strings));
+
+			if (grown)
+			{
+				tracked_strings = grown;
+				tracked_string_cap = new_cap;
+			}
+		}
+		if (tracked_string_count < tracked_string_cap)
+			tracked_strings[tracked_string_count++] = result;
 	}
 	return result;
 }
@@ -815,6 +974,208 @@ static void read_menus(struct reader *reader, const XML_Char **attributes)
 		reader->menus.root = root;
 }
 
+static void read_override(struct reader *reader, const XML_Char **attributes)
+{
+	struct menu_override_entry ov;
+	struct menu_override_entry *grown;
+	struct attribute table[] =
+	{
+		{ "widget", &ov.widget }, { "parent", &ov.parent }, { "child", &ov.child },
+		{ "bitmap", &ov.bitmap }, { "color", &ov.color }, { "font", &ov.font },
+		{ "align", &ov.align }, { "text", &ov.text }, { "png", &ov.png }, { "hidden", &ov.hidden },
+		{ "x", NULL, &ov.x, &ov.has_x }, { "y", NULL, &ov.y, &ov.has_y },
+		{ "left", NULL, &ov.left, &ov.has_left }, { "top", NULL, &ov.top, &ov.has_top },
+		{ "width", NULL, &ov.width, &ov.has_width }, { "height", NULL, &ov.height, &ov.has_height },
+		{ "text_x", NULL, &ov.text_x, &ov.has_text_x }, { "text_y", NULL, &ov.text_y, &ov.has_text_y },
+		{ "text_scale", NULL, &ov.text_scale, &ov.has_text_scale },
+		{ "frame", NULL, &ov.frame, &ov.has_frame },
+	};
+
+	memset(&ov, 0, sizeof(ov));
+	read_attributes(reader, "override", attributes, table, sizeof(table) / sizeof(*table));
+	if (reader->failed)
+		return;
+	grown = grow(reader, s_overrides, s_override_count, sizeof(*s_overrides));
+	if (!grown)
+		return;
+	s_overrides = grown;
+	s_overrides[s_override_count++] = ov;
+}
+
+static void apply_overrides(struct reader *reader)
+{
+	struct halo_menus *menus = &reader->menus;
+	long idx;
+
+	for (idx = 0; idx < s_override_count && !reader->failed; idx++)
+	{
+		struct menu_override_entry const *ov = &s_overrides[idx];
+		long i;
+
+		if (ov->bitmap && !ov->widget)
+		{
+			for (i = 0; i < menus->bitmap_count; i++)
+			{
+				if (!strcmp(menus->bitmaps[i].name, ov->bitmap))
+				{
+					long fidx = ov->has_frame ? ov->frame : 0;
+
+					if (fidx >= 0 && fidx < menus->bitmaps[i].frame_count)
+					{
+						struct halo_menu_frame *fr = &menus->frames[menus->bitmaps[i].first_frame + fidx];
+
+						if (ov->png) { fr->png = ov->png; fr->map = NULL; }
+						if (ov->has_width && ov->width > 0) fr->width = ov->width;
+						if (ov->has_height && ov->height > 0) fr->height = ov->height;
+					}
+					break;
+				}
+			}
+		}
+		if (ov->parent && ov->child)
+		{
+			for (i = 0; i < menus->widget_count; i++)
+			{
+				if (!strcmp(menus->widgets[i].name, ov->parent))
+				{
+					long c = menus->widgets[i].first_child;
+
+					while (c != HALO_MENU_NONE)
+					{
+						struct halo_menu_child *ch = &menus->children[c];
+						char const *cname = ch->widget ? ch->widget :
+							(ch->nested >= 0 && ch->nested < menus->widget_count ? menus->widgets[ch->nested].name : "");
+
+						if (!strcmp(cname, ov->child))
+						{
+							if (ov->has_x) ch->x = ov->x;
+							if (ov->has_y) ch->y = ov->y;
+							if (ov->hidden && !strcmp(ov->hidden, "true"))
+							{
+								ch->x = -2000;
+								ch->y = -2000;
+							}
+						}
+						c = ch->next;
+					}
+				}
+			}
+		}
+		if (ov->widget)
+		{
+			for (i = 0; i < menus->widget_count; i++)
+			{
+				if (!strcmp(menus->widgets[i].name, ov->widget))
+				{
+					struct halo_menu_widget *w = &menus->widgets[i];
+					long k;
+
+					if (ov->has_x) w->x = ov->x;
+					if (ov->has_y) w->y = ov->y;
+					if (ov->has_left) w->left = ov->left;
+					if (ov->has_top) w->top = ov->top;
+					if (ov->has_width) { w->width = ov->width; w->has_width = 1; }
+					if (ov->has_height) { w->height = ov->height; w->has_height = 1; }
+					if (ov->color) w->color = ov->color;
+					if (ov->font) w->font = ov->font;
+					if (ov->align) w->align = ov->align;
+					if (ov->text) { w->text = ov->text; w->string_list = NULL; }
+					if (ov->bitmap) w->bitmap = ov->bitmap;
+					if (ov->has_text_x) w->text_x = ov->text_x;
+					if (ov->has_text_y) w->text_y = ov->text_y;
+					if (ov->has_text_scale) w->text_scale = ov->text_scale;
+					if (ov->png && ov->png[0])
+					{
+						char bname[220];
+						long bmatch = -1;
+						long bi;
+
+						snprintf(bname, sizeof(bname), "custom/%s", ov->widget);
+						for (bi = 0; bi < menus->bitmap_count; bi++)
+						{
+							if (!strcmp(menus->bitmaps[bi].name, bname))
+							{
+								bmatch = bi;
+								break;
+							}
+						}
+						if (bmatch < 0)
+						{
+							struct halo_menu_bitmap bmp;
+							struct halo_menu_frame fr;
+							struct halo_menu_bitmap *bg;
+							struct halo_menu_frame *fg;
+
+							memset(&bmp, 0, sizeof(bmp));
+							memset(&fr, 0, sizeof(fr));
+							bmp.name = copy(bname);
+							bmp.first_frame = menus->frame_count;
+							bmp.frame_count = 1;
+							bmp.file = ov->widget;
+							bmp.line = 1;
+							fr.png = ov->png;
+							fr.width = w->width > 0 ? w->width : 256;
+							fr.height = w->height > 0 ? w->height : 64;
+							fg = grow(reader, menus->frames, menus->frame_count, sizeof(*menus->frames));
+							if (fg)
+							{
+								menus->frames = fg;
+								menus->frames[menus->frame_count++] = fr;
+								bg = grow(reader, menus->bitmaps, menus->bitmap_count, sizeof(*menus->bitmaps));
+								if (bg)
+								{
+									menus->bitmaps = bg;
+									menus->bitmaps[menus->bitmap_count++] = bmp;
+									w->bitmap = bmp.name;
+								}
+							}
+						}
+						else
+						{
+							struct halo_menu_frame *fr = &menus->frames[menus->bitmaps[bmatch].first_frame];
+							fr->png = ov->png;
+							fr->map = NULL;
+							if (w->width > 0) fr->width = w->width;
+							if (w->height > 0) fr->height = w->height;
+							w->bitmap = menus->bitmaps[bmatch].name;
+						}
+					}
+					if (ov->has_x || ov->has_y || (ov->hidden && !strcmp(ov->hidden, "true")))
+					{
+						int hide_flag = (ov->hidden && !strcmp(ov->hidden, "true"));
+						if (hide_flag)
+						{
+							w->left = -2000;
+							w->top = -2000;
+						}
+						for (k = 0; k < menus->child_count; k++)
+						{
+							struct halo_menu_child *ch = &menus->children[k];
+							char const *cname = ch->widget ? ch->widget :
+								(ch->nested == i ? ov->widget : NULL);
+
+							if (cname && !strcmp(cname, ov->widget))
+							{
+								if (hide_flag)
+								{
+									ch->x = -2000;
+									ch->y = -2000;
+								}
+								else
+								{
+									if (ov->has_x) ch->x = ov->x;
+									if (ov->has_y) ch->y = ov->y;
+								}
+							}
+						}
+					}
+					break;
+				}
+			}
+		}
+	}
+}
+
 static void XMLCALL element_start(void *data, const XML_Char *name, const XML_Char **attributes)
 {
 	struct reader *reader = data;
@@ -855,6 +1216,11 @@ static void XMLCALL element_start(void *data, const XML_Char *name, const XML_Ch
 		element = _element_strings;
 		read_strings(reader, attributes);
 		owner = reader->menus.string_list_count - 1;
+	}
+	else if (!strcmp(name, "override") && parent == _element_menus)
+	{
+		element = _element_override;
+		read_override(reader, attributes);
 	}
 	else if (!strcmp(name, "string") && parent == _element_strings)
 	{
@@ -962,17 +1328,54 @@ static int read_file(struct reader *reader, const struct menu_file *file)
 
 /* ---------- public code */
 
+static void menus_free_cached(void)
+{
+	long i;
+
+	free(s_menus_cached.bitmaps);
+	free(s_menus_cached.frames);
+	free(s_menus_cached.string_lists);
+	free(s_menus_cached.strings);
+	free(s_menus_cached.string_maps);
+	free(s_menus_cached.widgets);
+	free(s_menus_cached.children);
+	free(s_menus_cached.handlers);
+	free(s_menus_cached.inputs);
+	free(s_menus_cached.conditionals);
+	free(s_menus_cached.replaces);
+	memset(&s_menus_cached, 0, sizeof(s_menus_cached));
+	free(s_overrides);
+	s_overrides = NULL;
+	s_override_count = 0;
+	for (i = 0; i < tracked_string_count; i++)
+		free(tracked_strings[i]);
+	free(tracked_strings);
+	tracked_strings = NULL;
+	tracked_string_count = 0;
+	tracked_string_cap = 0;
+}
+
+void halo_menus_reload(void)
+{
+	halo_menus_art_forget();
+	files_clear();
+	menus_free_cached();
+	s_menus_read = 0;
+	s_menus_succeeded = 0;
+	ui_theme_reload_all_configs();
+}
+
 struct halo_menus const *halo_menus_load(void)
 {
-	static int read;
-	static struct halo_menus menus;
-	static int succeeded;
 	struct reader reader;
 	long index;
 
-	if (read)
-		return succeeded ? &menus : NULL;
-	read = 1;
+	if (s_menus_read)
+		return s_menus_succeeded ? &s_menus_cached : NULL;
+	s_menus_read = 1;
+	free(s_overrides);
+	s_overrides = NULL;
+	s_override_count = 0;
 	files_gather();
 	memset(&reader, 0, sizeof(reader));
 	for (index = 0; index < file_count && !reader.failed; index++)
@@ -982,11 +1385,38 @@ struct halo_menus const *halo_menus_load(void)
 		if (length > 4 && !strcmp(files[index].path + length - 4, ".xml"))
 			read_file(&reader, &files[index]);
 	}
+	if (!reader.failed)
+		apply_overrides(&reader);
 	free(reader.last_child);
 	free(reader.last_handler);
 	free(reader.last_input);
 	free(reader.last_conditional);
 	free(reader.last_replace);
+	if ((reader.failed || !reader.menus.widget_count) && !s_force_embedded)
+	{
+		platform_log("menus: theme/loose XML had a problem; falling back to embedded PC menus");
+		free(reader.menus.bitmaps);
+		free(reader.menus.frames);
+		free(reader.menus.string_lists);
+		free(reader.menus.strings);
+		free(reader.menus.string_maps);
+		free(reader.menus.widgets);
+		free(reader.menus.children);
+		free(reader.menus.handlers);
+		free(reader.menus.inputs);
+		free(reader.menus.conditionals);
+		free(reader.menus.replaces);
+		free(s_overrides);
+		s_overrides = NULL;
+		s_override_count = 0;
+		s_force_embedded = 1;
+		s_menus_read = 0;
+		{
+			struct halo_menus const *fb = halo_menus_load();
+			s_force_embedded = 0;
+			return fb;
+		}
+	}
 	if (reader.failed || !reader.menus.widget_count)
 	{
 		if (reader.failed)
@@ -995,9 +1425,9 @@ struct halo_menus const *halo_menus_load(void)
 	}
 	if (!reader.menus.root)
 		reader.menus.root = "main_menu";
-	menus = reader.menus;
-	succeeded = 1;
-	return &menus;
+	s_menus_cached = reader.menus;
+	s_menus_succeeded = 1;
+	return &s_menus_cached;
 }
 
 long halo_menus_utf16(char const *utf8, unsigned short *out, long capacity)
@@ -1112,6 +1542,22 @@ int halo_menus_art_is_disk_override(char const *png)
 
 	if (!png || !png[0] || !path_inside_folder(png))
 		return 0;
+	{
+		char rel_theme[1100];
+		char resolved[1200];
+
+		snprintf(rel_theme, sizeof(rel_theme), "menus/%s", png);
+		if (ui_theme_resolve_file(rel_theme, resolved, sizeof(resolved)))
+			return 1;
+		if (strncmp(png, "ui/", 3) == 0)
+		{
+			snprintf(rel_theme, sizeof(rel_theme), "forge/%s", png + 3);
+			if (ui_theme_resolve_file(rel_theme, resolved, sizeof(resolved)))
+				return 1;
+			if (ui_theme_resolve_file(png, resolved, sizeof(resolved)))
+				return 1;
+		}
+	}
 	index = file_find(png);
 	if (index >= 0)
 		return files[index].loaded ? 1 : 0;

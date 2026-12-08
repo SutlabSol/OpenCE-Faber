@@ -67,4 +67,8 @@ int forge_ff_get_zone_markers(unsigned char ff_type, float *out_xyz3, float *out
 	return 0;
 }
 
+void forge_ui_theme_reload(void)
+{
+}
+
 #endif /* HALO_WINDOWS */

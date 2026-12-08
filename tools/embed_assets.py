@@ -280,7 +280,8 @@ def main() -> None:
         ce = custom_edition.get((asset["tag"], asset["bitmap"]), {})
         if ce.get("replacement", asset["name"]) != asset["name"]:
             ce = {}
-        table.append(f'\t{{ "{tag}", {asset["bitmap"]}, {width}, {height}, 0x{asset["crc"]:08x}u, {coverage}, '
+        stem = Path(name).stem.replace("\\", "\\\\").replace('"', '\\"')
+        table.append(f'\t{{ "{stem}", "{tag}", {asset["bitmap"]}, {width}, {height}, 0x{asset["crc"]:08x}u, {coverage}, '
                      f'{point_threshold}, {int(title)}, 0x{sprites:x}u, '
                      f'{int(bool(ce))}, {int(asset.get("ce_only", False))}, {ce.get("width", 0)}, {ce.get("height", 0)}, '
                      f'{ce.get("size", 0)}, 0x{ce.get("crc", 0):08x}u, asset{index}, {len(data)}, {contexts} }},')

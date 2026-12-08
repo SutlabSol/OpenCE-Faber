@@ -322,6 +322,13 @@ static const struct config_setting config_settings[] =
 		"maps/ui.map and Map Style on custom Xbox/CE UI maps; \"map\" samples the\n"
 		"UI map's 2D shell bitmaps, text color and fonts; \"opence\" keeps OpenCE\n"
 		"2D chrome." },
+	{ "display.ui_theme", _config_string, "\"default\"", "HALO_UI_THEME", _environment_value, _platform_all,
+		"Folder-based UI & HUD theme pack in Faber_data/themes/<name>/ (or\n"
+		"\"default\" for built-in embedded assets). Customizes menu XML/PNGs,\n"
+		"HUD layouts/images, Social/Firefight/Forge overlays, fonts, and cursor." },
+	{ "display.ui_theme_hud_force", _config_boolean, "false", "HALO_UI_THEME_HUD_FORCE", _environment_value, _platform_all,
+		"When true, loose HUD PNG overrides from the active theme also replace\n"
+		"non-stock or custom map HUD bitmaps (instead of matching stock CRCs only)." },
 	{ "display.nameplate_enabled", _config_boolean, "true", "HALO_NAMEPLATE_ENABLED", _environment_value, _platform_all,
 		"Show the active player's nameplate card in the main menu." },
 	{ "display.nameplate_corner", _config_string, "\"top_right\"", "HALO_NAMEPLATE_CORNER", _environment_value, _platform_all,

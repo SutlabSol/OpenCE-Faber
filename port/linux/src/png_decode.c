@@ -233,3 +233,261 @@ failed:
 	free(compressed);
 	return NULL;
 }
+
+unsigned char *png_decode_rgba_flexible(const unsigned char *data, unsigned long size,
+	unsigned long max_file_size, unsigned long max_dimension, unsigned long max_decoded_bytes,
+	unsigned long *width_out, unsigned long *height_out)
+{
+	unsigned long at = 33, width = 0, height = 0, channels = 0, decoded_bytes = 0;
+	unsigned long stride, filtered_size, rgba_size, compressed_size = 0;
+	unsigned long idat_start = 0, idat_count = 0, row, x;
+	unsigned char color_type;
+	unsigned char plte[256 * 3];
+	unsigned char trns[256];
+	unsigned long plte_count = 0, trns_count = 0;
+	int state = 1, ended = 0;
+	const unsigned char *compressed_data = NULL, *single_idat = NULL;
+	unsigned char *compressed = NULL, *filtered = NULL, *pixels = NULL, *raw = NULL;
+	uLongf output;
+	uLong input;
+
+	if (!data || size < 33 || !width_out || !height_out || (max_file_size && size > max_file_size) ||
+		!max_dimension || max_dimension > 16384)
+		return NULL;
+	if (memcmp(data, "\x89PNG\r\n\x1a\n", 8) || png_decode_be32(data + 8) != 13 ||
+		memcmp(data + 12, "IHDR", 4) || crc32(0, data + 12, 17) != png_decode_be32(data + 29))
+		return NULL;
+	width = png_decode_be32(data + 16);
+	height = png_decode_be32(data + 20);
+	color_type = data[25];
+	if (!width || !height || width > max_dimension || height > max_dimension ||
+		data[24] != 8 || data[26] || data[27] || data[28])
+		return NULL;
+	switch (color_type)
+	{
+	case 0: channels = 1; break;
+	case 2: channels = 3; break;
+	case 3: channels = 1; break;
+	case 4: channels = 2; break;
+	case 6: channels = 4; break;
+	default: return NULL;
+	}
+	stride = width * channels;
+	filtered_size = (stride + 1) * height;
+	rgba_size = width * height * 4;
+	decoded_bytes = filtered_size + rgba_size;
+	if (max_decoded_bytes && decoded_bytes > max_decoded_bytes)
+		return NULL;
+
+	memset(plte, 0, sizeof(plte));
+	memset(trns, 255, sizeof(trns));
+	while (at <= size - 12)
+	{
+		unsigned long length = png_decode_be32(data + at), k;
+		const unsigned char *kind = data + at + 4, *body = data + at + 8;
+
+		if (length > 0x7FFFFFFFUL || length > size - at - 12 ||
+			crc32(0, kind, (uInt)(length + 4)) != png_decode_be32(body + length))
+			return NULL;
+		for (k = 0; k < 4; k++)
+			if (!((kind[k] >= 'A' && kind[k] <= 'Z') || (kind[k] >= 'a' && kind[k] <= 'z')))
+				return NULL;
+		if (!memcmp(kind, "IDAT", 4))
+		{
+			if (state > 2)
+				return NULL;
+			if (!idat_count)
+			{
+				idat_start = at;
+				single_idat = body;
+			}
+			idat_count++;
+			compressed_size += length;
+			state = 2;
+		}
+		else if (!memcmp(kind, "IEND", 4))
+		{
+			if (length || state < 2 || !compressed_size)
+				return NULL;
+			ended = 1;
+			break;
+		}
+		else if (!memcmp(kind, "PLTE", 4))
+		{
+			if (state != 1 || plte_count || !length || length > 768 || (length % 3) != 0)
+				return NULL;
+			memcpy(plte, body, length);
+			plte_count = length / 3;
+		}
+		else if (!memcmp(kind, "tRNS", 4))
+		{
+			if (state != 1)
+				return NULL;
+			if (color_type == 3 && length <= 256)
+			{
+				memcpy(trns, body, length);
+				trns_count = length;
+			}
+		}
+		else if (!(kind[0] & 32))
+		{
+			return NULL;
+		}
+		at += length + 12;
+	}
+	if (!ended || (color_type == 3 && !plte_count))
+		return NULL;
+	if (idat_count == 1)
+		compressed_data = single_idat;
+	else
+	{
+		unsigned long offset = 0, i;
+
+		compressed = malloc(compressed_size);
+		if (!compressed)
+			return NULL;
+		for (at = idat_start, i = 0; i < idat_count; i++)
+		{
+			unsigned long length = png_decode_be32(data + at);
+
+			if (length)
+			{
+				memcpy(compressed + offset, data + at + 8, length);
+				offset += length;
+			}
+			at += length + 12;
+		}
+		compressed_data = compressed;
+	}
+	filtered = malloc(filtered_size);
+	raw = filtered ? malloc(stride * height) : NULL;
+	pixels = raw ? malloc(rgba_size) : NULL;
+	if (!pixels)
+		goto failed;
+	output = filtered_size;
+	input = compressed_size;
+	{
+		int zres = uncompress2(filtered, &output, compressed_data, &input);
+
+		if ((zres != Z_OK && zres != Z_BUF_ERROR) || output != filtered_size)
+			goto failed;
+	}
+	for (row = 0; row < height; row++)
+	{
+		const unsigned char *line = filtered + row * (stride + 1) + 1;
+		unsigned char filter = line[-1];
+		unsigned char *out = raw + row * stride;
+		const unsigned char *above = row ? out - stride : NULL;
+
+		if (filter > 4)
+			goto failed;
+		if (!above && filter == 2)
+			filter = 0;
+		else if (!above && filter == 4)
+			filter = 1;
+		switch (filter)
+		{
+		case 0:
+			memcpy(out, line, stride);
+			break;
+		case 1:
+			memcpy(out, line, channels);
+			for (x = channels; x < stride; x++)
+				out[x] = (unsigned char)(line[x] + out[x - channels]);
+			break;
+		case 2:
+			for (x = 0; x < stride; x++)
+				out[x] = (unsigned char)(line[x] + above[x]);
+			break;
+		case 3:
+			for (x = 0; x < channels; x++)
+				out[x] = (unsigned char)(line[x] + (above ? above[x] : 0) / 2);
+			for (x = channels; x < stride; x++)
+				out[x] = (unsigned char)(line[x] + ((unsigned)out[x - channels] + (above ? above[x] : 0)) / 2);
+			break;
+		default:
+			for (x = 0; x < channels; x++)
+				out[x] = (unsigned char)(line[x] + above[x]);
+			for (x = channels; x < stride; x++)
+				out[x] = (unsigned char)(line[x] + png_decode_paeth(out[x - channels], above[x], above[x - channels]));
+			break;
+		}
+	}
+	{
+		unsigned long total = width * height;
+
+		if (color_type == 6)
+		{
+			memcpy(pixels, raw, rgba_size);
+		}
+		else if (color_type == 2)
+		{
+			for (x = 0; x < total; x++)
+			{
+				pixels[x * 4 + 0] = raw[x * 3 + 0];
+				pixels[x * 4 + 1] = raw[x * 3 + 1];
+				pixels[x * 4 + 2] = raw[x * 3 + 2];
+				pixels[x * 4 + 3] = 255;
+			}
+		}
+		else if (color_type == 0)
+		{
+			for (x = 0; x < total; x++)
+			{
+				unsigned char g = raw[x];
+
+				pixels[x * 4 + 0] = g;
+				pixels[x * 4 + 1] = g;
+				pixels[x * 4 + 2] = g;
+				pixels[x * 4 + 3] = 255;
+			}
+		}
+		else if (color_type == 4)
+		{
+			for (x = 0; x < total; x++)
+			{
+				unsigned char g = raw[x * 2 + 0];
+
+				pixels[x * 4 + 0] = g;
+				pixels[x * 4 + 1] = g;
+				pixels[x * 4 + 2] = g;
+				pixels[x * 4 + 3] = raw[x * 2 + 1];
+			}
+		}
+		else /* color_type == 3 */
+		{
+			(void)trns_count;
+			for (x = 0; x < total; x++)
+			{
+				unsigned char idx = raw[x];
+
+				if (idx < plte_count)
+				{
+					pixels[x * 4 + 0] = plte[idx * 3 + 0];
+					pixels[x * 4 + 1] = plte[idx * 3 + 1];
+					pixels[x * 4 + 2] = plte[idx * 3 + 2];
+					pixels[x * 4 + 3] = trns[idx];
+				}
+				else
+				{
+					pixels[x * 4 + 0] = 0;
+					pixels[x * 4 + 1] = 0;
+					pixels[x * 4 + 2] = 0;
+					pixels[x * 4 + 3] = 0;
+				}
+			}
+		}
+	}
+	*width_out = width;
+	*height_out = height;
+	free(raw);
+	free(filtered);
+	free(compressed);
+	return pixels;
+failed:
+	free(pixels);
+	free(raw);
+	free(filtered);
+	free(compressed);
+	return NULL;
+}

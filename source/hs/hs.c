@@ -3390,7 +3390,7 @@ typedef void (*hs_token_enumerator)(
 
 struct hs_function_table_storage
 {
-	struct hs_function_definition const *functions[418 + 8]; /* port: append the map's riding call */
+	struct hs_function_definition const *functions[418 + 11]; /* port: append the map's riding call + UI theme commands */
 	struct profile_section profile;
 	hs_token_enumerator token_enumerators[18];
 };
@@ -11718,10 +11718,32 @@ static struct hs_function_definition const sv_end_game_definition=
 void mods_reload(void);
 void mods_enable(boolean enabled);
 void mods_list(void);
+void ui_theme_request_reload(void);
+int ui_theme_export_starter(char const *theme_id, char *status_out, unsigned long status_size);
+void ui_live_editor_toggle(void);
+
+static void hs_ui_theme_reload(void)
+{
+	ui_theme_request_reload();
+}
+
+static void hs_ui_theme_export(void)
+{
+	char status[256];
+	ui_theme_export_starter("my_custom_theme", status, sizeof(status));
+}
+
+static void hs_ui_edit(void)
+{
+	ui_live_editor_toggle();
+}
 
 HS_EVALUATE_NO_ARGUMENTS(hs_mods_reload_evaluate, mods_reload)
 HS_EVALUATE_VOID_BOOLEAN(hs_mods_enable_evaluate, mods_enable)
 HS_EVALUATE_NO_ARGUMENTS(hs_mods_list_evaluate, mods_list)
+HS_EVALUATE_NO_ARGUMENTS(hs_ui_theme_reload_evaluate, hs_ui_theme_reload)
+HS_EVALUATE_NO_ARGUMENTS(hs_ui_theme_export_evaluate, hs_ui_theme_export)
+HS_EVALUATE_NO_ARGUMENTS(hs_ui_edit_evaluate, hs_ui_edit)
 
 static struct hs_function_definition const mods_reload_definition=
 {
@@ -11731,6 +11753,42 @@ static struct hs_function_definition const mods_reload_definition=
 	hs_macro_function_parse,
 	hs_mods_reload_evaluate,
 	"finds the mods again and reads their tag files again (all sounds stop if any changed).",
+	NULL,
+	0,
+};
+
+static struct hs_function_definition const ui_theme_reload_definition=
+{
+	_hs_type_void,
+	0,
+	"ui_theme_reload",
+	hs_macro_function_parse,
+	hs_ui_theme_reload_evaluate,
+	"reloads the active UI/HUD theme pack without restarting.",
+	NULL,
+	0,
+};
+
+static struct hs_function_definition const ui_theme_export_definition=
+{
+	_hs_type_void,
+	0,
+	"ui_theme_export",
+	hs_macro_function_parse,
+	hs_ui_theme_export_evaluate,
+	"exports starter theme XMLs and templates into Faber_data/themes/my_custom_theme/.",
+	NULL,
+	0,
+};
+
+static struct hs_function_definition const ui_edit_definition=
+{
+	_hs_type_void,
+	0,
+	"ui_edit",
+	hs_macro_function_parse,
+	hs_ui_edit_evaluate,
+	"toggles In-Engine Live UI Forge Mode [F7].",
 	NULL,
 	0,
 };
@@ -11818,7 +11876,7 @@ static struct hs_function_definition_with_1_parameter const vehicle_riding_defin
 	},
 };
 
-long const hs_function_table_count= 418 + 8; /* port: append the map's riding call */
+long const hs_function_table_count= 418 + 11; /* port: append the map's riding call + UI theme commands */
 
 struct hs_enum_definition const hs_enum_table[]=
 {
@@ -12259,6 +12317,10 @@ struct hs_function_table_storage hs_function_table=
 		&debug_structure_culling_definition.definition, /* port: local culling debug view */
 		/* port: the map's riding call follows all existing indices */
 		&vehicle_riding_definition.definition,
+		/* port: client-side UI/HUD theme customization commands */
+		&ui_theme_reload_definition,
+		&ui_theme_export_definition,
+		&ui_edit_definition,
 	},
 	{
 		"hs_update",
@@ -12772,6 +12834,11 @@ static boolean const hs_function_allowed_in_maps[]=
 
 	/* port: the map's vehicle riding */
 	TRUE, /* vehicle_riding */
+
+	/* port: client-side UI/HUD theme commands */
+	FALSE, /* ui_theme_reload */
+	FALSE, /* ui_theme_export */
+	FALSE, /* ui_edit */
 };
 typedef char verify_hs_function_allowed_in_maps_size[
 	NUMBEROF(hs_function_allowed_in_maps) == NUMBEROF(hs_function_table.functions) ? 1 : -1];
@@ -15648,6 +15715,7 @@ static boolean hs_expression_changes_no_game(
 		"player3_look_pitch_rate",
 		/* (a machine's mods are its own: mods.c) */
 		"mods_reload", "mods_enable", "mods_list",
+		"ui_theme_reload", "ui_theme_export", "ui_edit", /* port: local UI/HUD themes */
 		"structure_culling", /* port: only this machine's rendering */
 		"debug_structure_culling", /* port: only this machine's rendering */
 		"true", "false", "on", "off",

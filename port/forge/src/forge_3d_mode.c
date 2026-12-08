@@ -53,6 +53,7 @@
 #include "interface/hud.h"
 #include "main/main.h"
 #include "main/console.h"
+#include "halo_ui_theme.h"
 #include "rasterizer/rasterizer_console_vars.h"
 #include "structures/structure_visibility.h"
 #include "units/bipeds.h"
@@ -716,6 +717,10 @@ struct forge_ui_area_style
 	uint32_t image_tint;
 	char bg_image[64];
 	int use_image;
+	int visible;
+	int has_x, has_y, has_width, has_height;
+	short x, y, width, height;
+	char anchor[32];
 	struct bitmap_data bitmap;
 	uint8_t dummy_pixels[16];
 	int bitmap_initialized;
@@ -837,14 +842,28 @@ static char const *const s_radial_icon_files[NUMBER_OF_FORGE_PALETTE_CATEGORIES]
 	"radial/icon_firefight.png"
 };
 
+static int forge_resolve_ui_asset(char const *subpath, char *out_path, size_t out_sz)
+{
+	char rel[256];
+
+	snprintf(rel, sizeof(rel), "forge/%s", subpath);
+	if (ui_theme_resolve_file(rel, out_path, (unsigned long)out_sz))
+		return 1;
+	snprintf(rel, sizeof(rel), "ui/%s", subpath);
+	if (ui_theme_resolve_file(rel, out_path, (unsigned long)out_sz))
+		return 1;
+	snprintf(out_path, out_sz, "Faber_data/ui/%s", subpath);
+	return 0;
+}
+
 static void register_radial_png_slot(struct forge_radial_png_slot *slot, char const *subpath)
 {
-	char src_path[256];
+	char src_path[512];
 	char rel_png[128];
 	FILE *in_f;
 
 	slot->valid = 0;
-	snprintf(src_path, sizeof(src_path), "Faber_data/ui/%s", subpath);
+	forge_resolve_ui_asset(subpath, src_path, sizeof(src_path));
 	in_f = fopen(src_path, "rb");
 	if (!in_f)
 		return;
@@ -909,11 +928,21 @@ static void init_default_area_style(struct forge_ui_area_style *st, char const *
 	st->image_tint = 0xFFFFFFFFu;
 	snprintf(st->bg_image, sizeof(st->bg_image), "%s", default_png ? default_png : "none");
 	st->use_image = (default_png && default_png[0] && _stricmp(default_png, "none") != 0) ? 1 : 0;
+	st->visible = 1;
+	st->has_x = 0;
+	st->has_y = 0;
+	st->has_width = 0;
+	st->has_height = 0;
+	st->x = 0;
+	st->y = 0;
+	st->width = 0;
+	st->height = 0;
+	st->anchor[0] = 0;
 }
 
 static void sync_and_register_area_png(struct forge_ui_area_style *st, int area_idx)
 {
-	char src_path[256];
+	char src_path[512];
 	char rel_png[128];
 	FILE *in_f;
 
@@ -922,7 +951,7 @@ static void sync_and_register_area_png(struct forge_ui_area_style *st, int area_
 	if (!st->use_image || !st->bg_image[0] || _stricmp(st->bg_image, "none") == 0)
 		return;
 
-	snprintf(src_path, sizeof(src_path), "Faber_data/ui/%s", st->bg_image);
+	forge_resolve_ui_asset(st->bg_image, src_path, sizeof(src_path));
 	in_f = fopen(src_path, "rb");
 	if (!in_f)
 		return;
@@ -998,6 +1027,30 @@ static void parse_area_xml_node(char const *xml_text, char const *node_name, str
 		snprintf(st->bg_image, sizeof(st->bg_image), "%s", val);
 	if (extract_xml_attr(p, end, "use_image", val, sizeof(val)))
 		st->use_image = (_stricmp(val, "true") == 0 || strcmp(val, "1") == 0 || _stricmp(val, "yes") == 0) ? 1 : 0;
+	if (extract_xml_attr(p, end, "visible", val, sizeof(val)))
+		st->visible = (_stricmp(val, "false") == 0 || strcmp(val, "0") == 0 || _stricmp(val, "no") == 0) ? 0 : 1;
+	if (extract_xml_attr(p, end, "anchor", val, sizeof(val)))
+		snprintf(st->anchor, sizeof(st->anchor), "%s", val);
+	if (extract_xml_attr(p, end, "x", val, sizeof(val)))
+	{
+		st->has_x = 1;
+		st->x = (short)strtol(val, NULL, 10);
+	}
+	if (extract_xml_attr(p, end, "y", val, sizeof(val)))
+	{
+		st->has_y = 1;
+		st->y = (short)strtol(val, NULL, 10);
+	}
+	if (extract_xml_attr(p, end, "width", val, sizeof(val)))
+	{
+		st->has_width = 1;
+		st->width = (short)strtol(val, NULL, 10);
+	}
+	if (extract_xml_attr(p, end, "height", val, sizeof(val)))
+	{
+		st->has_height = 1;
+		st->height = (short)strtol(val, NULL, 10);
+	}
 }
 
 static void forge_ui_theme_load(int is_hot_reload)
@@ -1043,7 +1096,11 @@ static void forge_ui_theme_load(int is_hot_reload)
 	s_ui_theme.areas[_forge_ui_area_markers].text_color = 0xFF2896FFu;
 	s_ui_theme.areas[_forge_ui_area_markers].selected_color = 0xFFFFFFFFu;
 
-	f = fopen("Faber_data/ui/forge_ui.xml", "rb");
+	{
+		char xml_path[512];
+		forge_resolve_ui_asset("forge_ui.xml", xml_path, sizeof(xml_path));
+		f = fopen(xml_path, "rb");
+	}
 	if (f)
 	{
 		long sz;
@@ -1087,6 +1144,11 @@ static void forge_ui_theme_ensure_loaded(void)
 		forge_radial_register_all_pngs();
 		snprintf(s_ui_theme.registered_map, sizeof(s_ui_theme.registered_map), "%s", cur_map);
 	}
+}
+
+void forge_ui_theme_reload(void)
+{
+	forge_ui_theme_load(1);
 }
 
 static int get_filtered_catalog_indices_for_cat(enum forge_palette_category cat, int *out_indices, int max_out);
@@ -2563,7 +2625,7 @@ static void draw_ce_text_button(
 static void draw_themed_panel(enum forge_ui_area_id area_id, rectangle2d const *r, short header_height)
 {
 	struct forge_ui_area_style *st = &s_ui_theme.areas[area_id];
-	if (!r || r->x1 <= r->x0 || r->y1 <= r->y0)
+	if (!r || r->x1 <= r->x0 || r->y1 <= r->y0 || !st->visible)
 		return;
 
 	if (st->use_image && st->bitmap_valid && st->bitmap.hardware_format)

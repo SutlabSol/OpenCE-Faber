@@ -97,6 +97,8 @@ their handlers open opens.
 #include "text/unicode.h"
 
 #include "halo_menus.h"
+#include "halo_ui_theme.h"
+#include "ui_live_editor.h"
 #include "halo_ui_pointer.h"
 #include "controller_remap.h"
 #include "ui_maps.h"
@@ -2235,6 +2237,7 @@ static void settings_help(struct widget_instance *list)
 	if (named(list, "ui_map_spinner", 0))
 	{
 		wchar_t wide[256];
+		char msg_buf[512];
 		char const *msg = NULL;
 
 		if (row && !strcmp(row->name, "op_ui_map"))
@@ -2260,9 +2263,49 @@ static void settings_help(struct widget_instance *list)
 			else
 				msg = "AUTO: OpenCE 4x PNG chrome on stock maps/ui.map, and MAP STYLE on any custom Xbox or Custom Edition ui.map.";
 		}
+		else if (row && !strcmp(row->name, "op_ui_theme"))
+		{
+			struct widget_instance *spinner = named(list, "ui_theme_spinner", 0);
+			struct pc_menu_setting *setting = spinner ? pc_menu_setting_get(spinner->definition_tag_index) : NULL;
+			short sel = spinner ? spinner->parameters.list.selected_index : NONE;
+			char const *val = (setting && sel >= 0 && sel < setting->value_count) ? setting->values[sel] : "default";
+			long ti, tcount = ui_theme_count();
+			long found = 0;
+
+			for (ti = 0; ti < tcount; ti++)
+			{
+				if (!_stricmp(ui_theme_id(ti), val))
+				{
+					found = ti;
+					break;
+				}
+			}
+			snprintf(msg_buf, sizeof(msg_buf), "%s (by %s v%s)\n%s",
+				ui_theme_name(found),
+				ui_theme_author(found)[0] ? ui_theme_author(found) : "User",
+				ui_theme_version(found)[0] ? ui_theme_version(found) : "1.0",
+				ui_theme_description(found));
+			msg = msg_buf;
+		}
+		else if (row && !strcmp(row->name, "op_ui_theme_hud_force"))
+		{
+			msg = "ON: Apply custom HUD PNGs even on custom maps with modified HUD bitmaps.\nOFF: Only override stock HUD textures unless mapped in hud_layout.xml.";
+		}
+		else if (row && !strcmp(row->name, "op_ui_edit_mode"))
+		{
+			msg = "Toggle Live UI Forge Mode [F7] to drag, resize, recolor, or swap PNGs\ndirectly on menus over 3D ui.map or on the in-game HUD.";
+		}
+		else if (row && !strcmp(row->name, "op_ui_theme_export"))
+		{
+			msg = "Export built-in menu XMLs, HUD templates, and fonts.json into\nFaber_data/themes/my_custom_theme/ as a starter pack.";
+		}
+		else if (row && !strcmp(row->name, "op_ui_theme_reload"))
+		{
+			msg = "Reload active theme XMLs, HUD layout, fonts, cursor, and overlays\nimmediately without restarting (shortcut: [F8]).";
+		}
 		else
 		{
-			msg = "Press OK to save and immediately reload the main menu.\nDEFAULTS resets UI MAP to DEFAULT (XBOX) and UI STYLE to AUTO.";
+			msg = "Press OK to save and immediately reload the main menu.\nDEFAULTS resets UI MAP, UI STYLE, and UI THEME.";
 		}
 		if (msg)
 		{
@@ -15132,23 +15175,64 @@ boolean pc_menu_event_function_invoke(
 			char cur_ui_map[128];
 			char prev_ui_style[32];
 			char cur_ui_style[32];
+			char prev_ui_theme[64];
+			char cur_ui_theme[64];
+			int prev_hud_force;
+			int cur_hud_force;
 			struct widget_instance *screen = screen_of(widget);
 			boolean is_ui_screen = (named(screen, "ui_map_spinner", 0) != NULL);
 
 			ui_maps_normalize_id(config_string("display.ui_map"), prev_ui_map, (long)sizeof(prev_ui_map));
 			snprintf(prev_ui_style, sizeof(prev_ui_style), "%s",
 				config_string("display.ui_style") ? config_string("display.ui_style") : "");
+			snprintf(prev_ui_theme, sizeof(prev_ui_theme), "%s",
+				config_string("display.ui_theme") ? config_string("display.ui_theme") : "default");
+			prev_hud_force = config_boolean("display.ui_theme_hud_force");
 			settings_each(screen, setting_changed_save);
 			platform_display_apply();
 			ui_maps_normalize_id(config_string("display.ui_map"), cur_ui_map, (long)sizeof(cur_ui_map));
 			snprintf(cur_ui_style, sizeof(cur_ui_style), "%s",
 				config_string("display.ui_style") ? config_string("display.ui_style") : "");
+			snprintf(cur_ui_theme, sizeof(cur_ui_theme), "%s",
+				config_string("display.ui_theme") ? config_string("display.ui_theme") : "default");
+			cur_hud_force = config_boolean("display.ui_theme_hud_force");
+			if (_stricmp(prev_ui_theme, cur_ui_theme) || prev_hud_force != cur_hud_force)
+				ui_theme_request_reload();
 			if (_stricmp(prev_ui_map, cur_ui_map) ||
 				_stricmp(prev_ui_style, cur_ui_style) ||
 				(is_ui_screen && cur_ui_map[0] && !ui_maps_active_is_custom()))
 			{
 				ui_maps_request_reload();
 			}
+		}
+		else if (!strcmp(name, "port ui theme export"))
+		{
+			char status[256];
+			struct widget_instance *screen = screen_of(widget);
+			struct widget_instance *help = named(screen, "help", 0);
+
+			ui_theme_export_starter("my_custom_theme", status, sizeof(status));
+			if (help)
+			{
+				wchar_t wide[256];
+				long i;
+
+				for (i = 0; i + 1 < (long)NUMBEROF(wide) && status[i]; i++)
+					wide[i] = (wchar_t)(unsigned char)status[i];
+				wide[i] = 0;
+				text_set_length(help, wide, (short)NUMBEROF(wide));
+			}
+			return TRUE;
+		}
+		else if (!strcmp(name, "port ui theme reload"))
+		{
+			ui_theme_request_reload();
+			return TRUE;
+		}
+		else if (!strcmp(name, "port ui edit start"))
+		{
+			ui_live_editor_toggle();
+			return TRUE;
 		}
 		else if (!strcmp(name, "port settings defaults"))
 		{

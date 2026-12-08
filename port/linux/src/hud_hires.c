@@ -24,6 +24,7 @@ zlib (port/third_party/zlib).
 */
 
 #include "hud_hires.h"
+#include "halo_ui_theme.h"
 #include "platform.h"
 #include "png_decode.h"
 #include "port_config.h"
@@ -35,6 +36,7 @@ zlib (port/third_party/zlib).
 #define HUD_HIRES_DECODE_AHEAD
 #include <pthread.h>
 #endif
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -42,8 +44,8 @@ zlib (port/third_party/zlib).
 long hud_hires_asset_at(unsigned long address, long width, long height);
 long hud_hires_asset_stock_custom_edition(unsigned long address, long width, long height, long asset);
 
-/* Include every embedded HUD and button style, including stick frames. */
-#define MAXIMUM_TEXTURES 256
+/* Include every embedded HUD, button, and custom theme texture. */
+#define MAXIMUM_TEXTURES 512
 /* a PNG's inflated rows and its texels, which are held at once: 128 MB for
 a 4096 by 4096 sheet (the largest shipped, 2048 by 2048, takes 32 MB), and
 no more for a small file that names a large size (a menus folder's) */
@@ -172,12 +174,75 @@ long hud_hires_asset_bitmap(long asset)
 	return hud_hires_embedded[asset].bitmap;
 }
 
+static unsigned int s_theme_reload_pending = 0;
+
+static int hud_hires_resolve_theme_png_path(long asset, char *out_rel, unsigned long out_size, int *out_match_stock_only)
+{
+	const struct hud_hires_embedded *embedded;
+	char explicit_png[128];
+	char candidate[256];
+	char resolved[1200];
+	int match_stock = 0;
+
+	if (out_match_stock_only)
+		*out_match_stock_only = 0;
+	if (asset < 0 || asset >= hud_hires_asset_count() || ui_theme_is_default_active())
+		return 0;
+	embedded = &hud_hires_embedded[asset];
+	if (ui_theme_hud_texture_for(embedded->tag, embedded->bitmap, explicit_png, sizeof(explicit_png), &match_stock))
+	{
+		if (strchr(explicit_png, '/') || strchr(explicit_png, '\\'))
+			snprintf(out_rel, (size_t)out_size, "%s", explicit_png);
+		else
+			snprintf(out_rel, (size_t)out_size, "hud/images/%s", explicit_png);
+		if (ui_theme_resolve_file(out_rel, resolved, sizeof(resolved)))
+		{
+			if (out_match_stock_only)
+				*out_match_stock_only = match_stock;
+			return 1;
+		}
+		if (ui_theme_resolve_file(explicit_png, resolved, sizeof(resolved)))
+		{
+			snprintf(out_rel, (size_t)out_size, "%s", explicit_png);
+			if (out_match_stock_only)
+				*out_match_stock_only = match_stock;
+			return 1;
+		}
+	}
+	if (embedded->name && embedded->name[0])
+	{
+		static char const *const folders[] = { "hud/images", "titles", "buttons" };
+		int f;
+
+		for (f = 0; f < 3; f++)
+		{
+			snprintf(candidate, sizeof(candidate), "%s/%s.png", folders[f], embedded->name);
+			if (ui_theme_resolve_file(candidate, resolved, sizeof(resolved)))
+			{
+				snprintf(out_rel, (size_t)out_size, "%s", candidate);
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
+
+int hud_hires_asset_has_theme_override(long asset)
+{
+	char rel[256];
+	int match_stock = 0;
+
+	return hud_hires_resolve_theme_png_path(asset, rel, sizeof(rel), &match_stock);
+}
+
 /* whether the texture can stand for a bitmap of this size: a whole multiple
-of it, the same both ways */
+of it, the same both ways (or any positive size for an active theme override) */
 long hud_hires_asset_fits(long asset, long width, long height)
 {
 	const struct hud_hires_embedded *embedded = &hud_hires_embedded[asset];
 
+	if (width > 0 && height > 0 && hud_hires_asset_has_theme_override(asset))
+		return 1;
 	return width > 0 && height > 0 && embedded->width % width == 0 && embedded->height % height == 0 &&
 		embedded->width / width == embedded->height / height && embedded->width / width > 1;
 }
@@ -188,14 +253,21 @@ unsigned long hud_hires_settings_changed(void)
 {
 	static unsigned long read_at = (unsigned long)-1;
 	static unsigned long previous;
-	unsigned long current, changed;
+	unsigned long current, changed = 0;
 
-	if (read_at == config_changes()) return 0;
-	current = (config_boolean("display.high_res_hud") ? 1UL : 0UL) |
-		(config_boolean("display.high_res_text") ? 2UL : 0UL);
-	changed = read_at == (unsigned long)-1 ? 0 : previous ^ current;
-	read_at = config_changes();
-	previous = current;
+	if (s_theme_reload_pending)
+	{
+		s_theme_reload_pending = 0;
+		changed |= 3UL;
+	}
+	if (read_at != config_changes())
+	{
+		current = (config_boolean("display.high_res_hud") ? 1UL : 0UL) |
+			(config_boolean("display.high_res_text") ? 2UL : 0UL);
+		changed |= (read_at == (unsigned long)-1 ? 0UL : previous ^ current);
+		read_at = config_changes();
+		previous = current;
+	}
 	return changed;
 }
 
@@ -228,7 +300,15 @@ long hud_hires_override_find(unsigned long address, unsigned long width, unsigne
 	if (!(hud_hires_embedded[asset].title ? titles_enabled : hud_enabled))
 		return -1;
 	/* (a Custom Edition map's stock HUD bitmap, laid out as this texture's,
-	has its own pixels) */
+	has its own pixels; bypass stock CRC check when theme explicitly overrides or force-HUD is enabled) */
+	{
+		char theme_rel[256];
+		int match_stock_only = 0;
+		int has_theme = hud_hires_resolve_theme_png_path(asset, theme_rel, sizeof(theme_rel), &match_stock_only);
+
+		if (has_theme && (config_boolean("display.ui_theme_hud_force") || !match_stock_only))
+			return asset;
+	}
 	if (hud_hires_asset_stock_custom_edition(address, (long)width, (long)height, asset))
 	{
 		const struct hud_hires_embedded *embedded = &hud_hires_embedded[asset];
@@ -493,7 +573,7 @@ unsigned char *hud_hires_upscale_pixels(const unsigned char *bgra, unsigned long
 static unsigned char *png_decode(const unsigned char *data, unsigned long size,
 	unsigned long *png_width, unsigned long *png_height)
 {
-	unsigned char *pixels = png_decode_rgba(data, size, 0, 8192, MAXIMUM_DECODED_SIZE, png_width, png_height);
+	unsigned char *pixels = png_decode_rgba_flexible(data, size, 0, 8192, MAXIMUM_DECODED_SIZE, png_width, png_height);
 	unsigned long width, height, decoded_bytes;
 
 	if (!pixels && png_decode_ihdr(data, size, &width, &height, NULL, &decoded_bytes) &&
@@ -501,6 +581,16 @@ static unsigned char *png_decode(const unsigned char *data, unsigned long size,
 		platform_log("png: %lux%lu is too large to decode (more than %lu MB)", width, height,
 			MAXIMUM_DECODED_SIZE >> 20);
 	return pixels;
+}
+
+unsigned char *hud_hires_decode_png_rgba(const unsigned char *data, unsigned long size,
+	unsigned long *out_w, unsigned long *out_h)
+{
+	if (!out_w || !out_h)
+		return NULL;
+	*out_w = 0;
+	*out_h = 0;
+	return png_decode(data, size, out_w, out_h);
 }
 
 /* a GL texture of a decoded PNG's texels (which it frees), as below */
@@ -784,7 +874,24 @@ unsigned int hud_hires_override_texture(long asset, unsigned long *levels)
 		pthread_mutex_unlock(&decode_lock);
 #endif
 		if (!decoded)
-			pixels = png_decode((const unsigned char *)embedded->png, embedded->png_size, &width, &height);
+		{
+			char theme_rel[256];
+			int match_stock_only = 0;
+
+			if (hud_hires_resolve_theme_png_path(asset, theme_rel, sizeof(theme_rel), &match_stock_only))
+			{
+				unsigned long tsz = 0;
+				unsigned char *tbytes = ui_theme_read_file(theme_rel, &tsz);
+
+				if (tbytes)
+				{
+					pixels = png_decode(tbytes, tsz, &width, &height);
+					free(tbytes);
+				}
+			}
+			if (!pixels)
+				pixels = png_decode((const unsigned char *)embedded->png, embedded->png_size, &width, &height);
+		}
 		textures[asset].texture = png_pixels_texture(pixels, width, height, &textures[asset].levels);
 	}
 	if (!textures[asset].texture)
@@ -824,7 +931,25 @@ static void *decode_thread_main(void *unused)
 		}
 		textures[asset].decode_state = _decode_decoding;
 		pthread_mutex_unlock(&decode_lock);
-		pixels = png_decode((const unsigned char *)embedded->png, embedded->png_size, &width, &height);
+		{
+			char theme_rel[256];
+			int match_stock_only = 0;
+
+			pixels = NULL;
+			if (hud_hires_resolve_theme_png_path(asset, theme_rel, sizeof(theme_rel), &match_stock_only))
+			{
+				unsigned long tsz = 0;
+				unsigned char *tbytes = ui_theme_read_file(theme_rel, &tsz);
+
+				if (tbytes)
+				{
+					pixels = png_decode(tbytes, tsz, &width, &height);
+					free(tbytes);
+				}
+			}
+			if (!pixels)
+				pixels = png_decode((const unsigned char *)embedded->png, embedded->png_size, &width, &height);
+		}
 		pthread_mutex_lock(&decode_lock);
 		textures[asset].pixels = pixels;
 		textures[asset].width = width;
@@ -954,6 +1079,30 @@ void hud_hires_map_loaded(const long *assets, long count)
 	(void)assets;
 	(void)count;
 #endif
+}
+
+void hud_hires_reload_theme(void)
+{
+	long asset;
+	int gl_ready = xgpu_gl_ready();
+
+	hud_hires_map_unloaded();
+	for (asset = 0; asset < MAXIMUM_TEXTURES; asset++)
+	{
+		if (textures[asset].texture && gl_ready)
+		{
+			GLuint tex = (GLuint)textures[asset].texture;
+			glDeleteTextures(1, &tex);
+		}
+		textures[asset].texture = 0;
+		textures[asset].levels = 0;
+		textures[asset].failed = 0;
+		textures[asset].other_pixels_logged = 0;
+		textures[asset].decodes = 0;
+	}
+	if (gl_ready)
+		xgpu_gl_state_invalidate();
+	s_theme_reload_pending = 1;
 }
 
 int hud_hires_asset_is_title(long asset)

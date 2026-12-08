@@ -1,0 +1,163 @@
+/*
+HALO_UI_THEME.H
+
+Theme pack discovery, layered file fallback, color overrides, starter pack
+export, hot-reload trigger polling, and XML layout overrides for HUD,
+overlays, and menus (port/linux/src/ui_theme.c).
+
+Themes live in <data_root>/Faber_data/themes/<id>/ alongside the built-in
+"default" theme (embedded assets). All overrides are 100% client-side.
+*/
+
+#ifndef HALO_UI_THEME_H
+#define HALO_UI_THEME_H
+
+#define UI_THEME_MAX_THEMES 64
+#define UI_THEME_ID_MAX 64
+#define UI_THEME_MAX_HUD_OVERRIDES 64
+#define UI_THEME_MAX_HUD_TEXTURES 128
+#define UI_THEME_MAX_OVERLAY_OVERRIDES 48
+#define UI_THEME_MAX_MENU_OVERRIDES 512
+
+enum ui_theme_color_slot
+{
+	UI_THEME_COLOR_ACCENT = 0,
+	UI_THEME_COLOR_PANEL_FILL = 1,
+	UI_THEME_COLOR_PANEL_BOTTOM = 2,
+	UI_THEME_COLOR_TEXT = 3,
+	UI_THEME_COLOR_SELECTED = 4,
+	UI_THEME_COLOR_BORDER = 5,
+	UI_THEME_COLOR_SLOT_COUNT
+};
+
+enum ui_theme_anchor
+{
+	UI_THEME_ANCHOR_UNCHANGED = -1,
+	UI_THEME_ANCHOR_TOP_LEFT = 0,
+	UI_THEME_ANCHOR_TOP_RIGHT = 1,
+	UI_THEME_ANCHOR_BOTTOM_LEFT = 2,
+	UI_THEME_ANCHOR_BOTTOM_RIGHT = 3,
+	UI_THEME_ANCHOR_CENTER = 4
+};
+
+struct ui_theme_hud_override
+{
+	char id[64];
+	int anchor; /* UI_THEME_ANCHOR_* */
+	int has_offset_x;
+	short offset_x;
+	int has_offset_y;
+	short offset_y;
+	int has_scale;
+	float scale_x;
+	float scale_y;
+	int has_tint;
+	unsigned long tint_argb;
+	int hidden;
+	int match_stock_only; /* -1 unset, 0 false, 1 true */
+	char png_override[128];
+};
+
+struct ui_theme_overlay_override
+{
+	char id[64];
+	int anchor; /* UI_THEME_ANCHOR_* */
+	int has_x;
+	short x;
+	int has_y;
+	short y;
+	int has_w;
+	short w;
+	int has_h;
+	short h;
+	int has_scale;
+	float scale;
+	int has_bg;
+	unsigned long bg_argb;
+	int has_border;
+	unsigned long border_argb;
+	int has_text;
+	unsigned long text_argb;
+	int hidden;
+	int side; /* 0 default, 1 left, 2 right */
+	char png[128];
+};
+
+struct ui_theme_menu_widget_edit
+{
+	char widget[160];
+	char parent[160];
+	char child[160];
+	int has_x;
+	long x;
+	int has_y;
+	long y;
+	int has_left;
+	long left;
+	int has_top;
+	long top;
+	int has_width;
+	long width;
+	int has_height;
+	long height;
+	int has_color;
+	char color[16];
+	int has_bitmap;
+	char bitmap[160];
+	int has_png;
+	char png[160];
+	int has_hidden;
+	int hidden;
+};
+
+/* Lifecycle & discovery */
+void ui_theme_init(void);
+void ui_theme_scan(void);
+long ui_theme_count(void);
+char const *ui_theme_id(long index);
+char const *ui_theme_name(long index);
+char const *ui_theme_author(long index);
+char const *ui_theme_version(long index);
+char const *ui_theme_description(long index);
+char const *ui_theme_inherits(long index);
+char const *ui_theme_active_id(void);
+int ui_theme_is_default_active(void);
+
+/* File resolution (active -> inherits -> NULL) */
+int ui_theme_resolve_file(char const *rel_path, char *out_path, unsigned long out_size);
+unsigned char *ui_theme_read_file(char const *rel_path, unsigned long *out_size);
+int ui_theme_write_file(char const *rel_path, void const *data, unsigned long size);
+int ui_theme_ensure_editable_active(char *out_id, unsigned long out_size);
+int ui_theme_export_starter(char const *theme_id, char *status_out, unsigned long status_size);
+
+/* Color overrides */
+int ui_theme_color_override(int slot, unsigned long *out_argb);
+
+/* Reload & external trigger */
+void ui_theme_request_reload(void);
+int ui_theme_consume_reload_requested(void);
+unsigned long ui_theme_generation(void);
+void ui_theme_poll_external_trigger(void);
+void ui_theme_reload_all_configs(void);
+
+/* HUD layout & texture overrides (hud/hud_layout.xml) */
+void ui_theme_hud_reload(void);
+struct ui_theme_hud_override const *ui_theme_hud_get(char const *id);
+struct ui_theme_hud_override *ui_theme_hud_get_mut(char const *id);
+int ui_theme_hud_save_xml(void);
+int ui_theme_hud_texture_for(char const *tag, long bitmap, char *out_png, unsigned long out_size,
+	int *out_match_stock_only);
+
+/* Overlays layout overrides (overlays/overlays.xml) */
+void ui_theme_overlays_reload(void);
+struct ui_theme_overlay_override const *ui_theme_overlay_get(char const *id);
+struct ui_theme_overlay_override *ui_theme_overlay_get_mut(char const *id);
+int ui_theme_overlays_save_xml(void);
+
+/* Editable menu overrides buffer (menus/overrides.xml) for [F7] UI Forge Mode */
+void ui_theme_menu_edits_clear(void);
+void ui_theme_menu_edits_reload(void);
+struct ui_theme_menu_widget_edit *ui_theme_menu_edit_get_mut(char const *widget_name);
+int ui_theme_menu_edits_save_xml(void);
+
+#endif /* HALO_UI_THEME_H */

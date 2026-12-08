@@ -412,7 +412,13 @@ symbols in this file:
 #include "mcc_main.h" /* port: port/linux/game/mcc_main.h */
 #include "custom_edition_maps.h" /* port: main_script_map_name, a Custom Edition campaign's maps */
 #include "ui_maps.h" /* port: port/linux/game/ui_maps.c */
+#include "halo_ui_theme.h" /* port: port/linux/src/ui_theme.c */
+#include "halo_menus.h" /* port: port/linux/src/menu_files.c */
 #include "view_fov.h" /* port: display.fov, before the projection and culling */
+
+extern void text_hires_reload_theme(void); /* port: port/linux/src/text_hires.c */
+extern void hud_hires_reload_theme(void); /* port: port/linux/src/hud_hires.c */
+extern void platform_menu_cursor_reload(void); /* port: port/linux/src/sdl_platform.c */
 
 #if defined(HALO_WINDOWS) || defined(HALO_ANDROID) || defined(__linux__)
 #define HALO_NATIVE_BUILD_INFO 1
@@ -4045,6 +4051,29 @@ static boolean main_loop_iteration(
 			if (main_globals.load_core)
 			{
 				main_load_core_private();
+			}
+
+			/* port: poll external UI theme reload trigger (.reload_trigger) and apply theme changes */
+			ui_theme_poll_external_trigger();
+			if (ui_theme_consume_reload_requested())
+			{
+				ui_theme_reload_all_configs();
+				halo_menus_reload();
+				hud_hires_reload_theme();
+				text_hires_reload_theme();
+				platform_menu_cursor_reload();
+				firefight_social_reload_theme();
+				forge_ui_theme_reload();
+				if (main_globals.main_menu_scenario_loaded)
+				{
+					ui_widgets_close_all();
+					if (!main_map_load_failed)
+						game_dispose_from_old_map();
+					main_map_load_failed = TRUE;
+					game_unload();
+					main_menu_unload();
+					main_globals.want_to_be_at_main_menu = TRUE;
+				}
 			}
 
 			/* port: hot-reload main menu when UI map or style changed (port/linux/game/ui_maps.c) */

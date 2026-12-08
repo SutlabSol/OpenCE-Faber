@@ -244,6 +244,15 @@ SCREENS = {
             ("UI STYLE:", "display.ui_style",
              [("AUTO", "auto"), ("MAP STYLE", "map"), ("OPENCE STYLE", "opence")],
              "AUTO: OpenCE redraws on stock ui.map, Map Style\non custom maps. MAP STYLE uses the map's 2D art.", None),
+            ("UI THEME:", "display.ui_theme", [("DEFAULT (FABERCE)", "default")],
+             "Choose a custom UI/HUD theme pack from\nFaber_data/themes/.", None),
+            ("FORCE HUD THEME:", "display.ui_theme_hud_force", ON_OFF,
+             "Apply theme HUD PNGs on custom maps even when\nthe map uses modified HUD bitmaps.", None),
+        ],
+        "actions": [
+            ("LIVE UI EDIT MODE [F7]", "ui_edit_mode", "port ui edit start", None),
+            ("EXPORT STARTER THEME PACK", "ui_theme_export", "port ui theme export", None),
+            ("RELOAD ACTIVE THEME [F8]", "ui_theme_reload", "port ui theme reload", None),
         ],
     },
     "forge_settings": {
@@ -871,6 +880,8 @@ CONTROL_ROWS = 12
 
 # the settings whose rows have the wider spinner (a device's name)
 WIDE_SETTINGS = {"audio.output_device", "audio.input_device", "display.ui_map", "display.ui_style",
+                 "display.ui_theme",
+                 "forge.ui_position", "forge.selection_mode", "forge.radial_visibility", "forge.radial_bind",
                  "forge.ui_position", "forge.selection_mode", "forge.radial_visibility", "forge.radial_bind",
                  "streamer.slurs", "streamer.swearing",
                  "streamer.insults", "network.listings", "network.browser_maps", "network.browser_sort",
@@ -1117,7 +1128,8 @@ def _setting_screen(folder: str, spec: dict) -> list:
                 places[name] += 1
             rows += _placed(row, platform, members, places)
         else:
-            rows.append((row, platform, place + 1 + index))
+            place += 1
+            rows.append((row, platform, place))
         extra += _widget(row, [("width", 512), ("height", 28), ("flags", "pass_unhandled_to_focused_child"),
                                ("bitmap", "bitmaps/option_bkds"), ("color", "#FF2896FF"), ("platform", platform)],
                          [f'<on event="a" open="{target}"/>', f'<on event="start" open="{target}"/>',
@@ -1127,12 +1139,33 @@ def _setting_screen(folder: str, spec: dict) -> list:
                          [("type", "text"), ("controller", 1), ("width", 512), ("height", 22),
                           ("string_list", f"{base}/labels"), ("string_index", len(spec["rows"]) + index),
                           ("font", "ui\\large_ui"), ("color", "#FF2896FF"), ("text_x", 13), ("text_y", 4)], [])
+    for a_idx, (label, key, func_name, platform) in enumerate(spec.get("actions", ())):
+        row = f"{base}/op_{key}"
+        if spec.get("platform_places"):
+            members = platform.split() if platform else list(places)
+            for name in members:
+                places[name] += 1
+            rows += _placed(row, platform, members, places)
+        else:
+            place += 1
+            rows.append((row, platform, place))
+        extra += _widget(row, [("width", 512), ("height", 28), ("flags", "pass_unhandled_to_focused_child"),
+                               ("bitmap", "bitmaps/option_bkds"), ("color", "#FF2896FF"), ("platform", platform)],
+                         [f'<on event="a" run="{func_name}"/>', f'<on event="start" run="{func_name}"/>',
+                          '<on event="left_mouse" run="mouse emit accept event"/>',
+                          f'<child widget="{base}/{key}_label"/>'])
+        extra += _widget(f"{base}/{key}_label",
+                         [("type", "text"), ("controller", 1), ("width", 512), ("height", 22),
+                          ("string_list", f"{base}/labels"),
+                          ("string_index", len(spec["rows"]) + len(spec.get("categories", ())) + a_idx),
+                          ("font", "ui\\large_ui"), ("color", "#FF2896FF"), ("text_x", 13), ("text_y", 4)], [])
     extra += _button(f"{base}/button_defaults", 3, ['<on event="a" run="port settings defaults"/>',
                                                     '<on event="start" run="port settings defaults"/>'])
     extra += _button(f"{base}/button_ok", 1, ['<on event="a" run="port settings save" back="true"/>',
                                               '<on event="start" run="port settings save" back="true"/>'])
     extra += _strings(f"{base}/labels", [label for label, *_ in spec["rows"]] +
-                      [label for label, *_ in spec.get("categories", ())])
+                      [label for label, *_ in spec.get("categories", ())] +
+                      [label for label, *_ in spec.get("actions", ())])
     if spec.get("words"):
         extra += _strings(f"{base}/words", spec["words"])
     # (the help of the row whose label is string n is n + 1: the buttons' is 0)

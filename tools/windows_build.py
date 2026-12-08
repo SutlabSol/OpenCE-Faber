@@ -806,6 +806,19 @@ def stage_windows_release_faber_data(target_dir: Path, root: Path = Path(".")) -
         armor_dst = faber_data / "cosmetics/armor_packs"
         armor_dst.mkdir(parents=True, exist_ok=True)
         shutil.copy2(armor_readme, armor_dst / "README.txt")
+    studio_src = root / "tools/ui_theme_studio"
+    if studio_src.is_dir():
+        studio_dst = faber_data / "tools/ui_theme_studio"
+        studio_dst.mkdir(parents=True, exist_ok=True)
+        for fname in ("server.py", "index.html", "style.css", "app.js", "Launch_UI_Studio.bat"):
+            f = studio_src / fname
+            if f.is_file():
+                shutil.copy2(f, studio_dst / fname)
+        (target_dir / "Launch_UI_Studio.bat").write_text(
+            "@echo off\r\ncall \"%~dp0Faber_data\\tools\\ui_theme_studio\\Launch_UI_Studio.bat\" %*\r\n",
+            encoding="utf-8",
+        )
+    (faber_data / "themes").mkdir(parents=True, exist_ok=True)
 
 
 def stage_windows_package(root: Path = Path(".")) -> None:
@@ -851,6 +864,19 @@ def stage_windows_package(root: Path = Path(".")) -> None:
     credits_src = root / "port/forge/assets/credits.md"
     if credits_src.is_file():
         shutil.copy2(credits_src, faber_data / "credits.md")
+    studio_src = root / "tools/ui_theme_studio"
+    if studio_src.is_dir():
+        studio_dst = faber_data / "tools/ui_theme_studio"
+        studio_dst.mkdir(parents=True, exist_ok=True)
+        for fname in ("server.py", "index.html", "style.css", "app.js", "Launch_UI_Studio.bat"):
+            f = studio_src / fname
+            if f.is_file():
+                shutil.copy2(f, studio_dst / fname)
+        (build / "Launch_UI_Studio.bat").write_text(
+            "@echo off\r\ncall \"%~dp0Faber_data\\tools\\ui_theme_studio\\Launch_UI_Studio.bat\" %*\r\n",
+            encoding="utf-8",
+        )
+    (faber_data / "themes").mkdir(parents=True, exist_ok=True)
     stage_windows_companion_files(build, root)
     exe_src = build / "FaberCE.exe"
     sdl_src = build / "SDL3.dll"

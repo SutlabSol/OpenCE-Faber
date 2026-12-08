@@ -88,6 +88,7 @@ symbols in this file:
 #include "interface/hud.h"
 #include "mcc_hud_draw.h" /* port: port/linux/game/mcc_hud_draw.c */
 #include "custom_edition_hud_scale.h" /* port: port/linux/game/custom_edition_hud_scale.c */
+#include "hud_theme_bridge.h" /* port: port/linux/game/hud_theme_bridge.c */
 #include "interface/hud_definitions.h"
 #include "interface/hud_messaging.h"
 #include "interface/hud_unit.h"
@@ -1615,6 +1616,10 @@ void hud_draw_screen(
 		{
 			motion_sensor_tick();
 		}
+
+		/* port: reset per-frame HUD theme rect tracker once per frame */
+		if (render.local_player_index == local_player_get_next(NONE))
+			hud_theme_frame_begin();
 
 		/* port: skull: Blind, no HUD (port/linux/game/skulls.c) */
 		if (hud_scripted_globals->show_hud && !skull_active(_skull_blind))

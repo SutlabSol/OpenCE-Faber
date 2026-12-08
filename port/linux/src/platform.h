@@ -276,5 +276,11 @@ void platform_filetime_to_unix_time(const FILETIME *file_time, unsigned long *se
 /* ---------- window geometry & foreground control (sdl_platform.c) */
 int platform_window_get_rect(int *left, int *top, int *width, int *height);
 int platform_window_control(int always_on_top_mode, int focus);
+void platform_menu_cursor_reload(void);
+/* Native desktop PNG picker for [F7] UI Edit Mode: starts dialog (non-blocking)
+and polls result; call with out_path to poll, or start=1 to open dialog.
+Returns 1 when a path was chosen, -1 if cancelled/unavailable, 0 while pending. */
+int platform_pick_png_file(int start_dialog, char *out_path, unsigned long out_size);
+int platform_ui_pointer_left_down(void);
 
 #endif

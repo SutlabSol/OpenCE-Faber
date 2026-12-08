@@ -33,6 +33,8 @@
 #include "menu_chief.h"
 #include "halo_overlay_menu.h"
 #include "faber_armor.h"
+#include "halo_ui_theme.h"
+#include "hud_theme_bridge.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -1583,10 +1585,19 @@ boolean menu_chief_draw_loadout(
 
 	ui_off = (short)halo_screen_ui_offset_current();
 	look_y = controlled ? 0.0f : kit->centre.y;
-	panel.x0 = (short)(x0 + ui_off);
-	panel.y0 = y0;
-	panel.x1 = (short)(x1 + ui_off);
-	panel.y1 = y1;
+	{
+		struct ui_theme_overlay_override const *ov = ui_theme_overlay_get("armor_showcase");
+
+		if (ov && ov->hidden)
+			return TRUE;
+		panel.x0 = (short)(x0 + ui_off + (ov && ov->has_x ? ov->x : 0));
+		panel.y0 = (short)(y0 + (ov && ov->has_y ? ov->y : 0));
+		panel.x1 = (short)((ov && ov->has_w && ov->w > 16) ? (panel.x0 + ov->w) : (x1 + ui_off + (ov && ov->has_x ? ov->x : 0)));
+		panel.y1 = (short)((ov && ov->has_h && ov->h > 16) ? (panel.y0 + ov->h) : (y1 + (ov && ov->has_y ? ov->y : 0)));
+		hud_theme_record_rect("armor_showcase", 1,
+			(short)(panel.x0 - ui_off), panel.y0,
+			(short)(panel.x1 - ui_off), panel.y1);
+	}
 	distance = kit->height * 0.62f / (real)tan(VIEW_VERTICAL_ANGLE * 0.5f);
 	render.camera.position.x = kit->centre.x + (real)cos(VIEW_ANGLE_AROUND) * distance;
 	render.camera.position.y = look_y + (real)sin(VIEW_ANGLE_AROUND) * distance;

@@ -48,6 +48,9 @@ Halo 1 CE-styled Firefight HUD module:
 #include "campaign_score.h"
 #include "campaign_medals.h"
 #include "ui_maps.h"
+#include "halo_ui_theme.h"
+#include "../src/hud_hires.h"
+#include "hud_theme_bridge.h"
 #include "bitmaps/bitmaps.h"
 #include "bitmaps/bitmap_group.h"
 #include "interface/ui_widget.h"
@@ -686,9 +689,24 @@ static void draw_generator_bars(
 	real card_w = 136.0f;
 	real card_h = 24.0f;
 	short g;
+	struct ui_theme_overlay_override const *ov;
 
 	if (ff_state.generator_count <= 0)
 		return;
+	ov = ui_theme_overlay_get("firefight_generators");
+	if (ov && ov->hidden)
+		return;
+	if (ov)
+	{
+		if (ov->has_x) base_x += (real)ov->x;
+		if (ov->has_y) base_y += (real)ov->y;
+		if (ov->has_scale) { card_w *= ov->scale; card_h *= ov->scale; }
+	}
+	hud_theme_record_rect("firefight_generators", 1,
+		(short)(vx0 + base_x * scale),
+		(short)(vy0 + base_y * scale),
+		(short)(vx0 + (base_x + card_w) * scale),
+		(short)(vy0 + (base_y + (card_h + 4.0f) * ff_state.generator_count) * scale));
 
 	for (g = 0; g < ff_state.generator_count && g < FIREFIGHT_MAX_GENERATORS; g++)
 	{
@@ -1125,13 +1143,30 @@ void firefight_hud_draw(void)
 
 	/* 1. Bottom-Left Firefight Status Panel (placed above the motion sensor, Halo CE objective box style) */
 	panel_y = 480.0f - 140.0f - panel_h;
-	draw_wave_progress_pips_and_skulls(font_index, line_height, vx0, vy0, scale, panel_x, panel_y, panel_w);
-	ff_draw_box(
-		vx0, vy0, scale,
-		panel_x, panel_y, panel_x + panel_w, panel_y + panel_h,
-		18.0f,
-		(ff_state.shared_lives_remaining >= 0 && ff_state.shared_lives_remaining <= 1) ? FF_HUD_WARN_FILL : FF_HUD_PANEL_FILL,
-		(ff_state.shared_lives_remaining >= 0 && ff_state.shared_lives_remaining <= 1) ? FF_HUD_WARN_EDGE : FF_HUD_PANEL_EDGE);
+	{
+		struct ui_theme_overlay_override const *ov = ui_theme_overlay_get("firefight_status");
+		pixel32 fill_c = (ff_state.shared_lives_remaining >= 0 && ff_state.shared_lives_remaining <= 1) ? FF_HUD_WARN_FILL : FF_HUD_PANEL_FILL;
+		pixel32 edge_c = (ff_state.shared_lives_remaining >= 0 && ff_state.shared_lives_remaining <= 1) ? FF_HUD_WARN_EDGE : FF_HUD_PANEL_EDGE;
+
+		if (ov)
+		{
+			if (ov->has_x) panel_x += (real)ov->x;
+			if (ov->has_y) panel_y += (real)ov->y;
+			if (ov->has_bg) fill_c = (pixel32)ov->bg_argb;
+			if (ov->has_border) edge_c = (pixel32)ov->border_argb;
+		}
+		if (!ov || !ov->hidden)
+		{
+			hud_theme_record_rect("firefight_status", 1,
+				(short)(vx0 + panel_x * scale),
+				(short)(vy0 + panel_y * scale),
+				(short)(vx0 + (panel_x + panel_w) * scale),
+				(short)(vy0 + (panel_y + panel_h) * scale));
+			draw_wave_progress_pips_and_skulls(font_index, line_height, vx0, vy0, scale, panel_x, panel_y, panel_w);
+			ff_draw_box(
+				vx0, vy0, scale,
+				panel_x, panel_y, panel_x + panel_w, panel_y + panel_h,
+				18.0f, fill_c, edge_c);
 
 	/* Row 1 (Header Strip): SET X RND Y WAVE Z  |  TIME MM:SS */
 	if (ff_state.in_bonus_round)
@@ -1193,6 +1228,8 @@ void firefight_hud_draw(void)
 	ff_draw_text(font_index, line_height, vx0, vy0, scale,
 		line3_right, panel_x + 134.0f, panel_x + panel_w - 7.0f, panel_y + 39.0f,
 		0.51f, _ff_text_right, &cyan);
+		}
+	}
 
 	/* 2. Pre-Round Preparation Countdown Banner */
 	if (prep_phase && ff_state.phase_timer_ticks > 0)
@@ -4042,12 +4079,30 @@ static void ff_release_social_ui_textures(void)
 	}
 }
 
+void firefight_social_reload_theme(void)
+{
+	ff_release_social_ui_textures();
+}
+
 static struct bitmap_data *ff_get_social_ui_bitmap(int tex_idx)
 {
+	static char const *const social_png_names[_social_tex_count] = {
+		"social/panel_header.png",
+		"social/panel_plain.png",
+		"social/drawer_right.png",
+		"social/side_tab_normal.png",
+		"social/side_tab_focus.png",
+		"social/pill_normal.png",
+		"social/pill_active.png",
+		"social/btn_normal.png",
+		"social/btn_focus.png",
+		"social/icons.png"
+	};
 	struct mcc_compressed_blob blob;
-	short w, h;
-	pixel32 *raw_pixels;
+	short w = 0, h = 0;
+	pixel32 *raw_pixels = NULL;
 	D3DLOCKED_RECT locked_rect;
+	unsigned long raw_size_bytes = 0;
 
 	if (tex_idx < 0 || tex_idx >= _social_tex_count || !global_d3d_device)
 		return NULL;
@@ -4061,88 +4116,135 @@ static struct bitmap_data *ff_get_social_ui_bitmap(int tex_idx)
 	if (s_social_ui_bitmaps[tex_idx].hardware_format)
 		return &s_social_ui_bitmaps[tex_idx];
 
-	switch (tex_idx)
 	{
-		case _social_tex_panel_header:
-			w = SOCIAL_PANEL_W;
-			h = SOCIAL_PANEL_H;
-			blob.data = g_social_panel_header_z;
-			blob.comp_size = G_SOCIAL_PANEL_HEADER_Z_SIZE;
-			blob.raw_size = G_SOCIAL_PANEL_HEADER_RAW_SIZE;
-			break;
-		case _social_tex_panel_plain:
-			w = SOCIAL_PANEL_W;
-			h = SOCIAL_PANEL_H;
-			blob.data = g_social_panel_plain_z;
-			blob.comp_size = G_SOCIAL_PANEL_PLAIN_Z_SIZE;
-			blob.raw_size = G_SOCIAL_PANEL_PLAIN_RAW_SIZE;
-			break;
-		case _social_tex_drawer_right:
-			w = SOCIAL_PANEL_W;
-			h = SOCIAL_PANEL_H;
-			blob.data = g_social_drawer_right_z;
-			blob.comp_size = G_SOCIAL_DRAWER_RIGHT_Z_SIZE;
-			blob.raw_size = G_SOCIAL_DRAWER_RIGHT_RAW_SIZE;
-			break;
-		case _social_tex_side_tab_normal:
-			w = SOCIAL_SIDE_TAB_W;
-			h = SOCIAL_SIDE_TAB_H;
-			blob.data = g_social_side_tab_normal_z;
-			blob.comp_size = G_SOCIAL_SIDE_TAB_NORMAL_Z_SIZE;
-			blob.raw_size = G_SOCIAL_SIDE_TAB_NORMAL_RAW_SIZE;
-			break;
-		case _social_tex_side_tab_focus:
-			w = SOCIAL_SIDE_TAB_W;
-			h = SOCIAL_SIDE_TAB_H;
-			blob.data = g_social_side_tab_focus_z;
-			blob.comp_size = G_SOCIAL_SIDE_TAB_FOCUS_Z_SIZE;
-			blob.raw_size = G_SOCIAL_SIDE_TAB_FOCUS_RAW_SIZE;
-			break;
-		case _social_tex_pill_normal:
-			w = SOCIAL_BAR_W;
-			h = SOCIAL_BAR_H;
-			blob.data = g_social_pill_normal_z;
-			blob.comp_size = G_SOCIAL_PILL_NORMAL_Z_SIZE;
-			blob.raw_size = G_SOCIAL_PILL_NORMAL_RAW_SIZE;
-			break;
-		case _social_tex_pill_active:
-			w = SOCIAL_BAR_W;
-			h = SOCIAL_BAR_H;
-			blob.data = g_social_pill_active_z;
-			blob.comp_size = G_SOCIAL_PILL_ACTIVE_Z_SIZE;
-			blob.raw_size = G_SOCIAL_PILL_ACTIVE_RAW_SIZE;
-			break;
-		case _social_tex_btn_normal:
-			w = SOCIAL_BAR_W;
-			h = SOCIAL_BAR_H;
-			blob.data = g_social_btn_normal_z;
-			blob.comp_size = G_SOCIAL_BTN_NORMAL_Z_SIZE;
-			blob.raw_size = G_SOCIAL_BTN_NORMAL_RAW_SIZE;
-			break;
-		case _social_tex_btn_focus:
-			w = SOCIAL_BAR_W;
-			h = SOCIAL_BAR_H;
-			blob.data = g_social_btn_focus_z;
-			blob.comp_size = G_SOCIAL_BTN_FOCUS_Z_SIZE;
-			blob.raw_size = G_SOCIAL_BTN_FOCUS_RAW_SIZE;
-			break;
-		case _social_tex_icons:
-		default:
-			w = SOCIAL_ICON_ATLAS_W;
-			h = SOCIAL_ICON_ATLAS_H;
-			blob.data = g_social_icon_atlas_z;
-			blob.comp_size = G_SOCIAL_ICON_ATLAS_Z_SIZE;
-			blob.raw_size = G_SOCIAL_ICON_ATLAS_RAW_SIZE;
-			break;
+		unsigned long tsz = 0;
+		unsigned char *tbytes = ui_theme_read_file(social_png_names[tex_idx], &tsz);
+
+		if (tbytes && tsz)
+		{
+			unsigned long pw = 0, ph = 0;
+			unsigned char *rgba = hud_hires_decode_png_rgba(tbytes, tsz, &pw, &ph);
+
+			free(tbytes);
+			if (rgba && pw > 0 && ph > 0 && pw <= 4096 && ph <= 4096)
+			{
+				unsigned long count = pw * ph;
+				unsigned long p;
+
+				raw_pixels = (pixel32 *)malloc(count * sizeof(pixel32));
+				if (raw_pixels)
+				{
+					for (p = 0; p < count; p++)
+					{
+						unsigned char r = rgba[p * 4 + 0];
+						unsigned char g = rgba[p * 4 + 1];
+						unsigned char b = rgba[p * 4 + 2];
+						unsigned char a = rgba[p * 4 + 3];
+						raw_pixels[p] = ((pixel32)a << 24) | ((pixel32)r << 16) | ((pixel32)g << 8) | (pixel32)b;
+					}
+					w = (short)pw;
+					h = (short)ph;
+					raw_size_bytes = count * 4UL;
+				}
+				free(rgba);
+			}
+			else
+			{
+				free(rgba);
+			}
+		}
+		else
+		{
+			free(tbytes);
+		}
 	}
 
-	raw_pixels = (pixel32 *)malloc((size_t)blob.raw_size);
 	if (!raw_pixels)
-		return NULL;
-	if (!ff_zlib_decompress(&blob, (unsigned char *)raw_pixels, blob.raw_size))
 	{
-		free(raw_pixels);
-		return NULL;
+		switch (tex_idx)
+		{
+			case _social_tex_panel_header:
+				w = SOCIAL_PANEL_W;
+				h = SOCIAL_PANEL_H;
+				blob.data = g_social_panel_header_z;
+				blob.comp_size = G_SOCIAL_PANEL_HEADER_Z_SIZE;
+				blob.raw_size = G_SOCIAL_PANEL_HEADER_RAW_SIZE;
+				break;
+			case _social_tex_panel_plain:
+				w = SOCIAL_PANEL_W;
+				h = SOCIAL_PANEL_H;
+				blob.data = g_social_panel_plain_z;
+				blob.comp_size = G_SOCIAL_PANEL_PLAIN_Z_SIZE;
+				blob.raw_size = G_SOCIAL_PANEL_PLAIN_RAW_SIZE;
+				break;
+			case _social_tex_drawer_right:
+				w = SOCIAL_PANEL_W;
+				h = SOCIAL_PANEL_H;
+				blob.data = g_social_drawer_right_z;
+				blob.comp_size = G_SOCIAL_DRAWER_RIGHT_Z_SIZE;
+				blob.raw_size = G_SOCIAL_DRAWER_RIGHT_RAW_SIZE;
+				break;
+			case _social_tex_side_tab_normal:
+				w = SOCIAL_SIDE_TAB_W;
+				h = SOCIAL_SIDE_TAB_H;
+				blob.data = g_social_side_tab_normal_z;
+				blob.comp_size = G_SOCIAL_SIDE_TAB_NORMAL_Z_SIZE;
+				blob.raw_size = G_SOCIAL_SIDE_TAB_NORMAL_RAW_SIZE;
+				break;
+			case _social_tex_side_tab_focus:
+				w = SOCIAL_SIDE_TAB_W;
+				h = SOCIAL_SIDE_TAB_H;
+				blob.data = g_social_side_tab_focus_z;
+				blob.comp_size = G_SOCIAL_SIDE_TAB_FOCUS_Z_SIZE;
+				blob.raw_size = G_SOCIAL_SIDE_TAB_FOCUS_RAW_SIZE;
+				break;
+			case _social_tex_pill_normal:
+				w = SOCIAL_BAR_W;
+				h = SOCIAL_BAR_H;
+				blob.data = g_social_pill_normal_z;
+				blob.comp_size = G_SOCIAL_PILL_NORMAL_Z_SIZE;
+				blob.raw_size = G_SOCIAL_PILL_NORMAL_RAW_SIZE;
+				break;
+			case _social_tex_pill_active:
+				w = SOCIAL_BAR_W;
+				h = SOCIAL_BAR_H;
+				blob.data = g_social_pill_active_z;
+				blob.comp_size = G_SOCIAL_PILL_ACTIVE_Z_SIZE;
+				blob.raw_size = G_SOCIAL_PILL_ACTIVE_RAW_SIZE;
+				break;
+			case _social_tex_btn_normal:
+				w = SOCIAL_BAR_W;
+				h = SOCIAL_BAR_H;
+				blob.data = g_social_btn_normal_z;
+				blob.comp_size = G_SOCIAL_BTN_NORMAL_Z_SIZE;
+				blob.raw_size = G_SOCIAL_BTN_NORMAL_RAW_SIZE;
+				break;
+			case _social_tex_btn_focus:
+				w = SOCIAL_BAR_W;
+				h = SOCIAL_BAR_H;
+				blob.data = g_social_btn_focus_z;
+				blob.comp_size = G_SOCIAL_BTN_FOCUS_Z_SIZE;
+				blob.raw_size = G_SOCIAL_BTN_FOCUS_RAW_SIZE;
+				break;
+			case _social_tex_icons:
+			default:
+				w = SOCIAL_ICON_ATLAS_W;
+				h = SOCIAL_ICON_ATLAS_H;
+				blob.data = g_social_icon_atlas_z;
+				blob.comp_size = G_SOCIAL_ICON_ATLAS_Z_SIZE;
+				blob.raw_size = G_SOCIAL_ICON_ATLAS_RAW_SIZE;
+				break;
+		}
+
+		raw_pixels = (pixel32 *)malloc((size_t)blob.raw_size);
+		if (!raw_pixels)
+			return NULL;
+		if (!ff_zlib_decompress(&blob, (unsigned char *)raw_pixels, blob.raw_size))
+		{
+			free(raw_pixels);
+			return NULL;
+		}
+		raw_size_bytes = (unsigned long)blob.raw_size;
 	}
 
 	{
@@ -4157,7 +4259,7 @@ static struct bitmap_data *ff_get_social_ui_bitmap(int tex_idx)
 		bmp->flags = 1; /* _bitmap_has_power_of_two_dimensions_bit */
 		bmp->mipmap_count = 0;
 		bmp->pixels_offset = 0;
-		bmp->pixels_size = (long)blob.raw_size;
+		bmp->pixels_size = (long)raw_size_bytes;
 		bmp->tag_index = NONE;
 		bmp->cache_block_index = NONE;
 		if (IDirect3DDevice8_CreateTexture(

@@ -23,4 +23,10 @@ unsigned char *png_decode_rgba(const unsigned char *data, unsigned long size,
 	unsigned long max_file_size, unsigned long max_dimension, unsigned long max_decoded_bytes,
 	unsigned long *width_out, unsigned long *height_out);
 
+/* flexible decoder for user themes & loose PNGs: supports 8-bit non-interlaced
+color types 0 (Gray), 2 (RGB), 3 (Indexed PLTE + tRNS), 4 (Gray+Alpha), 6 (RGBA) */
+unsigned char *png_decode_rgba_flexible(const unsigned char *data, unsigned long size,
+	unsigned long max_file_size, unsigned long max_dimension, unsigned long max_decoded_bytes,
+	unsigned long *width_out, unsigned long *height_out);
+
 #endif

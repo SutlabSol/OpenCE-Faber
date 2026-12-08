@@ -49,6 +49,8 @@ the data root (below, "the files' entries").
 #include "halo_keyboard.h"
 #include "halo_overlay_menu.h"
 #include "halo_ui_pointer.h"
+#include "halo_ui_theme.h"
+#include "hud_theme_bridge.h"
 #include "tag_editor.h"
 
 #include "../src/posix.h"
@@ -1945,24 +1947,56 @@ void overlay_menu_draw(
 	overlay_editor_refresh();
 	folder = overlay_folder();
 
-	/* the panel, down the left of the screen */
-	panel.x0 = 0;
-	panel.y0 = 0;
-	panel.x1 = (short)(width * OVERLAY_PANEL_PERCENT / 100);
-	panel.y1 = height;
-	draw_quad(&panel, (pixel32)OVERLAY_PANEL_ALPHA << 24);
-
-	/* the title, and under it the folder gone into (chosen, it goes back) */
-	y = OVERLAY_MARGIN;
-	bounds.x0 = OVERLAY_MARGIN;
-	bounds.x1 = (short)(panel.x1 - OVERLAY_MARGIN);
-	bounds.y0 = y;
-	bounds.y1 = (short)(y + line_height);
+	/* the panel, down the left (or themed placement) of the screen */
 	{
-		char title[64];
+		struct ui_theme_overlay_override const *ov = ui_theme_overlay_get("overlay_menu");
+		pixel32 bg_col = (pixel32)OVERLAY_PANEL_ALPHA << 24;
+		pixel32 panel_border = 0;
+		real_argb_color title_col = blue;
+		unsigned long acc_ovr = 0;
 
-		overlay_capitals(title, sizeof(title), OVERLAY_TITLE);
-		overlay_text(font_index, &bounds, _overlay_text_left, &blue, title);
+		if (ui_theme_color_override(UI_THEME_COLOR_PANEL_FILL, &acc_ovr))
+			bg_col = (pixel32)acc_ovr;
+		if (ui_theme_color_override(UI_THEME_COLOR_ACCENT, &acc_ovr))
+		{
+			title_col.alpha = 1.0f;
+			title_col.red = (real)((acc_ovr >> 16) & 0xFFu) / 255.0f;
+			title_col.green = (real)((acc_ovr >> 8) & 0xFFu) / 255.0f;
+			title_col.blue = (real)(acc_ovr & 0xFFu) / 255.0f;
+		}
+		panel.x0 = (ov && ov->has_x) ? ov->x : 0;
+		panel.y0 = (ov && ov->has_y) ? ov->y : 0;
+		panel.x1 = (short)(panel.x0 + ((ov && ov->has_w && ov->w > 80) ? ov->w : (width * OVERLAY_PANEL_PERCENT / 100)));
+		panel.y1 = (short)(panel.y0 + ((ov && ov->has_h && ov->h > 80) ? ov->h : height));
+		if (ov && ov->has_bg) bg_col = (pixel32)ov->bg_argb;
+		if (ov && ov->has_border) panel_border = (pixel32)ov->border_argb;
+		if (ov && ov->has_text)
+		{
+			title_col.alpha = 1.0f;
+			title_col.red = (real)((ov->text_argb >> 16) & 0xFFu) / 255.0f;
+			title_col.green = (real)((ov->text_argb >> 8) & 0xFFu) / 255.0f;
+			title_col.blue = (real)(ov->text_argb & 0xFFu) / 255.0f;
+		}
+		hud_theme_record_rect("overlay_menu", 1, panel.x0, panel.y0, panel.x1, panel.y1);
+		draw_quad(&panel, bg_col);
+		if (panel_border)
+		{
+			rectangle2d edge = { panel.x1 - 1, panel.y0, panel.x1, panel.y1 };
+			draw_quad(&edge, panel_border);
+		}
+
+		/* the title, and under it the folder gone into (chosen, it goes back) */
+		y = (short)(panel.y0 + OVERLAY_MARGIN);
+		bounds.x0 = (short)(panel.x0 + OVERLAY_MARGIN);
+		bounds.x1 = (short)(panel.x1 - OVERLAY_MARGIN);
+		bounds.y0 = y;
+		bounds.y1 = (short)(y + line_height);
+		{
+			char title[64];
+
+			overlay_capitals(title, sizeof(title), OVERLAY_TITLE);
+			overlay_text(font_index, &bounds, _overlay_text_left, &title_col, title);
+		}
 	}
 	y = (short)(y + line_height + OVERLAY_ROW_PADDING);
 	overlay.back_top = overlay.back_bottom = y;

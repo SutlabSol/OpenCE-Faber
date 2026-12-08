@@ -89,6 +89,7 @@ symbols in this file:
 #include "units/unit_definitions.h"
 #include "units/units.h"
 #include "network_chat.h" /* port: port/linux/game/network_chat.c */
+#include "hud_theme_bridge.h" /* port: port/linux/game/hud_theme_bridge.c */
 
 /* ---------- constants */
 
@@ -658,6 +659,8 @@ void hud_render_damage_indicators(
 		struct hud_damage_indicators_definition *definition =
 			&hud_globals->damage_indicators;
 		real theta = 0.0f;
+
+		hud_theme_push("damage_indicators");
 		real_point2d screen_position = { 0 };
 		real scale = hud_globals_get_scale(local_player_count() > 1);
 		byte damage_indicators[NUMBER_OF_HUD_DAMAGE_INDICATOR_DIRECTIONS];
@@ -773,6 +776,7 @@ void hud_render_damage_indicators(
 				}
 			}
 		}
+		hud_theme_pop();
 	}
 	else
 	{
@@ -925,6 +929,7 @@ void hud_render_unit_interface(
 				struct unit_hud_interface_definition *hud_definition =
 					unit_hud_interface_definition_get(unit_hud_indices[unit_count]);
 
+				hud_theme_push("shield_panel"); /* port: HUD theme region */
 				if (!hud_unit_hide_vitals &&
 					hud_definition->background.interface_bitmap.index != NONE)
 				{
@@ -1069,7 +1074,9 @@ void hud_render_unit_interface(
 							hud_state->last_shield_flash_time);
 					}
 				}
+				hud_theme_pop();
 
+				hud_theme_push("health_panel"); /* port: HUD theme region */
 				if (!hud_unit_hide_vitals &&
 					!TEST_FLAG(
 					unit_hud_globals->script_flags,
@@ -1162,7 +1169,9 @@ void hud_render_unit_interface(
 
 					hud_state->last_body_vitality = hud_unit->object.body_vitality;
 				}
+				hud_theme_pop();
 
+				hud_theme_push("motion_sensor"); /* port: HUD theme region */
 				if (unit_count == 0 &&
 					!TEST_FLAG(
 						unit_hud_globals->script_flags,
@@ -1242,6 +1251,7 @@ void hud_render_unit_interface(
 							(short)(corner.y - (corner.x - motion_sensor_left)));
 					}
 				}
+				hud_theme_pop();
 
 				{
 					struct auxilary_panel_definition *auxilary_panel = &hud_definition->auxilary_panel;
@@ -1284,6 +1294,7 @@ void hud_render_unit_interface(
 					}
 				}
 
+				hud_theme_push("flashlight"); /* port: HUD theme region */
 				{
 					short meter_index;
 
@@ -1413,6 +1424,7 @@ void hud_render_unit_interface(
 						}
 					}
 				}
+				hud_theme_pop();
 
 				hud_state->auxilary_active_type_flags = (word)auxilary_flags;
 			}

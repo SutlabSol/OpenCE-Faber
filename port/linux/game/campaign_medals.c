@@ -55,6 +55,8 @@ last few, the medal history, in the score's panel (campaign_score.c).
 #include "campaign_score.h"
 #include "campaign_score_values.h"
 #include "halo_firefight.h"
+#include "halo_ui_theme.h"
+#include "hud_theme_bridge.h"
 
 #include <string.h>
 
@@ -672,21 +674,28 @@ void campaign_medals_draw_popups(
 
 	/* Draw Escape-Menu styled toast frame behind active medal popups */
 	{
+		struct ui_theme_overlay_override const *ov = ui_theme_overlay_get("medals_popup");
+		short off_x = (ov && ov->has_x) ? (short)(ov->x * scale) : 0;
+		short off_y = (ov && ov->has_y) ? (short)(ov->y * scale) : 0;
+		real ov_sc = (ov && ov->has_scale) ? (scale * ov->scale) : scale;
 		short cols = (short)MIN(active_count, (short)CAMPAIGN_MEDALS_POPUPS_PER_ROW);
 		short rows = (short)((active_count + CAMPAIGN_MEDALS_POPUPS_PER_ROW - 1) / CAMPAIGN_MEDALS_POPUPS_PER_ROW);
-		short header_h = (short)MAX(16, (short)(18.0f * scale));
-		short pad_x = (short)MAX(6, (short)(7.0f * scale));
-		short pad_y = (short)MAX(5, (short)(6.0f * scale));
-		short grid_x0 = (short)(CAMPAIGN_MEDALS_POPUP_LEFT * scale);
-		short grid_y0 = (short)((CAMPAIGN_MEDALS_POPUP_MIDDLE - (CAMPAIGN_MEDALS_POPUP_SIZE + CAMPAIGN_MEDALS_POPUP_GAP)) * scale);
-		short grid_w = (short)((cols * CAMPAIGN_MEDALS_POPUP_SIZE + MAX(0, cols - 1) * CAMPAIGN_MEDALS_POPUP_GAP) * scale);
-		short grid_h = (short)((rows * CAMPAIGN_MEDALS_POPUP_SIZE + MAX(0, rows - 1) * CAMPAIGN_MEDALS_POPUP_GAP) * scale);
-		short min_box_w = (short)(136.0f * scale);
+		short header_h = (short)MAX(16, (short)(18.0f * ov_sc));
+		short pad_x = (short)MAX(6, (short)(7.0f * ov_sc));
+		short pad_y = (short)MAX(5, (short)(6.0f * ov_sc));
+		short grid_x0 = (short)(CAMPAIGN_MEDALS_POPUP_LEFT * ov_sc + off_x);
+		short grid_y0 = (short)((CAMPAIGN_MEDALS_POPUP_MIDDLE - (CAMPAIGN_MEDALS_POPUP_SIZE + CAMPAIGN_MEDALS_POPUP_GAP)) * ov_sc + off_y);
+		short grid_w = (short)((cols * CAMPAIGN_MEDALS_POPUP_SIZE + MAX(0, cols - 1) * CAMPAIGN_MEDALS_POPUP_GAP) * ov_sc);
+		short grid_h = (short)((rows * CAMPAIGN_MEDALS_POPUP_SIZE + MAX(0, rows - 1) * CAMPAIGN_MEDALS_POPUP_GAP) * ov_sc);
+		short min_box_w = (short)(136.0f * ov_sc);
 		short box_x0 = (short)MAX(4, grid_x0 - pad_x);
 		short box_y0 = (short)MAX(4, grid_y0 - header_h - pad_y);
 		short box_x1 = (short)(box_x0 + MAX(min_box_w, (short)(grid_w + pad_x * 2)));
 		short box_y1 = (short)(grid_y0 + grid_h + pad_y);
 
+		if (ov && ov->hidden)
+			return;
+		hud_theme_record_rect("medals_popup", 1, box_x0, box_y0, box_x1, box_y1);
 		draw_medal_toast_box(box_x0, box_y0, box_x1, box_y1, header_h, newest_fade);
 
 		/* Draw newest medal name inside the Escape-Menu black header strip */

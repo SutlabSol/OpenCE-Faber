@@ -119,6 +119,8 @@ the way put back (playback_seek_chase); back, once it is let go.
 #include <string.h>
 
 #include "../../third_party/zlib/zlib_prefixed.h"
+#include "halo_ui_theme.h"
+#include "hud_theme_bridge.h"
 
 /* the touch controls (port/linux/src/touch_input.c): whether they show, and
 the replay's buttons for them to press, each TOUCH_TARGET_FIELDS ints (x0,
@@ -3412,6 +3414,17 @@ void network_replay_playback_draw(
 	top_w = (short)PIN(top_w, 320, window.x1 - window.x0);
 	top_x0 = (short)((window.x0 + window.x1 - top_w) / 2);
 	top_y0 = (short)(window.y0 + REPLAY_SCREEN_MARGIN - 4);
+	{
+		struct ui_theme_overlay_override const *ov = ui_theme_overlay_get("theater_bar");
+		if (ov && ov->hidden)
+			return;
+		if (ov)
+		{
+			if (ov->has_x) top_x0 = (short)(top_x0 + ov->x);
+			if (ov->has_y) top_y0 = (short)(top_y0 + ov->y);
+		}
+		hud_theme_record_rect("theater_bar", 1, top_x0, top_y0, (short)(top_x0 + top_w), (short)(top_y0 + height + 12));
+	}
 	playback_draw_ce_rounded_box(top_x0, top_y0, (short)(top_x0 + top_w), (short)(top_y0 + height + 12), 0);
 
 	bounds.x0 = (short)(top_x0 + 8);

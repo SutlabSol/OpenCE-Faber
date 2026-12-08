@@ -21,6 +21,8 @@ the counter on and off by itself in between.
 #include "cseries.h"
 #include "main/main.h"
 #include "frame_rate_display.h"
+#include "halo_ui_theme.h"
+#include "hud_theme_bridge.h"
 
 /* port_config.c's */
 int config_boolean(const char *name);
@@ -30,9 +32,15 @@ void frame_rate_display_update(
 	void)
 {
 	static unsigned long read_at = (unsigned long)-1;
+	static unsigned long theme_gen = 0;
+	struct ui_theme_overlay_override const *ov = ui_theme_overlay_get("fps_counter");
 
-	if (read_at == config_changes())
-		return;
-	read_at = config_changes();
-	display_framerate = config_boolean("display.show_fps") != 0;
+	if (read_at != config_changes() || theme_gen != ui_theme_generation())
+	{
+		read_at = config_changes();
+		theme_gen = ui_theme_generation();
+		display_framerate = config_boolean("display.show_fps") != 0 && !(ov && ov->hidden);
+	}
+	if (display_framerate)
+		hud_theme_record_rect("fps_counter", 1, 560, 456, 636, 476);
 }
