@@ -136,6 +136,9 @@ struct faber_remote_profile
 void faber_social_initialize(void);
 void faber_social_update(void);
 void faber_social_draw(boolean in_main_menu);
+boolean faber_social_is_enabled(void);
+boolean faber_social_chat_available(void);
+void faber_social_send_from_ingame(short social_channel, char const *text);
 void faber_social_on_ingame_chat(char const *sender_name, char const *text, boolean is_team);
 boolean faber_social_handle_pointer(struct halo_ui_pointer const *pointer);
 boolean faber_social_is_drawer_open(void);

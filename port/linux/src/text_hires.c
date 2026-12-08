@@ -88,6 +88,33 @@ static int jsmn_eq(const char *json, const jsmntok_t *tok, const char *s)
 		strncmp(json + tok->start, s, len) == 0;
 }
 
+static void unescape_json_string(char const *src, int len, char *dst, size_t dst_cap, int normalize_slashes)
+{
+	int s = 0;
+	size_t d = 0;
+
+	if (!dst || dst_cap == 0)
+		return;
+	while (s < len && d + 1 < dst_cap)
+	{
+		char c = src[s++];
+		if (c == '\\' && s < len)
+		{
+			char next = src[s++];
+			if (next == '\\' || next == '/' || next == '"')
+				c = next;
+			else
+				c = next;
+		}
+		if (normalize_slashes && c == '/')
+			c = '\\';
+		else if (!normalize_slashes && c == '\\')
+			c = '/';
+		dst[d++] = c;
+	}
+	dst[d] = 0;
+}
+
 static void theme_fonts_ensure_loaded(void)
 {
 	unsigned long json_sz = 0;
@@ -127,20 +154,14 @@ static void theme_fonts_ensure_loaded(void)
 							if (jsmn_eq((const char *)json_raw, &toks[k], "tag") && toks[k + 1].type == JSMN_STRING)
 							{
 								int len = toks[k + 1].end - toks[k + 1].start;
-								if (len > 0 && len < (int)sizeof(tag))
-								{
-									memcpy(tag, json_raw + toks[k + 1].start, (size_t)len);
-									tag[len] = 0;
-								}
+								if (len > 0)
+									unescape_json_string((const char *)json_raw + toks[k + 1].start, len, tag, sizeof(tag), 1);
 							}
 							else if (jsmn_eq((const char *)json_raw, &toks[k], "file") && toks[k + 1].type == JSMN_STRING)
 							{
 								int len = toks[k + 1].end - toks[k + 1].start;
-								if (len > 0 && len < (int)sizeof(file))
-								{
-									memcpy(file, json_raw + toks[k + 1].start, (size_t)len);
-									file[len] = 0;
-								}
+								if (len > 0)
+									unescape_json_string((const char *)json_raw + toks[k + 1].start, len, file, sizeof(file), 0);
 							}
 							k += 2;
 						}
@@ -159,6 +180,7 @@ static void theme_fonts_ensure_loaded(void)
 								snprintf(cf->file, sizeof(cf->file), "%s", file);
 								cf->ttf_data = ttf_data;
 								cf->ttf_size = ttf_sz;
+								platform_log("theme_fonts: mapped tag \"%s\" -> %s (%lu bytes)", tag, rel, ttf_sz);
 							}
 						}
 						while (j < r && toks[j].start < obj_end)

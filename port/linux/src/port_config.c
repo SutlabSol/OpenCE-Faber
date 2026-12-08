@@ -1574,9 +1574,15 @@ static const struct config_setting config_settings[] =
 		"Enable live telemetry, seasonal events, and social synchronization with\n"
 		"halostats.cc." },
 
+	{ "social.enabled", _config_boolean, "true", "HALO_SOCIAL_ENABLED", _environment_value, _platform_all,
+		"Enable all FaberCE online social features (friends, chat, invites,\n"
+		"presence, roster drawer). False cuts all social network traffic." },
 	{ "social.global_chat", _config_boolean, "true", "HALO_SOCIAL_GLOBAL_CHAT", _environment_value, _platform_all,
-		"Enable built-in halostats.cc Global & Friend Chat panel ([T] / [U]) and\n"
-		"live Social Roster drawer ([F10])." },
+		"Enable Global, Clan, and Friend chat on the main menu and inside\n"
+		"the in-game chat feed ([U])." },
+	{ "social.main_menu_ui", _config_boolean, "true", "HALO_SOCIAL_MAIN_MENU_UI", _environment_value, _platform_all,
+		"Show the Chat button, Social edge tab, live chat feed, and nameplate\n"
+		"on the main menu. False hides them while keeping social features running." },
 	{ "social.profanity_filter", _config_boolean, "true", "HALO_SOCIAL_PROFANITY_FILTER", _environment_value, _platform_all,
 		"Filter profanity in Global and Direct social chat messages." },
 	{ "social.show_presence", _config_boolean, "true", "HALO_SOCIAL_SHOW_PRESENCE", _environment_value, _platform_all,

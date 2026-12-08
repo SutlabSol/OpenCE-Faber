@@ -28,6 +28,7 @@
 #include "scenario/scenario_definitions.h"
 #include "cache/cache_files.h"
 #include "input/input.h"
+#include "interface/player_ui.h"
 #include "../../third_party/zlib/zlib_prefixed.h"
 #include "tag_schema.h"
 #include "menu_chief.h"
@@ -1635,10 +1636,9 @@ boolean menu_chief_draw_loadout(
 
 	if (loadout)
 	{
-		colors[0] = player_profile_get_rgb_color(PIN(loadout->primary_color, 0, 17));
-		colors[1] = player_profile_get_rgb_color(PIN(loadout->secondary_color, 0, 17));
-		colors[2] = player_profile_get_rgb_color(PIN(loadout->visor_color, 0, 17));
-		colors[3] = colors[0];
+		real_rgb_color primary_rgb = player_profile_get_rgb_color(PIN(loadout->primary_color, 0, 17));
+		for (index = 0; index < MAXIMUM_CHANGE_COLORS_PER_MODEL; index++)
+			colors[index] = primary_rgb;
 	}
 	else
 	{
@@ -1680,11 +1680,10 @@ boolean menu_chief_draw_loadout(
 boolean menu_chief_draw(short x0, short y0, short x1, short y1, short color_index, boolean controlled)
 {
 	struct faber_armor_loadout lo;
+	long pid = player_ui_get_edit_player_profile() ? player_ui_get_edit_profile_index() : NONE;
 
-	memset(&lo, 0, sizeof(lo));
-	lo.species = _faber_species_spartan;
+	faber_armor_get_loadout(pid, &lo);
 	lo.primary_color = (byte)PIN(color_index, 0, 17);
 	lo.secondary_color = lo.primary_color;
-	lo.visor_color = 5;
 	return menu_chief_draw_loadout(x0, y0, x1, y1, &lo, controlled);
 }

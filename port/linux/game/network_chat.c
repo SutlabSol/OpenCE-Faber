@@ -84,6 +84,8 @@ to no one, and the host's notices say what came of it.
 #include "main/console.h"
 #include "objects/objects.h"
 #include "cutscene/cinematics.h"
+#include "scenario/scenario.h"
+#include "scenario/scenario_definitions.h"
 #include "rasterizer/rasterizer.h"
 #include "render/render.h"
 #include "text/draw_string.h"
@@ -237,6 +239,10 @@ enum
 	_chat_color_notice,
 	/* a person on the machine running the game */
 	_chat_color_host,
+	/* online social channels unified into the native HUD chat */
+	_chat_color_social_global,
+	_chat_color_social_clan,
+	_chat_color_social_friends,
 };
 
 /* what a typed line asks (chat_command_parse) */
@@ -304,7 +310,7 @@ struct chat_mute
 /* a line shown */
 struct chat_line
 {
-	wchar_t name[CHAT_NAME_SIZE];
+	wchar_t name[32];
 	char text[CHAT_TEXT_SIZE];
 	short color;
 	short channel;
@@ -963,6 +969,45 @@ static boolean chat_network_game(
 	short connection = game_connection();
 
 	return connection == _game_connection_network_client || connection == _game_connection_network_server;
+}
+
+static boolean chat_in_gameplay(
+	void)
+{
+	struct scenario *scen;
+
+	if (!game_in_progress())
+		return FALSE;
+	scen = global_scenario_try_and_get();
+	if (!scen || scen->type == _scenario_type_main_menu)
+		return FALSE;
+	return TRUE;
+}
+
+static boolean chat_is_social_channel(
+	short channel)
+{
+	return channel >= _chat_channel_social_global && channel <= _chat_channel_social_friends;
+}
+
+static boolean chat_any_available(
+	void)
+{
+	return chat_network_game() || faber_social_chat_available();
+}
+
+static short chat_next_channel(
+	short current)
+{
+	if (chat_network_game())
+	{
+		short limit = faber_social_chat_available() ? NUMBER_OF_ALL_CHAT_CHANNELS : NUMBER_OF_CHAT_CHANNELS;
+		return (short)((current + 1) % limit);
+	}
+	if (!chat_is_social_channel(current))
+		return _chat_channel_social_global;
+	return (short)(_chat_channel_social_global +
+		((current - _chat_channel_social_global + 1) % 3));
 }
 
 /* whether this player shows the text chat (display.text_chat): hidden, no
@@ -1802,6 +1847,24 @@ static void chat_send(
 
 	if (player_index == NONE || !chat_text_clean(text, typed, CHAT_TEXT_SIZE))
 		return;
+	if (faber_social_chat_available() && text[0] == '/' && text[2] == ' ' && text[3])
+	{
+		char cmd = (char)((text[1] >= 'A' && text[1] <= 'Z') ? (text[1] - 'A' + 'a') : text[1]);
+		if (cmd == 'g' || cmd == 'c' || cmd == 'f')
+		{
+			short sch = (cmd == 'c') ? 1 : ((cmd == 'f') ? 2 : 0);
+			faber_social_send_from_ingame(sch, text + 3);
+			return;
+		}
+	}
+	if (chat_is_social_channel(channel))
+	{
+		if (faber_social_chat_available())
+			faber_social_send_from_ingame((short)(channel - _chat_channel_social_global), text);
+		return;
+	}
+	if (!chat_network_game())
+		return;
 	/* (the votes' words, not said: "!endgame" starts a vote to end the game,
 	"!yes" and "!no" vote in the one running, as F1 and F2 do; the host's
 	notices tell everyone: network_votekick.c) */
@@ -1881,6 +1944,33 @@ void network_chat_host_notice(
 		for (start = end; start < length && text[start] == ' '; start++)
 			;
 	}
+}
+
+void network_chat_push_social(
+	short social_channel,
+	char const *sender_name,
+	char const *body)
+{
+	char clean[CHAT_TEXT_SIZE];
+	struct chat_line *line;
+	short ch_clamp;
+	short i;
+
+	if (!chat_in_gameplay() || !faber_social_chat_available() || !body || !body[0])
+		return;
+	if (!chat_text_clean(clean, body, CHAT_TEXT_SIZE))
+		return;
+	ch_clamp = (short)PIN(social_channel, 0, 2);
+	line = chat_new_line(clean);
+	if (sender_name && sender_name[0])
+	{
+		for (i = 0; sender_name[i] && i + 1 < (short)NUMBEROF(line->name); i++)
+			line->name[i] = (wchar_t)(unsigned char)sender_name[i];
+		line->name[i] = 0;
+	}
+	line->channel = (short)(_chat_channel_social_global + ch_clamp);
+	line->color = (short)(_chat_color_social_global + ch_clamp);
+	line->hearers = chat_local_players();
 }
 
 void network_chat_say(
@@ -2160,11 +2250,14 @@ void network_chat_update(
 	chat_keyboard.held = pad;
 	/* (the host's settings: a client's as the host sends them in each game;
 	and the last game's lines and counts let go as the next starts) */
-	if (!chat_network_game() || !game_in_progress())
+	if (!chat_network_game() || !chat_in_gameplay())
 	{
 		chat_config.known = FALSE;
 		chat_config.host_named = FALSE;
 		chat_config.host_machine = 0;
+	}
+	if (!chat_in_gameplay())
+	{
 		chat_in_game = FALSE;
 	}
 	else
@@ -2178,7 +2271,7 @@ void network_chat_update(
 			chat_off_noticed = FALSE;
 			csmemset(chat_rates, 0, sizeof(chat_rates));
 		}
-		if (chat_host())
+		if (chat_network_game() && chat_host())
 		{
 			chat_host_update_config();
 			chat_host_update_rates();
@@ -2207,7 +2300,7 @@ void network_chat_update(
 		vote_keys_held = vote_keys;
 		vote_pad_held = vote_pad;
 	}
-	if (!chat_network_game() || !game_in_progress() || chat_speaker(TRUE) == NONE || !chat_shown() || chat_hidden() ||
+	if (!chat_any_available() || !chat_in_gameplay() || chat_speaker(TRUE) == NONE || !chat_shown() || chat_hidden() ||
 		(chat_input.active && chat_input.physical && !controller_remap_connected(chat_input.controller)))
 	{
 		chat_input_end();
@@ -2216,6 +2309,21 @@ void network_chat_update(
 	}
 	if (!chat_input.active)
 	{
+		static boolean chat_u_held;
+		boolean u_down = input_key_is_down(_key_u);
+		boolean u_pressed = (u_down && !chat_u_held);
+
+		chat_u_held = u_down;
+		if (u_pressed && faber_social_chat_available() && !console_is_active() && !overlay_menu_open() && !faber_social_is_typing())
+		{
+			chat_input_begin(_chat_channel_social_global, NONE, FALSE);
+			return;
+		}
+		if (!chat_network_game())
+		{
+			chat_actions_held = 0;
+			return;
+		}
 		held = halo_keyboard_actions(0) &
 			(FLAG(HALO_KEYBOARD_CHAT) | FLAG(HALO_KEYBOARD_TEAM_CHAT));
 		pressed = held & ~chat_actions_held;
@@ -2250,6 +2358,13 @@ void network_chat_update(
 		return;
 	}
 	chat_actions_held = 0;
+	if (chat_input.active &&
+		((chat_is_social_channel(chat_input.channel) && !faber_social_chat_available()) ||
+		 (!chat_network_game() && !chat_is_social_channel(chat_input.channel))))
+	{
+		chat_input_end();
+		return;
+	}
 	/* (the console, opened over it, takes the keys) */
 	if (console_is_active())
 		return;
@@ -2269,9 +2384,9 @@ void network_chat_update(
 			chat_send(chat_input.channel, chat_input.text, TRUE, TRUE);
 			chat_input_end();
 			break;
-		/* (to everyone, the team, the vehicle, in turn) */
+		/* (to everyone, the team, the vehicle, and social [G]/[C]/[F] in turn) */
 		case _key_tab:
-			chat_input.channel = (short)((chat_input.channel + 1) % NUMBER_OF_CHAT_CHANNELS);
+			chat_input.channel = chat_next_channel(chat_input.channel);
 			break;
 		case _key_backspace:
 			chat_input_delete();
@@ -2394,6 +2509,24 @@ static void chat_color(
 		result->red = 0.93f;
 		result->green = 0.82f;
 		result->blue = 0.45f;
+	}
+	else if (color == _chat_color_social_global)
+	{
+		result->red = 0.38f;
+		result->green = 0.80f;
+		result->blue = 1.00f;
+	}
+	else if (color == _chat_color_social_clan)
+	{
+		result->red = 0.38f;
+		result->green = 0.92f;
+		result->blue = 0.55f;
+	}
+	else if (color == _chat_color_social_friends)
+	{
+		result->red = 1.00f;
+		result->green = 0.78f;
+		result->blue = 0.35f;
 	}
 	else
 	{
@@ -2669,19 +2802,24 @@ static void chat_filter_shown(
 	string[index] = 0;
 }
 
-/* a line's name as drawn: "Name:", "Name (team):" or "Name (vehicle):" */
+/* a line's name as drawn: "Name:", "Name (team):", "[G] Name:", etc. */
 static void chat_line_name(
 	struct chat_line const *line,
 	wchar_t *name,
 	short size)
 {
+	wchar_t const *prefix = (line->channel == _chat_channel_social_global) ? L"[G] " :
+		(line->channel == _chat_channel_social_clan) ? L"[C] " :
+		(line->channel == _chat_channel_social_friends) ? L"[F] " : L"";
 	wchar_t const *suffix = line->channel == _chat_channel_team ? L" (team):" :
 		line->channel == _chat_channel_vehicle ? L" (vehicle):" : L":";
 	wchar_t const *player_name = line->name;
 	short length = 0;
 	short index;
 
-	for (index = 0; index < CHAT_NAME_SIZE && player_name[index] && length < size - 1; index++)
+	for (index = 0; prefix[index] && length < size - 1; index++)
+		name[length++] = prefix[index];
+	for (index = 0; index < (short)NUMBEROF(line->name) && player_name[index] && length < size - 1; index++)
 		name[length++] = player_name[index];
 	for (index = 0; suffix[index] && length < size - 1; index++)
 		name[length++] = suffix[index];
@@ -2805,7 +2943,7 @@ void network_chat_draw(
 	/* the point the lines are scaled about */
 	short anchor;
 
-	if (!chat_network_game() || !chat_shown() || chat_hidden() || font_index == NONE || local_player_index < 0 ||
+	if (!chat_any_available() || !chat_in_gameplay() || !chat_shown() || chat_hidden() || font_index == NONE || local_player_index < 0 ||
 		local_player_index >= MAXIMUM_LOCAL_PLAYERS || (!chat_line_count && !typing))
 	{
 		return;
@@ -2859,14 +2997,20 @@ void network_chat_draw(
 		struct chat_layout layout;
 		wchar_t text[CHAT_TEXT_SIZE + 2];
 		wchar_t const *prompt = chat_input.channel == _chat_channel_team ? L"Say to team:" :
-			chat_input.channel == _chat_channel_vehicle ? L"Say to vehicle:" : L"Say:";
+			chat_input.channel == _chat_channel_vehicle ? L"Say to vehicle:" :
+			chat_input.channel == _chat_channel_social_global ? L"[G] Global:" :
+			chat_input.channel == _chat_channel_social_clan ? L"[C] Clan:" :
+			chat_input.channel == _chat_channel_social_friends ? L"[F] Friends:" : L"Say:";
+		short prompt_color = chat_input.channel == _chat_channel_social_global ? _chat_color_social_global :
+			chat_input.channel == _chat_channel_social_clan ? _chat_color_social_clan :
+			chat_input.channel == _chat_channel_social_friends ? _chat_color_social_friends : _chat_color_blue;
 		short length;
 		short start = 0;
 
 		length = chat_line_text(chat_input.text, text, CHAT_TEXT_SIZE);
 		text[length] = (now / CHAT_CARET_MILLISECONDS) % 2 == 0 ? '_' : ' ';
 		text[length + 1] = 0;
-		chat_color(_chat_color_blue, 1.0f, &color);
+		chat_color(prompt_color, 1.0f, &color);
 		chat_text_color(1.0f, &text_color);
 		draw_string_set_draw_mode(font_index, NONE, 0 /* left */, 0, &color);
 		/* (what the player types is measured and drawn as it is: text_filter.c) */

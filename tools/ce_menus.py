@@ -703,6 +703,10 @@ def _patch_profile_edit_settings() -> list:
     if f'widget="{port_settings.PE}/ui_profile_item"' not in pe_text:
         about_line = f'\t\t<child widget="{port_settings.PE}/about_item"'
         pe_text = pe_text.replace(about_line, ui_child + about_line, 1)
+    social_child = f'\t\t<child widget="{port_settings.PE}/social_profile_item"/>\n'
+    if f'widget="{port_settings.PE}/social_profile_item"' not in pe_text:
+        about_line = f'\t\t<child widget="{port_settings.PE}/about_item"'
+        pe_text = pe_text.replace(about_line, social_child + about_line, 1)
     about_info_name = f"{port_settings.PE}/about_info_text"
     about_info_child = f'\t\t<child widget="{about_info_name}"/>\n'
     pe_text = pe_text.replace(about_info_child, "")

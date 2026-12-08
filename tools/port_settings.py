@@ -51,7 +51,8 @@ PROFILE_ROWS = [("name_profile_item", 78), ("controller_setup_profile_item", 111
                 ("gamepads_profile_item", 144), ("mouse_settings_profile_item", 177),
                 ("audio_settings_profile_item", 210), ("video_settings_profile_item", 243),
                 ("network_settings_profile_item", 277), ("color_profile_item", 277),
-                ("gameplay_profile_item", None), ("ui_profile_item", None), ("about_item", 310)]
+                ("gameplay_profile_item", None), ("ui_profile_item", None), ("social_profile_item", None),
+                ("about_item", 310)]
 PROFILE_ROWS_TOP = 78
 PROFILE_ROWS_LAST_TOP = 342
 
@@ -255,6 +256,34 @@ SCREENS = {
             ("RELOAD ACTIVE THEME [F8]", "ui_theme_reload", "port ui theme reload", None),
             ("CREATE NEW THEME", "ui_theme_new", "port ui theme new", None),
             ("RESET UI TO DEFAULT", "ui_theme_reset", "port ui theme reset", None),
+        ],
+    },
+    "social": {
+        "screen": "social_settings_screen",
+        "header": ("header_social", f"{PE}/social/header_social"),
+        "spacing": 30,
+        "help_font": "ui\\small_ui",
+        "help_top": 346,
+        "help_height": 64,
+        "rows": [
+            ("ONLINE SOCIAL:", "social.enabled", ON_OFF,
+             "Connect to FaberCE online social (friends, chat,\ninvites, presence). OFF cuts all social links.", None),
+            ("STAT TRACKING:", "stats.web_sync", ON_OFF,
+             "Sync campaign, firefight, and multiplayer stats\nto your halostats.cc career profile.", None),
+            ("SOCIAL CHAT:", "social.global_chat", ON_OFF,
+             "Enable global, clan, and friend chat on the main\nmenu and inside the in-game chat feed.", None),
+            ("MAIN MENU SOCIAL UI:", "social.main_menu_ui", ON_OFF,
+             "Show the Chat button, Social tab, and nameplate\non the main menu. OFF hides them while running.", None),
+            ("NAMEPLATE:", "display.nameplate_enabled", ON_OFF,
+             "Show your player nameplate card on the main menu.\nOFF hides the nameplate and tucks the FABER logo up.", None),
+            ("NAMEPLATE CORNER:", "display.nameplate_corner",
+             [("TOP RIGHT", "top_right"), ("TOP LEFT", "top_left"),
+              ("BOTTOM LEFT", "bottom_left"), ("BOTTOM RIGHT", "bottom_right")],
+             "Which corner of the main menu displays your\nplayer nameplate card.", None),
+            ("SHOW PRESENCE:", "social.show_presence", ON_OFF,
+             "Share your current map and activity status with\nonline friends and clanmates.", None),
+            ("PROFANITY FILTER:", "social.profanity_filter", ON_OFF,
+             "Filter profanity in incoming social chat\nmessages.", None),
         ],
     },
     "forge_settings": {
@@ -882,7 +911,7 @@ CONTROL_ROWS = 12
 
 # the settings whose rows have the wider spinner (a device's name)
 WIDE_SETTINGS = {"audio.output_device", "audio.input_device", "display.ui_map", "display.ui_style",
-                 "display.ui_theme",
+                 "display.ui_theme", "display.nameplate_corner",
                  "forge.ui_position", "forge.selection_mode", "forge.radial_visibility", "forge.radial_bind",
                  "forge.ui_position", "forge.selection_mode", "forge.radial_visibility", "forge.radial_bind",
                  "streamer.slurs", "streamer.swearing",
@@ -952,6 +981,7 @@ STRING_OVERRIDES = {
         "Change the current profile's\\nfree-for-all multiplayer color.\\n\\nProfile:",
         "How players and the AI fall:\\nthe animation, or a ragdoll.\\n\\nProfile:",
         "Choose a custom Xbox or CE\\nmain menu map and UI style.\\n\\nProfile:",
+        "Online social opt-out, stat tracking,\\nchat, and main menu visibility.\\n\\nProfile:",
         "__BUILD__\\nProfile:",
     ],
 }
@@ -1256,6 +1286,17 @@ def _ui_profile_item() -> list:
                           ("color", "#FF2896FF"), ("text_x", 13), ("text_y", 5)],
                    [f'<on event="a" open="{PE}/ui/ui_settings_screen"/>',
                     f'<on event="start" open="{PE}/ui/ui_settings_screen"/>',
+                    '<on event="left_mouse" run="mouse emit accept event"/>'])
+
+
+def _social_profile_item() -> list:
+    """Settings' Social row, before About: social opt-out, stats, and chat visibility"""
+    name = f"{PE}/social_profile_item"
+    return _widget(name, [("type", "text"), ("left", 51), ("top", profile_row_top("social_profile_item")), ("width", 232), ("height", 32),
+                          ("bitmap", "bitmaps/list_item_bkd"), ("text", "SOCIAL"), ("font", "ui\\large_ui"),
+                          ("color", "#FF2896FF"), ("text_x", 13), ("text_y", 5)],
+                   [f'<on event="a" open="{PE}/social/social_settings_screen"/>',
+                    f'<on event="start" open="{PE}/social/social_settings_screen"/>',
                     '<on event="left_mouse" run="mouse emit accept event"/>'])
 
 
@@ -1614,6 +1655,8 @@ def settings_files() -> dict:
                 lines += _gameplay_profile_item()
             if folder == "ui":
                 lines += _ui_profile_item()
+            if folder == "social":
+                lines += _social_profile_item()
             if folder == "gamepad_setup/layout":
                 lines += _layout_overlays()
         files[f"{PE}/{folder}".replace("/", ".") + ".xml"] = lines
@@ -1830,7 +1873,7 @@ STRING_OVERRIDES.update({
 # menu_tags.c's map_strings); the inserted strings (STRING_INSERTS) are the
 # port's own, the rest of their lists the PC version's
 OVERRIDE_ORIGINALS = {
-    f"{PE}/profile_edit_descriptions": [0, None, None, None, None, None, None, 7, None, None, None],
+    f"{PE}/profile_edit_descriptions": [0, None, None, None, None, None, None, 7, None, None, None, None],
     f"{MT}/multiplayer_options": [0, 1, 2, 3, None, 5, None, None, None],
     f"{MT}/multiplayer_option_descriptions": [0, 1, None, None, 4, None, None, None, 5],
     "main_menu/gametype_select/var_gametype_banks": [0, None, 2],
@@ -1942,6 +1985,7 @@ WIDGET_PATCHES = {
         f"{PE}/about_item": [
             f'<child widget="{PE}/gameplay_profile_item"/>',
             f'<child widget="{PE}/ui_profile_item"/>',
+            f'<child widget="{PE}/social_profile_item"/>',
         ],
     }},
     # (straight to their screens: no "checking for updates" dialog, which
@@ -2173,6 +2217,7 @@ TITLES = {
     f"{MT}/lobby/header_add_player": "ADD PLAYER",
     f"{PE}/gameplay/header_gameplay": "GAMEPLAY",
     f"{PE}/ui/header_ui": "UI",
+    f"{PE}/social/header_social": "SOCIAL",
     f"{PE}/forge_settings/header_forge_settings": "FORGE SETTINGS",
 }
 

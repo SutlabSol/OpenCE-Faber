@@ -33,6 +33,7 @@
 #include "../../forge/include/forge_engine.h"
 
 void platform_log(char const *format, ...);
+extern boolean game_engine_has_teams(void);
 
 /* ---------- constants */
 
@@ -768,16 +769,14 @@ void faber_armor_render_override(
 
 	base_model = *in_out_model_index;
 
-	/* Apply 2-Color armor + visor tint cleanly into caller's stack scratch buffer */
-	if (*in_out_colors)
-		csmemcpy(out_color_scratch, *in_out_colors, sizeof(real_rgb_color) * 4);
-	else
-		csmemset(out_color_scratch, 0, sizeof(real_rgb_color) * 4);
-
-	out_color_scratch[0] = player_profile_get_rgb_color((long)lo.primary_color);
-	out_color_scratch[1] = player_profile_get_rgb_color((long)lo.secondary_color);
-	out_color_scratch[2] = player_profile_get_rgb_color((long)lo.visor_color);
-	*in_out_colors = out_color_scratch;
+	/* Apply 4-channel profile armor color cleanly when not in a team multiplayer match */
+	if (!(game_engine_has_teams() && !firefight_active()))
+	{
+		real_rgb_color primary_rgb = player_profile_get_rgb_color((long)lo.primary_color);
+		for (i = 0; i < 4; i++)
+			out_color_scratch[i] = primary_rgb;
+		*in_out_colors = out_color_scratch;
+	}
 
 	/* Optional Sangheili Elite visual model swap with safe 19->26 bone remapping */
 	if (lo.species == _faber_species_elite && *in_out_node_matrices && out_node_scratch)

@@ -35,6 +35,7 @@
 #include "halo_firefight.h"
 #include "halo_ui_theme.h"
 #include "hud_theme_bridge.h"
+#include "network_chat.h"
 #include "text_filter.h"
 #include "../src/community_net.h"
 #include "../src/p2p.h"
@@ -128,13 +129,22 @@ static short s_action_kind = 0;
 static int s_inspect_ticket = 0;
 
 static boolean s_prev_f10 = FALSE;
-static boolean s_prev_u = FALSE;
-static boolean s_prev_t = FALSE;
 static boolean s_prev_f9 = FALSE;
 static boolean s_prev_f8 = FALSE;
 static boolean s_prev_esc = FALSE;
+static boolean s_initial_poll_done = FALSE;
 static short s_hover_x = -32000;
 static short s_hover_y = -32000;
+
+boolean faber_social_is_enabled(void)
+{
+	return (config_boolean("social.enabled") != 0) ? TRUE : FALSE;
+}
+
+boolean faber_social_chat_available(void)
+{
+	return (config_boolean("social.enabled") != 0 && config_boolean("social.global_chat") != 0) ? TRUE : FALSE;
+}
 
 static boolean faber_social_is_main_menu(void)
 {
@@ -164,7 +174,9 @@ static short faber_social_drawer_top_y(boolean in_main_menu)
 	if (!in_main_menu)
 		return 64;
 	{
-		boolean np_enabled = (config_boolean("display.nameplate_enabled") != 0);
+		boolean np_enabled = (config_boolean("display.nameplate_enabled") != 0) &&
+			faber_social_is_enabled() &&
+			(config_boolean("social.main_menu_ui") != 0);
 		char const *corner = config_string("display.nameplate_corner");
 		boolean is_top_right = (!corner || !corner[0] || _stricmp(corner, "top_right") == 0);
 		/* Keep cleanly below Nameplate (6..40) + FABER logo (44..62), or logo alone (8..26) */
@@ -179,15 +191,15 @@ static boolean faber_social_channel_available(short ch)
 	return (ch >= 0 && ch < FABER_CHAT_CHANNEL_COUNT);
 }
 
-static void faber_social_push_message(struct faber_social_message const *msg)
+static boolean faber_social_push_message(struct faber_social_message const *msg)
 {
 	short k;
 	if (!msg || !msg->body[0])
-		return;
+		return FALSE;
 	for (k = 0; k < s_message_count; k++)
 	{
 		if (msg->id > 0 && s_messages[k].id == msg->id)
-			return;
+			return FALSE;
 	}
 	if (s_message_count >= FABER_SOCIAL_MAX_MESSAGES)
 	{
@@ -198,6 +210,7 @@ static void faber_social_push_message(struct faber_social_message const *msg)
 	s_messages[s_message_count] = *msg;
 	s_msg_rx_ms[s_message_count] = system_milliseconds();
 	s_message_count++;
+	return TRUE;
 }
 
 /* ---------- small drawing helpers */
@@ -746,7 +759,7 @@ static void parse_poll_json(char const *json)
 			{
 				struct faber_social_message msg;
 				long mid = 0, ch = 0, cidx = 0, ts = 0;
-				long prev_count = s_message_count;
+				boolean pushed;
 				csmemset(&msg, 0, sizeof(msg));
 				j_long(os, oe, "id", &mid);
 				j_long(os, oe, "channel", &ch);
@@ -768,13 +781,30 @@ static void parse_poll_json(char const *json)
 				msg.country_idx = (short)PIN(cidx, 0, FIREFIGHT_NAMEPLATE_FLAG_COUNT - 1);
 				msg.timestamp_sec = ts;
 				if (mid > s_last_msg_id) s_last_msg_id = mid;
-				faber_social_push_message(&msg);
-				if (s_message_count > prev_count && (msg.is_dm || msg.channel == _faber_chat_friends) && !s_chat_open)
-					s_unread_dm_count++;
+				pushed = faber_social_push_message(&msg);
+				if (pushed && faber_social_chat_available())
+				{
+					if ((msg.is_dm || msg.channel == _faber_chat_friends) && !s_chat_open)
+						s_unread_dm_count++;
+					if (s_initial_poll_done && !faber_social_is_main_menu() &&
+						(msg.channel == _faber_chat_global ||
+						 msg.channel == _faber_chat_clan ||
+						 msg.channel == _faber_chat_friends))
+					{
+						short nch = (msg.channel == _faber_chat_clan) ? 1 :
+							((msg.channel == _faber_chat_friends) ? 2 : 0);
+						char body_clean[FABER_SOCIAL_MAX_CHAT_LEN];
+						snprintf(body_clean, sizeof(body_clean), "%s", msg.body);
+						if (config_boolean("social.profanity_filter"))
+							text_filter_utf8(body_clean);
+						network_chat_push_social(nch, msg.sender_name, body_clean);
+					}
+				}
 			}
 			cur = oe + 1;
 		}
 	}
+	s_initial_poll_done = TRUE;
 
 	/* 4. invites[] -> show latest active invite toast */
 	arr = strstr(json, "\"invites\"");
@@ -917,9 +947,9 @@ static void dispatch_social_post(char const *json_body, short kind)
 	char headers[1024];
 	if (!json_body || !json_body[0])
 		return;
-	if (!config_boolean("stats.web_sync"))
+	if (!faber_social_is_enabled())
 	{
-		soc_set_toast("Enable Web Sync in Settings for Social/Chat");
+		soc_set_toast("Online Social is disabled in Settings");
 		return;
 	}
 	firefight_stats_get_api_base_url(api_base, sizeof(api_base));
@@ -1020,6 +1050,8 @@ static void send_chat_message(short channel, char const *raw_text)
 	char body[1024];
 	int wire_ch = 0;
 
+	if (!faber_social_is_enabled())
+		return;
 	if (!raw_text || !raw_text[0])
 		return;
 	snprintf(clean, sizeof(clean), "%s", raw_text);
@@ -1107,9 +1139,9 @@ static void send_chat_message(short channel, char const *raw_text)
 		return;
 	}
 
-	if (channel == _faber_chat_global && !config_boolean("social.global_chat"))
+	if (!faber_social_chat_available())
 	{
-		soc_set_toast("Global Chat is disabled in Settings");
+		soc_set_toast("Social Chat is disabled in Settings");
 		return;
 	}
 
@@ -1184,6 +1216,12 @@ void faber_social_cycle_status(void)
 
 void faber_social_toggle_drawer(void)
 {
+	if (!faber_social_is_enabled())
+	{
+		s_drawer_open = FALSE;
+		s_drawer_reopen_after_profile = FALSE;
+		return;
+	}
 	s_drawer_reopen_after_profile = FALSE;
 	s_drawer_open = !s_drawer_open;
 	if (!s_drawer_open)
@@ -1246,21 +1284,59 @@ boolean faber_social_handle_back(void)
 
 void faber_social_open_dm(char const *player_id, char const *gamertag)
 {
+	if (!faber_social_chat_available())
+		return;
 	s_drawer_reopen_after_profile = FALSE;
-	s_chat_open = TRUE;
-	s_chat_input_active = TRUE;
-	s_add_friend_active = FALSE;
-	s_clan_edit_active = FALSE;
 	s_chat_channel = _faber_chat_friends;
 	s_unread_dm_count = 0;
 	snprintf(s_dm_target_id, sizeof(s_dm_target_id), "%s", player_id ? player_id : "");
 	snprintf(s_dm_target_name, sizeof(s_dm_target_name), "%s", gamertag ? gamertag : "Friend");
+	if (faber_social_in_match())
+	{
+		s_chat_open = FALSE;
+		s_chat_input_active = FALSE;
+		s_drawer_open = FALSE;
+		soc_set_toast("DM target set - press [U] -> [F] Friends");
+		return;
+	}
+	s_chat_open = TRUE;
+	s_chat_input_active = TRUE;
+	s_add_friend_active = FALSE;
+	s_clan_edit_active = FALSE;
+}
+
+void faber_social_send_from_ingame(short social_channel, char const *text)
+{
+	short ch;
+
+	if (!faber_social_chat_available() || !text || !text[0])
+		return;
+	if (social_channel == 1)
+	{
+		char ctag[8];
+		firefight_stats_get_clan_tag(NONE, ctag, sizeof(ctag));
+		if (!ctag[0])
+		{
+			network_chat_push_social(1, "System", "Set a Clan Tag (/clan TAG or [F10]) first");
+			return;
+		}
+		ch = _faber_chat_clan;
+	}
+	else if (social_channel == 2)
+	{
+		ch = _faber_chat_friends;
+	}
+	else
+	{
+		ch = _faber_chat_global;
+	}
+	send_chat_message(ch, text);
 }
 
 void faber_social_on_ingame_chat(char const *sender_name, char const *text, boolean is_team)
 {
 	struct faber_social_message msg;
-	if (!text || !text[0])
+	if (!faber_social_chat_available() || !text || !text[0])
 		return;
 	csmemset(&msg, 0, sizeof(msg));
 	msg.channel = is_team ? _faber_chat_team : _faber_chat_ingame;
@@ -1273,7 +1349,7 @@ void faber_social_on_ingame_chat(char const *sender_name, char const *text, bool
 void faber_social_request_friend(char const *code_or_name)
 {
 	char pid[24], gt[32], fc[16], e_gt[64], e_q[64], body[320];
-	if (!code_or_name || !code_or_name[0])
+	if (!faber_social_is_enabled() || !code_or_name || !code_or_name[0])
 		return;
 	get_local_identity(pid, sizeof(pid), gt, sizeof(gt), fc, sizeof(fc));
 	json_escape(gt, e_gt, sizeof(e_gt));
@@ -1291,7 +1367,7 @@ void faber_social_send_invite(char const *player_id)
 	char e_gt[64], e_tgt[48], e_act[160], e_j[128], body[512];
 	short cur = 1, maxp = 4;
 
-	if (!player_id || !player_id[0])
+	if (!faber_social_is_enabled() || !player_id || !player_id[0])
 		return;
 	get_local_identity(pid, sizeof(pid), gt, sizeof(gt), fc, sizeof(fc));
 	build_local_activity(act, sizeof(act), &cur, &maxp, jaddr, sizeof(jaddr));
@@ -1326,7 +1402,7 @@ void faber_social_inspect_profile(char const *player_id, char const *gamertag)
 	s_remote_profile.loaded = TRUE;
 	s_pending_inspect_open = TRUE;
 
-	if (!config_boolean("stats.web_sync"))
+	if (!faber_social_is_enabled())
 		return;
 	firefight_stats_get_api_base_url(api_base, sizeof(api_base));
 	json_escape((player_id && player_id[0]) ? player_id : gamertag, e_tgt, sizeof(e_tgt));
@@ -1485,10 +1561,36 @@ void faber_social_update(void)
 {
 	unsigned long now_ms;
 	boolean blocked_by_engine;
-	boolean f10_down, u_down, t_down, f9_down, f8_down, esc_down;
+	boolean f10_down, f9_down, f8_down, esc_down;
 
 	faber_social_initialize();
 	now_ms = system_milliseconds();
+
+	if (!faber_social_is_enabled())
+	{
+		s_drawer_open = FALSE;
+		s_drawer_reopen_after_profile = FALSE;
+		s_drawer_slide = 0.0f;
+		s_chat_open = FALSE;
+		s_chat_input_active = FALSE;
+		s_add_friend_active = FALSE;
+		s_clan_edit_active = FALSE;
+		s_invite.active = FALSE;
+		s_remote_profile.loaded = FALSE;
+		s_remote_profile.loading = FALSE;
+		s_pending_inspect_open = FALSE;
+		s_prev_f10 = input_key_is_down(_key_f10);
+		s_prev_f9 = input_key_is_down(_key_f9);
+		s_prev_f8 = input_key_is_down(_key_f8);
+		s_prev_esc = input_key_is_down(_key_escape);
+		return;
+	}
+
+	if (!config_boolean("social.global_chat") || faber_social_in_match())
+	{
+		s_chat_open = FALSE;
+		s_chat_input_active = FALSE;
+	}
 
 	/* Smooth right-edge drawer slide animation */
 	{
@@ -1586,8 +1688,8 @@ void faber_social_update(void)
 		}
 	}
 
-	/* Dispatch periodic heartbeat & social poll */
-	if (config_boolean("stats.web_sync"))
+	/* Dispatch periodic heartbeat & social poll (governed by social.enabled, decoupled from stats.web_sync) */
+	if (faber_social_is_enabled())
 	{
 		if (s_hb_ticket == 0 && (s_last_hb_ms == 0 || (now_ms - s_last_hb_ms) >= SOCIAL_HEARTBEAT_INTERVAL_MS))
 		{
@@ -1615,8 +1717,6 @@ void faber_social_update(void)
 	if (console_is_active())
 	{
 		s_prev_f10 = input_key_is_down(_key_f10);
-		s_prev_u = input_key_is_down(_key_u);
-		s_prev_t = input_key_is_down(_key_t);
 		s_prev_f9 = input_key_is_down(_key_f9);
 		s_prev_f8 = input_key_is_down(_key_f8);
 		s_prev_esc = input_key_is_down(_key_escape);
@@ -1627,8 +1727,6 @@ void faber_social_update(void)
 	{
 		handle_typing_keys();
 		s_prev_f10 = input_key_is_down(_key_f10);
-		s_prev_u = input_key_is_down(_key_u);
-		s_prev_t = input_key_is_down(_key_t);
 		s_prev_f9 = input_key_is_down(_key_f9);
 		s_prev_f8 = input_key_is_down(_key_f8);
 		s_prev_esc = input_key_is_down(_key_escape);
@@ -1639,8 +1737,6 @@ void faber_social_update(void)
 	if (blocked_by_engine)
 	{
 		s_prev_f10 = input_key_is_down(_key_f10);
-		s_prev_u = input_key_is_down(_key_u);
-		s_prev_t = input_key_is_down(_key_t);
 		s_prev_f9 = input_key_is_down(_key_f9);
 		s_prev_f8 = input_key_is_down(_key_f8);
 		s_prev_esc = input_key_is_down(_key_escape);
@@ -1648,8 +1744,6 @@ void faber_social_update(void)
 	}
 
 	f10_down = input_key_is_down(_key_f10);
-	u_down   = input_key_is_down(_key_u);
-	t_down   = input_key_is_down(_key_t);
 	f9_down  = input_key_is_down(_key_f9);
 	f8_down  = input_key_is_down(_key_f8);
 	esc_down = input_key_is_down(_key_escape);
@@ -1658,32 +1752,7 @@ void faber_social_update(void)
 	{
 		faber_social_toggle_drawer();
 	}
-	/* [T] opens chat in menus; [U] toggles Multi-Channel Global/Clan/Friends/In-Game/Team chat ANYWHERE */
-	if ((u_down && !s_prev_u) || (t_down && !s_prev_t && faber_social_is_main_menu()))
-	{
-		struct key_stroke drain_ks;
-		int g = 0;
-		if (!s_chat_open)
-		{
-			s_chat_open = TRUE;
-			s_chat_input_active = TRUE;
-			s_add_friend_active = FALSE;
-			s_clan_edit_active = FALSE;
-			s_unread_dm_count = 0;
-			while (g++ < 16 && input_get_key(&drain_ks)) {}
-		}
-		else if (u_down && !s_prev_u)
-		{
-			s_chat_open = FALSE;
-			s_chat_input_active = FALSE;
-		}
-		else
-		{
-			s_chat_input_active = !s_chat_input_active;
-			if (s_chat_input_active)
-				while (g++ < 16 && input_get_key(&drain_ks)) {}
-		}
-	}
+	/* [T] menu shortcut removed; main-menu chat opens by clicking CHAT; in-game [U] routes through native network_chat */
 	if (s_invite.active && f9_down && !s_prev_f9)
 	{
 		if (s_invite.join_address[0] && p2p_join_invite(s_invite.join_address))
@@ -1717,8 +1786,6 @@ void faber_social_update(void)
 	}
 
 	s_prev_f10 = f10_down;
-	s_prev_u = u_down;
-	s_prev_t = t_down;
 	s_prev_f9 = f9_down;
 	s_prev_f8 = f8_down;
 	s_prev_esc = esc_down;
@@ -1731,6 +1798,8 @@ void faber_social_draw(boolean in_main_menu)
 	short screen_right = (short)halo_screen_width();
 	boolean is_menu = (in_main_menu || faber_social_is_main_menu());
 	boolean in_game_now = !is_menu;
+	boolean show_menu_ui = is_menu && (config_boolean("social.main_menu_ui") != 0);
+	boolean chat_on = faber_social_chat_available();
 	long large_font = ui_theme_font(TRUE);
 	long small_font = ui_theme_font(FALSE);
 	pixel32 acc_px = ui_theme_accent_color();
@@ -1751,6 +1820,14 @@ void faber_social_draw(boolean in_main_menu)
 	short online_friends = 0, i;
 	unsigned long now_ms = system_milliseconds();
 
+	if (!faber_social_is_enabled())
+		return;
+	if (in_game_now || !chat_on)
+	{
+		s_chat_open = FALSE;
+		s_chat_input_active = FALSE;
+	}
+
 	if (large_font == NONE) large_font = tag_loaded('font', "ui\\large_ui");
 	if (large_font == NONE) large_font = hud_get_font_index();
 	if (small_font == NONE) small_font = tag_loaded('font', "ui\\small_ui");
@@ -1764,17 +1841,17 @@ void faber_social_draw(boolean in_main_menu)
 	for (i = 0; i < s_friend_count; i++)
 		if (s_friends[i].online) online_friends++;
 
-	/* 1. Forge-Themed Bottom-Left Chat Trigger & Live Fading Multi-Channel Feed */
-	if (!s_chat_open)
+	/* 1. Main-Menu Bottom-Left Chat Trigger & Live Fading Feed (in-game chat lives inside network_chat.c) */
+	if (show_menu_ui && chat_on && !s_chat_open)
 	{
 		struct ui_theme_overlay_override const *ov_feed = ui_theme_overlay_get("social_feed");
 		struct ui_theme_overlay_override const *ov_chat = ui_theme_overlay_get("social_chat");
 
-		if (s_live_feed_enabled && config_boolean("social.global_chat") && !(ov_feed && ov_feed->hidden))
+		if (s_live_feed_enabled && !(ov_feed && ov_feed->hidden))
 		{
 			short feed_shown = 0;
-			short base_y = (short)((is_menu ? 424 : 96) + (ov_feed && ov_feed->has_y ? ov_feed->y : 0));
-			short step_y = is_menu ? -19 : 18;
+			short base_y = (short)(424 + (ov_feed && ov_feed->has_y ? ov_feed->y : 0));
+			short step_y = -19;
 			short feed_x = (short)(screen_left + 8 + (ov_feed && ov_feed->has_x ? ov_feed->x : 0));
 			for (i = (short)(s_message_count - 1); i >= 0 && feed_shown < 4; i--)
 			{
@@ -1789,9 +1866,6 @@ void faber_social_draw(boolean in_main_menu)
 				if (!faber_social_channel_available(m->channel))
 					continue;
 				if (!(s_channel_filter_mask & (1u << m->channel)))
-					continue;
-				/* Never duplicate local match chat already shown by network_chat_draw() */
-				if (in_game_now && (m->channel == _faber_chat_ingame || m->channel == _faber_chat_team))
 					continue;
 				age = now_ms - s_msg_rx_ms[i];
 				if (s_msg_rx_ms[i] == 0 || age > 10500UL)
@@ -1819,12 +1893,12 @@ void faber_social_draw(boolean in_main_menu)
 			}
 		}
 
-		if (is_menu && !(ov_chat && ov_chat->hidden))
+		if (!(ov_chat && ov_chat->hidden))
 		{
-			/* Bottom-left Forge text button: [T] CHAT (Social toggle moved to right-edge vertical tab) */
+			/* Click-only bottom-left CHAT button on Main Menu (no [T] shortcut) */
 			short off_x = (ov_chat && ov_chat->has_x) ? ov_chat->x : 0;
 			short off_y = (ov_chat && ov_chat->has_y) ? ov_chat->y : 0;
-			short bx0 = (short)(screen_left + 8 + off_x), bx1 = (short)(bx0 + 106);
+			short bx0 = (short)(screen_left + 8 + off_x), bx1 = (short)(bx0 + 88);
 			short py0 = (short)(446 + off_y), py1 = (short)(py0 + 23);
 			boolean chat_hov = (s_hover_x >= bx0 && s_hover_x <= bx1 && s_hover_y >= py0 && s_hover_y <= py1);
 
@@ -1832,26 +1906,13 @@ void faber_social_draw(boolean in_main_menu)
 				(chat_hov || s_unread_dm_count > 0), 0.98f);
 			soc_draw_text((short)(bx0 + 6), (short)(bx1 - 6), (real)((py0 + py1) * 0.5f), small_font, 0.74f, 2,
 				(s_unread_dm_count > 0) ? &gold : (chat_hov ? &white : &ice_cyan),
-				(s_unread_dm_count > 0) ? "[T] CHAT *" : "[T] CHAT");
+				(s_unread_dm_count > 0) ? "CHAT *" : "CHAT");
 			hud_theme_record_rect("social_chat", 1, bx0, py0, bx1, py1);
-		}
-		else if (!is_menu && config_boolean("social.global_chat") && !(ov_chat && ov_chat->hidden))
-		{
-			char pill[48];
-			short off_x = (ov_chat && ov_chat->has_x) ? ov_chat->x : 0;
-			short off_y = (ov_chat && ov_chat->has_y) ? ov_chat->y : 0;
-			short cx0 = (short)(screen_left + 8 + off_x), cy0 = (short)(104 + off_y), cx1 = (short)(cx0 + 108), cy1 = (short)(cy0 + 21);
-			boolean p_hov = (s_hover_x >= cx0 && s_hover_x <= cx1 && s_hover_y >= cy0 && s_hover_y <= cy1);
-			firefight_draw_social_pill(cx0, cy0, (short)(cx1 - cx0), (short)(cy1 - cy0), TRUE, 0.94f);
-			snprintf(pill, sizeof(pill), "[U] CHAT%s", (s_unread_dm_count > 0) ? " *" : "");
-			soc_draw_text((short)(cx0 + 8), (short)(cx1 - 8), (real)((cy0 + cy1) * 0.5f), small_font, 0.70f, 2,
-				(s_unread_dm_count > 0) ? &gold : (p_hov ? &white : &ice_cyan), pill);
-			hud_theme_record_rect("social_chat", 1, cx0, cy0, cx1, cy1);
 		}
 	}
 
 	/* 2. Vertical Side S O C I A L Handle & Sliding Drawer */
-	if (is_menu || s_drawer_open || s_drawer_slide > 0.01f || s_chat_open)
+	if (show_menu_ui || s_drawer_open || s_drawer_slide > 0.01f || s_chat_open)
 	{
 		static char const *const s_vert[6] = { "S", "O", "C", "I", "A", "L" };
 		struct ui_theme_overlay_override const *ov_tab = ui_theme_overlay_get("social_tab");
@@ -2124,7 +2185,7 @@ void faber_social_draw(boolean in_main_menu)
 			/* Subtle footer divider + hint */
 			firefight_draw_social_divider((short)(dx0 + 10), (short)(dy1 - 24), (short)(dx1 - 10), 1, 0.85f);
 			soc_draw_text((short)(dx0 + 10), (short)(dx1 - 10), (real)(dy1 - 13), small_font, 0.62f, 2, &ice_cyan,
-				is_menu ? "[F10] HIDE  |  [T]/[U] CHAT" : "[F10] HIDE  |  [U] CHAT");
+				(!is_menu && chat_on) ? "[F10] HIDE  |  [U] CHAT" : "[F10] HIDE");
 		}
 	}
 
@@ -2283,10 +2344,12 @@ boolean faber_social_handle_pointer(struct halo_ui_pointer const *pointer)
 	short half_extra = (short)((halo_screen_width() - 640) / 2);
 	short screen_w = (short)halo_screen_width();
 	boolean in_main_menu = faber_social_is_main_menu();
+	boolean show_menu_ui = in_main_menu && (config_boolean("social.main_menu_ui") != 0);
+	boolean chat_on = faber_social_chat_available();
 	short mx, my, cx, cy, i;
 	short dx0, dy0, dx1, dy1, tab_x0, tab_y0, tab_x1, tab_y1;
 
-	if (!pointer)
+	if (!pointer || !faber_social_is_enabled())
 		return FALSE;
 
 	mx = (short)(pointer->x + half_extra);
@@ -2344,17 +2407,22 @@ boolean faber_social_handle_pointer(struct halo_ui_pointer const *pointer)
 	cy = pointer->click_y;
 
 	/* Vertical Right-Edge S O C I A L tab click (handle BEFORE outside-chat dismiss!) */
-	if ((in_main_menu || s_drawer_open || s_drawer_slide > 0.01f || s_chat_open) &&
+	if ((show_menu_ui || s_drawer_open || s_drawer_slide > 0.01f || s_chat_open) &&
 		cx >= tab_x0 && cx <= tab_x1 && cy >= tab_y0 && cy <= tab_y1)
 	{
 		faber_social_toggle_drawer();
 		return TRUE;
 	}
 
-	/* Collapsed bottom-left [T] CHAT button (menus) / in-game [U] CHAT pill click */
-	if (!s_chat_open && in_main_menu && cy >= 446 && cy <= 469)
+	/* Collapsed bottom-left CHAT button (menus only, click-only when visible) */
+	if (!s_chat_open && show_menu_ui && chat_on)
 	{
-		if (cx >= 8 && cx <= 114)
+		struct ui_theme_overlay_override const *ov_chat = ui_theme_overlay_get("social_chat");
+		short off_x = (ov_chat && ov_chat->has_x) ? ov_chat->x : 0;
+		short off_y = (ov_chat && ov_chat->has_y) ? ov_chat->y : 0;
+		short bx0 = (short)(8 + off_x), bx1 = (short)(bx0 + 88);
+		short by0 = (short)(446 + off_y), by1 = (short)(by0 + 23);
+		if (!(ov_chat && ov_chat->hidden) && cx >= bx0 && cx <= bx1 && cy >= by0 && cy <= by1)
 		{
 			struct key_stroke drain_ks;
 			int g = 0;
@@ -2362,24 +2430,6 @@ boolean faber_social_handle_pointer(struct halo_ui_pointer const *pointer)
 			s_chat_input_active = TRUE;
 			s_add_friend_active = FALSE;
 			s_clan_edit_active = FALSE;
-			s_unread_dm_count = 0;
-			while (g++ < 16 && input_get_key(&drain_ks)) {}
-			return TRUE;
-		}
-	}
-	if (!s_chat_open && !in_main_menu && config_boolean("social.global_chat"))
-	{
-		struct ui_theme_overlay_override const *ov_chat = ui_theme_overlay_get("social_chat");
-		short off_x = (ov_chat && ov_chat->has_x) ? ov_chat->x : 0;
-		short off_y = (ov_chat && ov_chat->has_y) ? ov_chat->y : 0;
-		if (!(ov_chat && ov_chat->hidden) &&
-			cx >= (short)(8 + off_x) && cx <= (short)(116 + off_x) &&
-			cy >= (short)(104 + off_y) && cy <= (short)(125 + off_y))
-		{
-			struct key_stroke drain_ks;
-			int g = 0;
-			s_chat_open = TRUE;
-			s_chat_input_active = TRUE;
 			s_unread_dm_count = 0;
 			while (g++ < 16 && input_get_key(&drain_ks)) {}
 			return TRUE;

@@ -71,11 +71,11 @@ def _http_request(url: str, method: str = "GET", payload: dict | None = None) ->
 
 def test_source_invariants_and_version_bump():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.26.1"' in eng_h
+    assert '#define FORGE_VERSION_STRING "2.27.2"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
-    assert '\\"client_version\\": \\"2.26.1\\"' in stats_c or '"client_version": "2.26.1"' in stats_c
+    assert '\\"client_version\\": \\"2.27.2\\"' in stats_c or '"client_version": "2.27.2"' in stats_c
 
     png_h = (ROOT / "port/linux/src/png_decode.h").read_text(encoding="utf-8")
     png_c = (ROOT / "port/linux/src/png_decode.c").read_text(encoding="utf-8")
@@ -414,3 +414,58 @@ def test_v2245_theme_reset_new_and_safe_reload_guards():
     ui_xml = (ROOT / "port/assets/menus/ce/main_menu.settings_select.player_setup.player_profile_edit.ui.xml").read_text(encoding="utf-8")
     assert "CREATE NEW THEME" in ui_xml
     assert "RESET UI TO DEFAULT" in ui_xml
+
+
+def test_v2270_social_settings_native_chat_model_toggle_and_font_unescape():
+    cfg_c = (ROOT / "port/linux/src/port_config.c").read_text(encoding="utf-8")
+    assert '"social.enabled"' in cfg_c
+    assert '"social.main_menu_ui"' in cfg_c
+
+    soc_xml = (ROOT / "port/assets/menus/ce/main_menu.settings_select.player_setup.player_profile_edit.social.xml").read_text(encoding="utf-8")
+    for key in (
+        "social.enabled",
+        "stats.web_sync",
+        "social.global_chat",
+        "social.main_menu_ui",
+        "display.nameplate_enabled",
+        "display.nameplate_corner",
+        "social.show_presence",
+        "social.profanity_filter",
+    ):
+        assert f'setting="{key}"' in soc_xml
+
+    assert (ROOT / "port/assets/menus/ce/port/main_menu/settings_select/player_setup/player_profile_edit/social/header_social.png").is_file()
+    menus_json = (ROOT / "port/assets/menus/menus.json").read_text(encoding="utf-8")
+    assert "main_menu.settings_select.player_setup.player_profile_edit.social.xml" in menus_json
+
+    soc_c = (ROOT / "port/linux/game/faber_social.c").read_text(encoding="utf-8")
+    assert "(_key_t)" not in soc_c
+    assert '"[T] CHAT"' not in soc_c
+    assert '"CHAT"' in soc_c
+    assert 'faber_social_is_enabled()' in soc_c
+    assert 'faber_social_chat_available()' in soc_c
+    assert 'network_chat_push_social(' in soc_c
+
+    chat_h = (ROOT / "port/linux/game/network_chat.h").read_text(encoding="utf-8")
+    chat_c = (ROOT / "port/linux/game/network_chat.c").read_text(encoding="utf-8")
+    assert "network_chat_push_social" in chat_h and "network_chat_push_social" in chat_c
+    assert 'L"[G] "' in chat_c and 'L"[C] "' in chat_c and 'L"[F] "' in chat_c
+    assert "faber_social_send_from_ingame(" in chat_c
+
+    chief_c = (ROOT / "port/linux/game/menu_chief.c").read_text(encoding="utf-8")
+    assert "colors[index] = primary_rgb;" in chief_c
+    assert "faber_armor_get_loadout(pid, &lo);" in chief_c
+
+    armor_c = (ROOT / "port/linux/game/faber_armor.c").read_text(encoding="utf-8")
+    assert "game_engine_has_teams()" in armor_c
+    assert "out_color_scratch[i] = primary_rgb;" in armor_c
+
+    mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
+    assert 'L"Model: Elite Major"' in mf_c and 'L"Model: Spartan"' in mf_c
+    assert "profile_toggle_species(" in mf_c
+    assert 'L"Nameplate: %s%s >"' in mf_c
+    assert 'L"Nameplate Display:' not in mf_c
+    assert 'L"Nameplate Corner:' not in mf_c
+
+    txt_c = (ROOT / "port/linux/src/text_hires.c").read_text(encoding="utf-8")
+    assert "unescape_json_string(" in txt_c

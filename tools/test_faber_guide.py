@@ -25,11 +25,11 @@ def test_v2250_version_bump_and_docs():
     changelog = _read("CHANGELOG.md")
     readme = _read("README.md")
 
-    assert '#define FORGE_VERSION_STRING "2.26.1"' in eng_h
+    assert '#define FORGE_VERSION_STRING "2.27.2"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
-    assert '\\"client_version\\": \\"2.26.1\\"' in stats_c or '"client_version": "2.26.1"' in stats_c
-    assert "## FaberCE v2.26.1" in changelog
-    assert "FaberCE v2.26.1" in readme
+    assert '\\"client_version\\": \\"2.27.2\\"' in stats_c or '"client_version": "2.27.2"' in stats_c
+    assert "## FaberCE v2.27.2" in changelog
+    assert "FaberCE v2.27.2" in readme
 
 
 def test_webview2_sdk_staging_and_packaging():
@@ -235,6 +235,29 @@ int main(int argc, char **argv) {
 
         run_res = subprocess.run([str(exe_file), str(loader_dll)], capture_output=True, text=True)
         assert run_res.returncode == 0, f"32-bit WebView2Loader test failed:\n{run_res.stdout}\n{run_res.stderr}"
+
+
+def test_v2272_guide_tab_routing_updater_and_website_showcase():
+    wv_c = _read("port/windows/src/win32_webview.c")
+    assert "window.__faberRoute" in wv_c
+    assert "is_halostats_url" in wv_c
+    assert "history.replaceState" in wv_c
+    assert "tr[data-player-id],tr[data-pid]" in wv_c
+
+    upd_c = _read("port/linux/src/updater.c")
+    assert "Faber_data/cosmetics/" in upd_c
+    assert "spv3/" in upd_c
+
+    web_root = ROOT.parent / "halostats-web"
+    if web_root.is_dir():
+        idx_html = (web_root / "index.html").read_text(encoding="utf-8")
+        app_js = (web_root / "app.js").read_text(encoding="utf-8")
+        styles_css = (web_root / "styles.css").read_text(encoding="utf-8")
+        assert 'data-view="faberce"' in idx_html
+        assert 'id="viewFaberCE"' in idx_html
+        assert "window.__halostatsRoute" in app_js
+        assert 'faberce: "viewFaberCE"' in app_js
+        assert "--cyan: #2896FF;" in styles_css
 
 
 if __name__ == "__main__":

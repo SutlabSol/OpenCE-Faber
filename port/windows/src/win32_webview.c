@@ -206,28 +206,48 @@ static void to_wide(const char *utf8, wchar_t *out, int cap)
 		out[0] = 0;
 }
 
+static int is_halostats_url(const char *u)
+{
+	return u && !strncmp(u, "https://halostats.cc", 20);
+}
+
+static void js_escape_url(const char *src, char *dst, size_t cap)
+{
+	size_t s = 0, d = 0;
+
+	if (!dst || cap == 0)
+		return;
+	if (src)
+	{
+		while (src[s] && d + 3 < cap)
+		{
+			char c = src[s++];
+			if (c == '\\' || c == '\'' || c == '"')
+				dst[d++] = '\\';
+			if ((unsigned char)c >= 32)
+				dst[d++] = c;
+		}
+	}
+	dst[d] = '\0';
+}
+
 static void build_guide_script(wchar_t *out, size_t wcap)
 {
-	char script[4096];
+	char script[6144];
 	unsigned long acc = s_accent_argb & 0xFFFFFFUL;
 	unsigned long pan = s_panel_argb & 0xFFFFFFUL;
 	unsigned long bot = s_panel_bot_argb & 0xFFFFFFUL;
 
 	snprintf(script, sizeof(script),
 		"(function(){"
-		"if(window.__faberGuideHooked){"
-		"  document.documentElement.style.setProperty('--faber-accent','#%06lX');"
-		"  document.documentElement.style.setProperty('--faber-panel','#%06lX');"
-		"  document.documentElement.style.setProperty('--faber-bot','#%06lX');"
-		"  return;"
-		"}"
-		"window.__faberGuideHooked=true;"
 		"document.documentElement.style.setProperty('--faber-accent','#%06lX');"
 		"document.documentElement.style.setProperty('--faber-panel','#%06lX');"
 		"document.documentElement.style.setProperty('--faber-bot','#%06lX');"
-		"var st=document.createElement('style');"
-		"st.id='faber-ce-guide-style';"
-		"st.textContent='"
+		"if(!window.__faberGuideHooked){"
+		"  window.__faberGuideHooked=true;"
+		"  var st=document.createElement('style');"
+		"  st.id='faber-ce-guide-style';"
+		"  st.textContent='"
 		":root{--accent:#%06lX;--faber-accent:#%06lX;--faber-panel:#%06lX;--faber-bot:#%06lX;}"
 		"html,body{background:linear-gradient(180deg,#050E1E 0%%,#030914 100%%) !important;scrollbar-width:thin;scrollbar-color:var(--faber-accent) rgba(4,12,24,0.92);}"
 		"::-webkit-scrollbar{width:8px;height:8px;}"
@@ -239,43 +259,63 @@ static void build_guide_script(wchar_t *out, size_t wcap)
 		".nav-link,.sr-tab,.btn-connect,button,select,input[type=\"button\"],input[type=\"submit\"]{background:linear-gradient(180deg,#0D315C 0%%,#05172E 100%%) !important;border:1px solid #2896FF !important;border-radius:2px !important;color:#E8F4FF !important;}"
 		".nav-link:hover,.sr-tab:hover,.btn-connect:hover,button:hover,.nav-link.active,.sr-tab.active{background:linear-gradient(180deg,#185291 0%%,#0A294E 100%%) !important;border-color:#56C0FF !important;color:#FFFFFF !important;box-shadow:0 0 8px rgba(86,192,255,0.45) !important;}"
 		"';"
-		"(document.head||document.documentElement).appendChild(st);"
-		"document.addEventListener('keydown',function(ev){"
-		"  if(ev.key==='Escape'||ev.key==='F9'){"
-		"    ev.preventDefault();"
-		"    if(window.chrome&&window.chrome.webview)window.chrome.webview.postMessage('close');"
-		"  }"
-		"},true);"
-		"function routeFromQuery(){"
+		"  (document.head||document.documentElement).appendChild(st);"
+		"  document.addEventListener('keydown',function(ev){"
+		"    if(ev.key==='Escape'||ev.key==='F9'){"
+		"      ev.preventDefault();"
+		"      if(window.chrome&&window.chrome.webview)window.chrome.webview.postMessage('close');"
+		"    }"
+		"  },true);"
+		"}"
+		"window.__faberRoute=function(targetUrl){"
 		"  try{"
-		"    var sp=new URLSearchParams(location.search);"
+		"    if(window.__faberRouteIv){clearInterval(window.__faberRouteIv);window.__faberRouteIv=0;}"
+		"    var u=new URL(targetUrl||location.href,location.origin);"
+		"    var sp=u.searchParams;"
 		"    var v=sp.get('view')||sp.get('tab');"
 		"    var pl=sp.get('player');"
-		"    if(v){"
-		"      var norm=(v==='leaderboards'||v==='firefight')?'directory':v;"
-		"      var btn=document.querySelector('.nav-link[data-view=\"'+norm+'\"]');"
-		"      if(btn)btn.click();"
+		"    var pid=sp.get('id');"
+		"    var norm=v?((v==='leaderboards'||v==='firefight')?'directory':v):'';"
+		"    if(typeof window.__halostatsRoute==='function'){"
+		"      window.__halostatsRoute({view:norm,player:pl,id:pid});"
+		"      return;"
 		"    }"
-		"    if(pl){"
-		"      var tries=0;"
-		"      var iv=setInterval(function(){"
-		"        tries++;"
-		"        var inp=document.getElementById('playerSearchInput');"
-		"        var frm=document.getElementById('playerSearchForm');"
-		"        if(inp&&frm){"
-		"          inp.value=pl;"
-		"          frm.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));"
-		"          clearInterval(iv);"
+		"    var secMap={directory:'viewDirectory',challenges:'viewChallenges',events:'viewEvents',comms:'viewComms',faberce:'viewFaberCE',philosophy:'viewPhilosophy'};"
+		"    var tries=0,submitted=false;"
+		"    window.__faberRouteIv=setInterval(function(){"
+		"      tries++;"
+		"      if(norm){"
+		"        var btn=document.querySelector('.nav-link[data-view=\"'+norm+'\"]');"
+		"        var sec=document.getElementById(secMap[norm]||'viewDirectory');"
+		"        if(btn)btn.click();"
+		"        if(sec&&!sec.classList.contains('hidden')&&(!btn||btn.classList.contains('active'))){clearInterval(window.__faberRouteIv);window.__faberRouteIv=0;return;}"
+		"      }else if(pl||pid){"
+		"        var rows=document.querySelectorAll('tr[data-player-id],tr[data-pid]');"
+		"        var wantPid=pid?pid.toUpperCase():'';"
+		"        var wantPl=pl?pl.toLowerCase():'';"
+		"        for(var i=0;i<rows.length;i++){"
+		"          var rpid=(rows[i].getAttribute('data-player-id')||rows[i].getAttribute('data-pid')||'').toUpperCase();"
+		"          var rtxt=(rows[i].textContent||'').toLowerCase();"
+		"          if((wantPid&&rpid===wantPid)||(wantPl&&rtxt.indexOf(wantPl)!==-1)){"
+		"            rows[i].click();"
+		"            var rec=document.getElementById('viewRecord');"
+		"            if(rec&&!rec.classList.contains('hidden')){clearInterval(window.__faberRouteIv);window.__faberRouteIv=0;return;}"
+		"          }"
 		"        }"
-		"        if(tries>20)clearInterval(iv);"
-		"      },150);"
-		"    }"
+		"        if(!submitted&&tries>=12){"
+		"          var inp=document.getElementById('playerSearchInput');"
+		"          var frm=document.getElementById('playerSearchForm');"
+		"          if(inp&&frm){inp.value=pl||pid;frm.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));submitted=true;}"
+		"        }"
+		"      }else{clearInterval(window.__faberRouteIv);window.__faberRouteIv=0;return;}"
+		"      if(tries>=50){clearInterval(window.__faberRouteIv);window.__faberRouteIv=0;}"
+		"    },80);"
 		"  }catch(e){}"
-		"}"
-		"if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',routeFromQuery);"
-		"else routeFromQuery();"
+		"};"
+		"if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',function(){window.__faberRoute();});"
+		"else window.__faberRoute();"
 		"})();",
-		acc, pan, bot, acc, pan, bot, acc, acc, pan, bot);
+		acc, pan, bot, acc, acc, pan, bot);
 
 	to_wide(script, out, (int)wcap);
 }
@@ -405,7 +445,7 @@ static HRESULT STDMETHODCALLTYPE wv_nav_done_invoke(
 	ICoreWebView2NavigationCompletedEventArgs *args)
 {
 	LPWSTR wuri = NULL;
-	wchar_t script[4096];
+	wchar_t script[6144];
 	(void)This;
 	(void)args;
 
@@ -417,7 +457,7 @@ static HRESULT STDMETHODCALLTYPE wv_nav_done_invoke(
 	}
 	if (sender)
 	{
-		build_guide_script(script, 4096);
+		build_guide_script(script, 6144);
 		ICoreWebView2_ExecuteScript(sender, script, NULL);
 	}
 	return S_OK;
@@ -463,7 +503,7 @@ static HRESULT STDMETHODCALLTYPE wv_ctrl_created(
 	ICoreWebView2Controller2 *ctrl2 = NULL;
 	ICoreWebView2Settings *settings = NULL;
 	EventRegistrationToken tok = { 0 };
-	wchar_t script[4096];
+	wchar_t script[6144];
 	wchar_t wurl[1024];
 	(void)This;
 
@@ -503,9 +543,9 @@ static HRESULT STDMETHODCALLTYPE wv_ctrl_created(
 	ICoreWebView2Controller_add_AcceleratorKeyPressed(s_ctrl, (ICoreWebView2AcceleratorKeyPressedEventHandler *)&s_accel_handler, &tok);
 	ICoreWebView2_add_WebMessageReceived(s_webview, (ICoreWebView2WebMessageReceivedEventHandler *)&s_msg_handler, &tok);
 	ICoreWebView2_add_NavigationStarting(s_webview, (ICoreWebView2NavigationStartingEventHandler *)&s_nav_start_handler, &tok);
-	ICoreWebView2_add_NavigationCompleted(s_webview, (ICoreWebView2NavigationCompletedEventHandler *)&s_nav_done_handler, &tok);
+		ICoreWebView2_add_NavigationCompleted(s_webview, (ICoreWebView2NavigationCompletedEventHandler *)&s_nav_done_handler, &tok);
 
-	build_guide_script(script, 4096);
+	build_guide_script(script, 6144);
 	ICoreWebView2_AddScriptToExecuteOnDocumentCreated(s_webview, script, NULL);
 
 	sync_controller_bounds();
@@ -576,9 +616,12 @@ int win32_webview_open(
 	unsigned long panel_bot_argb)
 {
 	HWND hwnd;
+	int same_site;
 
 	if (!url || !url[0] || s_init_failed || !ensure_loader())
 		return 0;
+
+	same_site = (!s_loading && is_halostats_url(s_current_url) && is_halostats_url(url)) ? 1 : 0;
 
 	s_sdl_window = window;
 	hwnd = window ? (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL) : NULL;
@@ -602,14 +645,31 @@ int win32_webview_open(
 
 	if (s_webview && s_ctrl)
 	{
-		wchar_t script[4096];
+		wchar_t script[6144];
 		wchar_t wurl[1024];
 
-		build_guide_script(script, 4096);
+		build_guide_script(script, 6144);
 		ICoreWebView2_ExecuteScript(s_webview, script, NULL);
-		to_wide(url, wurl, 1024);
-		s_loading = 1;
-		ICoreWebView2_Navigate(s_webview, wurl);
+		if (same_site)
+		{
+			char esc[1280];
+			char route_js[1600];
+			wchar_t wroute[1600];
+
+			js_escape_url(url, esc, sizeof(esc));
+			snprintf(route_js, sizeof(route_js),
+				"(function(){var u='%s';if(window.history&&history.replaceState)history.replaceState(null,'',u);"
+				"if(typeof window.__faberRoute==='function')window.__faberRoute(u);else location.href=u;})();",
+				esc);
+			to_wide(route_js, wroute, 1600);
+			ICoreWebView2_ExecuteScript(s_webview, wroute, NULL);
+		}
+		else
+		{
+			to_wide(url, wurl, 1024);
+			s_loading = 1;
+			ICoreWebView2_Navigate(s_webview, wurl);
+		}
 		sync_controller_bounds();
 		apply_clip_children(s_game_hwnd, 1);
 		ICoreWebView2Controller_put_IsVisible(s_ctrl, TRUE);

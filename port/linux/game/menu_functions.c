@@ -3082,10 +3082,16 @@ static void color_list_update(struct widget_instance *list)
 static boolean color_choose(void)
 {
 	struct player_profile *profile = player_ui_get_edit_player_profile();
+	long index = player_ui_get_edit_profile_index();
+	struct faber_armor_loadout ar;
 
 	if (!profile)
 		return FALSE;
 	profile->primary_color_index = color_list.color;
+	faber_armor_get_loadout(index, &ar);
+	ar.primary_color = (byte)PIN(color_list.color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+	ar.secondary_color = ar.primary_color;
+	faber_armor_set_loadout(index, &ar);
 	return TRUE;
 }
 
@@ -3294,11 +3300,6 @@ enum
 static char const *const g_np_corner_keys[NP_CORNER_COUNT] =
 {
 	"top_right", "top_left", "bottom_left", "bottom_right"
-};
-
-static wchar_t const *const g_np_corner_labels[NP_CORNER_COUNT] =
-{
-	L"TOP RIGHT", L"TOP LEFT", L"BOTTOM LEFT", L"BOTTOM RIGHT"
 };
 
 static short menu_nameplate_corner_get(void)
@@ -3791,23 +3792,6 @@ static void em_grid_ensure_scroll(short count)
 	profile_list.em_scroll = (short)PIN(profile_list.em_scroll, 0, max_scroll);
 }
 
-static void profile_nameplate_setting_cycle(short row, short delta)
-{
-	if (row == 7)
-	{
-		boolean next_enabled = config_boolean("display.nameplate_enabled") ? FALSE : TRUE;
-		config_write("display.nameplate_enabled", next_enabled ? "true" : "false");
-		ui_play_audio_feedback_sound(SOUND_CURSOR);
-	}
-	else if (row == 8)
-	{
-		short corner = menu_nameplate_corner_get();
-		corner = (short)((corner + delta + NP_CORNER_COUNT) % NP_CORNER_COUNT);
-		config_write("display.nameplate_corner", g_np_corner_keys[corner]);
-		ui_play_audio_feedback_sound(SOUND_CURSOR);
-	}
-}
-
 static void profile_emblem_cycle(short row, short delta)
 {
 	long pid = (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
@@ -3852,10 +3836,6 @@ static void profile_emblem_cycle(short row, short delta)
 		if (pid != NONE && firefight_stats_nameplate_unlocked(pid, profile_list.emblem.nameplate, NULL, 0, NULL, NULL))
 			profile_list.emblem_saved.nameplate = profile_list.emblem.nameplate;
 		break;
-	case 7:
-	case 8:
-		profile_nameplate_setting_cycle(row, delta);
-		return;
 	default:
 		return;
 	}
@@ -4034,7 +4014,7 @@ static short profile_list_rows(void)
 	if (profile_list.step == PROFILE_STEP_EDIT_MENU)
 		return 4;
 	if (profile_list.step == PROFILE_STEP_EMBLEM)
-		return 10;
+		return 8;
 	if (profile_list.step == PROFILE_STEP_NAMEPLATE ||
 		profile_list.step == PROFILE_STEP_EMBLEM_GRID ||
 		profile_list.step == PROFILE_STEP_ARMOR)
@@ -4108,7 +4088,14 @@ static void profile_row_text(short row, wchar_t *text)
 		}
 		else
 		{
-			ustrncpy(text, L"Armor Hall (Spartan / Elite)", ROW_TEXT_LENGTH - 1);
+			long pid = (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
+				? profile_list.indices[profile_list.chosen] : NONE;
+			struct faber_armor_loadout ar;
+
+			faber_armor_get_loadout(pid, &ar);
+			ustrncpy(text,
+				(ar.species == _faber_species_elite) ? L"Model: Elite Major" : L"Model: Spartan",
+				ROW_TEXT_LENGTH - 1);
 			text[ROW_TEXT_LENGTH - 1] = 0;
 		}
 		return;
@@ -4154,14 +4141,6 @@ static void profile_row_text(short row, wchar_t *text)
 			usnprintf(text, ROW_TEXT_LENGTH - 1, L"Nameplate: %s%s >",
 				np_ok ? L"" : L"[LOCKED] ", g_mcc_nameplate_names[np]);
 			break;
-		case 7:
-			usnprintf(text, ROW_TEXT_LENGTH - 1, L"Nameplate Display: %s",
-				config_boolean("display.nameplate_enabled") ? L"ON" : L"OFF");
-			break;
-		case 8:
-			usnprintf(text, ROW_TEXT_LENGTH - 1, L"Nameplate Corner: %s",
-				g_np_corner_labels[menu_nameplate_corner_get()]);
-			break;
 		default:
 			usnprintf(text, ROW_TEXT_LENGTH - 1, L"Save & Return");
 			break;
@@ -4200,6 +4179,20 @@ static void visible_set(struct widget_instance *widget, boolean visible)
 		widget->visible = visible;
 }
 
+static void profile_toggle_species(long pid, short profile_color_idx)
+{
+	struct faber_armor_loadout ar;
+
+	faber_armor_get_loadout(pid, &ar);
+	ar.species = (ar.species == _faber_species_elite) ? _faber_species_spartan : _faber_species_elite;
+	if (ar.species == _faber_species_elite)
+		ar.elite_preset = _elite_preset_major;
+	ar.primary_color = (byte)PIN(profile_color_idx, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+	ar.secondary_color = ar.primary_color;
+	faber_armor_set_loadout(pid, &ar);
+	ui_play_audio_feedback_sound(SOUND_CURSOR);
+}
+
 /* "3wide player profile list update": the rows, and the profile chosen:
 its name, colour, current level, best difficulty and controls */
 static void profile_list_update(struct widget_instance *list)
@@ -4224,10 +4217,34 @@ static void profile_list_update(struct widget_instance *list)
 	else if (profile_list.step == PROFILE_STEP_EDIT_MENU)
 	{
 		short r = focused_row(list);
+		boolean left_down = input_key_is_down(_key_left_arrow);
+		boolean right_down = input_key_is_down(_key_right_arrow);
+
 		if (r != NONE && r < 4)
 			profile_list.edit_row = r;
 		if (text_field_editing(NULL) && profile_list.edit_row != 0)
 			text_field_end(TRUE);
+		if (!faber_social_is_typing() && !text_field_editing(NULL))
+		{
+			if (input_has_gamepad(0))
+			{
+				struct gamepad_state const *gp = input_get_gamepad_state(0);
+				if (gp)
+				{
+					left_down = left_down || gp->buttons[_gamepad_binary_button_dpad_left] > 0;
+					right_down = right_down || gp->buttons[_gamepad_binary_button_dpad_right] > 0;
+				}
+			}
+			if (profile_list.edit_row == 3 &&
+				((left_down && !profile_list.prev_left) || (right_down && !profile_list.prev_right)) &&
+				profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
+			{
+				profile_toggle_species(profile_list.indices[profile_list.chosen],
+					profile_list.profiles[profile_list.chosen].primary_color_index);
+			}
+		}
+		profile_list.prev_left = left_down;
+		profile_list.prev_right = right_down;
 	}
 	else if (profile_list.step == PROFILE_STEP_EMBLEM)
 	{
@@ -4251,9 +4268,9 @@ static void profile_list_update(struct widget_instance *list)
 				right_down = right_down || gp->buttons[_gamepad_binary_button_dpad_right] > 0;
 			}
 		}
-		if (r != NONE && r < 10)
+		if (r != NONE && r < 8)
 			profile_list.emblem_row = r;
-		if (r != NONE && r >= 0 && r <= 8)
+		if (r != NONE && r >= 0 && r <= 6)
 		{
 			if (left_down && !profile_list.prev_left)
 				profile_emblem_cycle(r, -1);
@@ -4716,24 +4733,12 @@ static boolean profile_choose(struct widget_instance *widget, short controller)
 		}
 		if (row == 3)
 		{
-			/* Armor Hall */
-			long pid = (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
-				? profile_list.indices[profile_list.chosen] : NONE;
-			faber_armor_get_loadout(pid, &profile_list.armor);
-			profile_list.armor_saved = profile_list.armor;
-			profile_list.armor_cursor = 0;
-			profile_list.armor_scroll = 0;
-			profile_list.prev_left = TRUE;
-			profile_list.prev_right = TRUE;
-			profile_list.np_prev_up = TRUE;
-			profile_list.np_prev_down = TRUE;
-			profile_list.np_prev_q = TRUE;
-			profile_list.np_prev_e = TRUE;
-			faber_armor_ensure_xbox_elites_extracted(FALSE);
-			profile_list.step = PROFILE_STEP_ARMOR;
-			if (list)
-				focus_row(list, 0);
-			ui_play_audio_feedback_sound(SOUND_FORWARD);
+			/* Quick Species Toggle: Spartan <-> Elite Major (Armor Hall disabled for now) */
+			if (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
+			{
+				profile_toggle_species(profile_list.indices[profile_list.chosen],
+					profile_list.profiles[profile_list.chosen].primary_color_index);
+			}
 			return TRUE;
 		}
 		return TRUE;
@@ -4802,7 +4807,7 @@ static boolean profile_choose(struct widget_instance *widget, short controller)
 			ui_play_audio_feedback_sound(SOUND_FORWARD);
 			return TRUE;
 		}
-		if (row != NONE && row >= 0 && row <= 8)
+		if (row != NONE && row >= 0 && row <= 6)
 		{
 			profile_emblem_cycle(row, 1);
 			return TRUE;
@@ -4901,6 +4906,7 @@ static boolean profile_choose(struct widget_instance *widget, short controller)
 			firefight_stats_set_emblem(pid, &profile_list.emblem);
 			faber_armor_get_loadout(pid, &ar);
 			ar.primary_color = (byte)PIN(color_list.color, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+			ar.secondary_color = ar.primary_color;
 			faber_armor_set_loadout(pid, &ar);
 		}
 		profile_list.step = PROFILE_STEP_EDIT_MENU;
@@ -17385,7 +17391,9 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 	{
 		short screen_left = (short)(-(halo_screen_width() - 640) / 2);
 		short screen_right = (short)(640 + (halo_screen_width() - 640) / 2);
-		boolean np_enabled = (config_boolean("display.nameplate_enabled") != 0);
+		boolean np_enabled = (config_boolean("display.nameplate_enabled") != 0) &&
+			(config_boolean("social.enabled") != 0) &&
+			(config_boolean("social.main_menu_ui") != 0);
 		short np_corner = menu_nameplate_corner_get();
 		short card_w = 236;
 		short card_h = 34;

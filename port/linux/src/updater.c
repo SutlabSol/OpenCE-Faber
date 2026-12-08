@@ -364,8 +364,10 @@ static int zip_name_allowed(const char *name)
 		updater_str_has_prefix_ci(name, "Faber_data/custom_tags/") ||
 		updater_str_has_prefix_ci(name, "Faber_data/custom_bmp/") ||
 		updater_str_has_prefix_ci(name, "Faber_data/themes/") ||
+		updater_str_has_prefix_ci(name, "Faber_data/cosmetics/") ||
 		updater_str_has_prefix_ci(name, "Faber_data/webview_cache/") ||
-		updater_str_has_prefix_ci(name, "Faber_data/hologram_cache/"))
+		updater_str_has_prefix_ci(name, "Faber_data/hologram_cache/") ||
+		updater_str_has_prefix_ci(name, "spv3/"))
 	{
 		return 0;
 	}

@@ -126,7 +126,7 @@
 		<string text="CREATE NEW THEME"/>
 		<string text="RESET UI TO DEFAULT"/>
 	</strings>
-	<widget name="main_menu/settings_select/player_setup/player_profile_edit/ui_profile_item" type="text" left="51" top="316" width="232" height="32" bitmap="bitmaps/list_item_bkd" text="UI" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="5">
+	<widget name="main_menu/settings_select/player_setup/player_profile_edit/ui_profile_item" type="text" left="51" top="294" width="232" height="32" bitmap="bitmaps/list_item_bkd" text="UI" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="5">
 		<on event="a" open="main_menu/settings_select/player_setup/player_profile_edit/ui/ui_settings_screen"/>
 		<on event="start" open="main_menu/settings_select/player_setup/player_profile_edit/ui/ui_settings_screen"/>
 		<on event="left_mouse" run="mouse emit accept event"/>
