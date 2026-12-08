@@ -795,6 +795,7 @@ WINDOWS_COMPANION_FILES = (
     ("port/third_party/dualsense/SDL-LICENSE.txt", "dualsense-SDL-LICENSE.txt"),
     ("port/third_party/expat/COPYING", "expat-COPYING.txt"),
     ("port/third_party/jsmn/LICENSE", "jsmn-LICENSE.txt"),
+    ("port/third_party/lua54/LICENSE", "lua54-LICENSE.txt"),
     ("port/assets/icons/lucide/LICENSE", "lucide-LICENSE.txt"),
     ("port/third_party/mbedtls/LICENSE", "mbedtls-LICENSE.txt"),
     ("port/third_party/miniupnpc/LICENSE", "miniupnpc-LICENSE.txt"),
