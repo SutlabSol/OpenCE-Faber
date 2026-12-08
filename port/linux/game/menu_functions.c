@@ -16700,7 +16700,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			  profile_list.step == PROFILE_STEP_EMBLEM_GRID ||
 			  profile_list.step == PROFILE_STEP_ARMOR)) ||
 			(rp_hdr && (rp_hdr->loaded || rp_hdr->loading));
-		if (at_main_menu && !fullscreen_glass)
+		if (at_main_menu && !fullscreen_glass && !launchpad_is_at_screen())
 	{
 		short screen_left = (short)(-(halo_screen_width() - 640) / 2);
 		short screen_right = (short)(640 + (halo_screen_width() - 640) / 2);
@@ -18734,7 +18734,8 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 	}
 
 	/* 7. Always-on MCC Social Drawer [F10], Global/Party/DM Chat [T] & Invite Toast [F9]/[F8] */
-	faber_social_draw(at_main_menu);
+	if (!launchpad_is_at_screen())
+		faber_social_draw(at_main_menu);
 }
 /* port: a Custom Edition map's own New Game screen names Halo PC's functions
 26 (the list's start) and 46 or 52 (its update): the menus' map list runs for it */

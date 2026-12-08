@@ -160,7 +160,29 @@ extern const unsigned long platform_menu_cursor_size;
 #endif
 
 #if !defined(HALO_ANDROID) && !defined(HALO_WEB)
-static BOOL data_find_image(const char *directory, char *path, int size);
+static BOOL data_find_image(const char *directory, char *path, int size)
+{
+	static const char *const patterns[] = { "*.iso", "*.xiso" };
+	int pattern;
+
+	for (pattern = 0; pattern < (int)(sizeof(patterns) / sizeof(patterns[0])); pattern++)
+	{
+		int count = 0;
+		char **files = SDL_GlobDirectory(directory, patterns[pattern], SDL_GLOB_CASEINSENSITIVE, &count);
+
+		if (files)
+		{
+			if (count > 0)
+			{
+				snprintf(path, size, "%s/%s", directory, files[0]);
+				SDL_free(files);
+				return TRUE;
+			}
+			SDL_free(files);
+		}
+	}
+	return FALSE;
+}
 
 /* the maps folder checked to hold the Xbox maps (platform_maps_folder_check).
 When it holds Halo PC's instead, or no ui.map, the player is told where each
@@ -3016,8 +3038,8 @@ void platform_pump_events(void)
 				platform_window_set_fullscreen(!platform_window_fullscreen());
 			}
 #endif
-			/* F9 returns to Launchpad anytime (client mode) */
-			if (event.key.down && !event.key.repeat && event.key.scancode == SDL_SCANCODE_F9 &&
+			/* F6 returns to Launchpad anytime (client mode), keeping F9 free for Faber Guide */
+			if (event.key.down && !event.key.repeat && event.key.scancode == SDL_SCANCODE_F6 &&
 				!halo_server_mode())
 			{
 				launchpad_request_return();

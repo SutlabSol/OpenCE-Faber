@@ -1619,7 +1619,7 @@ static unsigned char *lp_render_card_rgba(enum lp_card_id card, int focused, con
 			int cx = LP_INNER_X1 - 300;
 			int ry;
 
-			if (lp_build_chrome_wordmark(font_disp, "OPENCE", 120, 200, 255, &opence_logo))
+			if (lp_build_chrome_wordmark(font_disp, "FABERCE", 120, 200, 255, &opence_logo))
 			{
 				lp_draw_logo_with_white_glow(canvas, LP_CARD_W, LP_CARD_H,
 					&opence_logo, cx, LP_INNER_Y0 + 132, 512, 152, logo_alpha);
@@ -1627,10 +1627,10 @@ static unsigned char *lp_render_card_rgba(enum lp_card_id card, int focused, con
 			}
 			else if (font_bold)
 			{
-				float tw = lp_measure_text(font_bold, 88.0f, 3.6f, "OPENCE");
+				float tw = lp_measure_text(font_bold, 88.0f, 3.6f, "FABERCE");
 				lp_draw_text_shadow(canvas, LP_CARD_W, LP_CARD_H, font_bold, 88.0f,
 					(float)cx - tw * 0.5f, (float)(LP_INNER_Y0 + 92), 3.6f,
-					230, 244, 255, (int)(240.0f * logo_alpha), 190, "OPENCE");
+					230, 244, 255, (int)(240.0f * logo_alpha), 190, "FABERCE");
 			}
 			for (ry = LP_INNER_Y1 - 72; ry <= LP_INNER_Y1 - 69; ry++)
 			{
@@ -1651,7 +1651,7 @@ static unsigned char *lp_render_card_rgba(enum lp_card_id card, int focused, con
 			}
 			if (font_semi)
 			{
-				const char *sub = "O P E N   C O M M U N I T Y   E D I T I O N";
+				const char *sub = "O P E N C E  :  F A B E R   E D I T I O N";
 				float sw = lp_measure_text(font_semi, 25.0f, 2.0f, sub);
 				lp_draw_text_shadow(canvas, LP_CARD_W, LP_CARD_H, font_semi, 25.0f,
 					(float)cx - sw * 0.5f, (float)(LP_INNER_Y1 - 48), 2.0f,
@@ -1720,11 +1720,11 @@ static unsigned char *lp_render_card_rgba(enum lp_card_id card, int focused, con
 	{
 		const char *hdr = installed ?
 			(card == LP_CARD_XBOX ? "ORIGINAL XBOX" :
-			(card == LP_CARD_OPENCE ? "OPENCE" : "HALO SPV3")) :
+			(card == LP_CARD_OPENCE ? "FABERCE" : "HALO SPV3")) :
 			"SETUP / IMPORT";
 		const char *tag = card == LP_CARD_XBOX ?
 			"Original 2001 Campaign  |  Classic Xbox Menus" :
-			(card == LP_CARD_OPENCE ? "Campaign  |  Multiplayer  |  Custom Edition & MCC" :
+			(card == LP_CARD_OPENCE ? "Forge  |  Firefight  |  HaloStats  |  Custom Edition & MCC" :
 				"Singleplayer Version 3  |  Co-op & Firefight");
 		lp_draw_text_shadow(canvas, LP_CARD_W, LP_CARD_H, font_bold, 35.0f,
 			(float)(LP_INNER_X0 + 36), (float)(LP_INNER_Y0 + 28), 1.4f,
@@ -1797,7 +1797,7 @@ static unsigned char *lp_render_card_rgba(enum lp_card_id card, int focused, con
 static unsigned char *lp_render_header_rgba(unsigned long *out_w, unsigned long *out_h)
 {
 	unsigned char *canvas = calloc((size_t)(LP_HDR_W * LP_HDR_H * 4), 1);
-	const char *title = "OPENCE";
+	const char *title = "FABERCE";
 	const char *sub = "S E L E C T   A   T I T L E   T O   L A U N C H";
 	int x, y;
 
@@ -1863,7 +1863,7 @@ static unsigned char *lp_render_button_rgba(const char *label, int focused,
 static unsigned char *lp_render_footer_rgba(unsigned long *out_w, unsigned long *out_h)
 {
 	unsigned char *canvas = calloc((size_t)(LP_FTR_W * LP_FTR_H * 4), 1);
-	const char *hint = "ENTER / A  Launch     |     ESC / B  Quit     |     F9  Return Here Anytime";
+	const char *hint = "ENTER / A  Launch     |     ESC / B  Quit     |     F6  Return Here Anytime";
 
 	if (!canvas)
 		return NULL;

@@ -240,7 +240,7 @@ int launchpad_pre_run(const char *destination, int *chosen_title_out)
 	memset(&tex, 0, sizeof(tex));
 	memset(&spv3_plan, 0, sizeof(spv3_plan));
 
-	window = SDL_CreateWindow("OpenCE Launchpad", 1280, 720,
+	window = SDL_CreateWindow("FaberCE Launchpad", 1280, 720,
 		SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 	if (!window)
 		return 0;
@@ -376,7 +376,7 @@ int launchpad_pre_run(const char *destination, int *chosen_title_out)
 								break;
 							}
 							snprintf(status_banner, sizeof(status_banner),
-								"SPV3 linked! Extract Original Halo Xbox .ISO (Original Xbox / OpenCE) to boot.");
+								"SPV3 linked! Extract Original Halo Xbox .ISO (Original Xbox / FABERCE) to boot.");
 						}
 						else
 						{
@@ -788,13 +788,13 @@ int launchpad_pre_run(const char *destination, int *chosen_title_out)
 
 			SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
 			SDL_RenderDebugText(renderer, 64.0f, 64.0f,
-				setup_spv3_only ? "HALO SPV3 INSTALLER" : "OPENCE CONTENT SETUP & IMPORTER");
+				setup_spv3_only ? "HALO SPV3 INSTALLER" : "FABERCE CONTENT SETUP & IMPORTER");
 
 			if (!setup_spv3_only)
 			{
 				SDL_SetRenderDrawColor(renderer, xbox_ok ? 132 : 255, xbox_ok ? 245 : 112, xbox_ok ? 160 : 112, 255);
 				SDL_RenderDebugText(renderer, 64.0f, 94.0f,
-					xbox_ok ? "ORIGINAL XBOX / OPENCE: READY" : "ORIGINAL XBOX / OPENCE: NOT INSTALLED (Pick Xbox .ISO)");
+					xbox_ok ? "ORIGINAL XBOX / FABERCE: READY" : "ORIGINAL XBOX / FABERCE: NOT INSTALLED (Pick Xbox .ISO)");
 			}
 
 			SDL_SetRenderDrawColor(renderer, spv3_ok ? 132 : 220, spv3_ok ? 245 : 220, spv3_ok ? 160 : 228, 255);
