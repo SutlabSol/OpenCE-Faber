@@ -1,4 +1,4 @@
-"""Regression invariants for FaberCE v2.26.0 integrated 3-card Launchpad,
+"""Regression invariants for FaberCE v2.26.1 integrated 3-card Launchpad,
 OpenSauce (.yelo), Lua 5.4.9, and SPV3 co-op/settings integration.
 
 Run:
@@ -61,7 +61,7 @@ def test_launcher_modules_and_version_isolation_present():
     eng_h = _read("port/forge/include/forge_engine.h")
     net_h = _read("port/linux/game/network_distributed.h")
 
-    assert '#define FORGE_VERSION_STRING "2.26.0"' in eng_h
+    assert '#define FORGE_VERSION_STRING "2.26.1"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     for rel in (
@@ -80,3 +80,31 @@ def test_launcher_modules_and_version_isolation_present():
     assert "_distributed_message_skulls_state" in net_h
     assert "_distributed_message_spv3_coop" in net_h
     assert "_distributed_message_spv3_coop_request" in net_h
+
+
+def test_spv3_pickup_icon_vertical_centering():
+    hud_msg_c = _read("source/interface/hud_messaging.c")
+    assert "boolean halved_interface = FALSE;" in hud_msg_c
+    assert "halved_interface = TRUE;" in hud_msg_c
+    assert "point.y -= (short)(bitmap->height * bitmap_scale * 0.5f + 0.5f);" in hud_msg_c
+
+
+def test_spv3_cheat_all_weapons_and_dead_camera_guards():
+    cheats_c = _read("source/game/cheats.c")
+    for tok in (
+        "spv3_cheat_weapon_skip",
+        "custom_edition_cache_spv3_loaded()",
+        '"cheat_all_weapons"',
+        '"empty_weapon_"',
+        '"a_crash"',
+        r'"\\crash"',
+        '"_sprint"',
+    ):
+        assert tok in cheats_c, f"Missing {tok} in source/game/cheats.c"
+
+    dead_c = _read("source/camera/dead_camera.c")
+    for tok in ("dead_camera_point_valid", "dead_camera_sanitize_point"):
+        assert tok in dead_c, f"Missing {tok} in source/camera/dead_camera.c"
+
+    cfg_c = _read("port/linux/src/port_config.c")
+    assert '"debug.show_resolution"' in cfg_c

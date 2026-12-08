@@ -1,5 +1,10 @@
 # Changelog
 
+## FaberCE v2.26.1
+- **SPV3 Weapon Pickup Icon Alignment (`source/interface/hud_messaging.c`):** When halving unclipped `>= 128px`-wide Custom Edition / SPV3 interface pickup bitmaps (`pickup_icons_v5`) inside `render_state_bitmap()`, shift `point.y` up by `(short)(bitmap->height * bitmap_scale * 0.5f + 0.5f)` so weapon icons center cleanly on the pickup prompt line instead of sitting too low.
+- **SPV3 `cheat_all_weapons` Bluescreen Crash Fix (`source/game/cheats.c`, `source/camera/dead_camera.c`):** Added `spv3_cheat_weapon_skip()` gated by `custom_edition_cache_spv3_loaded()` to skip SPV3 anti-cheat trap, dummy, vehicle, sprint, and cinematic `weap` tags (`cheat_all_weapons`, `empty_weapon_*`, `a_crash`, `\crash`, `\suicide\`, etc.), guarded null `globals`, and added `dead_camera_point_valid()` / `dead_camera_sanitize_point()` bounds checks (`±5000.f` and finite) in `dead_camera_new()` / `dead_camera_update()`.
+- **Config Log-Spam Polish (`port/linux/src/port_config.c`):** Restored the `debug.show_resolution` setting entry (`HALO_SHOW_RESOLUTION`) so `source/main/main.c` no longer logs `settings: no such setting debug.show_resolution` every frame on Windows.
+
 ## FaberCE v2.26.0
 - Integrated the 5-stage **3-Card Launchpad & OpenSauce / Lua / SPV3 Suite** (`OpenCE-Launcher` parity on `testing`, branded **`FABERCE`**):
   - **PR1 — 3-Card Interactive Launchpad (`launchpad_art.c`, `launchpad_pre.c`, `launchpad_mode.c`):** Added 1:1 Launchpad title selector (`1. ORIGINAL XBOX -> 2. FABERCE -> 3. HALO SPV3`) with `display.startup_screen` (`launchpad`, `xbox`, `faberce`, `opence`, `spv3`), content setup & `.iso`/SPV3 importer, `[F6]` Return-to-Launchpad (keeping `[F9]` exclusive to the FaberCE Guide Blade), and clean chrome isolation so FaberCE/SPV3 frames never bleed between modes.
