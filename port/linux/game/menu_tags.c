@@ -1650,7 +1650,6 @@ static void *widget_build(long widget_index)
 		definition->text_color.green = 0.91f;
 		definition->text_color.blue = 0.98f;
 	}
-	}
 	if (source->font)
 		reference_set(&definition->text_font, FONT_TAG, font_tag(source->font, source->file, source->line));
 	if (source->align)
