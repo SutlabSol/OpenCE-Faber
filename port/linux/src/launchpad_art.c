@@ -3182,6 +3182,10 @@ unsigned char *launchpad_art_render_rgba(const char *spec, const char *data_root
 		return lp_render_button_rgba("CONTENT SETUP", 0, out_w, out_h);
 	if (!strcmp(spec, "btn_setup_1"))
 		return lp_render_button_rgba("CONTENT SETUP", 1, out_w, out_h);
+	if (!strcmp(spec, "btn_credits_0"))
+		return lp_render_button_rgba("CREDITS", 0, out_w, out_h);
+	if (!strcmp(spec, "btn_credits_1"))
+		return lp_render_button_rgba("CREDITS", 1, out_w, out_h);
 	if (!strcmp(spec, "btn_quit_0"))
 		return lp_render_button_rgba("QUIT", 0, out_w, out_h);
 	if (!strcmp(spec, "btn_quit_1"))

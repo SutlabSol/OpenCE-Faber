@@ -310,6 +310,17 @@ int platform_ui_pointer_left_down(void);
 unsigned int platform_ui_editor_poll_keys(unsigned int *pressed_out);
 unsigned int platform_guide_poll_keys(unsigned int *pressed_out);
 
+#define PLATFORM_CREDITS_KEY_ESC    (1u << 0)
+#define PLATFORM_CREDITS_KEY_UP     (1u << 1)
+#define PLATFORM_CREDITS_KEY_DOWN   (1u << 2)
+#define PLATFORM_CREDITS_KEY_PGUP   (1u << 3)
+#define PLATFORM_CREDITS_KEY_PGDN   (1u << 4)
+#define PLATFORM_CREDITS_KEY_SPACE  (1u << 5)
+#define PLATFORM_CREDITS_KEY_HOME   (1u << 6)
+#define PLATFORM_CREDITS_KEY_END    (1u << 7)
+unsigned int platform_credits_poll_keys(unsigned int *pressed_out);
+int platform_credits_poll_gamepad(float *scroll_axis_out, int *close_pressed_out, int *pause_pressed_out);
+
 /* ---------- embedded in-game webview overlay (Edge WebView2 on Windows) */
 int platform_webview_available(void);
 int platform_webview_open(const char *url, int x, int y, int w, int h,

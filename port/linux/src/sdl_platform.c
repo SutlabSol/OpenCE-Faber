@@ -84,6 +84,7 @@ quicker than a frame still counts */
 static unsigned char mouse_buttons_pressed[PLATFORM_MOUSE_BUTTON_COUNT];
 static unsigned int ui_editor_keys_pressed;
 static unsigned int guide_keys_pressed;
+static unsigned int credits_keys_pressed;
 #ifndef HALO_ANDROID
 /* the menus' pointer (platform_ui_pointer_set_active), under input_lock */
 static struct platform_ui_pointer ui_pointer;
@@ -1734,6 +1735,36 @@ unsigned int platform_guide_poll_keys(unsigned int *pressed_out)
 	return held;
 }
 
+unsigned int platform_credits_poll_keys(unsigned int *pressed_out)
+{
+	unsigned int held = 0;
+
+	pthread_mutex_lock(&input_lock);
+	if (input_state.keys[SDL_SCANCODE_ESCAPE] || input_state.keys[SDL_SCANCODE_BACKSPACE])
+		held |= PLATFORM_CREDITS_KEY_ESC;
+	if (input_state.keys[SDL_SCANCODE_UP] || input_state.keys[SDL_SCANCODE_W])
+		held |= PLATFORM_CREDITS_KEY_UP;
+	if (input_state.keys[SDL_SCANCODE_DOWN] || input_state.keys[SDL_SCANCODE_S])
+		held |= PLATFORM_CREDITS_KEY_DOWN;
+	if (input_state.keys[SDL_SCANCODE_PAGEUP])
+		held |= PLATFORM_CREDITS_KEY_PGUP;
+	if (input_state.keys[SDL_SCANCODE_PAGEDOWN])
+		held |= PLATFORM_CREDITS_KEY_PGDN;
+	if (input_state.keys[SDL_SCANCODE_SPACE] || input_state.keys[SDL_SCANCODE_P])
+		held |= PLATFORM_CREDITS_KEY_SPACE;
+	if (input_state.keys[SDL_SCANCODE_HOME])
+		held |= PLATFORM_CREDITS_KEY_HOME;
+	if (input_state.keys[SDL_SCANCODE_END])
+		held |= PLATFORM_CREDITS_KEY_END;
+	if (pressed_out)
+	{
+		*pressed_out = credits_keys_pressed;
+		credits_keys_pressed = 0;
+	}
+	pthread_mutex_unlock(&input_lock);
+	return held;
+}
+
 int platform_webview_available(void)
 {
 #ifdef HALO_WINDOWS
@@ -3055,16 +3086,50 @@ void platform_pump_events(void)
 					case SDL_SCANCODE_ESCAPE:
 						ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_ESC;
 						guide_keys_pressed |= PLATFORM_UI_ED_KEY_ESC;
+						credits_keys_pressed |= PLATFORM_CREDITS_KEY_ESC;
+						break;
+					case SDL_SCANCODE_BACKSPACE:
+						credits_keys_pressed |= PLATFORM_CREDITS_KEY_ESC;
 						break;
 					case SDL_SCANCODE_LEFT: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_LEFT; break;
 					case SDL_SCANCODE_RIGHT: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_RIGHT; break;
-					case SDL_SCANCODE_UP: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_UP; break;
-					case SDL_SCANCODE_DOWN: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_DOWN; break;
+					case SDL_SCANCODE_UP:
+						ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_UP;
+						credits_keys_pressed |= PLATFORM_CREDITS_KEY_UP;
+						break;
+					case SDL_SCANCODE_DOWN:
+						ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_DOWN;
+						credits_keys_pressed |= PLATFORM_CREDITS_KEY_DOWN;
+						break;
+					case SDL_SCANCODE_W:
+						credits_keys_pressed |= PLATFORM_CREDITS_KEY_UP;
+						break;
+					case SDL_SCANCODE_S:
+						credits_keys_pressed |= PLATFORM_CREDITS_KEY_DOWN;
+						break;
+					case SDL_SCANCODE_PAGEUP:
+						credits_keys_pressed |= PLATFORM_CREDITS_KEY_PGUP;
+						break;
+					case SDL_SCANCODE_PAGEDOWN:
+						credits_keys_pressed |= PLATFORM_CREDITS_KEY_PGDN;
+						break;
+					case SDL_SCANCODE_HOME:
+						credits_keys_pressed |= PLATFORM_CREDITS_KEY_HOME;
+						break;
+					case SDL_SCANCODE_END:
+						credits_keys_pressed |= PLATFORM_CREDITS_KEY_END;
+						break;
+					case SDL_SCANCODE_P:
+						credits_keys_pressed |= PLATFORM_CREDITS_KEY_SPACE;
+						break;
 					case SDL_SCANCODE_EQUALS:
 					case SDL_SCANCODE_KP_PLUS: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_PLUS; break;
 					case SDL_SCANCODE_MINUS:
 					case SDL_SCANCODE_KP_MINUS: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_MINUS; break;
-					case SDL_SCANCODE_SPACE: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_SPACE; break;
+					case SDL_SCANCODE_SPACE:
+						ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_SPACE;
+						credits_keys_pressed |= PLATFORM_CREDITS_KEY_SPACE;
+						break;
 					case SDL_SCANCODE_RETURN:
 					case SDL_SCANCODE_KP_ENTER: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_ENTER; break;
 					case SDL_SCANCODE_F9:
@@ -3281,6 +3346,7 @@ void platform_pump_events(void)
 			memset(input_state.keys, 0, sizeof(input_state.keys));
 			ui_editor_keys_pressed = 0;
 			guide_keys_pressed = 0;
+			credits_keys_pressed = 0;
 			memset(input_state.mouse_buttons, 0, sizeof(input_state.mouse_buttons));
 			memset(mouse_buttons_pressed, 0, sizeof(mouse_buttons_pressed));
 			input_state.focused = FALSE;

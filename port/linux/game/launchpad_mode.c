@@ -107,12 +107,14 @@ void launchpad_select_title(enum launchpad_title title)
 void launchpad_return_to_screen(void)
 {
 	extern void faber_guide_close(void);
+	extern void faber_credits_close(void);
 	launchpad_mode_initialize();
 	if (halo_server_mode())
 		return;
 	if (lp_at_screen && main_menu_is_active())
 		return;
 	faber_guide_close();
+	faber_credits_close();
 	lp_at_screen = TRUE;
 	spv3_menu_reset_for_mode_switch();
 	if (main_menu_is_active())

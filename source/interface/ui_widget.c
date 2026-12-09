@@ -700,6 +700,7 @@ struct widget_instance;
 #include "mcc_maps.h" /* port: port/linux/game/mcc_maps.h */
 #include "ui_live_editor.h" /* port: port/linux/game/ui_live_editor.c */
 #include "faber_guide.h" /* port: port/linux/game/faber_guide.c */
+#include "faber_credits.h" /* port: port/linux/game/faber_credits.c */
 #include "faber_social.h" /* port: port/linux/game/faber_social.c */
 #include "yelo_maps.h"
 #include "spv3_coop.h" /* port: port/linux/game/spv3_coop.h */
@@ -8140,8 +8141,8 @@ static void ui_widgets_process_mouse(
 	struct widget_instance *previous_hover;
 
 	ui_debug_frame++;
-	/* port: the overlay menu, Live UI Forge Mode, Faber Guide, or Social Drawer takes the pointer while open */
-	pointer_active = halo_ui_pointer_update(ui_mouse_menus_active() || overlay_menu_open() || ui_live_editor_active() || faber_guide_is_open() || faber_social_is_drawer_open(), &pointer) != 0;
+	/* port: the overlay menu, Live UI Forge Mode, Credits, Faber Guide, or Social Drawer takes the pointer while open */
+	pointer_active = halo_ui_pointer_update(ui_mouse_menus_active() || overlay_menu_open() || ui_live_editor_active() || faber_credits_is_open() || faber_guide_is_open() || faber_social_is_drawer_open(), &pointer) != 0;
 	if (overlay_menu_open())
 	{
 		if (pointer_active)
@@ -8152,6 +8153,12 @@ static void ui_widgets_process_mouse(
 	{
 		if (pointer_active)
 			ui_live_editor_pointer(&pointer);
+		pointer_active = FALSE;
+	}
+	else if (faber_credits_is_open())
+	{
+		if (pointer_active)
+			faber_credits_handle_pointer(&pointer);
 		pointer_active = FALSE;
 	}
 	else if (faber_guide_is_open())
@@ -8988,6 +8995,8 @@ void render_ui_widgets(
 			ui_live_editor_draw();
 		faber_guide_update();
 		faber_guide_draw(TRUE);
+		faber_credits_update();
+		faber_credits_draw();
 	}
 
 	return;

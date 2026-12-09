@@ -2143,7 +2143,7 @@
 		<string text="How players and the AI fall:\nthe animation, or a ragdoll.\n\nProfile:"/>
 		<string text="Choose a custom Xbox or CE\nmain menu map and UI style.\n\nProfile:"/>
 		<string text="Online social opt-out, stat tracking,\nchat, and main menu visibility.\n\nProfile:"/>
-		<string text="__BUILD__\nProfile:"/>
+		<string text="__BUILD__\nSelect to view FaberCE &amp;\nupstream source credits.\nProfile:"/>
 	</strings>
 	<strings name="main_menu/settings_select/player_setup/player_profile_edit/profile_edit_options" map="ui\shell\main_menu\settings_select\player_setup\player_profile_edit\profile_edit_options">
 		<string text="CHANGE NAME" map="0"/>

@@ -147,6 +147,7 @@ their handlers open opens.
 #include "faber_armor.h"
 #include "faber_social.h"
 #include "faber_guide.h"
+#include "faber_credits.h"
 #include "menu_chief.h"
 #include "launchpad_mode.h"
 #include "opensauce_hs.h"
@@ -16516,6 +16517,11 @@ boolean pc_menu_event_function_invoke(
 		else if (!strcmp(name, "port ui edit start"))
 		{
 			ui_live_editor_toggle();
+			return TRUE;
+		}
+		else if (!strcmp(name, "port credits open"))
+		{
+			faber_credits_open();
 			return TRUE;
 		}
 		else if (!strcmp(name, "port ui theme new"))

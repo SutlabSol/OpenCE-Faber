@@ -1,70 +1,114 @@
 # Source Code & Asset Credits (`CREDITS.MD`)
 
-This document lists **only** source code, data tables, fonts, and third-party assets in **OpenCE : Faber (`FaberCE`)** that were copied verbatim (1:1) or directly adapted from upstream codebases — including **transitive upstream sources** inherited through **OpenCE** and the original **Halo: Combat Evolved** engine decompilation.
+This document records the source code, libraries, shaders, data tables, fonts, audio, and art used in **OpenCE : Faber (`FaberCE`)**, identifying **what exact component** comes from each contributor or project alongside its **direct and transitive upstream chain**.
 
-Original FaberCE systems and format loaders written from scratch using public schemas or documentation (such as Halo CE / Halo PC / MCC format readers, runtime tag injectors, Forge 3D mode, Firefight, bots, and UI overlays) are not listed here.
-
-> Notice: If any direct GitHub profile link for individual community artists below is marked *Link TBD*, maintainers can populate it prior to a public source tag.
+> Notice: Runtime donor-tag catalogs generated from the user's own Xbox maps live separately in `Faber_data/credits.md` (`port/forge/assets/credits.md`) and must remain in catalog format for runtime tag lookup.
 
 ---
 
-## 1. Direct Base Project & Transitive Engine Ancestry
+## 1. FaberCE Original Systems (`OpenCE : Faber`)
 
-| Component / Path | Origin & Transitive Chain | Author(s) | License | Upstream Link |
+| Component / Path | What Specifically Was Authored | Author(s) | License | Upstream Link |
 | --- | --- | --- | --- | --- |
-| Base fork (`source/`, `port/`, `tools/`) | Direct upstream fork base of FaberCE | OpenCE Contributors | AGPL-3.0-or-later | <https://github.com/OpenCommunityEdition/OpenCE> |
-| Core Halo Xbox Engine (`source/`) | Transitive via OpenCE (`hcex` Xbox decompilation base) | Halo / OpenCE Contributors | AGPL-3.0-or-later | <https://github.com/OpenCommunityEdition/OpenCE> |
-| `libtiff` (`source/bitmaps/libtiff/`) | Transitive: embedded in original Halo Xbox codebase (`hcex`) via OpenCE | Sam Leffler / Silicon Graphics | libtiff License | <https://gitlab.com/libtiff/libtiff> |
-| `zlib 1.1.3` (`source/memory/zlib/`) | Transitive: embedded in original Halo Xbox codebase (`hcex`) via OpenCE | Jean-loup Gailly, Mark Adler | zlib License | <https://zlib.net/> |
-| Xbox Audio Mixer & DSP (`port/linux/src/dsound_sdl.c`, `dsound_xbox_types.h`, `dsound_xbox_hrtf.inl`, `dsound_xbox_reverb.inl`, `dsound_xbox_lfe.inl`, `tools/harness/tests/` audio fixtures) | Directly adapted from `OpenH1/OpenH1` commit `6750db5a6c9716857bd1e63d9ec188a20c49f1d3` (transitive via OpenCE) | OpenH1 Contributors (incl. `g0atbutt`) | AGPL-3.0-or-later | <https://github.com/OpenH1/OpenH1> |
-| CE Map Hacks Table (`port/linux/game/custom_edition_behaviours.inc`) | Generated from Chimera `src/chimera/fix/map_hacks/map_hacks_config.json` (transitive via OpenCE) | SnowyMouse / Chimera Contributors | GPL-3.0-only | <https://github.com/SnowyMouse/chimera> |
+| 3D Forge Mode & Cross-Map `.ftag` Tag Injection (`port/forge/`) | Monitor mode, physics beam, spawn palette previews, in-engine AI encounter spawning, `.map` exporter, native Xbox donor tag extractor | **Mota-lev (`SutlabSol`)** | AGPL-3.0-or-later | <https://github.com/SutlabSol/OpenCE-Faber> |
+| Firefight 2.0 & AI Bots (`port/linux/game/firefight*.c`, `bots*.c`) | Wave/set/round state machine, dropships & Pelicans, generator defense, progressive skulls, Firefight HUD banner, 0–15 AI bots across 6 skill tiers | **Mota-lev (`SutlabSol`)** | AGPL-3.0-or-later | <https://github.com/SutlabSol/OpenCE-Faber> |
+| 3-Card FABERCE Launchpad & Content Setup (`port/linux/game/launchpad_mode.c`, `port/linux/src/launchpad_art.c`, `launchpad_pre.c`) | Unified Xbox / FaberCE / SPV3 title selector, procedural menu chrome, `[F6]` switcher, in-engine content setup & SPV3/Xbox importer | **Mota-lev (`SutlabSol`)** | AGPL-3.0-or-later | <https://github.com/SutlabSol/OpenCE-Faber> |
+| OpenSauce (`.yelo`) & SPV3 Co-op (`port/linux/game/opensauce_*.c`, `yelo_maps.c`, `spv3_*.c`, `port/linux/include/xgpu_spv3_post.h`) | Standalone `.yelo` discovery, HaloScript extensions, BSP lightmap/sky set switching, `avtc`/`avti`/`avto` actor transforms, VISR/Thermal/Reflex GLSL post-processing, multi-player BR/ability isolation & SPV3 Co-op sync | **Mota-lev (`SutlabSol`)** | AGPL-3.0-or-later | <https://github.com/SutlabSol/OpenCE-Faber> |
+| Sandboxed Dual Lua 5.4.9 Runtime (`port/linux/game/ce_lua.c`, `ce_lua_vmem.c`) | `opence.*` portable scripting API, 16 MiB VM sandbox, 250k instruction watchdog, and virtual-address translation table (`0x40440000` tag space) | **Mota-lev (`SutlabSol`)** | AGPL-3.0-or-later | <https://github.com/SutlabSol/OpenCE-Faber> |
+| Service Record, Social Drawer, Guide Blade & Credits (`port/linux/game/firefight_stats.c`, `faber_social.c`, `faber_guide.c`, `faber_credits.c`, `faber_events.c`, `faber_armor.c`, `port/windows/src/win32_webview.c`) | Career/1–50 ranks, 96 challenges, 1,000G achievements, offline Ed25519 profile sync (`halostats.cc`), `[F10]` Social Drawer & multi-channel chat, `[F9]` WebView2 Guide Blade, 3D Armor Hall, and in-game scrollable Credits viewer | **Mota-lev (`SutlabSol`)** | AGPL-3.0-or-later | <https://github.com/SutlabSol/OpenCE-Faber> |
+| Live `[F7]` UI Editor & Theme Studio (`port/linux/game/ui_live_editor.c`, `ui_themes.c`, `tools/ui_theme_studio/`) | In-engine widget drag/align/snap/undo, live PNG byte preview & import/export, starter theme pack generator, and web Theme Studio server | **Mota-lev (`SutlabSol`)** | AGPL-3.0-or-later | <https://github.com/SutlabSol/OpenCE-Faber> |
+| Map-Sharing Transfer Compression (`port/linux/game/map_share*.c`, upstream PR #821) | Zlib map-sharing transfer compression with automatic V1 compatibility fallback | **Mota-lev (`SutlabSol`)** | AGPL-3.0-or-later | <https://github.com/OpenCommunityEdition/OpenCE/pull/821> |
 
 ---
 
-## 2. Vendored Third-Party Libraries (`port/third_party/`, 1:1 Copies via OpenCE)
+## 2. Direct Upstream Base, Major Forks & Transitive Engine Ancestry
 
-| Library / Directory | Description | Author(s) | License | Upstream Link |
+| Component / Path | What Specifically Was Borrowed/Adapted & Transitive Chain | Author(s) | License | Upstream Link |
 | --- | --- | --- | --- | --- |
-| `bcdec` (`port/third_party/bcdec/`) | Block Compression texture decoder (`bcdec.h`, commit `80859ed`) | iOrange | MIT / Unlicense | <https://github.com/iOrange/bcdec> |
-| `english-words` (`port/third_party/english-words/`) | 370,105 English word list | dwyl & Contributors | Unlicense | <https://github.com/dwyl/english-words> |
-| `expat` (`port/third_party/expat/`) | Streaming XML parser (`xmlparse.c`, `xmlrole.c`, `xmltok.c`) | James Clark, Sebastian Pipping & Contributors | MIT | <https://github.com/libexpat/libexpat> |
-| `gt7_tone_mapping` (`port/third_party/gt7_tone_mapping/`) | Gran Turismo 7 tone mapping operator sample (`gt7_tone_mapping.cpp`) | Polyphony Digital | MIT | <https://blog.selfshadow.com/publications/s2025-shading-course/pdi/supplemental/gt7_tone_mapping.cpp> |
-| `jsmn` (`port/third_party/jsmn/`) | Minimal C JSON tokenizer (`jsmn.h`) | Serge Zaitsev | MIT | <https://github.com/zserge/jsmn> |
-| `kcp` (`port/third_party/kcp/`) | Reliable ARQ protocol (`ikcp.c`, `ikcp.h`) | Lin Wei (`skywind3000`) | MIT | <https://github.com/skywind3000/kcp> |
-| `lzma` (`port/third_party/lzma/`) | 7-Zip LZMA decoder (`LzmaDec.c` & headers) | Igor Pavlov | Public Domain | <https://github.com/ip7z/7zip> |
-| `mbedtls` (`port/third_party/mbedtls/`) | TLS / DTLS library in C | Mbed TLS Contributors | Apache-2.0 OR GPL-2.0-or-later | <https://github.com/Mbed-TLS/mbedtls> |
-| `miniupnpc` (`port/third_party/miniupnpc/`) | UPnP IGD client library | Thomas Bernard | BSD-3-Clause | <https://github.com/miniupnp/miniupnp> |
-| `monocypher` (`port/third_party/monocypher/`) | Cryptographic signatures library | Loup Vaillant, Michael Savage, Fabio Scotoni | CC0-1.0 OR BSD-2-Clause | <https://github.com/LoupVaillant/Monocypher> |
-| `musl-math` (`port/third_party/musl-math/`) | Deterministic floating-point math routines (from musl libc) | musl libc Contributors | MIT | <https://musl.libc.org/> |
-| `nanosvg` (`port/third_party/nanosvg/`) | Single-header SVG parser/rasterizer (`commit 239e102`) | Mikko Mononen | zlib License | <https://github.com/memononen/nanosvg> |
-| `opus` (`port/third_party/opus/`) | Interactive speech & audio codec | Xiph.Org, Jean-Marc Valin, Timothy B. Terriberry, Gregory Maxwell & Contributors | BSD-3-Clause | <https://github.com/xiph/opus> |
-| `qrcodegen` (`port/third_party/qrcodegen/`) | QR Code generator in C | Project Nayuki | MIT | <https://github.com/nayuki/QR-Code-generator> |
-| `smaa` (`port/third_party/smaa/`) | Enhanced Subpixel Morphological Antialiasing (`SMAA.hlsl` & LUTs) | Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro, Diego Gutierrez | MIT | <https://github.com/iryoku/smaa> |
-| `stb` (`port/third_party/stb/`) | `stb_truetype.h` TrueType font rasterizer | Sean Barrett (RAD Game Tools) | Public Domain OR MIT | <https://github.com/nothings/stb> |
-| `stb_vorbis` (`port/third_party/stb_vorbis/`) | `stb_vorbis.c` Ogg Vorbis audio decoder | Sean Barrett & Contributors | Public Domain OR MIT | <https://github.com/nothings/stb> |
-| `tomlc17` (`port/third_party/tomlc17/`) | TOML v1.1 parser (`R260821`, commit `e0e8868`) | CK Tan | MIT | <https://github.com/cktan/tomlc17> |
-| `zlib` (`port/third_party/zlib/`) | `zlib 1.3.2` compression library | Jean-loup Gailly, Mark Adler | zlib License | <https://github.com/madler/zlib> |
-| `zstd` (`port/third_party/zstd/`) | `Zstandard 1.5.7` decompressor (`lib/common`, `lib/decompress`) | Meta Platforms, Inc. | BSD-3-Clause | <https://github.com/facebook/zstd> |
+| Direct Fork Base (`source/`, `port/`, `tools/`) | Native C engine port, P2P/LAN netcode, SDL3/OpenGL/Web/Android platform abstraction, split-screen, co-op, campaign randomizer, workshop support, and high-res UI architecture (pinned at `build-486` / `cda675c8`) | **OpenCE Contributors** | AGPL-3.0-or-later | <https://github.com/OpenCommunityEdition/OpenCE> |
+| Core Halo Xbox Engine (`source/`) | *Transitive:* FaberCE ← OpenCE ← `hcex` decompilation of **Halo: Combat Evolved** Xbox build `01.01.14.2342` (core simulation, AI, physics, sound, tag system, and rasterizer contracts) | **Bungie Studios** (2001) / **`hcex` & OpenCE Contributors** | AGPL-3.0-or-later | <https://github.com/OpenCommunityEdition/OpenCE> |
+| Halo PC / Custom Edition Menus & Cache Support (`port/assets/menus/ce/*`, `custom_edition_*.c`) | *Transitive:* PC/CE menu screens, string lists, and cache layout originally by **Gearbox Software** (2003); XML screens generated via `tools/ce_menus.py` using **HaloPC-Restored** tags and **Invader** (`SnowyMouse`) HEK tag definitions | **Gearbox Software** (2003) / **OpenCE Contributors** | AGPL-3.0-or-later | <https://github.com/OpenCommunityEdition/OpenCE> |
+| `libtiff` (`source/bitmaps/libtiff/`) | *Transitive:* TIFF image reader/writer embedded directly inside the original Halo Xbox codebase (`hcex`) via OpenCE | **Sam Leffler / Silicon Graphics** | libtiff License | <https://gitlab.com/libtiff/libtiff> |
+| `zlib 1.1.3` (`source/memory/zlib/`) | *Transitive:* legacy compression tree embedded inside `hcex` via OpenCE (active port targets compile `port/third_party/zlib/` 1.3.2 instead) | **Jean-loup Gailly, Mark Adler** | zlib License | <https://zlib.net/> |
+| Modern Dynamic Shadows & Dynamic Lighting (`v1.1`, `build-766`) (`modern_shadows.c`, `modern_*.inl`, `modern_shadows_gl.c`, `lighting_config.c`, `lighting_menu.c`, `plasma_*.c`, `ambient_emitter_lighting.c`, `ammo_counter_*.c`, `authored_emitter_lighting.c`, `covenant_*lighting.c`, `muzzle_lighting.c`, `needler_lighting.c`, `rocket_lighting.c`, `shield_glow.c`, `object_bounds_cache.c`, `material_prepare.c`, `texture_prepare.c`, `model_detail.c`, `shader_prepare.c`) | *Transitive via OpenCE:* emitter/projectile dynamic lights, hard/soft silhouette shadows, sun/spot shadows, cutout shadow masks, and shared renderer optimizations ported from GulchCE `build-766` | **`chestahh` (GulchCE)** | AGPL-3.0-or-later OR GPL-3.0-or-later | <https://github.com/chestahh/GulchCE/tree/build-766> |
+| Halo 1 MCC Custom Map Compatibility (`port/linux/game/mcc_*.c`, `port/linux/src/mcc_*.c`, `port/android/host/host_mcc_*.c`, `docs/mcc_maps.md`, `docs/reading/*`) | *Transitive via OpenCE:* MCC version-13 map loader, texture/audio converters, script linker, and package sharing ported from GulchCE (`GET-YOUR-MCC-HERE` at `1db929c5`). *Internal transitive dependencies:* **`iOrange/bcdec`** (BC7/multipurpose textures), **`Sean Barrett / stb_vorbis`** + **Xiph `libvorbis v1.3.7`** empty-codebook reference (`mcc_vorbis.c`), and **`SnowyMouse / Invader`** UI callback IDs (`mcc_ui.c`) | **`chestahh` (GulchCE)** | AGPL-3.0-or-later | <https://github.com/chestahh/GulchCE/tree/1db929c5e34101a45f644436e031016b5584c7bf> |
+| GulchCE Presentation, Input & UI Fixes (`viewmodel_shield.c`, `overshield_effect.c`, keyboard prompt glyphs, PRs #679, #681, #707, #832, #838, #848, #850) | *Transitive via OpenCE:* first-person arm shields, animated layered overshield presentation, keyboard prompts & PC-menu glyphs, controller bumper/face button styles & MCC pause glyphs, CE ammo digit spacing, audio variation pool fixes, custom map team/UI isolation, talking timer polish | **`chestahh` (GulchCE)** | AGPL-3.0-or-later | <https://github.com/chestahh/GulchCE> |
+| Xbox Audio Mixer, Measured Hardware HRTF, I3DL2 Reverb DSP & LFE Filter (`port/linux/src/dsound_sdl.c`, `dsound_xbox_types.h`, `dsound_xbox_hrtf.inl`, `dsound_xbox_reverb.inl`, `dsound_xbox_lfe.inl`, `tools/harness/tests/{hrtf,reverb}.c`, `mixer_{fixture,signals}.h`, `test_{hrtf,reverb}.py`) | *Transitive via OpenCE:* adapted from `OpenH1/OpenH1` commit `6750db5a6c9716857bd1e63d9ec188a20c49f1d3` (software DirectSound mixer, hardware-recorded HRTF directional bands/delays, 24 kHz 4-channel I3DL2 reverb reconstruction, Xbox resampling kernel, 86 Hz 4th-order LFE filter); hardware organization informed by **XboxDevWiki** APU/MCPX notes and **NVIDIA** GDC 2002 MCPX presentation | **OpenH1 Contributors** (incl. **`g0atbutt`**) | AGPL-3.0-or-later | <https://github.com/OpenH1/OpenH1> |
+| Custom Edition Map Hacks Table & Compatibility Rules (`port/linux/game/custom_edition_behaviours.inc`, `cache_file_formats.c`, `ce_lua_vmem.c`) | *Transitive via OpenCE:* `custom_edition_behaviours.inc` generated from Chimera `src/chimera/fix/map_hacks/map_hacks_config.json`; Gearbox meter/blend/HUD number scale compatibility rules adapted into `cache_file_formats.c`; Chimera Lua virtual-address layout honored by `ce_lua_vmem.c` | **SnowyMouse & Chimera Contributors** | GPL-3.0-only | <https://github.com/SnowyMouse/chimera> |
+| DualSense Adaptive Triggers & Lightbar — 4-Hop Upstream Chain (`port/linux/src/dualsense.c`, `dualsense_rules.c`, `port/linux/game/dualsense_game.c`, `port/third_party/dualsense/`) | **1.** Initial OpenCE PR #549 by **PeterRichardsonGolf** ← **2.** Physical trigger remapping routing, weapon profiles & cleanup by **`chestahh` (GulchCE)** (`commit 7d162125c`) ← **3.** 10-zone Feedback/Weapon/Vibration packet bit-packing adapted from `TriggerEffectGenerator` rev 6 by **John "Nielk1" Klein** ← **4.** PS5 HID report framing, player lights & player-index palette informed by `SDL_hidapi_ps5.c` (`SDL release-3.4.16`) by **Sam Lantinga & SDL Contributors** | **PeterRichardsonGolf**, **`chestahh` (GulchCE)**, **John "Nielk1" Klein**, **Sam Lantinga & SDL Contributors** | AGPL-3.0-or-later / MIT / zlib | <https://github.com/OpenCommunityEdition/OpenCE/pull/549> |
+| Named OpenCE Merge Contributors (verified via repository git history) | **`trevorm7`** (unified PNG decoder, Xbox ADPCM, SHA-256, MCC Morton swizzle, network host policy, build deduplication, linker cleanup); **`NebelNidas`** (co-op postgame lobby countdown, dropped-object checkpoint recovery, AI unit seats, split-screen blur, latched buttons); **`PeterRichardsonGolf`** (DualSense PR #549, `clock_gettime` PR #833); **`HiIAmMoot`** (vehicle riding interpolation & carry blending PRs #764/#770); **`lflo5727`** (reticle scaling PR #851); **`mcilloni`** (MCC Linux discovery fix PR #857); **`biu788`** (dedicated server co-op notices PR #843); **`GDAndres98`** (CE max vibrate fix PR #743); **`FullHavocJosh`** (PR #564 fixes) | Named **OpenCE PR Authors** | AGPL-3.0-or-later | <https://github.com/OpenCommunityEdition/OpenCE> |
+| Public Format Specifications & Schemas (No Copied Source Code) | **OpenSauce** (`.yelo` header/tag/HaloScript specifications for `yelo_maps.c`, `opensauce_hs.c`, `cache_file_formats.h`); **Invader** (`ui_widget_definition.json` & HEK tag schemas used by `tools/ce_menus.py`, `mcc_ui.c`, `cache_file_formats.c`); **Reclaimers (`c20.reclaimers.net`)** (Halo 1 scripting reference in `mcc_scripts.c`); **XboxDevWiki** (XDVDFS disc filesystem format in `xiso.c`, APU/MCPX architecture); **Xiph.Org** (`libvorbis v1.3.7` empty codebook behaviour reference in `mcc_vorbis.c`) | **Kornman00** & OpenSauce Contributors; **SnowyMouse** (Invader); **Reclaimers Community**; **XboxDevWiki Contributors**; **Xiph.Org** | Docs / Clean-room spec reference | <https://github.com/SnowyMouse/invader> |
 
 ---
 
-## 3. Vendored Build Tooling & Runtime Libraries (Transitive via OpenCE)
+## 3. Shaders & Post-Processing Operators (`port/linux/src/xgpu_post.c`)
 
-| Component / Path | Origin | Author(s) | License | Upstream Link |
+| Shader / Pass | What Specifically Was Borrowed/Adapted | Author(s) | License | Upstream Link |
 | --- | --- | --- | --- | --- |
-| SDL3 runtime & SDK (`SDL3.dll` / `tools/windows_build.py`, `tools/linux_sysroot.py`) | Downloaded/vendored unmodified upstream SDL3 binaries & source | Sam Lantinga & SDL Contributors | zlib License | <https://github.com/libsdl-org/SDL> |
-| `tools/ninja_syntax.py` | Copied 1:1 from upstream Ninja build system | Google Inc. | Apache-2.0 | <https://github.com/ninja-build/ninja> |
-| `port/web/halo_sdl3.py` | Copied/derived from Emscripten ports script | The Emscripten Authors | MIT / NCSA | <https://github.com/emscripten-core/emscripten> |
+| `SMAA` (`port/third_party/smaa/SMAA.hlsl`, `area_tex.zlib`, `search_tex.zlib`, compiled as GLSL in `xgpu_post.c`) | Enhanced Subpixel Morphological Antialiasing (`HIGH` preset shader + Area/Search LUTs, commit `71c806a8`) | **Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro, Diego Gutierrez** | MIT | <https://github.com/iryoku/smaa> |
+| `gt7` Tone Mapping (`port/third_party/gt7_tone_mapping/gt7_tone_mapping.cpp` v1.0, translated to GLSL in `xgpu_post.c`) | Gran Turismo 7 Rec.2020 / ICtCp tone-mapping curve & parameters (SIGGRAPH 2025 course) | **Polyphony Digital** (**Kenichiro Yasutomi, Kentaro Suzuki, Hajime Uchimura**) | MIT | <https://blog.selfshadow.com/publications/s2025-shading-course/pdi/supplemental/gt7_tone_mapping.cpp> |
+| `fxaa` Post-Process Antialiasing (`xgpu_post.c`) | Clean-room GLSL implementation following Timothy Lottes' FXAA edge-luma algorithm | **Timothy Lottes (NVIDIA)** | Clean-room implementation | *(Published FXAA specification)* |
+| `aces` & `reinhard` Tone Mapping Curves (`xgpu_post.c`) | Analytic ACES filmic approximation by **Krzysztof Narkowicz**; extended luminance Reinhard operator by **Erik Reinhard** | **Krzysztof Narkowicz**; **Erik Reinhard** | Clean-room mathematical formulas | — |
 
 ---
 
-## 4. Vendored Fonts, Icons, Wordlists & Community Art (Transitive via OpenCE)
+## 4. Vendored Third-Party Libraries (`port/third_party/`, All 22 Directories)
 
-| Component / Path | Origin & Transitive Chain | Author(s) | License | Upstream Link |
+| Library / Directory | Where Used & What Was Kept | Author(s) | License | Upstream Link |
 | --- | --- | --- | --- | --- |
-| `Overpass` (`port/assets/fonts/Overpass-*.ttf`) | Red Hat Highway Gothic typeface | Red Hat, Delve Withrington | SIL OFL 1.1 | <https://github.com/RedHatOfficial/Overpass> |
-| `Newtown` (`port/assets/fonts/Newtown-Regular.ttf`, outlines of `OpenCE-Regular.ttf`) | Original 1994 typeface (`NEWTOW__.TTF` v1.00) | Roger White | Public Domain | *(Original site archived; see `port/assets/fonts/Newtown-LICENSE.txt`)* |
-| `Lucide` Icons (`port/assets/icons/lucide/`) | `volume-2`, `volume-x`, `triangle-alert`, `circle-x` (v1.53.0) | Lucide Icons & Contributors | ISC | <https://github.com/lucide-icons/lucide> |
-| `Gamepad Asset Pack` (`port/assets/menus/controllers/`) | Prompt/controller glyph artwork | Al. Lopez | MIT | *(See `Gamepad-Asset-Pack-LICENSE.txt` — Link TBD)* |
-| Surge AI Profanity List (`port/assets/text_filter/`, source for `text_filter_terms.inc`) | Originally published by Surge AI; mirrored dataset | Surge AI | MIT | <https://huggingface.co/datasets/mmathys/profanity> |
-| Community Menu/HUD/Icon/Shader Assets (`AUTHORS.md`) | Contributed to OpenCE (`port/assets/icon`, `buttons`, `hud`, `cursor`, `keys.dkk`) | ORION, saulob, MrBruh (ref. photos: Aerocatia), pugzysixtyfour, puginatux | OpenCE Project | <https://github.com/OpenCommunityEdition/OpenCE/blob/main/AUTHORS.md> |
+| `bcdec` (`port/third_party/bcdec/`) | Unmodified `bcdec.h` (commit `80859ed`) for MCC BC7 & compressed multipurpose texture decoding (`mcc_bitmaps.c`) | **iOrange** | MIT / Unlicense | <https://github.com/iOrange/bcdec> |
+| `dualsense` (`port/third_party/dualsense/`) | Reference license notices & provenance docs (`TriggerEffectGenerator-LICENSE.txt`, `SDL-LICENSE.txt`) for `dualsense_rules.c` | **John "Nielk1" Klein**; **Sam Lantinga & SDL Contributors** | MIT / zlib | <https://github.com/OpenCommunityEdition/OpenCE/pull/549> |
+| `english-words` (`port/third_party/english-words/`) | 370,105 English wordlist (`words_alpha.txt.gz`, commit `20f5cc9b`) used by `tools/text_filter_terms.py` (never shipped in binary) | **dwyl & Contributors** | Unlicense | <https://github.com/dwyl/english-words> |
+| `expat` (`port/third_party/expat/`) | Unmodified streaming XML parser v2.8.5 (`lib/`) used to load menu XML definitions (`menu_files.c`) | **James Clark, Sebastian Pipping & Contributors** | MIT | <https://github.com/libexpat/libexpat> |
+| `gt7_tone_mapping` (`port/third_party/gt7_tone_mapping/`) | Reference sample `gt7_tone_mapping.cpp` v1.0 paired with the GLSL port in `xgpu_post.c` | **Polyphony Digital** | MIT | <https://blog.selfshadow.com/publications/s2025-shading-course/pdi/supplemental/gt7_tone_mapping.cpp> |
+| `jsmn` (`port/third_party/jsmn/`) | Minimal C JSON tokenizer (`jsmn.h`) for server browser & HTTP JSON parsing | **Serge Zaitsev** | MIT | <https://github.com/zserge/jsmn> |
+| `kcp` (`port/third_party/kcp/`) | Unmodified `ikcp.c`/`ikcp.h` reliable ARQ protocol over UDP tunnels (`port/linux/src/p2p.c`) | **Lin Wei (`skywind3000`)** | MIT | <https://github.com/skywind3000/kcp> |
+| `lua54` (`port/third_party/lua54/`) | Sandboxed Lua 5.4.9 C VM (`ce_lua.c`, compiled with `LUA_COMPAT_5_3`; OS/IO/debug C libs omitted) | **Roberto Ierusalimschy, Waldemar Celes, Luiz Henrique de Figueiredo (Lua.org, PUC-Rio)** | MIT | <https://www.lua.org/ftp/lua-5.4.9.tar.gz> |
+| `lzma` (`port/third_party/lzma/`) | 7-Zip LZMA decoder (`LzmaDec.c` & headers) for Steam depot `"VZa"` chunks (`steam_unpack.c`) | **Igor Pavlov** | Public Domain | <https://github.com/ip7z/7zip> |
+| `mbedtls` (`port/third_party/mbedtls/`) | Unmodified Mbed TLS 3.6.7 (`library/`, `include/`) for WebRTC DTLS & HTTPS updater (`posix_dtls.c`, `posix_update.c`) | **Mbed TLS Contributors** | Apache-2.0 OR GPL-2.0-or-later | <https://github.com/Mbed-TLS/mbedtls> |
+| `miniupnpc` (`port/third_party/miniupnpc/`) | MiniUPnP 2.3.3 UPnP IGD client (`src/`, `include/`) for automatic NAT port forwarding (`posix_upnp.c`) | **Thomas Bernard** | BSD-3-Clause | <https://github.com/miniupnp/miniupnp> |
+| `monocypher` (`port/third_party/monocypher/`) | Monocypher 4.0.3 Ed25519 + X25519 cryptography (`p2p_crypto.c`, HaloStats profile keys) | **Loup Vaillant, Michael Savage, Fabio Scotoni** | CC0-1.0 OR BSD-2-Clause | <https://github.com/LoupVaillant/Monocypher> |
+| `musl-math` (`port/third_party/musl-math/`) | Deterministic trig/exp/log/pow routines from musl 1.2.5 (`src/math/`) for bit-identical cross-platform simulation | **Rich Felker & musl libc Contributors** | MIT | <https://musl.libc.org/> |
+| `nanosvg` (`port/third_party/nanosvg/`) | Single-header SVG parser & rasterizer (`commit 239e102`) for Switch host UI (`host_ui.c`) | **Mikko Mononen** | zlib License | <https://github.com/memononen/nanosvg> |
+| `opus` (`port/third_party/opus/`) | Opus 1.5.2 audio codec (`src/`, `celt/`, `silk/`) for voice chat (`network_voice.c`) and talking timer (`talking_timer_audio.c`) | **Xiph.Org, Jean-Marc Valin, Timothy B. Terriberry, Gregory Maxwell & Contributors** | BSD-3-Clause | <https://github.com/xiph/opus> |
+| `qrcodegen` (`port/third_party/qrcodegen/`) | QR Code generator (`qrcodegen.c`, `qrcodegen.h`) for invite/link QR rendering | **Project Nayuki** | MIT | <https://www.nayuki.io/page/qr-code-generator-library> |
+| `smaa` (`port/third_party/smaa/`) | `SMAA.hlsl` & compressed AreaTex/SearchTex LUTs for SMAA post-process antialiasing | **Jorge Jimenez et al.** | MIT | <https://github.com/iryoku/smaa> |
+| `stb` (`port/third_party/stb/`) | `stb_truetype.h` v1.26 (`commit 2c980bb`) for high-DPI runtime font rasterization (`text_hires.c`) | **Sean Barrett (RAD Game Tools)** | Public Domain OR MIT | <https://github.com/nothings/stb> |
+| `stb_vorbis` (`port/third_party/stb_vorbis/`) | `stb_vorbis.c` v1.22 hardened with bounds checks (`port:` markers) & Xiph `libvorbis` empty-book compatibility for CE/MCC/mod audio | **Sean Barrett & Contributors** | Public Domain OR MIT | <https://github.com/nothings/stb> |
+| `tomlc17` (`port/third_party/tomlc17/`) | Unmodified TOML v1.1 C99 parser (`R260821`) for `config.toml`, `mod.toml`, and `theme.toml` (`port_config.c`, `ui_themes.c`) | **CK Tan** | MIT | <https://github.com/cktan/tomlc17> |
+| `zlib` (`port/third_party/zlib/`) | `zlib 1.3.2` compression library for PNG decoding, `.map` cache decompression, map-sharing transfer compression & Forge exports | **Jean-loup Gailly, Mark Adler** | zlib License | <https://github.com/madler/zlib> |
+| `zstd` (`port/third_party/zstd/`) | Zstandard 1.5.7 decompressor (`lib/common`, `lib/decompress`) for Android Steam depot `"VSZa"` chunks (`steam_unpack.c`) | **Meta Platforms, Inc.** | BSD-3-Clause | <https://github.com/facebook/zstd> |
+
+---
+
+## 5. External Runtime SDKs & Build Tooling
+
+| Component / Path | What Specifically Was Used | Author(s) | License | Upstream Link |
+| --- | --- | --- | --- | --- |
+| SDL 3 (`release-3.4.16`, `SDL3.dll` / `tools/windows_build.py`, `tools/linux_sysroot.py`, `tools/android_build.py`) | Windowing, input, HID gamepad/DualSense transport, audio stream, and native file pickers (`sdl_platform.c`, `xinput_sdl.c`, `dsound_sdl.c`) | **Sam Lantinga & SDL Contributors** | zlib License | <https://github.com/libsdl-org/SDL> |
+| Microsoft Edge WebView2 SDK (`WebView2.h`, `WebView2Loader.dll`, `WebView2-LICENSE.txt`, fetched by `tools/windows_build.py`) | Out-of-process embedded web view for `[F9]` Faber Guide Blade (`port/windows/src/win32_webview.c`) | **Microsoft Corporation** | WebView2 SDK BSD License | <https://www.nuget.org/packages/Microsoft.Web.WebView2> |
+| LLVM `compiler-rt` Profile Runtime (optional fetch in `tools/windows_build.py`) | PGO instrumentation runtime when building Windows profile-guided builds | **LLVM Project Contributors** | Apache-2.0 WITH LLVM-exception | <https://github.com/llvm/llvm-project> |
+| `musl libc 1.2.5` (fetched by `tools/android_build.py`) | Guest C runtime subset for the Android ILP32 guest binary | **Rich Felker & musl libc Contributors** | MIT | <https://musl.libc.org/> |
+| `tools/ninja_syntax.py` | Copied 1:1 from upstream Ninja build generator | **Google Inc.** | Apache-2.0 | <https://github.com/ninja-build/ninja> |
+| `port/web/halo_sdl3.py` | Derived from upstream Emscripten ports helper script | **The Emscripten Authors** | MIT / NCSA | <https://github.com/emscripten-core/emscripten> |
+
+---
+
+## 6. Fonts, Icons, Voice Audio, Wordlists & Community Art (Full Transitive Chains)
+
+| Component / Path | Origin, Exact Assets & Transitive Chain | Author(s) | License | Upstream Link |
+| --- | --- | --- | --- | --- |
+| `Overpass` (`port/assets/fonts/Overpass-900.ttf`, `Overpass-750.ttf`) | Static weights generated from Google Fonts variable `Overpass[wght].ttf` (`commit 9710da1e`); inspired by U.S. FHWA Highway Gothic alphabet (`ui\large_ui`, `ui\small_ui`) | **Red Hat** & **Delve Withrington** | SIL OFL 1.1 | <https://github.com/RedHatOfficial/Overpass> |
+| `OpenCE-Regular.ttf` ← `Newtown` (`port/assets/fonts/Newtown-Regular.ttf`) | **Transitive chain:** `OpenCE-Regular.ttf` (OpenCE Project Authors, SIL OFL 1.1 spacing/kerning edits for menu headers) ← **`Newtown`** (`NEWTOW__.TTF` v1.00, 1994, outlines unmodified) | **OpenCE Project Authors** ← **Roger White** (Public Domain, `rogersfonts.org.uk`) | SIL OFL 1.1 / Public Domain | *(See `port/assets/fonts/Newtown-LICENSE.txt`)* |
+| `Lucide` Icons v1.53.0 ← `Feather Icons` (`port/assets/icons/lucide/`) | **Transitive chain:** `volume-2`, `volume-x`, `triangle-alert`, `circle-x` from **Lucide** v1.53.0 (ISC) ← derived from **Feather Icons** (MIT) | **Lucide Icons & Contributors** ← **Cole Bemis** | ISC / MIT | <https://github.com/lucide-icons/lucide> |
+| `Gamepad Asset Pack` (`port/assets/menus/controllers/`) | Xbox Series, DualSense & Switch Pro SVGs (`commit a6d1113b`, console brand logos removed) used in controller layout overlays | **Al. Lopez (`AL2009man`)** | MIT | <https://github.com/AL2009man/Gamepad-Asset-Pack> |
+| `Kenney Input Prompts 1.5A` (`port/assets/buttons/kenney/`, `platforms/switch/`, `platforms/ps5/`) | Xbox Series replay prompts and Switch/PS5 platform controller glyphs (`tools/button_assets.py`) | **Kenney (`www.kenney.nl`)** | CC0 1.0 Public Domain | <https://kenney.nl/> |
+| Talking Timer Voice (`port/assets/sound/talking_timer/`, `talking-timer.bin`) | 42 recorded countdown voice lines (`NN.opus.bin`), high-passed, LUFS-normalized & Opus-encoded by OpenCE | **Rose on Toast** (relayed by **Luke Smith**) | CC BY 4.0 | <https://www.instagram.com/NyxFinSharkCat/> |
+| Surge AI Profanity List (`port/assets/text_filter/`, source for `text_filter_terms.inc`) | "The Obscenity List" (1,598 terms, categories & severities) via Hugging Face mirror `mmathys/profanity`, reviewed against `dwyl/english-words` | **Surge AI** | MIT | <https://huggingface.co/datasets/mmathys/profanity> |
+| Community Art & Data (`AUTHORS.md`) | App icon (**ORION**); controller A/B/X/Y redraws (**saulob**); high-res HUD redraws (**MrBruh**, reference photos by **Aerocatia**); blue menu cursor (**pugzysixtyfour**); main menu Halo logo vector redraw (**NinjaMilez**, PR #852); Switch shared shader keys (`keys.dkk`, **puginatux**). *Unverified original artist provenance:* owner-supplied HUD reticle/zoom corrections (`port/assets/hud/corrections/`) & extra button styles (`port/assets/controller_buttons/`). | **ORION, saulob, MrBruh, Aerocatia, pugzysixtyfour, NinjaMilez, puginatux** | OpenCE Project | <https://github.com/OpenCommunityEdition/OpenCE/blob/main/AUTHORS.md> |
+
+---
+
+## 7. Trademarks & Proprietary Game Data Disclaimer
+
+*Halo* and *Halo: Combat Evolved* are © **Microsoft Corporation**. Original game engine originally developed by **Bungie Studios** (2001); Halo PC & Custom Edition by **Gearbox Software** (2003); Halo: The Master Chief Collection extensions by **343 Industries / Halo Studios**. OpenCE : Faber distributes **no** retail maps, proprietary Xbox/MCC assets, or copyrighted campaign/multiplayer game data; players supply their own legal copy of the game.

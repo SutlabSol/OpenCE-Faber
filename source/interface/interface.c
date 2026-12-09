@@ -116,6 +116,7 @@ symbols in this file:
 #include "touch_cinematic.h" /* port: port/linux/game/touch_cinematic.c */
 #include "ui_live_editor.h" /* port: port/linux/game/ui_live_editor.c */
 #include "faber_guide.h" /* port: port/linux/game/faber_guide.c */
+#include "faber_credits.h" /* port: port/linux/game/faber_credits.c */
 
 /* ---------- constants */
 
@@ -430,6 +431,8 @@ void interface_draw_fullscreen_overlays(
 				ui_live_editor_draw();
 			faber_guide_update();
 			faber_guide_draw(FALSE);
+			faber_credits_update();
+			faber_credits_draw();
 		}
 	}
 	/* port: the overlay menu, over everything (port/linux/game/overlay_menu.c) */

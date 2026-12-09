@@ -22,7 +22,7 @@
 
 ## Expanding on OpenCE & Continued Compatibility
 
-**OpenCE : Faber (`FaberCE v2.28.3`)** builds directly on the native C decompilation and cross-platform architecture of **OpenCE** (`build-486` / `cda675c8`, based on Xbox build `01.01.14.2342`), transforming Halo: Combat Evolved into a connected Launchpad, Firefight, Forge, Theater, OpenSauce (`.yelo`), SPV3 Co-op, and Competitive Sandbox suite while preserving **100% compatibility** with standard OpenCE installations:
+**OpenCE : Faber (`FaberCE v2.29.0`)** builds directly on the native C decompilation and cross-platform architecture of **OpenCE** (`build-486` / `cda675c8`, based on Xbox build `01.01.14.2342`), transforming Halo: Combat Evolved into a connected Launchpad, Firefight, Forge, Theater, OpenSauce (`.yelo`), SPV3 Co-op, and Competitive Sandbox suite while preserving **100% compatibility** with standard OpenCE installations:
 
 - **Shared Root & Zero Conflicts:** OpenCE : Faber reads your existing `maps/`, `custom_maps/`, `mcc_maps/`, `saves/`, `config.toml`, `brokers.txt`, and `masters.txt` directly. All Faber-exclusive tag caches, custom UI panels, marker bundles, cosmetics, and creator attributions live cleanly inside `Faber_data/`.
 - **Network Cross-Play & Forge Isolation:** Standard Multiplayer supports OpenCE protocol version `44` with `43–44` cross-play compatibility, while live Forge Multiplayer sessions isolate into `FORGE_NETWORK_VERSION` (`0x4631`) so stock lobbies are never disrupted.
@@ -197,8 +197,8 @@ The Linux, Android and web builds (`ninja linux`, `ninja android`, `ninja web`; 
 ---
 
 ## Credits & License
-- **OpenCE : Faber** is developed by **SutlabSol**, expanding upon the [OpenCE](https://github.com/OpenCommunityEdition/OpenCE) project (`bnunu/halo-1`, `punpckhdq/halo`, and contributors).
-- The high-res HUD is built on the work of Aerocatia and Jessie in [Halo PC Restored](https://github.com/Aerocatia/halopc-restored).
-- The talking timer's voice is recorded by Rose on Toast (https://www.instagram.com/NyxFinSharkCat/), under CC BY 4.0 (`port/assets/sound/talking_timer`).
-- Community custom map tags extracted by the local tag cache builder are automatically attributed to their original map creators in `Faber_data/credits.md`.
-- Licensed under the [GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)](LICENSE). Each vendored library's licence, version and upstream are listed in its README under [`port/third_party/`](port/third_party).
+- **OpenCE : Faber (`FaberCE`)** is developed by **Mota-lev (`SutlabSol`)**, expanding upon the [OpenCE](https://github.com/OpenCommunityEdition/OpenCE) project (`bnunu/halo-1`, `punpckhdq/halo`, and contributors).
+- Complete source code, library, shader, SDK, and **transitive upstream attribution** (including **GulchCE / `chestahh`**, **OpenH1 / `g0atbutt`**, **Chimera & Invader / `SnowyMouse`**, **OpenSauce / `Kornman00`**, **TriggerEffectGenerator / John "Nielk1" Klein**, **SDL3**, **Bungie `hcex`**, **Gearbox Halo PC/CE**, **Overpass**, **Newtown / Roger White**, **Lucide / Feather Icons**, **Kenney**, **AL2009man**, **Rose on Toast**, and all 22 `port/third_party/` libraries) is documented in [`CREDITS.MD`](CREDITS.MD) and [`AUTHORS.md`](AUTHORS.md), and viewable in-game via **Launchpad -> `CREDITS`**, **Settings -> `ABOUT`**, or the **`credits`** console command.
+- The high-res HUD is built on the work of Aerocatia, MrBruh, and Jessie in [Halo PC Restored](https://github.com/Aerocatia/halopc-restored).
+- Community custom map tags extracted by the local tag cache builder are cataloged in `Faber_data/credits.md`.
+- Licensed under the [GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)](LICENSE). Each vendored library's licence, version and upstream are listed in [`CREDITS.MD`](CREDITS.MD) and [`port/third_party/`](port/third_party).

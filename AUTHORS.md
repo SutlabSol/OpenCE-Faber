@@ -36,3 +36,12 @@
 
 - **Additional controller button styles**: supplied by the contributor
   (`port/assets/controller_buttons`); original artist attribution is unverified.
+- **Controller button prompts & diagrams**: [Kenney](https://kenney.nl/) Input Prompts
+  1.5A (CC0, `port/assets/buttons/platforms/Kenney-LICENSE.txt`) and Al. Lopez /
+  [AL2009man Gamepad Asset Pack](https://github.com/AL2009man/Gamepad-Asset-Pack)
+  (MIT, `port/assets/menus/controllers/Gamepad-Asset-Pack-LICENSE.txt`).
+- **Talking timer voice**: 42 voice callouts recorded by
+  [Rose on Toast](https://www.instagram.com/NyxFinSharkCat/) (CC BY 4.0,
+  `port/assets/sound/talking_timer/LICENSE`, relayed by Luke Smith).
+
+See [`CREDITS.MD`](CREDITS.MD) for the full source code, library, shader, and transitive upstream attribution ledger (including **Mota-lev / SutlabSol**'s FaberCE additions, **OpenCE**, **GulchCE / `chestahh`**, **OpenH1 / `g0atbutt`**, **Chimera / Invader / `SnowyMouse`**, and **OpenSauce / `Kornman00`**).

@@ -441,6 +441,66 @@ which the game gets none of till each is let go: else a vote's end would
 hand it a press (the Fishsticks layout switches grenades with left) */
 static WORD vote_held_buttons;
 
+static float credits_pad_axis;
+static int credits_pad_prev_a;
+static int credits_pad_prev_b;
+static int credits_pad_pause_pressed;
+static int credits_pad_close_pressed;
+
+static void credits_pad_capture(XINPUT_GAMEPAD *pad)
+{
+	float axis = 0.0f;
+	int a_now;
+	int b_now;
+
+	if (!pad)
+		return;
+	if (pad->wButtons & XINPUT_GAMEPAD_DPAD_UP)
+		axis -= 1.0f;
+	if (pad->wButtons & XINPUT_GAMEPAD_DPAD_DOWN)
+		axis += 1.0f;
+	if (pad->sThumbLY > 8000 || pad->sThumbLY < -8000)
+	{
+		float norm = -(float)pad->sThumbLY / 32767.0f;
+		if (norm < -1.0f) norm = -1.0f;
+		if (norm > 1.0f) norm = 1.0f;
+		axis += norm;
+	}
+	if (axis < -1.0f) axis = -1.0f;
+	if (axis > 1.0f) axis = 1.0f;
+	a_now = (pad->bAnalogButtons[XINPUT_GAMEPAD_A] >= 0x80) ? 1 : 0;
+	b_now = (pad->bAnalogButtons[XINPUT_GAMEPAD_B] >= 0x80) ? 1 : 0;
+	pthread_mutex_lock(&mouse_lock);
+	credits_pad_axis = axis;
+	if (a_now && !credits_pad_prev_a)
+		credits_pad_pause_pressed = 1;
+	if (b_now && !credits_pad_prev_b)
+		credits_pad_close_pressed = 1;
+	credits_pad_prev_a = a_now;
+	credits_pad_prev_b = b_now;
+	pthread_mutex_unlock(&mouse_lock);
+	memset(pad, 0, sizeof(*pad));
+}
+
+int platform_credits_poll_gamepad(float *scroll_axis_out, int *close_pressed_out, int *pause_pressed_out)
+{
+	float axis;
+	int close_p;
+	int pause_p;
+
+	pthread_mutex_lock(&mouse_lock);
+	axis = credits_pad_axis;
+	close_p = credits_pad_close_pressed;
+	pause_p = credits_pad_pause_pressed;
+	credits_pad_close_pressed = 0;
+	credits_pad_pause_pressed = 0;
+	pthread_mutex_unlock(&mouse_lock);
+	if (scroll_axis_out) *scroll_axis_out = axis;
+	if (close_pressed_out) *close_pressed_out = close_p;
+	if (pause_pressed_out) *pause_pressed_out = pause_p;
+	return (axis != 0.0f || close_p || pause_p) ? 1 : 0;
+}
+
 static void vote_pad_hold_over(XINPUT_GAMEPAD *pad)
 {
 	const WORD sides = XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT;
@@ -2128,12 +2188,13 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 		keyboard_actions_held = 0;
 		keys_held_over_switch(&input);
 		bindings_read();
-		/* (a chat line typed takes the keyboard as the console does, and [F7] UI Edit Mode / Guide / Social Drawer lock game/menu keys) */
+		/* (a chat line typed takes the keyboard as the console does, and [F7] UI Edit Mode / Guide / Social Drawer / Credits lock game/menu keys) */
 		{
 			extern int ui_live_editor_active(void);
 			extern int faber_guide_is_open(void);
 			extern unsigned char faber_social_is_drawer_open(void);
-			console_active = console_is_active() || network_chat_typing() || ui_live_editor_active() || faber_guide_is_open() || faber_social_is_drawer_open();
+			extern int faber_credits_is_blocking_input(void);
+			console_active = console_is_active() || network_chat_typing() || ui_live_editor_active() || faber_guide_is_open() || faber_social_is_drawer_open() || faber_credits_is_blocking_input();
 		}
 		debug_camera_update(&input, console_active);
 		held = console_active ? 0 : keyboard_bound_actions(&input, gamepad);
@@ -2215,7 +2276,22 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 	/* (and a vote running takes the first controller's D-pad left and
 	right: network_votekick.c) */
 	if (port == 0)
+	{
+		extern int faber_credits_is_blocking_input(void);
 		vote_pad_hold_over(&state->Gamepad);
+		if (faber_credits_is_blocking_input())
+			credits_pad_capture(&state->Gamepad);
+		else
+		{
+			pthread_mutex_lock(&mouse_lock);
+			credits_pad_axis = 0.0f;
+			credits_pad_prev_a = (state->Gamepad.bAnalogButtons[XINPUT_GAMEPAD_A] >= 0x80) ? 1 : 0;
+			credits_pad_prev_b = (state->Gamepad.bAnalogButtons[XINPUT_GAMEPAD_B] >= 0x80) ? 1 : 0;
+			credits_pad_close_pressed = 0;
+			credits_pad_pause_pressed = 0;
+			pthread_mutex_unlock(&mouse_lock);
+		}
+	}
 	if (captured)
 		memset(&state->Gamepad, 0, sizeof(state->Gamepad));
 

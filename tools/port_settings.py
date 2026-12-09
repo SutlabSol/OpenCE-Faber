@@ -982,7 +982,7 @@ STRING_OVERRIDES = {
         "How players and the AI fall:\\nthe animation, or a ragdoll.\\n\\nProfile:",
         "Choose a custom Xbox or CE\\nmain menu map and UI style.\\n\\nProfile:",
         "Online social opt-out, stat tracking,\\nchat, and main menu visibility.\\n\\nProfile:",
-        "__BUILD__\\nProfile:",
+        "__BUILD__\\nSelect to view FaberCE &\\nupstream source credits.\\nProfile:",
     ],
 }
 
@@ -1490,6 +1490,7 @@ def _launchpad() -> list:
         ("launchpad/opence", [("launchpad:opence_0", 526, 120), ("launchpad:opence_1", 526, 120)]),
         ("launchpad/spv3", [("launchpad:spv3_0", 526, 120), ("launchpad:spv3_1", 526, 120)]),
         ("launchpad/btn_setup", [("launchpad:btn_setup_0", 144, 26), ("launchpad:btn_setup_1", 144, 26)]),
+        ("launchpad/btn_credits", [("launchpad:btn_credits_0", 144, 26), ("launchpad:btn_credits_1", 144, 26)]),
         ("launchpad/btn_quit", [("launchpad:btn_quit_0", 144, 26), ("launchpad:btn_quit_1", 144, 26)]),
         ("launchpad/footer", [("launchpad:footer", 480, 18)]),
     ]:
@@ -1528,10 +1529,15 @@ def _launchpad() -> list:
     lines += _widget(f"{lp}/button_bar", [("type", "column_list"), ("width", 640), ("height", 28),
                                           ("flags", "pass_unhandled_to_focused_child left_right_tabs_items")],
                      [f'<child widget="{lp}/btn_setup" x="83" y="1"/>',
+                      f'<child widget="{lp}/btn_credits" x="248" y="1"/>',
                       f'<child widget="{lp}/btn_quit" x="413" y="1"/>'])
     lines += _widget(f"{lp}/btn_setup", [("width", 144), ("height", 26), ("bitmap", "launchpad/btn_setup")],
                      ['<on event="a" open="main_menu/setup/screen"/>',
                       '<on event="start" open="main_menu/setup/screen"/>',
+                      '<on event="left_mouse" run="mouse emit accept event"/>'])
+    lines += _widget(f"{lp}/btn_credits", [("width", 144), ("height", 26), ("bitmap", "launchpad/btn_credits")],
+                     ['<on event="a" run="port credits open"/>',
+                      '<on event="start" run="port credits open"/>',
                       '<on event="left_mouse" run="mouse emit accept event"/>'])
     lines += _widget(f"{lp}/btn_quit", [("width", 144), ("height", 26), ("bitmap", "launchpad/btn_quit")],
                      [f'<on event="a" open="{lp}/quit_screen"/>',
@@ -1988,6 +1994,11 @@ WIDGET_PATCHES = {
             f'<child widget="{PE}/social_profile_item"/>',
         ],
     }},
+    f"{PE}/about_item": {"handlers": [
+        '<on event="a" run="port credits open"/>',
+        '<on event="start" run="port credits open"/>',
+        '<on event="left_mouse" run="mouse emit accept event"/>',
+    ]},
     # (straight to their screens: no "checking for updates" dialog, which
     # asked the PC version's servers)
     f"{MT}/multiplayer_type_join_internet_item": {"set": {"string_index": 6}, "handlers": [

@@ -3392,7 +3392,7 @@ typedef void (*hs_token_enumerator)(
 
 struct hs_function_table_storage
 {
-	struct hs_function_definition const *functions[418 + 15 + 38]; /* port: append riding + UI theme + guide + OpenSauce calls */
+	struct hs_function_definition const *functions[418 + 15 + 39]; /* port: append riding + UI theme + guide + credits + OpenSauce calls */
 	struct profile_section profile;
 	hs_token_enumerator token_enumerators[18];
 };
@@ -11744,6 +11744,7 @@ int ui_theme_create_new(char const *base_id, char *out_id, unsigned long out_siz
 void ui_live_editor_toggle(void);
 void loading_hologram_preview_current_map(void);
 void faber_guide_toggle(void);
+void faber_credits_toggle(void);
 
 static void hs_ui_theme_reload(void)
 {
@@ -11784,6 +11785,11 @@ static void hs_guide(void)
 	faber_guide_toggle();
 }
 
+static void hs_credits(void)
+{
+	faber_credits_toggle();
+}
+
 HS_EVALUATE_NO_ARGUMENTS(hs_mods_reload_evaluate, mods_reload)
 HS_EVALUATE_VOID_BOOLEAN(hs_mods_enable_evaluate, mods_enable)
 HS_EVALUATE_NO_ARGUMENTS(hs_mods_list_evaluate, mods_list)
@@ -11794,6 +11800,7 @@ HS_EVALUATE_NO_ARGUMENTS(hs_ui_theme_new_evaluate, hs_ui_theme_new)
 HS_EVALUATE_NO_ARGUMENTS(hs_ui_edit_evaluate, hs_ui_edit)
 HS_EVALUATE_NO_ARGUMENTS(hs_hologram_preview_evaluate, hs_hologram_preview)
 HS_EVALUATE_NO_ARGUMENTS(hs_guide_evaluate, hs_guide)
+HS_EVALUATE_NO_ARGUMENTS(hs_credits_evaluate, hs_credits)
 
 static struct hs_function_definition const mods_reload_definition=
 {
@@ -11887,6 +11894,18 @@ static struct hs_function_definition const guide_definition=
 	hs_macro_function_parse,
 	hs_guide_evaluate,
 	"toggles the in-game HaloStats WebView2 Guide blade.",
+	NULL,
+	0,
+};
+
+static struct hs_function_definition const credits_definition=
+{
+	_hs_type_void,
+	0,
+	"credits",
+	hs_macro_function_parse,
+	hs_credits_evaluate,
+	"toggles the in-game scrollable FaberCE & upstream source credits viewer.",
 	NULL,
 	0,
 };
@@ -12155,7 +12174,7 @@ static struct hs_function_definition const os_opence_ui_definition=
 	_hs_type_void, 0, "opence_ui", hs_macro_function_parse, opensauce_hs_opence_ui_evaluate, "returns to the OpenCE main menu UI", NULL, 0,
 };
 
-long const hs_function_table_count= 418 + 15 + 38; /* port: append riding + UI theme + guide + OpenSauce calls */
+long const hs_function_table_count= 418 + 15 + 39; /* port: append riding + UI theme + guide + credits + OpenSauce calls */
 
 struct hs_enum_definition const hs_enum_table[]=
 {
@@ -12604,6 +12623,7 @@ struct hs_function_table_storage hs_function_table=
 		&ui_edit_definition,
 		&hologram_preview_definition,
 		&guide_definition,
+		&credits_definition,
 		&os_abs_real_definition.definition,
 		&os_display_scripted_ui_widget_definition.definition,
 		&os_object_data_get_real_definition.definition,
@@ -13163,6 +13183,7 @@ static boolean const hs_function_allowed_in_maps[]=
 	FALSE, /* ui_edit */
 	FALSE, /* hologram_preview */
 	FALSE, /* guide */
+	FALSE, /* credits */
 	TRUE, /* abs_real */
 	TRUE, /* display_scripted_ui_widget */
 	TRUE, /* object_data_get_real */
