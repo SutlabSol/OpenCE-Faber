@@ -1,5 +1,8 @@
 # Changelog
 
+## FaberCE v2.28.3
+- **Fixed `Edit Profile -> OK` Toggling Character Model Instead of Saving & Exiting (`menu_functions.c`):** Stopped `profile_choose()` in `PROFILE_STEP_EDIT_MENU` from falling back to `profile_list.edit_row` when the bottom `OK` button is focused (`focused_row(list) == NONE`), and wired `row == NONE` to save and sync the profile (`player_profile_save`, `player_ui_set_active_player_profile`, emblem & armor loadout sync, `profile_list_read(TRUE)`) and return cleanly to `PROFILE_STEP_SELECT`.
+
 ## FaberCE v2.28.2
 - **Fixed Hidden Menu Items Disappearing Permanently After Save & Reopen (`halo_menus.h`, `menu_files.c`, `menu_tags.c`, `ui_widget.c`, `ui_live_editor.c`):** Stopped `menu_files.c` `apply_overrides()` from teleporting `hidden="true"` widgets and child slots to `(-2000, -2000)` (which moved them off-screen and overwrote their saved coordinates on subsequent edits). Added real `halo_menu_widget.hidden` -> `ui_widget_theme_hidden_mark()` -> `widget->visible = FALSE` runtime initialization while keeping original widget coordinates intact, rendered translucent crimson `[HIDDEN]` ghost boxes in `[F7]` UI Forge Mode so hidden widgets remain visible and selectable after saving/reloading, and updated the toggle button to show **`SHOW ITEM`** (highlighted gold) vs **`HIDE ITEM`**.
 

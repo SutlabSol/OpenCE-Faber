@@ -71,11 +71,11 @@ def _http_request(url: str, method: str = "GET", payload: dict | None = None) ->
 
 def test_source_invariants_and_version_bump():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.28.2"' in eng_h
+    assert '#define FORGE_VERSION_STRING "2.28.3"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
-    assert '\\"client_version\\": \\"2.28.2\\"' in stats_c or '"client_version": "2.28.2"' in stats_c
+    assert '\\"client_version\\": \\"2.28.3\\"' in stats_c or '"client_version": "2.28.3"' in stats_c
 
     png_h = (ROOT / "port/linux/src/png_decode.h").read_text(encoding="utf-8")
     png_c = (ROOT / "port/linux/src/png_decode.c").read_text(encoding="utf-8")
@@ -653,3 +653,22 @@ def test_v2282_hidden_menu_widgets_persist_and_unhide_cleanly():
     assert '"[HIDDEN]"' in live_c
     assert '"SHOW ITEM"' in live_c
     assert '"HIDE ITEM"' in live_c
+
+
+def test_v2283_edit_profile_ok_commits_and_exits():
+    mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
+    choose_blk = mf_c.split("static boolean profile_choose(", 1)[1]
+    edit_blk = choose_blk.split("if (profile_list.step == PROFILE_STEP_EDIT_MENU)", 1)[1].split(
+        "if (profile_list.step == PROFILE_STEP_EMBLEM)", 1)[0]
+    assert "short row = list ? focused_row(list) : NONE;" in edit_blk
+    assert "row = profile_list.edit_row;" not in edit_blk
+    ok_blk = edit_blk.split("if (row == NONE)", 1)[1].split("if (row == 0)", 1)[0]
+    for expected in (
+        "player_profile_save(pid, chosen)",
+        "player_ui_set_active_player_profile(0, pid, chosen)",
+        "firefight_stats_set_emblem(pid, &profile_list.emblem)",
+        "faber_armor_set_loadout(pid, &ar)",
+        "profile_list_read(TRUE)",
+        "profile_list.step = PROFILE_STEP_SELECT;",
+    ):
+        assert expected in ok_blk

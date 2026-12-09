@@ -4685,13 +4685,37 @@ static boolean profile_choose(struct widget_instance *widget, short controller)
 
 	if (profile_list.step == PROFILE_STEP_EDIT_MENU)
 	{
-		short row = list ? focused_row(list) : profile_list.edit_row;
-		if (row == NONE)
-			row = profile_list.edit_row;
+		short row = list ? focused_row(list) : NONE;
 
 		if (text_field_editing(NULL))
 		{
 			text_field_end(TRUE);
+			if (row != NONE)
+				return TRUE;
+		}
+		if (row == NONE)
+		{
+			/* Bottom OK button: commit & sync all profile edits and exit Edit Profile */
+			if (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
+			{
+				long pid = profile_list.indices[profile_list.chosen];
+				struct player_profile *chosen = &profile_list.profiles[profile_list.chosen];
+				struct faber_armor_loadout ar;
+
+				player_profile_save(pid, chosen);
+				player_ui_set_active_player_profile(0, pid, chosen);
+				player_ui_remember_player1_profile(TRUE);
+				firefight_stats_set_emblem(pid, &profile_list.emblem);
+				faber_armor_get_loadout(pid, &ar);
+				ar.primary_color = (byte)PIN(chosen->primary_color_index, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1);
+				ar.secondary_color = ar.primary_color;
+				faber_armor_set_loadout(pid, &ar);
+				profile_list_read(TRUE);
+			}
+			profile_list.step = PROFILE_STEP_SELECT;
+			if (list)
+				focus_row(list, (short)PIN(profile_list.chosen - profile_list.first, 0, profile_list_rows() - 1));
+			ui_play_audio_feedback_sound(SOUND_FORWARD);
 			return TRUE;
 		}
 		if (row == 0)
