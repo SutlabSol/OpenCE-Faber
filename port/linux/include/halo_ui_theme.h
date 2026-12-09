@@ -83,6 +83,18 @@ struct ui_theme_overlay_override
 	char png[128];
 };
 
+enum ui_theme_asset_section
+{
+	UI_THEME_SECTION_BITMAPS = 0,
+	UI_THEME_SECTION_HUD = 1,
+	UI_THEME_SECTION_TITLES = 2,
+	UI_THEME_SECTION_SOCIAL = 3,
+	UI_THEME_SECTION_FORGE = 4,
+	UI_THEME_SECTION_FONTS = 5,
+	UI_THEME_SECTION_CURSOR = 6,
+	UI_THEME_SECTION_COUNT
+};
+
 struct ui_theme_menu_widget_edit
 {
 	char widget[160];
@@ -110,6 +122,8 @@ struct ui_theme_menu_widget_edit
 	char png[160];
 	int has_hidden;
 	int hidden;
+	int has_align;
+	char align[16];
 };
 
 /* Lifecycle & discovery */
@@ -138,6 +152,12 @@ int ui_theme_create_new(char const *base_id, char *out_id, unsigned long out_siz
 /* Color overrides */
 int ui_theme_color_override(int slot, unsigned long *out_argb);
 
+/* Asset map lookups from theme.toml ([bitmaps], [hud], [titles], [social], [forge], [fonts], [cursor]) */
+int ui_theme_asset_map_lookup(int section, char const *key, char *out_rel_path, unsigned long out_size);
+long ui_theme_asset_map_count(int section);
+int ui_theme_asset_map_get(int section, long index, char *out_key, unsigned long key_size,
+	char *out_rel_path, unsigned long path_size);
+
 /* Reload & external trigger */
 void ui_theme_request_reload(void);
 int ui_theme_consume_reload_requested(void);
@@ -149,6 +169,7 @@ void ui_theme_reload_all_configs(void);
 void ui_theme_hud_reload(void);
 struct ui_theme_hud_override const *ui_theme_hud_get(char const *id);
 struct ui_theme_hud_override *ui_theme_hud_get_mut(char const *id);
+void ui_theme_hud_restore(char const *id, int had_entry, struct ui_theme_hud_override const *snapshot);
 int ui_theme_hud_save_xml(void);
 int ui_theme_hud_texture_for(char const *tag, long bitmap, char *out_png, unsigned long out_size,
 	int *out_match_stock_only);
@@ -157,12 +178,15 @@ int ui_theme_hud_texture_for(char const *tag, long bitmap, char *out_png, unsign
 void ui_theme_overlays_reload(void);
 struct ui_theme_overlay_override const *ui_theme_overlay_get(char const *id);
 struct ui_theme_overlay_override *ui_theme_overlay_get_mut(char const *id);
+void ui_theme_overlay_restore(char const *id, int had_entry, struct ui_theme_overlay_override const *snapshot);
 int ui_theme_overlays_save_xml(void);
 
 /* Editable menu overrides buffer (menus/overrides.xml) for [F7] UI Forge Mode */
 void ui_theme_menu_edits_clear(void);
 void ui_theme_menu_edits_reload(void);
+struct ui_theme_menu_widget_edit const *ui_theme_menu_edit_find_const(char const *widget_name);
 struct ui_theme_menu_widget_edit *ui_theme_menu_edit_get_mut(char const *widget_name);
+void ui_theme_menu_edit_restore(char const *widget_name, int had_entry, struct ui_theme_menu_widget_edit const *snapshot);
 int ui_theme_menu_edits_save_xml(void);
 
 #endif /* HALO_UI_THEME_H */

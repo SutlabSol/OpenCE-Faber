@@ -4117,8 +4117,29 @@ static struct bitmap_data *ff_get_social_ui_bitmap(int tex_idx)
 		return &s_social_ui_bitmaps[tex_idx];
 
 	{
+		static char const *const social_keys[_social_tex_count] = {
+			"panel_header", "panel_plain", "drawer_right",
+			"side_tab_normal", "side_tab_focus",
+			"pill_normal", "pill_active",
+			"btn_normal", "btn_focus", "icons"
+		};
+		char mapped_rel[256];
 		unsigned long tsz = 0;
-		unsigned char *tbytes = ui_theme_read_file(social_png_names[tex_idx], &tsz);
+		unsigned char *tbytes = NULL;
+
+		if (ui_theme_asset_map_lookup(UI_THEME_SECTION_SOCIAL, social_keys[tex_idx], mapped_rel, sizeof(mapped_rel)))
+			tbytes = ui_theme_read_file(mapped_rel, &tsz);
+		if (!tbytes || !tsz)
+		{
+			free(tbytes);
+			snprintf(mapped_rel, sizeof(mapped_rel), "06_social_drawer/%s.png", social_keys[tex_idx]);
+			tbytes = ui_theme_read_file(mapped_rel, &tsz);
+		}
+		if (!tbytes || !tsz)
+		{
+			free(tbytes);
+			tbytes = ui_theme_read_file(social_png_names[tex_idx], &tsz);
+		}
 
 		if (tbytes && tsz)
 		{

@@ -115,6 +115,61 @@ static void unescape_json_string(char const *src, int len, char *dst, size_t dst
 	dst[d] = 0;
 }
 
+static int theme_font_same_tag(char const *a, char const *b)
+{
+	while (*a && *b)
+	{
+		if (tolower((unsigned char)*a) != tolower((unsigned char)*b))
+			return 0;
+		a++;
+		b++;
+	}
+	return *a == *b;
+}
+
+static unsigned char *read_theme_font_file(char const *file_spec, char *resolved_rel, size_t rel_cap, unsigned long *out_sz)
+{
+	unsigned char *ttf_data = NULL;
+
+	if (!file_spec || !*file_spec)
+		return NULL;
+	if (strchr(file_spec, '/') || strchr(file_spec, '\\'))
+	{
+		snprintf(resolved_rel, rel_cap, "%s", file_spec);
+		ttf_data = ui_theme_read_file(resolved_rel, out_sz);
+		if (ttf_data)
+			return ttf_data;
+	}
+	snprintf(resolved_rel, rel_cap, "08_fonts_and_cursor/%s", file_spec);
+	ttf_data = ui_theme_read_file(resolved_rel, out_sz);
+	if (ttf_data)
+		return ttf_data;
+	snprintf(resolved_rel, rel_cap, "fonts/%s", file_spec);
+	return ui_theme_read_file(resolved_rel, out_sz);
+}
+
+static void theme_fonts_normalize_tag(char const *raw_key, char *out_tag, size_t out_cap)
+{
+	size_t i = 0;
+
+	if (!raw_key || !*raw_key)
+	{
+		out_tag[0] = '\0';
+		return;
+	}
+	if (!strchr(raw_key, '\\') && !strchr(raw_key, '/'))
+	{
+		snprintf(out_tag, out_cap, "ui\\%s", raw_key);
+		return;
+	}
+	while (*raw_key && i + 1 < out_cap)
+	{
+		char ch = *raw_key++;
+		out_tag[i++] = (ch == '/') ? '\\' : ch;
+	}
+	out_tag[i] = '\0';
+}
+
 static void theme_fonts_ensure_loaded(void)
 {
 	unsigned long json_sz = 0;
@@ -122,11 +177,39 @@ static void theme_fonts_ensure_loaded(void)
 	jsmn_parser p;
 	jsmntok_t toks[256];
 	int r, i;
+	long toml_count, ti;
 
 	if (s_theme_fonts_loaded)
 		return;
 	s_theme_fonts_loaded = 1;
-	json_raw = ui_theme_read_file("fonts/fonts.json", &json_sz);
+
+	/* 1. [fonts] section from theme.toml takes priority */
+	toml_count = ui_theme_asset_map_count(UI_THEME_SECTION_FONTS);
+	for (ti = 0; ti < toml_count && s_theme_font_count < MAXIMUM_FONTS; ti++)
+	{
+		char key[128], val[192], tag[64], rel[256];
+		unsigned long ttf_sz = 0;
+		unsigned char *ttf_data;
+
+		if (!ui_theme_asset_map_get(UI_THEME_SECTION_FONTS, ti, key, sizeof(key), val, sizeof(val)))
+			continue;
+		theme_fonts_normalize_tag(key, tag, sizeof(tag));
+		ttf_data = read_theme_font_file(val, rel, sizeof(rel), &ttf_sz);
+		if (ttf_data)
+		{
+			struct custom_theme_font *cf = &s_theme_fonts[s_theme_font_count++];
+			snprintf(cf->tag, sizeof(cf->tag), "%s", tag);
+			snprintf(cf->file, sizeof(cf->file), "%s", val);
+			cf->ttf_data = ttf_data;
+			cf->ttf_size = ttf_sz;
+			platform_log("theme_fonts: [fonts] mapped tag \"%s\" -> %s (%lu bytes)", tag, rel, ttf_sz);
+		}
+	}
+
+	/* 2. fonts.json (08_fonts_and_cursor/fonts.json or legacy fonts/fonts.json) */
+	json_raw = ui_theme_read_file("08_fonts_and_cursor/fonts.json", &json_sz);
+	if (!json_raw)
+		json_raw = ui_theme_read_file("fonts/fonts.json", &json_sz);
 	if (!json_raw)
 		return;
 	jsmn_init(&p);
@@ -167,20 +250,31 @@ static void theme_fonts_ensure_loaded(void)
 						}
 						if (tag[0] && file[0])
 						{
-							char rel[256];
-							unsigned long ttf_sz = 0;
-							unsigned char *ttf_data;
-
-							snprintf(rel, sizeof(rel), "fonts/%s", file);
-							ttf_data = ui_theme_read_file(rel, &ttf_sz);
-							if (ttf_data)
+							int exists = 0;
+							long ei;
+							for (ei = 0; ei < s_theme_font_count; ei++)
 							{
-								struct custom_theme_font *cf = &s_theme_fonts[s_theme_font_count++];
-								snprintf(cf->tag, sizeof(cf->tag), "%s", tag);
-								snprintf(cf->file, sizeof(cf->file), "%s", file);
-								cf->ttf_data = ttf_data;
-								cf->ttf_size = ttf_sz;
-								platform_log("theme_fonts: mapped tag \"%s\" -> %s (%lu bytes)", tag, rel, ttf_sz);
+								if (theme_font_same_tag(s_theme_fonts[ei].tag, tag))
+								{
+									exists = 1;
+									break;
+								}
+							}
+							if (!exists)
+							{
+								char rel[256];
+								unsigned long ttf_sz = 0;
+								unsigned char *ttf_data = read_theme_font_file(file, rel, sizeof(rel), &ttf_sz);
+
+								if (ttf_data)
+								{
+									struct custom_theme_font *cf = &s_theme_fonts[s_theme_font_count++];
+									snprintf(cf->tag, sizeof(cf->tag), "%s", tag);
+									snprintf(cf->file, sizeof(cf->file), "%s", file);
+									cf->ttf_data = ttf_data;
+									cf->ttf_size = ttf_sz;
+									platform_log("theme_fonts: mapped tag \"%s\" -> %s (%lu bytes)", tag, rel, ttf_sz);
+								}
 							}
 						}
 						while (j < r && toks[j].start < obj_end)

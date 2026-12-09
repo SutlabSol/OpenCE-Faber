@@ -45,6 +45,8 @@ extern boolean ui_widget_live_info(struct widget_instance *w, long *def_tag, cha
 	real_argb_color *text_color_out, struct widget_instance **child_out, struct widget_instance **next_out);
 extern void ui_widget_live_apply(struct widget_instance *w, short x_off, short y_off, boolean visible,
 	rectangle2d const *bounds, real_argb_color const *text_color);
+extern short ui_widget_live_get_justification(struct widget_instance *w);
+extern void ui_widget_live_set_justification(struct widget_instance *w, short justification);
 extern void draw_quad(rectangle2d *rectangle, pixel32 color);
 extern long halo_screen_width(void);
 extern long ui_theme_font(boolean large);
@@ -55,7 +57,8 @@ extern unsigned long system_milliseconds(void);
 extern FILE *platform_fopen_host(const char *path, const char *mode);
 
 #define ED_MAX_WIDGETS 128
-#define ED_MAX_BTNS 16
+#define ED_MAX_BTNS 20
+#define ED_MAX_UNDO 64
 
 struct ed_widget_entry
 {
@@ -91,12 +94,38 @@ enum
 	_ed_act_grid_or_anchor,
 	_ed_act_scale_or_swap,
 	_ed_act_color,
+	_ed_act_align,
+	_ed_act_snap,
 	_ed_act_hide,
+	_ed_act_undo,
 	_ed_act_backdrop,
 	_ed_act_save,
 	_ed_act_close,
 	_ed_act_new_theme,
 	_ed_act_reset_default
+};
+
+enum
+{
+	_ed_undo_menu_widget = 0,
+	_ed_undo_menu_overlay,
+	_ed_undo_hud,
+	_ed_undo_overlay
+};
+
+struct ed_undo_entry
+{
+	int kind;
+	char id[160];
+	short x_off, y_off;
+	boolean visible;
+	rectangle2d bounds;
+	real_argb_color text_color;
+	short justification;
+	int had_override;
+	struct ui_theme_menu_widget_edit menu_snap;
+	struct ui_theme_overlay_override overlay_snap;
+	struct ui_theme_hud_override hud_snap;
 };
 
 static int s_active = 0;
@@ -113,11 +142,15 @@ static long s_hud_item_count = 0;
 static long s_selected_hud = 0;
 
 static int s_dragging = 0; /* 0 = none, 1 = move, 2 = resize BR, 3 = resize TL, 4 = resize TR, 5 = resize BL */
+static int s_drag_undo_pushed = 0;
 static short s_drag_last_x = 0;
 static short s_drag_last_y = 0;
 static int s_color_cycle = 0;
 static char s_status_msg[160] = "UI FORGE MODE [F7]: CLICK ELEMENT, DRAG=MOVE, CORNERS=RESIZE";
 static unsigned long s_status_until = 0;
+
+static struct ed_undo_entry s_undo_stack[ED_MAX_UNDO];
+static long s_undo_count = 0;
 
 static struct ed_toolbar_btn s_btns[ED_MAX_BTNS];
 static int s_btn_count = 0;
@@ -140,6 +173,121 @@ static void ed_set_status(char const *msg)
 {
 	snprintf(s_status_msg, sizeof(s_status_msg), "%s", msg ? msg : "");
 	s_status_until = system_milliseconds() + 4500UL;
+}
+
+static struct ed_undo_entry *ed_undo_alloc_slot(void)
+{
+	if (s_undo_count >= ED_MAX_UNDO)
+	{
+		long i;
+		for (i = 0; i + 1 < s_undo_count; i++)
+			s_undo_stack[i] = s_undo_stack[i + 1];
+		s_undo_count--;
+	}
+	return &s_undo_stack[s_undo_count++];
+}
+
+static void ed_undo_push_menu(struct ed_widget_entry const *e)
+{
+	struct ed_undo_entry *u;
+
+	if (!e || !e->widget_id[0])
+		return;
+	u = ed_undo_alloc_slot();
+	memset(u, 0, sizeof(*u));
+	snprintf(u->id, sizeof(u->id), "%s", e->widget_id);
+	if (e->is_menu_overlay)
+	{
+		struct ui_theme_overlay_override const *ov = ui_theme_overlay_get(e->widget_id);
+		u->kind = _ed_undo_menu_overlay;
+		u->had_override = (ov != NULL);
+		if (ov)
+			u->overlay_snap = *ov;
+	}
+	else
+	{
+		struct ui_theme_menu_widget_edit const *me = ui_theme_menu_edit_find_const(e->widget_id);
+		u->kind = _ed_undo_menu_widget;
+		u->x_off = e->x_off;
+		u->y_off = e->y_off;
+		u->visible = e->visible;
+		u->bounds = e->bounds;
+		u->text_color = e->text_color;
+		u->justification = e->inst ? ui_widget_live_get_justification(e->inst) : 0;
+		u->had_override = (me != NULL);
+		if (me)
+			u->menu_snap = *me;
+	}
+}
+
+static void ed_undo_push_hud(struct ed_hud_candidate const *c)
+{
+	struct ed_undo_entry *u;
+
+	if (!c || !c->id[0])
+		return;
+	u = ed_undo_alloc_slot();
+	memset(u, 0, sizeof(*u));
+	snprintf(u->id, sizeof(u->id), "%s", c->id);
+	if (c->is_overlay)
+	{
+		struct ui_theme_overlay_override const *ov = ui_theme_overlay_get(c->id);
+		u->kind = _ed_undo_overlay;
+		u->had_override = (ov != NULL);
+		if (ov)
+			u->overlay_snap = *ov;
+	}
+	else
+	{
+		struct ui_theme_hud_override const *hv = ui_theme_hud_get(c->id);
+		u->kind = _ed_undo_hud;
+		u->had_override = (hv != NULL);
+		if (hv)
+			u->hud_snap = *hv;
+	}
+}
+
+static void ed_undo_pop(void)
+{
+	struct ed_undo_entry u;
+	char msg[96];
+
+	if (s_undo_count <= 0)
+	{
+		ed_set_status("NOTHING TO UNDO");
+		return;
+	}
+	u = s_undo_stack[--s_undo_count];
+	if (u.kind == _ed_undo_menu_widget)
+	{
+		long i;
+		ui_theme_menu_edit_restore(u.id, u.had_override, &u.menu_snap);
+		for (i = 0; i < s_widget_count; i++)
+		{
+			if (!s_widgets[i].is_menu_overlay && !strcmp(s_widgets[i].widget_id, u.id) && s_widgets[i].inst)
+			{
+				s_widgets[i].x_off = u.x_off;
+				s_widgets[i].y_off = u.y_off;
+				s_widgets[i].visible = u.visible;
+				s_widgets[i].bounds = u.bounds;
+				s_widgets[i].text_color = u.text_color;
+				ui_widget_live_apply(s_widgets[i].inst, u.x_off, u.y_off, u.visible, &u.bounds, &u.text_color);
+				ui_widget_live_set_justification(s_widgets[i].inst, u.justification);
+				s_selected_widget = i;
+				break;
+			}
+		}
+	}
+	else if (u.kind == _ed_undo_menu_overlay || u.kind == _ed_undo_overlay)
+	{
+		ui_theme_overlay_restore(u.id, u.had_override, &u.overlay_snap);
+	}
+	else if (u.kind == _ed_undo_hud)
+	{
+		ui_theme_hud_restore(u.id, u.had_override, &u.hud_snap);
+	}
+	snprintf(msg, sizeof(msg), "UNDID LAST EDIT (%ld LEFT)", s_undo_count);
+	ed_set_status(msg);
 }
 
 static void ed_normalize_widget_name(char const *raw, char *out, size_t cap)
@@ -370,6 +518,7 @@ static void ed_handle_png_copy(char const *src_path, int is_hud)
 			s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
 		{
 			struct ed_hud_candidate *c = &s_hud_items[s_selected_hud];
+			ed_undo_push_hud(c);
 			if (c->is_overlay)
 			{
 				struct ui_theme_overlay_override *ov = ui_theme_overlay_get_mut(c->id);
@@ -389,7 +538,9 @@ static void ed_handle_png_copy(char const *src_path, int is_hud)
 		snprintf(rel, sizeof(rel), "menus/custom/%s", base);
 		if (ui_theme_write_file(rel, buf, (unsigned long)sz))
 		{
-			struct ui_theme_menu_widget_edit *me = ui_theme_menu_edit_get_mut(e->widget_id);
+			struct ui_theme_menu_widget_edit *me;
+			ed_undo_push_menu(e);
+			me = ui_theme_menu_edit_get_mut(e->widget_id);
 			if (me)
 			{
 				me->has_png = 1;
@@ -584,6 +735,8 @@ void ui_live_editor_reset_widgets(void)
 	s_widget_count = 0;
 	s_selected_widget = -1;
 	s_dragging = 0;
+	s_drag_undo_pushed = 0;
+	s_undo_count = 0;
 }
 
 void ui_live_editor_toggle(void)
@@ -656,13 +809,22 @@ void ui_live_editor_poll_hotkeys(void)
 		return;
 	}
 
+	if (ctrl && (pressed & PLATFORM_UI_ED_KEY_Z))
+		ed_undo_pop();
+
 	if (pressed & (PLATFORM_UI_ED_KEY_PLUS | PLATFORM_UI_ED_KEY_MINUS))
 	{
 		short delta = (pressed & PLATFORM_UI_ED_KEY_PLUS) ? (shift ? 16 : 4) : (shift ? -16 : -4);
 		if (ui_widget_port_active_screen() && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
+		{
+			ed_undo_push_menu(&s_widgets[s_selected_widget]);
 			ed_resize_menu_widget(&s_widgets[s_selected_widget], 0, 0, delta, delta);
-		else
+		}
+		else if (s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
+		{
+			ed_undo_push_hud(&s_hud_items[s_selected_hud]);
 			ed_scale_selected_hud((pressed & PLATFORM_UI_ED_KEY_PLUS) ? 0.10f : -0.10f, 0, 0);
+		}
 	}
 
 	{
@@ -680,6 +842,13 @@ void ui_live_editor_poll_hotkeys(void)
 			if ((held & arrow_masks[a]) || (pressed & arrow_masks[a]))
 			{
 				s_arrow_ticks[a]++;
+				if (s_arrow_ticks[a] == 1)
+				{
+					if (ui_widget_port_active_screen() && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
+						ed_undo_push_menu(&s_widgets[s_selected_widget]);
+					else if (!ui_widget_port_active_screen() && s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
+						ed_undo_push_hud(&s_hud_items[s_selected_hud]);
+				}
 				if ((pressed & arrow_masks[a]) || s_arrow_ticks[a] == 1 ||
 					(s_arrow_ticks[a] > 10 && (s_arrow_ticks[a] % 2) == 0))
 				{
@@ -700,6 +869,11 @@ static void ed_execute_button(int act, int in_menu)
 	{
 		s_active = 0;
 		s_dragging = 0;
+		s_drag_undo_pushed = 0;
+	}
+	else if (act == _ed_act_undo)
+	{
+		ed_undo_pop();
 	}
 	else if (act == _ed_act_prev && in_menu && s_widget_count > 0)
 	{
@@ -734,7 +908,9 @@ static void ed_execute_button(int act, int in_menu)
 			struct ed_hud_candidate *c = &s_hud_items[s_selected_hud];
 			if (!c->is_overlay)
 			{
-				struct ui_theme_hud_override *hv = ui_theme_hud_get_mut(c->id);
+				struct ui_theme_hud_override *hv;
+				ed_undo_push_hud(c);
+				hv = ui_theme_hud_get_mut(c->id);
 				if (hv)
 				{
 					hv->anchor = (hv->anchor < 0) ? 0 : (hv->anchor + 1) % 5;
@@ -766,6 +942,7 @@ static void ed_execute_button(int act, int in_menu)
 		else if (s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
 		{
 			struct ed_hud_candidate *c = &s_hud_items[s_selected_hud];
+			ed_undo_push_hud(c);
 			if (!c->is_overlay)
 			{
 				struct ui_theme_hud_override *hv = ui_theme_hud_get_mut(c->id);
@@ -796,6 +973,7 @@ static void ed_execute_button(int act, int in_menu)
 		if (in_menu && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
 		{
 			struct ed_widget_entry *e = &s_widgets[s_selected_widget];
+			ed_undo_push_menu(e);
 			if (e->is_menu_overlay)
 			{
 				struct ui_theme_overlay_override *ov = ui_theme_overlay_get_mut(e->widget_id);
@@ -824,6 +1002,7 @@ static void ed_execute_button(int act, int in_menu)
 		else if (!in_menu && s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
 		{
 			struct ed_hud_candidate *c = &s_hud_items[s_selected_hud];
+			ed_undo_push_hud(c);
 			if (!c->is_overlay)
 			{
 				struct ui_theme_hud_override *hv = ui_theme_hud_get_mut(c->id);
@@ -837,11 +1016,98 @@ static void ed_execute_button(int act, int in_menu)
 			ed_set_status("CYCLED ELEMENT TINT");
 		}
 	}
+	else if (act == _ed_act_align)
+	{
+		if (in_menu && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
+		{
+			struct ed_widget_entry *e = &s_widgets[s_selected_widget];
+			if (e->is_menu_overlay || !e->inst)
+			{
+				ed_set_status("ALIGN APPLIES TO MENU TEXT WIDGETS (USE SNAP FOR POSITION)");
+			}
+			else
+			{
+				short cur_j = ui_widget_live_get_justification(e->inst);
+				short next_j = (cur_j == 0) ? 2 : (cur_j == 2 ? 1 : 0);
+				char const *name = (next_j == 2) ? "center" : (next_j == 1 ? "right" : "left");
+				struct ui_theme_menu_widget_edit *me;
+
+				ed_undo_push_menu(e);
+				ui_widget_live_set_justification(e->inst, next_j);
+				me = ui_theme_menu_edit_get_mut(e->widget_id);
+				if (me)
+				{
+					me->has_align = 1;
+					snprintf(me->align, sizeof(me->align), "%s", name);
+				}
+				ed_set_status((next_j == 2) ? "TEXT JUSTIFICATION: CENTER" :
+					((next_j == 1) ? "TEXT JUSTIFICATION: RIGHT" : "TEXT JUSTIFICATION: LEFT"));
+			}
+		}
+		else
+		{
+			ed_set_status("SELECT A MENU WIDGET FIRST");
+		}
+	}
+	else if (act == _ed_act_snap)
+	{
+		if (in_menu && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
+		{
+			struct ed_widget_entry *e = &s_widgets[s_selected_widget];
+			short w = (short)(e->screen_x1 - e->screen_x0);
+			short left_x = 16;
+			short center_x = (short)((640 - w) / 2);
+			short right_x = (short)(624 - w);
+			short target_x;
+			short dx;
+			char const *msg;
+
+			if (w <= 0) w = 128;
+			if (e->screen_x0 < center_x - 8)
+			{
+				target_x = center_x;
+				msg = "SNAPPED HORIZONTAL: CENTER";
+			}
+			else if (e->screen_x0 < right_x - 8)
+			{
+				target_x = right_x;
+				msg = "SNAPPED HORIZONTAL: RIGHT";
+			}
+			else
+			{
+				target_x = left_x;
+				msg = "SNAPPED HORIZONTAL: LEFT";
+			}
+			dx = (short)(target_x - e->screen_x0);
+			ed_undo_push_menu(e);
+			if (e->is_menu_overlay)
+			{
+				struct ui_theme_overlay_override *ov = ui_theme_overlay_get_mut(e->widget_id);
+				if (ov)
+				{
+					ov->has_x = 1;
+					ov->x = (short)(ov->x + dx);
+				}
+			}
+			else if (e->inst)
+			{
+				e->x_off = (short)(e->x_off + dx);
+				ui_widget_live_apply(e->inst, e->x_off, e->y_off, e->visible, NULL, NULL);
+				ed_record_menu_edit(e);
+			}
+			ed_set_status(msg);
+		}
+		else
+		{
+			ed_set_status("SELECT A MENU WIDGET FIRST");
+		}
+	}
 	else if (act == _ed_act_hide)
 	{
 		if (in_menu && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
 		{
 			struct ed_widget_entry *e = &s_widgets[s_selected_widget];
+			ed_undo_push_menu(e);
 			if (e->is_menu_overlay)
 			{
 				struct ui_theme_overlay_override *ov = ui_theme_overlay_get_mut(e->widget_id);
@@ -863,6 +1129,7 @@ static void ed_execute_button(int act, int in_menu)
 		else if (!in_menu && s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
 		{
 			struct ed_hud_candidate *c = &s_hud_items[s_selected_hud];
+			ed_undo_push_hud(c);
 			if (!c->is_overlay)
 			{
 				struct ui_theme_hud_override *hv = ui_theme_hud_get_mut(c->id);
@@ -990,6 +1257,7 @@ int ui_live_editor_pointer(struct halo_ui_pointer const *pointer)
 				if (corner)
 				{
 					s_dragging = corner;
+					s_drag_undo_pushed = 0;
 					s_drag_last_x = cx;
 					s_drag_last_y = cy;
 					return 1;
@@ -1014,6 +1282,7 @@ int ui_live_editor_pointer(struct halo_ui_pointer const *pointer)
 			{
 				s_selected_widget = best;
 				s_dragging = 1;
+				s_drag_undo_pushed = 0;
 				s_drag_last_x = cx;
 				s_drag_last_y = cy;
 			}
@@ -1028,6 +1297,7 @@ int ui_live_editor_pointer(struct halo_ui_pointer const *pointer)
 				if (corner)
 				{
 					s_dragging = corner;
+					s_drag_undo_pushed = 0;
 					s_drag_last_x = cx;
 					s_drag_last_y = cy;
 					return 1;
@@ -1040,6 +1310,7 @@ int ui_live_editor_pointer(struct halo_ui_pointer const *pointer)
 				{
 					s_selected_hud = i;
 					s_dragging = 1;
+					s_drag_undo_pushed = 0;
 					s_drag_last_x = cx;
 					s_drag_last_y = cy;
 					break;
@@ -1051,6 +1322,7 @@ int ui_live_editor_pointer(struct halo_ui_pointer const *pointer)
 	if (s_dragging && !platform_ui_pointer_left_down())
 	{
 		s_dragging = 0;
+		s_drag_undo_pushed = 0;
 	}
 	else if (s_dragging)
 	{
@@ -1069,14 +1341,24 @@ int ui_live_editor_pointer(struct halo_ui_pointer const *pointer)
 			if (in_menu && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
 			{
 				struct ed_widget_entry *e = &s_widgets[s_selected_widget];
+				if (!s_drag_undo_pushed)
+				{
+					ed_undo_push_menu(e);
+					s_drag_undo_pushed = 1;
+				}
 				if (s_dragging == 2)      ed_resize_menu_widget(e, 0, 0, dx, dy);
 				else if (s_dragging == 3) ed_resize_menu_widget(e, dx, dy, 0, 0);
 				else if (s_dragging == 4) ed_resize_menu_widget(e, 0, dy, dx, 0);
 				else if (s_dragging == 5) ed_resize_menu_widget(e, dx, 0, 0, dy);
 				else                      ed_nudge_selected(dx, dy, 0);
 			}
-			else if (!in_menu)
+			else if (!in_menu && s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
 			{
+				if (!s_drag_undo_pushed)
+				{
+					ed_undo_push_hud(&s_hud_items[s_selected_hud]);
+					s_drag_undo_pushed = 1;
+				}
 				if (s_dragging >= 2)
 				{
 					short sdx = (s_dragging == 3 || s_dragging == 5) ? (short)(-dx) : dx;
@@ -1198,24 +1480,28 @@ void ui_live_editor_draw(void)
 	s_btn_count = 0;
 	if (in_menu)
 	{
-		ed_add_btn(4, 3, 42, 18, "PREV", _ed_act_prev, font_idx, &white);
-		ed_add_btn(49, 3, 42, 18, "NEXT", _ed_act_next, font_idx, &white);
-		ed_add_btn(94, 3, 68, 18, "BACKDROP", _ed_act_backdrop, font_idx, &cyan);
-		ed_add_btn(165, 3, 66, 18, s_grid_snap ? "GRID:8PX" : "GRID:OFF", _ed_act_grid_or_anchor, font_idx, &cyan);
-		ed_add_btn(234, 3, 70, 18, "SWAP PNG", _ed_act_scale_or_swap, font_idx, &white);
-		ed_add_btn(307, 3, 54, 18, "COLOR", _ed_act_color, font_idx, &white);
-		ed_add_btn(364, 3, 68, 18, "HIDE/SHW", _ed_act_hide, font_idx, &white);
+		ed_add_btn(4, 3, 38, 18, "PREV", _ed_act_prev, font_idx, &white);
+		ed_add_btn(44, 3, 38, 18, "NEXT", _ed_act_next, font_idx, &white);
+		ed_add_btn(84, 3, 28, 18, "BG", _ed_act_backdrop, font_idx, &cyan);
+		ed_add_btn(114, 3, 48, 18, s_grid_snap ? "GRID:8" : "GRID:0", _ed_act_grid_or_anchor, font_idx, &cyan);
+		ed_add_btn(164, 3, 34, 18, "PNG", _ed_act_scale_or_swap, font_idx, &white);
+		ed_add_btn(200, 3, 34, 18, "COL", _ed_act_color, font_idx, &white);
+		ed_add_btn(236, 3, 44, 18, "ALIGN", _ed_act_align, font_idx, &cyan);
+		ed_add_btn(282, 3, 40, 18, "SNAP", _ed_act_snap, font_idx, &cyan);
+		ed_add_btn(324, 3, 38, 18, "HIDE", _ed_act_hide, font_idx, &white);
+		ed_add_btn(364, 3, 42, 18, "UNDO", _ed_act_undo, font_idx, s_undo_count > 0 ? &gold : &white);
 		ed_add_btn(scr_w - 144, 3, 68, 18, "SAVE XML", _ed_act_save, font_idx, &gold);
 		ed_add_btn(scr_w - 72, 3, 68, 18, "DONE [F7]", _ed_act_close, font_idx, &white);
 	}
 	else
 	{
-		ed_add_btn(6, 3, 48, 18, "PREV", _ed_act_prev, font_idx, &white);
-		ed_add_btn(58, 3, 48, 18, "NEXT", _ed_act_next, font_idx, &white);
-		ed_add_btn(110, 3, 68, 18, "ANCHOR", _ed_act_grid_or_anchor, font_idx, &cyan);
-		ed_add_btn(182, 3, 66, 18, "SCALE+", _ed_act_scale_or_swap, font_idx, &white);
-		ed_add_btn(252, 3, 56, 18, "TINT", _ed_act_color, font_idx, &white);
-		ed_add_btn(312, 3, 68, 18, "HIDE/SHW", _ed_act_hide, font_idx, &white);
+		ed_add_btn(6, 3, 44, 18, "PREV", _ed_act_prev, font_idx, &white);
+		ed_add_btn(54, 3, 44, 18, "NEXT", _ed_act_next, font_idx, &white);
+		ed_add_btn(102, 3, 62, 18, "ANCHOR", _ed_act_grid_or_anchor, font_idx, &cyan);
+		ed_add_btn(168, 3, 60, 18, "SCALE+", _ed_act_scale_or_swap, font_idx, &white);
+		ed_add_btn(232, 3, 46, 18, "TINT", _ed_act_color, font_idx, &white);
+		ed_add_btn(282, 3, 44, 18, "HIDE", _ed_act_hide, font_idx, &white);
+		ed_add_btn(330, 3, 48, 18, "UNDO", _ed_act_undo, font_idx, s_undo_count > 0 ? &gold : &white);
 		ed_add_btn(scr_w - 150, 3, 72, 18, "SAVE XML", _ed_act_save, font_idx, &gold);
 		ed_add_btn(scr_w - 74, 3, 68, 18, "DONE [F7]", _ed_act_close, font_idx, &white);
 	}

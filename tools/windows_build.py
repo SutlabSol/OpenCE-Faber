@@ -826,6 +826,31 @@ def stage_windows_companion_files(target_dir: Path, root: Path = Path(".")) -> N
         shutil.copy2(wv_lic, target_dir / "WebView2-LICENSE.txt")
 
 
+def _stage_social_ui_pngs(faber_data: Path, root: Path) -> None:
+    """Copy clean editable Social Drawer PNG slices into Faber_data/ui/social/."""
+    import shutil
+    social_src = root / "port/assets/social"
+    social_dst = faber_data / "ui" / "social"
+    mapping = (
+        ("social_forge_panel_header.png", "panel_header.png"),
+        ("social_forge_panel_plain.png", "panel_plain.png"),
+        ("social_forge_drawer_right.png", "drawer_right.png"),
+        ("social_forge_side_tab_normal.png", "side_tab_normal.png"),
+        ("social_forge_side_tab_focus.png", "side_tab_focus.png"),
+        ("social_forge_pill_normal.png", "pill_normal.png"),
+        ("social_forge_pill_active.png", "pill_active.png"),
+        ("social_forge_btn_normal.png", "btn_normal.png"),
+        ("social_forge_btn_focus.png", "btn_focus.png"),
+    )
+    if not social_src.is_dir():
+        return
+    social_dst.mkdir(parents=True, exist_ok=True)
+    for src_name, dst_name in mapping:
+        src = social_src / src_name
+        if src.is_file():
+            shutil.copy2(src, social_dst / dst_name)
+
+
 def stage_windows_release_faber_data(target_dir: Path, root: Path = Path(".")) -> None:
     """Stage ONLY clean redistributable Faber_data assets for a release package."""
     import shutil
@@ -837,6 +862,7 @@ def stage_windows_release_faber_data(target_dir: Path, root: Path = Path(".")) -
         src_sub = root / "port/forge/assets" / sub
         if src_sub.is_dir():
             shutil.copytree(src_sub, faber_data / sub, dirs_exist_ok=True)
+    _stage_social_ui_pngs(faber_data, root)
     (faber_data / "custom_tags").mkdir(parents=True, exist_ok=True)
     credits_src = root / "port/forge/assets/credits.md"
     if credits_src.is_file():
@@ -904,6 +930,7 @@ def stage_windows_package(root: Path = Path(".")) -> None:
         src_sub = root / "port/forge/assets" / sub
         if src_sub.is_dir():
             shutil.copytree(src_sub, faber_data / sub, dirs_exist_ok=True)
+    _stage_social_ui_pngs(faber_data, root)
     (faber_data / "custom_tags").mkdir(parents=True, exist_ok=True)
     cosmetics_src = root / "Faber_data/cosmetics"
     if cosmetics_src.is_dir():

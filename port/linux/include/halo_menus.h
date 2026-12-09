@@ -155,6 +155,9 @@ there are none, or a file has an error (logged) */
 struct halo_menus const *halo_menus_load(void);
 /* reload all menu XMLs & bitmaps from the active theme/menus folder */
 void halo_menus_reload(void);
+/* safe recovery loaders when external theme XML fails tag validation */
+struct halo_menus const *halo_menus_load_safe_fallback(int drop_overrides);
+int halo_menus_used_external_xml(void);
 /* text as UTF-16, its terminator included, "\n" written as the game's line
 breaks ("\r\n"): the number of characters written (at most capacity) */
 long halo_menus_utf16(char const *utf8, unsigned short *out, long capacity);

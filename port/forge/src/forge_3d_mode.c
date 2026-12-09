@@ -846,6 +846,12 @@ static int forge_resolve_ui_asset(char const *subpath, char *out_path, size_t ou
 {
 	char rel[256];
 
+	if (ui_theme_asset_map_lookup(UI_THEME_SECTION_FORGE, subpath, rel, sizeof(rel)) &&
+		ui_theme_resolve_file(rel, out_path, (unsigned long)out_sz))
+		return 1;
+	snprintf(rel, sizeof(rel), "07_forge_ui/%s", subpath);
+	if (ui_theme_resolve_file(rel, out_path, (unsigned long)out_sz))
+		return 1;
 	snprintf(rel, sizeof(rel), "forge/%s", subpath);
 	if (ui_theme_resolve_file(rel, out_path, (unsigned long)out_sz))
 		return 1;

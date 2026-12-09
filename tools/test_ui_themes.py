@@ -71,11 +71,11 @@ def _http_request(url: str, method: str = "GET", payload: dict | None = None) ->
 
 def test_source_invariants_and_version_bump():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.27.3"' in eng_h
+    assert '#define FORGE_VERSION_STRING "2.28.0"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
-    assert '\\"client_version\\": \\"2.27.3\\"' in stats_c or '"client_version": "2.27.3"' in stats_c
+    assert '\\"client_version\\": \\"2.28.0\\"' in stats_c or '"client_version": "2.28.0"' in stats_c
 
     png_h = (ROOT / "port/linux/src/png_decode.h").read_text(encoding="utf-8")
     png_c = (ROOT / "port/linux/src/png_decode.c").read_text(encoding="utf-8")
@@ -469,3 +469,119 @@ def test_v2270_social_settings_native_chat_model_toggle_and_font_unescape():
 
     txt_c = (ROOT / "port/linux/src/text_hires.c").read_text(encoding="utf-8")
     assert "unescape_json_string(" in txt_c
+
+
+def test_v2280_categorized_theme_pack_fallback_live_align_undo_and_ui_label(tmp_path):
+    # 1. Settings UI -> USER INTERFACE rename + header banner
+    ui_xml = (ROOT / "port/assets/menus/ce/main_menu.settings_select.player_setup.player_profile_edit.ui.xml").read_text(encoding="utf-8")
+    assert 'text="USER INTERFACE"' in ui_xml
+    port_settings_py = (ROOT / "tools/port_settings.py").read_text(encoding="utf-8")
+    assert '"USER INTERFACE"' in port_settings_py
+    assert (ROOT / "port/assets/menus/ce/port/main_menu/settings_select/player_setup/player_profile_edit/ui/header_ui.png").is_file()
+
+    # 2. Asset sections header + categorized starter pack exporter (zero raw ce/*.xml dumps)
+    theme_h = (ROOT / "port/linux/include/halo_ui_theme.h").read_text(encoding="utf-8")
+    for sec in (
+        "UI_THEME_SECTION_BITMAPS",
+        "UI_THEME_SECTION_TITLES",
+        "UI_THEME_SECTION_HUD",
+        "UI_THEME_SECTION_SOCIAL",
+        "UI_THEME_SECTION_FORGE",
+        "UI_THEME_SECTION_FONTS",
+        "UI_THEME_SECTION_CURSOR",
+    ):
+        assert sec in theme_h
+
+    theme_c = (ROOT / "port/linux/src/ui_theme.c").read_text(encoding="utf-8")
+    assert "ui_theme_populate_full_pack(" in theme_c
+    for cat in (
+        "01_logos_and_headers",
+        "02_buttons_and_panels",
+        "03_menu_screens_and_maps",
+        "04_medals_skulls_and_icons",
+        "05_hud",
+        "06_social_drawer",
+        "07_forge_ui",
+        "08_fonts_and_cursor",
+    ):
+        assert cat in theme_c
+    pack_fn = theme_c.split("static long ui_theme_populate_full_pack(", 1)[1].split("int ui_theme_export_starter(", 1)[0]
+    assert 'menus/ce/' not in pack_fn
+
+    # 3. Legacy theme safety & multi-stage fallback
+    menu_files_c = (ROOT / "port/linux/src/menu_files.c").read_text(encoding="utf-8")
+    assert "halo_menus_load_safe_fallback" in menu_files_c
+    assert "is_mergeable_xml" in menu_files_c
+    disk_ov_fn = menu_files_c.split("int halo_menus_art_is_disk_override(", 1)[1].split("\n}", 1)[0]
+    assert disk_ov_fn.index("file_find(png)") < disk_ov_fn.index("ui_theme_asset_map_lookup")
+
+    menu_tags_c = (ROOT / "port/linux/game/menu_tags.c").read_text(encoding="utf-8")
+    assert "halo_menus_load_safe_fallback(" in menu_tags_c
+    assert "for (attempt = 0; attempt < 3; attempt++)" in menu_tags_c
+
+    # 4. [F7] Live UI editor ALIGN, SNAP, UNDO, and widget justification persistence
+    live_c = (ROOT / "port/linux/game/ui_live_editor.c").read_text(encoding="utf-8")
+    for sym in ("ED_MAX_UNDO", "ed_undo_pop", "_ed_act_align", "_ed_act_snap", "PLATFORM_UI_ED_KEY_Z"):
+        assert sym in live_c
+    ui_w = (ROOT / "source/interface/ui_widget.c").read_text(encoding="utf-8")
+    assert "ui_widget_live_get_justification" in ui_w
+    assert "ui_widget_live_set_justification" in ui_w
+    assert "has_align" in theme_c and 'align=\\"%s\\"' in theme_c
+
+    # 5. Theme Studio server preserves theme.toml asset maps & supports 01_..08_ categories
+    spec = importlib.util.spec_from_file_location("ui_theme_studio_server", ROOT / "tools/ui_theme_studio/server.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    svc = mod.ThemeStudioService(tmp_path, ROOT / "port/assets")
+    tdir = svc.themes_root / "custom_kit"
+    tdir.mkdir(parents=True, exist_ok=True)
+    (tdir / "theme.toml").write_text(
+        'name = "Custom Kit"\n'
+        'id = "custom_kit"\n'
+        'author = "Player"\n'
+        'version = "1.0"\n'
+        'inherits = "default"\n'
+        'description = "Test pack"\n\n'
+        '[colors]\naccent = "#FF2896FF"\n\n'
+        '[bitmaps]\n"ce/port/halo_logo.png" = "01_logos_and_headers/halo_logo.png"\n\n'
+        '[hud]\n"hud/images/shield_bar.png" = "05_hud/shield_bar.png"\n\n'
+        '[fonts]\n"ui/large_ui" = "08_fonts_and_cursor/Overpass-Bold.ttf"\n\n'
+        '[cursor]\n"cursor.png" = "08_fonts_and_cursor/menu_cursor.png"\n',
+        encoding="utf-8",
+    )
+    svc.save_manifest("custom_kit", {
+        "name": "Custom Kit Renamed",
+        "author": "Tester",
+        "version": "1.1",
+        "inherits": "default",
+        "description": "Updated",
+        "colors": {"accent": "#FFFFAA00"},
+    })
+    saved_toml = (tdir / "theme.toml").read_text(encoding="utf-8")
+    for expected in (
+        'name = "Custom Kit Renamed"',
+        "[bitmaps]",
+        '"ce/port/halo_logo.png" = "01_logos_and_headers/halo_logo.png"',
+        "[hud]",
+        '"hud/images/shield_bar.png" = "05_hud/shield_bar.png"',
+        "[fonts]",
+        '"ui/large_ui" = "08_fonts_and_cursor/Overpass-Bold.ttf"',
+        "[cursor]",
+        '"cursor.png" = "08_fonts_and_cursor/menu_cursor.png"',
+    ):
+        assert expected in saved_toml
+
+    def _chunk(tag: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+
+    tiny_png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+        + _chunk(b"IDAT", zlib.compress(b"\x00\xff\xff\xff\xff"))
+        + _chunk(b"IEND", b"")
+    )
+    up = svc.upload_asset("custom_kit", "01_logos_and_headers", "logo_test.png", base64.b64encode(tiny_png).decode("ascii"))
+    assert up["rel_path"] == "01_logos_and_headers/logo_test.png"
+    assert (tdir / "01_logos_and_headers/logo_test.png").is_file()

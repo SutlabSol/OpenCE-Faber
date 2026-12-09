@@ -26,7 +26,12 @@ from pathlib import Path
 
 STUDIO_DIR = Path(__file__).resolve().parent
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,60}$")
-VALID_UPLOAD_CATEGORIES = {"menus", "menus/custom", "hud/images", "social", "forge", "cursor"}
+VALID_UPLOAD_CATEGORIES = {
+    "menus", "menus/custom", "hud/images", "social", "forge", "cursor",
+    "01_logos_and_headers", "02_buttons_and_panels", "03_menu_screens_and_maps",
+    "04_medals_skulls_and_icons", "05_hud", "06_social_drawer",
+    "07_forge_ui", "08_fonts_and_cursor",
+}
 
 DEFAULT_HUD_ELEMENTS = [
     {"id": "shield_panel", "anchor": "top_right", "offset_x": 20, "offset_y": 18, "scale": 1.0, "tint": "", "visible": True, "default_rect": [430, 14, 190, 42]},
@@ -106,7 +111,7 @@ def safe_theme_id(tid: str) -> str:
 
 
 def parse_simple_toml(text: str) -> dict:
-    data: dict = {"name": "", "author": "", "version": "1.0", "inherits": "default", "description": "", "colors": {}}
+    data: dict = {"name": "", "author": "", "version": "1.0", "inherits": "default", "description": "", "colors": {}, "sections": {}}
     section = ""
     for raw in text.splitlines():
         line = raw.strip()
@@ -114,17 +119,23 @@ def parse_simple_toml(text: str) -> dict:
             continue
         if line.startswith("[") and line.endswith("]"):
             section = line[1:-1].strip().lower()
+            if section and section != "colors" and section not in data["sections"]:
+                data["sections"][section] = {}
             continue
         if "=" not in line:
             continue
         k, v = line.split("=", 1)
         k = k.strip()
+        if (k.startswith('"') and k.endswith('"')) or (k.startswith("'") and k.endswith("'")):
+            k = k[1:-1]
         v = v.split("#", 1)[0].strip()
         if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
             v = v[1:-1]
         if section == "colors":
             data["colors"][k] = v
-        elif section == "":
+        elif section:
+            data["sections"].setdefault(section, {})[k] = v
+        else:
             data[k] = v
     return data
 
@@ -132,6 +143,11 @@ def parse_simple_toml(text: str) -> dict:
 def format_theme_toml(meta: dict) -> str:
     def esc(val: str) -> str:
         return str(val or "").replace("\\", "\\\\").replace('"', '\\"')
+
+    def fmt_key(k: str) -> str:
+        if any(ch in k for ch in ("/", "\\", ":", ".", " ", "\t")):
+            return f'"{esc(k)}"'
+        return k
 
     lines = [
         f'name = "{esc(meta.get("name", meta.get("id", "")))}"',
@@ -150,6 +166,14 @@ def format_theme_toml(meta: dict) -> str:
             lines.append(f'{slot} = "{esc(val)}"')
         else:
             lines.append(f'# {slot} = ""')
+    sections = meta.get("sections") or {}
+    for sec_name, entries in sections.items():
+        if not sec_name or sec_name == "colors" or not isinstance(entries, dict):
+            continue
+        lines.append("")
+        lines.append(f"[{sec_name}]")
+        for ek, ev in entries.items():
+            lines.append(f'{fmt_key(str(ek))} = "{esc(ev)}"')
     return "\n".join(lines) + "\n"
 
 
@@ -287,12 +311,6 @@ class ThemeStudioService:
         if clean_src.lower() == "default":
             meta = self.create_theme(clean_dst, name=name or clean_dst, inherits="default",
                                      description="Cloned from FaberCE default UI & HUD templates.")
-            if self.assets_root and (self.assets_root / "menus").is_dir():
-                for xml_file in sorted((self.assets_root / "menus").rglob("*.xml")):
-                    rel = xml_file.relative_to(self.assets_root / "menus")
-                    out_f = dst_dir / "menus" / rel
-                    out_f.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(xml_file, out_f)
             return meta
         src_dir = self.themes_root / clean_src
         if not src_dir.is_dir():
@@ -310,7 +328,7 @@ class ThemeStudioService:
         tdir = self.theme_dir(tid)
         if not tdir.is_dir():
             raise ValueError(f"Theme '{tid}' not found")
-        meta = {"id": tid, "name": tid, "author": "User", "version": "1.0", "inherits": "default", "description": "", "colors": {}}
+        meta = {"id": tid, "name": tid, "author": "User", "version": "1.0", "inherits": "default", "description": "", "colors": {}, "sections": {}}
         tf = tdir / "theme.toml"
         if tf.is_file():
             meta.update(parse_simple_toml(tf.read_text(encoding="utf-8", errors="ignore")))
@@ -322,6 +340,12 @@ class ThemeStudioService:
             raise ValueError("Built-in default theme cannot be modified; create or clone a theme first")
         tdir = self.theme_dir(tid)
         tdir.mkdir(parents=True, exist_ok=True)
+        tf = tdir / "theme.toml"
+        existing_sections = {}
+        if "sections" in payload and isinstance(payload["sections"], dict):
+            existing_sections = payload["sections"]
+        elif tf.is_file():
+            existing_sections = parse_simple_toml(tf.read_text(encoding="utf-8", errors="ignore")).get("sections", {})
         meta = {
             "id": tid,
             "name": payload.get("name", tid),
@@ -330,8 +354,9 @@ class ThemeStudioService:
             "inherits": payload.get("inherits", "default"),
             "description": payload.get("description", ""),
             "colors": payload.get("colors", {}),
+            "sections": existing_sections,
         }
-        (tdir / "theme.toml").write_text(format_theme_toml(meta), encoding="utf-8")
+        tf.write_text(format_theme_toml(meta), encoding="utf-8")
         self.touch_reload_trigger()
         return meta
 
@@ -521,7 +546,7 @@ class ThemeStudioService:
                 attrs.append(f'child="{html.escape(c, quote=True)}"')
             else:
                 continue
-            for k in ("x", "y", "left", "top", "width", "height", "color", "bitmap", "png", "hidden"):
+            for k in ("x", "y", "left", "top", "width", "height", "color", "align", "bitmap", "png", "hidden"):
                 if k in ov and ov[k] != "" and ov[k] is not None:
                     val = str(ov[k]).lower() if k == "hidden" and isinstance(ov[k], bool) else str(ov[k])
                     attrs.append(f'{k}="{html.escape(val, quote=True)}"')
@@ -549,7 +574,10 @@ class ThemeStudioService:
         textures = []
         raw_xml = ""
         if tid.lower() != "default":
-            hp = self.theme_dir(tid) / "hud/hud_layout.xml"
+            tdir = self.theme_dir(tid)
+            hp = tdir / "05_hud/hud_layout.xml"
+            if not hp.is_file():
+                hp = tdir / "hud/hud_layout.xml"
             if hp.is_file():
                 raw_xml = hp.read_text(encoding="utf-8", errors="ignore")
                 try:
@@ -580,7 +608,8 @@ class ThemeStudioService:
     def save_hud(self, tid: str, payload: dict) -> dict:
         if tid.lower() == "default":
             raise ValueError("Built-in default theme cannot be modified")
-        hp = self.theme_dir(tid) / "hud/hud_layout.xml"
+        tdir = self.theme_dir(tid)
+        hp = (tdir / "05_hud/hud_layout.xml") if (tdir / "05_hud").is_dir() else (tdir / "hud/hud_layout.xml")
         hp.parent.mkdir(parents=True, exist_ok=True)
         lines = ['<?xml version="1.0" encoding="UTF-8"?>', "<hud_layout>"]
         for el in payload.get("elements", []):
@@ -721,14 +750,23 @@ class ThemeStudioService:
         tdir = self.theme_dir(tid) if tid.lower() != "default" else None
         fonts_list = []
         ttfs = []
-        fjson = (tdir / "fonts/fonts.json") if tdir else (self.assets_root / "fonts/fonts.json" if self.assets_root else None)
+        fjson = None
+        if tdir:
+            cand = tdir / "08_fonts_and_cursor/fonts.json"
+            fjson = cand if cand.is_file() else (tdir / "fonts/fonts.json")
+        elif self.assets_root:
+            fjson = self.assets_root / "fonts/fonts.json"
         if fjson and fjson.is_file():
             try:
                 fonts_list = json.loads(fjson.read_text(encoding="utf-8")).get("fonts", [])
             except Exception:
                 pass
-        if tdir and (tdir / "fonts").is_dir():
-            ttfs.extend(p.name for p in sorted((tdir / "fonts").glob("*.ttf")))
+        if tdir:
+            for sub in ("08_fonts_and_cursor", "fonts"):
+                if (tdir / sub).is_dir():
+                    for p in sorted((tdir / sub).glob("*.ttf")):
+                        if p.name not in ttfs:
+                            ttfs.append(p.name)
         if self.assets_root and (self.assets_root / "fonts").is_dir():
             for p in sorted((self.assets_root / "fonts").glob("*.ttf")):
                 if p.name not in ttfs:

@@ -4928,6 +4928,33 @@ void ui_widget_live_apply(
 	}
 }
 
+short ui_widget_live_get_justification(
+	struct widget_instance *w)
+{
+	struct ui_widget_definition *def;
+
+	if (!w || w->definition_tag_index == NONE)
+		return 0;
+	def = ui_widget_definition_get(w->definition_tag_index);
+	return def ? def->justification : 0;
+}
+
+void ui_widget_live_set_justification(
+	struct widget_instance *w,
+	short justification)
+{
+	struct ui_widget_definition *def;
+
+	if (!w || w->definition_tag_index == NONE)
+		return;
+	def = ui_widget_definition_get(w->definition_tag_index);
+	if (!def)
+		return;
+	if (justification < 0 || justification > 2)
+		justification = 0;
+	def->justification = justification;
+}
+
 void display_errors_deferred_until_cinematic_stop(
 	void)
 {

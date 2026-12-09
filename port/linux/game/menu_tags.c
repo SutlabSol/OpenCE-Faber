@@ -4485,184 +4485,215 @@ void menu_tags_loaded(
 		return;
 	}
 mcc_settings:
-	ui_widget_fit_bounds_clear();
-	menus = halo_menus_load();
-	if (!menus)
-		return;
-	memset(&build, 0, sizeof(build));
-	build.menus = menus;
-	build.game_map = game_map || spv3_ui;
-	build.map_style = !game_map && !spv3_ui && ui_maps_use_map_style();
-	if (!game_map && !build.map_style)
-		s_ui_theme_cache.has_custom_accent = FALSE;
-	build.map_any_font = NONE;
-	build.map_large_font = NONE;
-	build.map_small_font = NONE;
-	/* Settings must not pause the simulation in a network campaign. */
-	build.campaign = campaign && game_connection() == _game_connection_local &&
-		!network_game_is_active() && !game_is_cooperative();
-	/* MCC owns this decision; only its local campaign Settings pause time. */
-	if (mcc_cache_tags_loaded())
-		build.campaign = mcc_ui_settings_pause_game();
-	build.coop = coop;
-	widget_count = menus->widget_count;
-	build.widget_tags = malloc((widget_count + 1) * sizeof(long));
-	build.text_tags = malloc((widget_count + 1) * sizeof(long));
-	build.spinner_tags = malloc((widget_count + 1) * sizeof(long));
-	build.bitmap_tags = malloc((menus->bitmap_count + 1) * sizeof(long));
-	build.strings_tags = malloc((menus->string_list_count + 1) * sizeof(long));
-	if (!build.widget_tags || !build.text_tags || !build.spinner_tags || !build.bitmap_tags || !build.strings_tags)
-		goto failed;
-	for (index = 0; index < widget_count; index++)
 	{
-		own_lists += (menus->widgets[index].text != NULL) + (menus->widgets[index].strings != NULL);
-		/* (names are unique) */
-		if (widget_named(menus->widgets[index].name) != index)
-			problem(menus->widgets[index].file, menus->widgets[index].line, "two widgets are named",
-				menus->widgets[index].name);
-	}
-	total = widget_count + own_lists + menus->string_list_count + menus->bitmap_count +
-		(game_map ? PAUSE_PATCH_TAGS : (spv3_ui ? 6 : 0));
-	instances = build.failed ? NULL : instances_grow(total, &build.first_index, &build.first_salt);
-	if (!instances)
-		goto failed;
-	menu_theme_sample(instances, build.first_index);
-	/* each new tag's index */
-	for (index = 0; index < widget_count; index++)
-	{
-		build.widget_tags[index] = next_tag();
-		build.text_tags[index] = menus->widgets[index].text ? next_tag() : NONE;
-		build.spinner_tags[index] = menus->widgets[index].strings ? next_tag() : NONE;
-	}
-	for (index = 0; index < menus->string_list_count; index++)
-		build.strings_tags[index] = next_tag();
-	for (index = 0; index < menus->bitmap_count; index++)
-		build.bitmap_tags[index] = next_tag();
-	/* the tags: the bitmaps and strings first, which the widgets name; the
-	widgets' names in the table before any is built, which they find there */
-	for (index = 0; index < menus->bitmap_count && !build.failed; index++)
-	{
-		instance_set(instances, BITMAP_GROUP_TAG, build.bitmap_tags[index], menus->bitmaps[index].name, "",
-			bitmap_build(&menus->bitmaps[index], build.bitmap_tags[index]));
-	}
-	/* (the PC version's strings in the language of the Custom Edition the
-	maps come from, its loc.map's, unless English is chosen) */
-	locale = menus_language_maps() && custom_edition_locale_open();
-	for (index = 0; index < menus->string_list_count && !build.failed; index++)
-	{
-		struct halo_menu_strings const *list = &menus->string_lists[index];
-		char const *const *override_strs = NULL;
-		long override_count = 0;
+		int attempt;
 
-		if (spv3_override_string_list(list, &override_strs, &override_count))
+		for (attempt = 0; attempt < 3; attempt++)
 		{
-			instance_set(instances, UNICODE_STRING_LIST_TAG, build.strings_tags[index], list->name, "",
-				string_list_build(override_strs, NULL, override_count, NULL));
-			continue;
-		}
-		{
-			struct custom_edition_string_list *map = locale && list->map ? custom_edition_locale_strings(list->map) : NULL;
-
-			instance_set(instances, UNICODE_STRING_LIST_TAG, build.strings_tags[index], list->name, "",
-				string_list_build(menus->strings + list->first, menus->string_maps + list->first, list->count, map));
-			if (map)
-				free(map);
-		}
-	}
-	if (locale)
-	{
-		custom_edition_locale_close();
-		if (!game_map)
-			platform_log("menus: %ld strings from the Custom Edition's loc.map", build.map_strings);
-	}
-	for (index = 0; index < widget_count && !build.failed; index++)
-	{
-		struct halo_menu_widget const *widget = &menus->widgets[index];
-
-		if (widget->text)
-		{
-			instance_set(instances, UNICODE_STRING_LIST_TAG, build.text_tags[index], widget->name, " text",
-				string_list_build(&widget->text, NULL, 1, NULL));
-		}
-		if (widget->strings)
-		{
-			char const *pieces[MAXIMUM_STRINGS];
-			long count = spinner_split(widget, FALSE, pieces);
-
-			instance_set(instances, UNICODE_STRING_LIST_TAG, build.spinner_tags[index], widget->name, " strings",
-				string_list_build(pieces, NULL, count, NULL));
-		}
-		instance_set(instances, UI_WIDGET_DEFINITION_TAG, build.widget_tags[index], widget->name, "", NULL);
-	}
-	if (build.failed)
-		goto failed;
-	/* (pause_patch's, until it makes them: nothing a name finds) */
-	for (index = build.first_index + build.next; index < build.first_index + total; index++)
-	{
-		instances[index].group_tag = NONE;
-		instances[index].tag_index = NONE;
-		instances[index].name = "";
-	}
-	cache_files_set_tag_instances(instances, build.first_index + total);
-	for (index = 0; index < widget_count && !build.failed; index++)
-		instances[DATUM_INDEX_TO_ABSOLUTE_INDEX(build.widget_tags[index])].base_address = widget_build(index);
-	if (build.failed)
-		goto failed;
-	if (game_map)
-	{
-		if (!split_screen_campaign)
-		{
-			pause_patch(instances);
-			if (campaign)
-				pause_campaign_patch(instances);
-			/* MCC owns the pause layout; reuse only upstream's in-game Settings
-			filter and profile-save behavior, without patching map widgets. */
+			ui_widget_fit_bounds_clear();
+			if (attempt == 0)
+				menus = halo_menus_load();
+			else if (attempt == 1)
+				menus = halo_menus_load_safe_fallback(0);
+			else
+				menus = halo_menus_load_safe_fallback(1);
+			if (!menus)
+				return;
+			memset(&build, 0, sizeof(build));
+			build.menus = menus;
+			build.game_map = game_map || spv3_ui;
+			build.map_style = !game_map && !spv3_ui && ui_maps_use_map_style();
+			if (!game_map && !build.map_style)
+				s_ui_theme_cache.has_custom_accent = FALSE;
+			build.map_any_font = NONE;
+			build.map_large_font = NONE;
+			build.map_small_font = NONE;
+			/* Settings must not pause the simulation in a network campaign. */
+			build.campaign = campaign && game_connection() == _game_connection_local &&
+				!network_game_is_active() && !game_is_cooperative();
+			/* MCC owns this decision; only its local campaign Settings pause time. */
 			if (mcc_cache_tags_loaded())
-				pause_settings_patch();
-			pause_network_patch();
-		}
-		profile_settings_hide();
-		if (build.failed)
-			goto failed;
-		/* (those it made) */
-		cache_files_set_tag_instances(instances, build.first_index + build.next);
-	}
-	else if (spv3_ui)
-	{
-		spv3_ui_settings_patch(instances);
-		cache_files_set_tag_instances(instances, build.first_index + build.next);
-	}
-	else if (widget_named(menus->root) != NONE)
-	{
-		profile_settings_hide();
-		if (launchpad_is_spv3_theme_active())
-			spv3_patch_map_name_widgets(instances);
-		snprintf(menu_tags.root, sizeof(menu_tags.root), "%s%s", PC_MENU_TAG_PREFIX, menus->root);
-		for (index = 0; menu_tags.root[index]; index++)
-		{
-			if (menu_tags.root[index] == '/')
-				menu_tags.root[index] = '\\';
-		}
-	}
-	else
-	{
-		platform_log("menus: there is no widget named %s, the main menu", menus->root);
-	}
-	menu_tags.loaded = TRUE;
-	platform_log("menus: %ld widgets, %ld string lists and %ld bitmaps added to the map's %ld tags",
-		widget_count, own_lists + menus->string_list_count, menus->bitmap_count, build.first_index);
-	if (!game_map && build.map_style)
-	{
-		platform_log("menus: map style active (accent=%s, large_font=0x%lX, small_font=0x%lX)",
-			build.map_accent_valid ? "yes" : "none",
-			(unsigned long)build.map_large_font,
-			(unsigned long)build.map_small_font);
-	}
-	goto done;
+				build.campaign = mcc_ui_settings_pause_game();
+			build.coop = coop;
+			widget_count = menus->widget_count;
+			build.widget_tags = malloc((widget_count + 1) * sizeof(long));
+			build.text_tags = malloc((widget_count + 1) * sizeof(long));
+			build.spinner_tags = malloc((widget_count + 1) * sizeof(long));
+			build.bitmap_tags = malloc((menus->bitmap_count + 1) * sizeof(long));
+			build.strings_tags = malloc((menus->string_list_count + 1) * sizeof(long));
+			if (!build.widget_tags || !build.text_tags || !build.spinner_tags || !build.bitmap_tags || !build.strings_tags)
+				goto failed_attempt;
+			for (index = 0; index < widget_count; index++)
+			{
+				own_lists += (menus->widgets[index].text != NULL) + (menus->widgets[index].strings != NULL);
+				/* (names are unique) */
+				if (widget_named(menus->widgets[index].name) != index)
+					problem(menus->widgets[index].file, menus->widgets[index].line, "two widgets are named",
+						menus->widgets[index].name);
+			}
+			total = widget_count + own_lists + menus->string_list_count + menus->bitmap_count +
+				(game_map ? PAUSE_PATCH_TAGS : (spv3_ui ? 6 : 0));
+			instances = build.failed ? NULL : instances_grow(total, &build.first_index, &build.first_salt);
+			if (!instances)
+				goto failed_attempt;
+			menu_theme_sample(instances, build.first_index);
+			/* each new tag's index */
+			for (index = 0; index < widget_count; index++)
+			{
+				build.widget_tags[index] = next_tag();
+				build.text_tags[index] = menus->widgets[index].text ? next_tag() : NONE;
+				build.spinner_tags[index] = menus->widgets[index].strings ? next_tag() : NONE;
+			}
+			for (index = 0; index < menus->string_list_count; index++)
+				build.strings_tags[index] = next_tag();
+			for (index = 0; index < menus->bitmap_count; index++)
+				build.bitmap_tags[index] = next_tag();
+			/* the tags: the bitmaps and strings first, which the widgets name; the
+			widgets' names in the table before any is built, which they find there */
+			for (index = 0; index < menus->bitmap_count && !build.failed; index++)
+			{
+				instance_set(instances, BITMAP_GROUP_TAG, build.bitmap_tags[index], menus->bitmaps[index].name, "",
+					bitmap_build(&menus->bitmaps[index], build.bitmap_tags[index]));
+			}
+			/* (the PC version's strings in the language of the Custom Edition the
+			maps come from, its loc.map's, unless English is chosen) */
+			locale = menus_language_maps() && custom_edition_locale_open();
+			for (index = 0; index < menus->string_list_count && !build.failed; index++)
+			{
+				struct halo_menu_strings const *list = &menus->string_lists[index];
+				char const *const *override_strs = NULL;
+				long override_count = 0;
 
-failed:
-	platform_log("menus: not added; using the game's own menus");
-	menu_tags_release();
+				if (spv3_override_string_list(list, &override_strs, &override_count))
+				{
+					instance_set(instances, UNICODE_STRING_LIST_TAG, build.strings_tags[index], list->name, "",
+						string_list_build(override_strs, NULL, override_count, NULL));
+					continue;
+				}
+				{
+					struct custom_edition_string_list *map = locale && list->map ? custom_edition_locale_strings(list->map) : NULL;
+
+					instance_set(instances, UNICODE_STRING_LIST_TAG, build.strings_tags[index], list->name, "",
+						string_list_build(menus->strings + list->first, menus->string_maps + list->first, list->count, map));
+					if (map)
+						free(map);
+				}
+			}
+			if (locale)
+			{
+				custom_edition_locale_close();
+				if (!game_map)
+					platform_log("menus: %ld strings from the Custom Edition's loc.map", build.map_strings);
+			}
+			for (index = 0; index < widget_count && !build.failed; index++)
+			{
+				struct halo_menu_widget const *widget = &menus->widgets[index];
+
+				if (widget->text)
+				{
+					instance_set(instances, UNICODE_STRING_LIST_TAG, build.text_tags[index], widget->name, " text",
+						string_list_build(&widget->text, NULL, 1, NULL));
+				}
+				if (widget->strings)
+				{
+					char const *pieces[MAXIMUM_STRINGS];
+					long count = spinner_split(widget, FALSE, pieces);
+
+					instance_set(instances, UNICODE_STRING_LIST_TAG, build.spinner_tags[index], widget->name, " strings",
+						string_list_build(pieces, NULL, count, NULL));
+				}
+				instance_set(instances, UI_WIDGET_DEFINITION_TAG, build.widget_tags[index], widget->name, "", NULL);
+			}
+			if (build.failed)
+				goto failed_attempt;
+			/* (pause_patch's, until it makes them: nothing a name finds) */
+			for (index = build.first_index + build.next; index < build.first_index + total; index++)
+			{
+				instances[index].group_tag = NONE;
+				instances[index].tag_index = NONE;
+				instances[index].name = "";
+			}
+			cache_files_set_tag_instances(instances, build.first_index + total);
+			for (index = 0; index < widget_count && !build.failed; index++)
+				instances[DATUM_INDEX_TO_ABSOLUTE_INDEX(build.widget_tags[index])].base_address = widget_build(index);
+			if (build.failed)
+				goto failed_attempt;
+			if (game_map)
+			{
+				if (!split_screen_campaign)
+				{
+					pause_patch(instances);
+					if (campaign)
+						pause_campaign_patch(instances);
+					/* MCC owns the pause layout; reuse only upstream's in-game Settings
+					filter and profile-save behavior, without patching map widgets. */
+					if (mcc_cache_tags_loaded())
+						pause_settings_patch();
+					pause_network_patch();
+				}
+				profile_settings_hide();
+				if (build.failed)
+					goto failed_attempt;
+				/* (those it made) */
+				cache_files_set_tag_instances(instances, build.first_index + build.next);
+			}
+			else if (spv3_ui)
+			{
+				spv3_ui_settings_patch(instances);
+				cache_files_set_tag_instances(instances, build.first_index + build.next);
+			}
+			else if (widget_named(menus->root) != NONE)
+			{
+				profile_settings_hide();
+				if (launchpad_is_spv3_theme_active())
+					spv3_patch_map_name_widgets(instances);
+				snprintf(menu_tags.root, sizeof(menu_tags.root), "%s%s", PC_MENU_TAG_PREFIX, menus->root);
+				for (index = 0; menu_tags.root[index]; index++)
+				{
+					if (menu_tags.root[index] == '/')
+						menu_tags.root[index] = '\\';
+				}
+			}
+			else
+			{
+				platform_log("menus: there is no widget named %s, the main menu", menus->root);
+			}
+			menu_tags.loaded = TRUE;
+			platform_log("menus: %ld widgets, %ld string lists and %ld bitmaps added to the map's %ld tags",
+				widget_count, own_lists + menus->string_list_count, menus->bitmap_count, build.first_index);
+			if (!game_map && build.map_style)
+			{
+				platform_log("menus: map style active (accent=%s, large_font=0x%lX, small_font=0x%lX)",
+					build.map_accent_valid ? "yes" : "none",
+					(unsigned long)build.map_large_font,
+					(unsigned long)build.map_small_font);
+			}
+			goto done;
+
+failed_attempt:
+			menu_tags_release();
+			free(build.widget_tags);
+			free(build.text_tags);
+			free(build.spinner_tags);
+			free(build.strings_tags);
+			free(build.bitmap_tags);
+			memset(&build, 0, sizeof(build));
+			own_lists = 0;
+			if (attempt == 0 && halo_menus_used_external_xml())
+			{
+				platform_log("menus: theme/loose XML failed tag validation; retrying with embedded XML + theme art/overrides");
+				continue;
+			}
+			if (attempt <= 1 && !ui_theme_is_default_active())
+			{
+				platform_log("menus: theme overrides failed tag validation; retrying with embedded PC/Launchpad menus");
+				attempt = 1;
+				continue;
+			}
+			platform_log("menus: not added; using the game's own menus");
+			goto done;
+		}
+	}
 
 done:
 	free(build.widget_tags);

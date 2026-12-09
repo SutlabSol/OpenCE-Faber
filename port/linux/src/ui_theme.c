@@ -9,13 +9,20 @@ overlays, and menus (halo_ui_theme.h).
 #include "halo_ui_theme.h"
 #include "hud_hires.h"
 #include "menu_files.h"
+#include "text_hires.h"
 #include "platform.h"
 #include "port_config.h"
 #include "posix.h"
 #include "expat.h"
 #include "tomlc17.h"
 
+#if !defined(HALO_ANDROID) && !defined(HALO_WEB) && !defined(HALO_GLES)
+extern const unsigned int platform_menu_cursor[];
+extern const unsigned long platform_menu_cursor_size;
+#endif
+
 #include <ctype.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +34,19 @@ overlays, and menus (halo_ui_theme.h).
 #define UI_THEME_STRCASECMP strcasecmp
 #endif
 
+struct ui_theme_asset_entry
+{
+	char key[160];
+	char path[192];
+};
+
+struct ui_theme_asset_map
+{
+	struct ui_theme_asset_entry *entries;
+	long count;
+	long capacity;
+};
+
 struct ui_theme_info
 {
 	char id[UI_THEME_ID_MAX];
@@ -37,6 +57,7 @@ struct ui_theme_info
 	char inherits[UI_THEME_ID_MAX];
 	int has_colors[UI_THEME_COLOR_SLOT_COUNT];
 	unsigned long colors[UI_THEME_COLOR_SLOT_COUNT];
+	struct ui_theme_asset_map asset_maps[UI_THEME_SECTION_COUNT];
 };
 
 struct ui_theme_hud_tex_override
@@ -243,6 +264,72 @@ static long theme_find_by_id(char const *id)
 	return -1;
 }
 
+static char const *const k_asset_section_names[UI_THEME_SECTION_COUNT] = {
+	"bitmaps", "hud", "titles", "social", "forge", "fonts", "cursor"
+};
+
+static void normalize_slashes(char *s)
+{
+	while (s && *s)
+	{
+		if (*s == '\\')
+			*s = '/';
+		s++;
+	}
+}
+
+static void theme_asset_map_add(struct ui_theme_asset_map *map, char const *key, char const *path)
+{
+	long i;
+	struct ui_theme_asset_entry *e;
+	char clean_path[192];
+
+	if (!map || !key || !*key || !path || !*path)
+		return;
+	copy_str(clean_path, sizeof(clean_path), path);
+	normalize_slashes(clean_path);
+	if (!path_safe_relative(clean_path))
+		return;
+	for (i = 0; i < map->count; i++)
+	{
+		if (!UI_THEME_STRCASECMP(map->entries[i].key, key))
+		{
+			copy_str(map->entries[i].path, sizeof(map->entries[i].path), clean_path);
+			return;
+		}
+	}
+	if (map->count >= map->capacity)
+	{
+		long next_cap = map->capacity ? (map->capacity * 2) : 16;
+		struct ui_theme_asset_entry *grown = (struct ui_theme_asset_entry *)realloc(
+			map->entries, (size_t)next_cap * sizeof(*grown));
+		if (!grown)
+			return;
+		map->entries = grown;
+		map->capacity = next_cap;
+	}
+	e = &map->entries[map->count++];
+	copy_str(e->key, sizeof(e->key), key);
+	copy_str(e->path, sizeof(e->path), clean_path);
+}
+
+static void theme_free_all_asset_maps(void)
+{
+	long i;
+	int sec;
+
+	for (i = 0; i < s_theme_count; i++)
+	{
+		for (sec = 0; sec < UI_THEME_SECTION_COUNT; sec++)
+		{
+			free(s_themes[i].asset_maps[sec].entries);
+			s_themes[i].asset_maps[sec].entries = NULL;
+			s_themes[i].asset_maps[sec].count = 0;
+			s_themes[i].asset_maps[sec].capacity = 0;
+		}
+	}
+}
+
 static void theme_parse_toml(struct ui_theme_info *info, char const *folder_path)
 {
 	char toml_path[1200];
@@ -294,6 +381,22 @@ static void theme_parse_toml(struct ui_theme_info *info, char const *folder_path
 				info->has_colors[s] = 1;
 		}
 	}
+	for (s = 0; s < UI_THEME_SECTION_COUNT; s++)
+	{
+		toml_datum_t tbl = toml_get(res.toptab, k_asset_section_names[s]);
+		int32_t i;
+
+		if (tbl.type != TOML_TABLE)
+			continue;
+		for (i = 0; i < tbl.u.tab.size; i++)
+		{
+			char const *k = tbl.u.tab.key[i];
+			toml_datum_t val = tbl.u.tab.value[i];
+
+			if (k && *k && val.type == TOML_STRING && val.u.s && val.u.s[0])
+				theme_asset_map_add(&info->asset_maps[s], k, val.u.s);
+		}
+	}
 	toml_free(res);
 }
 
@@ -305,6 +408,7 @@ void ui_theme_scan(void)
 	void *dir;
 	char entry[256];
 
+	theme_free_all_asset_maps();
 	s_theme_count = 0;
 	memset(s_themes, 0, sizeof(s_themes));
 
@@ -598,7 +702,72 @@ int ui_theme_color_override(int slot, unsigned long *out_argb)
 	return 0;
 }
 
-/* ---------- starter theme exporter */
+int ui_theme_asset_map_lookup(int section, char const *key, char *out_rel_path, unsigned long out_size)
+{
+	char cur_id[UI_THEME_ID_MAX];
+	int hop;
+
+	if (!s_initialized)
+		ui_theme_init();
+	if (section < 0 || section >= UI_THEME_SECTION_COUNT || !key || !*key || !out_rel_path || !out_size)
+		return 0;
+	copy_str(cur_id, sizeof(cur_id), ui_theme_active_id());
+	if (!UI_THEME_STRCASECMP(cur_id, "default"))
+		return 0;
+	for (hop = 0; hop < 4 && cur_id[0] && UI_THEME_STRCASECMP(cur_id, "default"); hop++)
+	{
+		long idx = theme_find_by_id(cur_id);
+		long i;
+
+		if (idx < 0)
+			break;
+		for (i = 0; i < s_themes[idx].asset_maps[section].count; i++)
+		{
+			if (!UI_THEME_STRCASECMP(s_themes[idx].asset_maps[section].entries[i].key, key))
+			{
+				copy_str(out_rel_path, out_size, s_themes[idx].asset_maps[section].entries[i].path);
+				return 1;
+			}
+		}
+		if (!s_themes[idx].inherits[0] || !UI_THEME_STRCASECMP(s_themes[idx].inherits, cur_id))
+			break;
+		copy_str(cur_id, sizeof(cur_id), s_themes[idx].inherits);
+	}
+	return 0;
+}
+
+long ui_theme_asset_map_count(int section)
+{
+	long idx;
+
+	if (!s_initialized)
+		ui_theme_init();
+	if (section < 0 || section >= UI_THEME_SECTION_COUNT)
+		return 0;
+	idx = theme_find_by_id(ui_theme_active_id());
+	if (idx <= 0)
+		return 0;
+	return s_themes[idx].asset_maps[section].count;
+}
+
+int ui_theme_asset_map_get(int section, long index, char *out_key, unsigned long key_size,
+	char *out_rel_path, unsigned long path_size)
+{
+	long idx;
+
+	if (!s_initialized)
+		ui_theme_init();
+	if (section < 0 || section >= UI_THEME_SECTION_COUNT || index < 0)
+		return 0;
+	idx = theme_find_by_id(ui_theme_active_id());
+	if (idx <= 0 || index >= s_themes[idx].asset_maps[section].count)
+		return 0;
+	if (out_key && key_size)
+		copy_str(out_key, key_size, s_themes[idx].asset_maps[section].entries[index].key);
+	if (out_rel_path && path_size)
+		copy_str(out_rel_path, path_size, s_themes[idx].asset_maps[section].entries[index].path);
+	return 1;
+}
 
 static int write_text_file(char const *path, char const *text)
 {
@@ -611,6 +780,538 @@ static int write_text_file(char const *path, char const *text)
 	fwrite(text, 1, strlen(text), f);
 	fclose(f);
 	return 1;
+}
+
+static int write_binary_file(char const *path, void const *data, unsigned long size)
+{
+	FILE *f;
+	size_t written;
+
+	if (!path || !data || !size)
+		return 0;
+	make_parent_dirs(path);
+	f = fopen(path, "wb");
+	if (!f)
+		return 0;
+	written = fwrite(data, 1, (size_t)size, f);
+	fclose(f);
+	return written == (size_t)size;
+}
+
+static int copy_disk_file_to(char const *src_path, char const *dst_path)
+{
+	unsigned long sz = 0;
+	unsigned char *raw = read_disk_file(src_path, &sz);
+	int ok = 0;
+
+	if (raw && sz > 0)
+		ok = write_binary_file(dst_path, raw, sz);
+	free(raw);
+	return ok;
+}
+
+struct ui_strbuf
+{
+	char *data;
+	size_t len;
+	size_t cap;
+};
+
+static void sb_append_raw(struct ui_strbuf *sb, char const *s, size_t add_len)
+{
+	if (!sb || !s || !add_len)
+		return;
+	if (sb->len + add_len + 1 > sb->cap)
+	{
+		size_t next_cap = sb->cap ? sb->cap * 2 : 16384;
+		char *grown;
+
+		while (next_cap < sb->len + add_len + 1)
+			next_cap *= 2;
+		grown = (char *)realloc(sb->data, next_cap);
+		if (!grown)
+			return;
+		sb->data = grown;
+		sb->cap = next_cap;
+	}
+	memcpy(sb->data + sb->len, s, add_len);
+	sb->len += add_len;
+	sb->data[sb->len] = '\0';
+}
+
+static void sb_appendf(struct ui_strbuf *sb, char const *fmt, ...)
+{
+	char tmp[1024];
+	va_list ap;
+	int n;
+
+	va_start(ap, fmt);
+	n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+	va_end(ap);
+	if (n > 0)
+	{
+		size_t add = (size_t)n < sizeof(tmp) ? (size_t)n : sizeof(tmp) - 1;
+		sb_append_raw(sb, tmp, add);
+	}
+}
+
+static int contains_ci(char const *haystack, char const *needle)
+{
+	size_t hlen, nlen, i;
+
+	if (!haystack || !needle || !*needle)
+		return 0;
+	hlen = strlen(haystack);
+	nlen = strlen(needle);
+	if (nlen > hlen)
+		return 0;
+	for (i = 0; i <= hlen - nlen; i++)
+	{
+		size_t k;
+		for (k = 0; k < nlen; k++)
+		{
+			if (tolower((unsigned char)haystack[i + k]) != tolower((unsigned char)needle[k]))
+				break;
+		}
+		if (k == nlen)
+			return 1;
+	}
+	return 0;
+}
+
+static void menu_png_category_rel(char const *emb_path, char *out_rel, size_t out_cap)
+{
+	char const *cat = "03_menu_screens_and_maps";
+	char const *trimmed = emb_path;
+	char flat[220];
+	size_t i = 0;
+
+	if (contains_ci(emb_path, "halo_logo") || contains_ci(emb_path, "header_") ||
+		contains_ci(emb_path, "title") || contains_ci(emb_path, "faber"))
+	{
+		cat = "01_logos_and_headers";
+	}
+	else if (!strncmp(emb_path, "ce/shell/bitmaps/", 17) ||
+		!strncmp(emb_path, "ce/port/bitmaps/", 16) ||
+		!strncmp(emb_path, "ce/port/pause/", 14))
+	{
+		cat = "02_buttons_and_panels";
+	}
+	else if (!strncmp(emb_path, "ce/port/medals/", 15) ||
+		!strncmp(emb_path, "ce/port/skulls/", 15) ||
+		!strncmp(emb_path, "ce/port/mods/", 13) ||
+		!strncmp(emb_path, "ce/port/hints/", 14) ||
+		!strncmp(emb_path, "ce/port/voice/", 14) ||
+		!strncmp(emb_path, "ce/port/records/", 16) ||
+		contains_ci(emb_path, "blank__0.png"))
+	{
+		cat = "04_medals_skulls_and_icons";
+	}
+
+	if (!strncmp(trimmed, "ce/shell/", 9))
+		trimmed += 9;
+	else if (!strncmp(trimmed, "ce/port/", 8))
+		trimmed += 8;
+	while (*trimmed && i + 1 < sizeof(flat))
+	{
+		char ch = *trimmed++;
+		flat[i++] = (ch == '/' || ch == '\\') ? '_' : ch;
+	}
+	flat[i] = '\0';
+	snprintf(out_rel, out_cap, "%s/%s", cat, flat);
+}
+
+static int is_editable_menu_title_asset(struct hud_hires_embedded const *e)
+{
+	if (!e || !e->title || e->sprites || e->contexts || !e->png || !e->png_size || !e->name)
+		return 0;
+	if (contains_ci(e->name, "butn") || contains_ci(e->name, "button") ||
+		contains_ci(e->name, "controller") || contains_ci(e->name, "xbox_") ||
+		contains_ci(e->name, "ps_") || contains_ci(e->name, "switch_") ||
+		contains_ci(e->name, "key_") || contains_ci(e->name, "dpad") ||
+		contains_ci(e->name, "stick"))
+		return 0;
+	return 1;
+}
+
+static void export_forge_dir_rec(struct ui_strbuf *toml_forge, char const *src_base,
+	char const *dst_base, char const *sub_rel, int depth, long *exported)
+{
+	char src_dir[1200];
+	void *dir;
+	char entry[256];
+
+	if (depth > 3)
+		return;
+	if (sub_rel && sub_rel[0])
+		snprintf(src_dir, sizeof(src_dir), "%s/%s", src_base, sub_rel);
+	else
+		snprintf(src_dir, sizeof(src_dir), "%s", src_base);
+	dir = posix_directory_open(src_dir);
+	if (!dir)
+		return;
+	while (posix_directory_next(dir, entry, sizeof(entry)))
+	{
+		char rel[512];
+		char src_item[1200];
+		char dst_item[1200];
+		struct posix_file_information info;
+		size_t len;
+
+		if (entry[0] == '.')
+			continue;
+		if (sub_rel && sub_rel[0])
+			snprintf(rel, sizeof(rel), "%s/%s", sub_rel, entry);
+		else
+			snprintf(rel, sizeof(rel), "%s", entry);
+		if (!UI_THEME_STRCASECMP(rel, "social") || !strncmp(rel, "social/", 7))
+			continue;
+		snprintf(src_item, sizeof(src_item), "%s/%s", src_base, rel);
+		if (posix_stat(src_item, &info) != 0)
+			continue;
+		if (info.flags & _posix_file_is_directory)
+		{
+			export_forge_dir_rec(toml_forge, src_base, dst_base, rel, depth + 1, exported);
+			continue;
+		}
+		len = strlen(entry);
+		if (len > 4 && (!UI_THEME_STRCASECMP(entry + len - 4, ".png") ||
+			!UI_THEME_STRCASECMP(entry + len - 4, ".xml")))
+		{
+			snprintf(dst_item, sizeof(dst_item), "%s/07_forge_ui/%s", dst_base, rel);
+			if (copy_disk_file_to(src_item, dst_item))
+			{
+				sb_appendf(toml_forge, "\"%s\" = \"07_forge_ui/%s\"\n", rel, rel);
+				(*exported)++;
+			}
+		}
+	}
+	posix_directory_close(dir);
+}
+
+static long ui_theme_populate_full_pack(char const *theme_dir, char const *theme_id,
+	char const *display_name, char const *description)
+{
+	char path[1200];
+	char faber_ui_root[1200];
+	char const *data_root = platform_data_root();
+	struct ui_strbuf toml = { NULL, 0, 0 };
+	struct ui_strbuf forge_sec = { NULL, 0, 0 };
+	unsigned int i;
+	long exported = 0;
+	static char const *const social_slots[9] = {
+		"panel_header", "panel_plain", "drawer_right",
+		"side_tab_normal", "side_tab_focus",
+		"pill_normal", "pill_active",
+		"btn_normal", "btn_focus"
+	};
+
+	posix_make_directory(theme_dir);
+	for (i = 0; i < 9; i++)
+	{
+		static char const *const dirs[9] = {
+			"01_logos_and_headers", "02_buttons_and_panels", "03_menu_screens_and_maps",
+			"04_medals_skulls_and_icons", "05_hud", "06_social_drawer",
+			"07_forge_ui", "07_forge_ui/radial", "08_fonts_and_cursor"
+		};
+		snprintf(path, sizeof(path), "%s/%s", theme_dir, dirs[i]);
+		posix_make_directory(path);
+	}
+
+	sb_appendf(&toml,
+		"# FaberCE Theme Pack Manifest (Update-Proof Asset Map)\n"
+		"# -----------------------------------------------------\n"
+		"# Quick Guide:\n"
+		"#   1. Edit any PNG inside the numbered folders 01_ through 08_ directly (no .map editing needed),\n"
+		"#      OR change any \"path\" below to point to your own custom PNG / TTF file in this theme folder.\n"
+		"#   2. Comment out (#) or delete a line to fall back cleanly to FaberCE's default asset.\n"
+		"#   3. Press [F8] in-game to hot-reload your changes immediately, or [F7] to move/resize/align widgets.\n"
+		"#   4. Menu buttons (CAMPAIGN, MULTIPLAYER, SETTINGS, etc.) are PNG bitmaps in 02_buttons_and_panels/;\n"
+		"#      [fonts] affects settings rows, help descriptions, titles rendered as text, chat, and HUD text.\n\n"
+		"name = \"%s\"\n"
+		"id = \"%s\"\n"
+		"author = \"Player\"\n"
+		"version = \"1.0\"\n"
+		"inherits = \"default\"\n"
+		"description = \"%s\"\n\n"
+		"[colors]\n"
+		"# Uncomment and edit hex #AARRGGBB values to customize UI chrome colors:\n"
+		"# accent = \"#FF2896FF\"\n"
+		"# panel_fill = \"#BF0A2649\"\n"
+		"# panel_bottom = \"#BF050D1C\"\n"
+		"# text = \"#FF2896FF\"\n"
+		"# selected = \"#FFFFFFFF\"\n"
+		"# border = \"#FF2896FF\"\n\n",
+		display_name, theme_id, description);
+
+	/* [cursor] */
+	sb_appendf(&toml, "[cursor]\n");
+#if !defined(HALO_ANDROID) && !defined(HALO_WEB) && !defined(HALO_GLES)
+	if (platform_menu_cursor_size > 0)
+	{
+		snprintf(path, sizeof(path), "%s/08_fonts_and_cursor/menu_cursor.png", theme_dir);
+		if (write_binary_file(path, platform_menu_cursor, (unsigned long)platform_menu_cursor_size))
+		{
+			sb_appendf(&toml, "menu_cursor = \"08_fonts_and_cursor/menu_cursor.png\"\n");
+			exported++;
+		}
+	}
+#endif
+
+	/* [fonts] */
+	sb_appendf(&toml,
+		"\n[fonts]\n"
+		"# Assign any .ttf file inside 08_fonts_and_cursor/ to Halo UI font slots:\n");
+	{
+		char const *exported_fonts[16];
+		long exported_font_count = 0;
+
+		for (i = 0; i < text_hires_embedded_count; i++)
+		{
+			struct text_hires_embedded const *fe = &text_hires_embedded[i];
+			long k;
+			int already = 0;
+
+			if (!fe->file || !fe->data || !fe->size)
+				continue;
+			for (k = 0; k < exported_font_count; k++)
+			{
+				if (!UI_THEME_STRCASECMP(exported_fonts[k], fe->file))
+				{
+					already = 1;
+					break;
+				}
+			}
+			if (!already && exported_font_count < 16)
+			{
+				exported_fonts[exported_font_count++] = fe->file;
+				snprintf(path, sizeof(path), "%s/08_fonts_and_cursor/%s", theme_dir, fe->file);
+				if (write_binary_file(path, fe->data, (unsigned long)fe->size))
+					exported++;
+			}
+			if (fe->tag && fe->file)
+			{
+				if (!UI_THEME_STRCASECMP(fe->tag, "ui\\large_ui"))
+					sb_appendf(&toml, "large_ui = \"08_fonts_and_cursor/%s\"\n", fe->file);
+				else if (!UI_THEME_STRCASECMP(fe->tag, "ui\\small_ui"))
+					sb_appendf(&toml, "small_ui = \"08_fonts_and_cursor/%s\"\n", fe->file);
+				else if (!UI_THEME_STRCASECMP(fe->tag, "ui\\interstate"))
+					sb_appendf(&toml, "interstate = \"08_fonts_and_cursor/%s\"\n", fe->file);
+				else if (!UI_THEME_STRCASECMP(fe->tag, "ui\\terminal"))
+					sb_appendf(&toml, "terminal = \"08_fonts_and_cursor/%s\"\n", fe->file);
+				else if (!UI_THEME_STRCASECMP(fe->tag, "ui\\gamespy"))
+					sb_appendf(&toml, "gamespy = \"08_fonts_and_cursor/%s\"\n", fe->file);
+			}
+		}
+	}
+	snprintf(path, sizeof(path), "%s/08_fonts_and_cursor/fonts.json", theme_dir);
+	write_text_file(path,
+		"{\n"
+		"  \"fonts\": [\n"
+		"    { \"tag\": \"ui\\\\large_ui\", \"file\": \"Overpass-900.ttf\" },\n"
+		"    { \"tag\": \"ui\\\\interstate\", \"file\": \"Overpass-900.ttf\" },\n"
+		"    { \"tag\": \"ui\\\\small_ui\", \"file\": \"Overpass-750.ttf\" }\n"
+		"  ]\n"
+		"}\n");
+	exported++;
+
+	/* [bitmaps] — all embedded menu PNGs categorized into 01_..04_, NEVER raw XMLs */
+	sb_appendf(&toml,
+		"\n[bitmaps]\n"
+		"# All menu PNGs mapped by internal menu asset key -> category file.\n");
+	for (i = 0; i < menu_files_embedded_count; i++)
+	{
+		const struct menu_file_embedded *emb = &menu_files_embedded[i];
+		size_t plen;
+		char rel_cat[256];
+
+		if (!emb->path || !emb->data || !emb->size)
+			continue;
+		plen = strlen(emb->path);
+		if (plen <= 4 || UI_THEME_STRCASECMP(emb->path + plen - 4, ".png") != 0)
+			continue;
+		menu_png_category_rel(emb->path, rel_cat, sizeof(rel_cat));
+		snprintf(path, sizeof(path), "%s/%s", theme_dir, rel_cat);
+		if (write_binary_file(path, emb->data, (unsigned long)emb->size))
+		{
+			sb_appendf(&toml, "\"%s\" = \"%s\"\n", emb->path, rel_cat);
+			exported++;
+		}
+	}
+
+	/* [titles] — high-res menu header/title bitmap redraws */
+	sb_appendf(&toml,
+		"\n[titles]\n"
+		"# High-res title/header bitmap redraws in 01_logos_and_headers/.\n");
+	{
+		char const **seen_names = (char const **)calloc(hud_hires_embedded_count + 1, sizeof(char const *));
+		long seen_count = 0;
+
+		for (i = 0; i < hud_hires_embedded_count; i++)
+		{
+			struct hud_hires_embedded const *he = &hud_hires_embedded[i];
+			long k;
+			int dup = 0;
+
+			if (!is_editable_menu_title_asset(he))
+				continue;
+			for (k = 0; k < seen_count; k++)
+			{
+				if (!UI_THEME_STRCASECMP(seen_names[k], he->name))
+				{
+					dup = 1;
+					break;
+				}
+			}
+			if (dup)
+				continue;
+			if (seen_names)
+				seen_names[seen_count++] = he->name;
+			snprintf(path, sizeof(path), "%s/01_logos_and_headers/title_%s.png", theme_dir, he->name);
+			if (write_binary_file(path, he->png, (unsigned long)he->png_size))
+			{
+				sb_appendf(&toml, "\"%s\" = \"01_logos_and_headers/title_%s.png\"\n", he->name, he->name);
+				exported++;
+			}
+		}
+		free((void *)seen_names);
+	}
+
+	/* [hud] — high-res HUD redraws (meters, reticles, scopes, radar, blips) */
+	sb_appendf(&toml,
+		"\n[hud]\n"
+		"# High-res in-game HUD sheets (reticles, scopes, shields, health, motion sensor) in 05_hud/.\n");
+	{
+		char const **seen_names = (char const **)calloc(hud_hires_embedded_count + 1, sizeof(char const *));
+		long seen_count = 0;
+
+		for (i = 0; i < hud_hires_embedded_count; i++)
+		{
+			struct hud_hires_embedded const *he = &hud_hires_embedded[i];
+			long k;
+			int dup = 0;
+
+			if (he->title || !he->name || !he->name[0] || !he->png || !he->png_size)
+				continue;
+			for (k = 0; k < seen_count; k++)
+			{
+				if (!UI_THEME_STRCASECMP(seen_names[k], he->name))
+				{
+					dup = 1;
+					break;
+				}
+			}
+			if (dup)
+				continue;
+			if (seen_names)
+				seen_names[seen_count++] = he->name;
+			snprintf(path, sizeof(path), "%s/05_hud/%s.png", theme_dir, he->name);
+			if (write_binary_file(path, he->png, (unsigned long)he->png_size))
+			{
+				sb_appendf(&toml, "\"%s\" = \"05_hud/%s.png\"\n", he->name, he->name);
+				exported++;
+			}
+		}
+		free((void *)seen_names);
+	}
+
+	/* Resolve root for Faber_data/ui */
+	if (data_root && *data_root)
+	{
+		snprintf(faber_ui_root, sizeof(faber_ui_root), "%s/Faber_data/ui", data_root);
+	}
+	else
+	{
+		char base_dir[1024];
+		config_folder(base_dir, sizeof(base_dir));
+		if (base_dir[0] && (base_dir[strlen(base_dir) - 1] == '/' || base_dir[strlen(base_dir) - 1] == '\\'))
+			base_dir[strlen(base_dir) - 1] = '\0';
+		snprintf(faber_ui_root, sizeof(faber_ui_root), "%s/Faber_data/ui", base_dir[0] ? base_dir : ".");
+	}
+
+	/* [social] — copy social drawer slices from Faber_data/ui/social */
+	sb_appendf(&toml,
+		"\n[social]\n"
+		"# [F10] Social Drawer & Halo CE panel UI slices in 06_social_drawer/.\n");
+	for (i = 0; i < 9; i++)
+	{
+		char src_soc[1200];
+
+		snprintf(src_soc, sizeof(src_soc), "%s/social/%s.png", faber_ui_root, social_slots[i]);
+		snprintf(path, sizeof(path), "%s/06_social_drawer/%s.png", theme_dir, social_slots[i]);
+		if (copy_disk_file_to(src_soc, path))
+		{
+			sb_appendf(&toml, "%s = \"06_social_drawer/%s.png\"\n", social_slots[i], social_slots[i]);
+			exported++;
+		}
+		else
+		{
+			sb_appendf(&toml, "# %s = \"06_social_drawer/%s.png\"\n", social_slots[i], social_slots[i]);
+		}
+	}
+
+	/* [forge] — copy Forge UI PNGs + radial wheel + forge_ui.xml from Faber_data/ui */
+	export_forge_dir_rec(&forge_sec, faber_ui_root, theme_dir, "", 0, &exported);
+	sb_appendf(&toml,
+		"\n[forge]\n"
+		"# Forge Mode HUD/menus & radial wheel icons in 07_forge_ui/.\n");
+	if (forge_sec.data && forge_sec.len > 0)
+		sb_append_raw(&toml, forge_sec.data, forge_sec.len);
+	free(forge_sec.data);
+
+	snprintf(path, sizeof(path), "%s/theme.toml", theme_dir);
+	write_text_file(path, toml.data ? toml.data : "");
+	free(toml.data);
+
+	snprintf(path, sizeof(path), "%s/menus/overrides.xml", theme_dir);
+	write_text_file(path,
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		"<!-- Update-proof menu overrides: written automatically by [F7] UI Forge Mode. -->\n"
+		"<menus>\n"
+		"  <!-- Example: <override widget=\"main_menu/faber_logo\" x=\"364\" y=\"100\"/> -->\n"
+		"</menus>\n");
+
+	snprintf(path, sizeof(path), "%s/05_hud/hud_layout.xml", theme_dir);
+	write_text_file(path,
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		"<!-- Customize HUD element anchors, offsets, scales, and tints (edited via [F7] in-game). -->\n"
+		"<hud_layout>\n"
+		"  <!-- Anchors: top_left, top_right, bottom_left, bottom_right, center -->\n"
+		"</hud_layout>\n");
+
+	snprintf(path, sizeof(path), "%s/overlays/overlays.xml", theme_dir);
+	write_text_file(path,
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		"<!-- Customize Social, Firefight, Medals, Armor Showcase, and Quick Overlay panels. -->\n"
+		"<overlays>\n"
+		"</overlays>\n");
+
+	snprintf(path, sizeof(path), "%s/README.txt", theme_dir);
+	write_text_file(path,
+		"FaberCE Categorized UI & HUD Theme Pack (Update-Proof)\n"
+		"=====================================================\n\n"
+		"Folder Layout:\n"
+		"  01_logos_and_headers/       - Halo logo, screen headers, high-res menu title PNGs\n"
+		"  02_buttons_and_panels/      - Menu backdrops, borders, gradients, buttons, arrows, pause icons\n"
+		"  03_menu_screens_and_maps/   - Main menu artwork, map/gamemode previews, controller diagrams\n"
+		"  04_medals_skulls_and_icons/ - Career medals, skulls, mod/voice/hint icons\n"
+		"  05_hud/                     - Shield/health bars, reticles, scopes, radar, hud_layout.xml\n"
+		"  06_social_drawer/           - [F10] Social Drawer, side tab, panels, buttons, pills\n"
+		"  07_forge_ui/                - Forge mode top/bottom bars, modals, radial wheel & icons\n"
+		"  08_fonts_and_cursor/        - .ttf fonts, fonts.json, and menu_cursor.png\n"
+		"  menus/overrides.xml         - Positions, sizes, colors, & alignment saved by [F7] mode\n"
+		"  overlays/overlays.xml       - Positions/tints for HUD & menu overlays\n"
+		"  theme.toml                  - Master map assigning every slot above to its PNG / TTF file\n\n"
+		"Important Notes:\n"
+		"  - Edit any PNG directly OR point a key in theme.toml to your own custom image.\n"
+		"  - Unedited starter PNGs stay stock until you modify them or re-map them in theme.toml.\n"
+		"  - Main menu items (CAMPAIGN, MULTIPLAYER, SETTINGS...) are PNG bitmaps in 02_buttons_and_panels/;\n"
+		"    custom fonts apply to Settings labels, descriptions, chat, scoreboard, and HUD text.\n"
+		"  - Press [F7] in-game/menus to drag, resize, recolor, ALIGN, SNAP, UNDO (Ctrl+Z), and SAVE.\n"
+		"  - Press [F8] anytime to hot-reload edits without restarting FaberCE.\n"
+		"  - Delete or comment out (#) any line in theme.toml to revert that item to default.\n");
+
+	return exported;
 }
 
 static void sanitize_theme_id(char const *raw_id, char *out, unsigned long out_size)
@@ -638,107 +1339,15 @@ int ui_theme_export_starter(char const *theme_id, char *status_out, unsigned lon
 	char root[1024];
 	char clean_id[UI_THEME_ID_MAX];
 	char theme_dir[1200];
-	char path[1200];
-	char toml_buf[1024];
-	unsigned int i;
-	long exported = 0;
+	long exported;
 
+	if (!s_initialized)
+		ui_theme_init();
 	sanitize_theme_id(theme_id, clean_id, sizeof(clean_id));
 	themes_root_dir(root, sizeof(root), 1);
 	snprintf(theme_dir, sizeof(theme_dir), "%s/%s", root, clean_id);
-	posix_make_directory(theme_dir);
-
-	snprintf(toml_buf, sizeof(toml_buf),
-		"name = \"%s\"\n"
-		"id = \"%s\"\n"
-		"author = \"Player\"\n"
-		"version = \"1.0\"\n"
-		"inherits = \"default\"\n"
-		"description = \"Starter UI & HUD theme exported from FaberCE defaults.\"\n\n"
-		"[colors]\n"
-		"# accent = \"#FF2896FF\"\n"
-		"# panel_fill = \"#BF0A2649\"\n"
-		"# panel_bottom = \"#BF050D1C\"\n"
-		"# text = \"#FF2896FF\"\n"
-		"# selected = \"#FFFFFFFF\"\n"
-		"# border = \"#FF2896FF\"\n",
-		clean_id, clean_id);
-	snprintf(path, sizeof(path), "%s/theme.toml", theme_dir);
-	write_text_file(path, toml_buf);
-
-	snprintf(path, sizeof(path), "%s/menus/overrides.xml", theme_dir);
-	write_text_file(path,
-		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-		"<!-- Non-breaking menu overrides: reposition, resize, recolor, or reskin any widget. -->\n"
-		"<menus>\n"
-		"  <!-- Example: <override widget=\"main_menu/faber_logo\" x=\"364\" y=\"100\"/> -->\n"
-		"</menus>\n");
-
-	snprintf(path, sizeof(path), "%s/hud/hud_layout.xml", theme_dir);
-	write_text_file(path,
-		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-		"<!-- Customize HUD element anchors, offsets, scales, tints, and visibility. -->\n"
-		"<hud_layout>\n"
-		"  <!-- Anchors: top_left, top_right, bottom_left, bottom_right, center -->\n"
-		"  <!-- <element id=\"shield_panel\" anchor=\"top_right\" offset_x=\"20\" offset_y=\"20\" scale=\"1.00\" visible=\"true\"/> -->\n"
-		"  <!-- <element id=\"health_panel\" anchor=\"top_right\" offset_x=\"20\" offset_y=\"54\" scale=\"1.00\" visible=\"true\"/> -->\n"
-		"  <!-- <element id=\"motion_sensor\" anchor=\"bottom_left\" offset_x=\"24\" offset_y=\"24\" scale=\"1.00\" visible=\"true\"/> -->\n"
-		"  <!-- <element id=\"weapon_panel\" anchor=\"top_left\" offset_x=\"20\" offset_y=\"20\" scale=\"1.00\" visible=\"true\"/> -->\n"
-		"  <!-- <element id=\"grenades\" anchor=\"top_left\" offset_x=\"20\" offset_y=\"70\" scale=\"1.00\" visible=\"true\"/> -->\n"
-		"  <!-- <element id=\"crosshair\" anchor=\"center\" offset_x=\"0\" offset_y=\"0\" scale=\"1.00\" visible=\"true\"/> -->\n"
-		"</hud_layout>\n");
-
-	snprintf(path, sizeof(path), "%s/overlays/overlays.xml", theme_dir);
-	write_text_file(path,
-		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-		"<!-- Customize Social, Firefight, Medals, Armor Showcase, and Overlay Menu panels. -->\n"
-		"<overlays>\n"
-		"  <!-- <element id=\"social_tab\" side=\"right\" visible=\"true\"/> -->\n"
-		"  <!-- <element id=\"firefight_status\" anchor=\"bottom_right\" offset_x=\"18\" offset_y=\"18\" scale=\"1.00\" visible=\"true\"/> -->\n"
-		"  <!-- <element id=\"medals_popup\" anchor=\"bottom_left\" offset_x=\"21\" offset_y=\"140\" scale=\"1.00\" visible=\"true\"/> -->\n"
-		"</overlays>\n");
-
-	snprintf(path, sizeof(path), "%s/fonts/fonts.json", theme_dir);
-	write_text_file(path,
-		"{\n"
-		"  \"fonts\": [\n"
-		"    { \"tag\": \"ui\\\\large_ui\", \"file\": \"Overpass-900.ttf\" },\n"
-		"    { \"tag\": \"ui\\\\interstate\", \"file\": \"Overpass-900.ttf\" },\n"
-		"    { \"tag\": \"ui\\\\small_ui\", \"file\": \"Overpass-750.ttf\" }\n"
-		"  ]\n"
-		"}\n");
-
-	snprintf(path, sizeof(path), "%s/README.txt", theme_dir);
-	write_text_file(path,
-		"FaberCE UI & HUD Theme Pack\n"
-		"===========================\n"
-		"- menus/           : Override any menu XML or PNG (same relative path as port/assets/menus/).\n"
-		"- menus/overrides.xml : Non-breaking <override widget=\"...\" .../> rules (auto-written by [F7] UI Edit Mode).\n"
-		"- hud/hud_layout.xml  : Reposition/scale/tint/hide HUD elements and map loose PNGs in hud/images/.\n"
-		"- overlays/overlays.xml : Customize Social, Firefight, Medals, Armor Hall, Theater, and Quick Overlay.\n"
-		"- social/          : Drop social_forge_*.png replacements.\n"
-		"- forge/           : Drop forge_ui.xml and Forge PNG panel backgrounds.\n"
-		"- fonts/           : Drop custom .ttf files and map them in fonts.json.\n"
-		"- cursor/          : Drop menu_cursor.png.\n");
-
-	/* Export embedded menu XMLs & PNGs into menus/ as ready-to-edit reference */
-	for (i = 0; i < menu_files_embedded_count; i++)
-	{
-		const struct menu_file_embedded *emb = &menu_files_embedded[i];
-		FILE *f;
-
-		if (!emb->path || !emb->data || !emb->size)
-			continue;
-		snprintf(path, sizeof(path), "%s/menus/%s", theme_dir, emb->path);
-		make_parent_dirs(path);
-		f = fopen(path, "wb");
-		if (f)
-		{
-			fwrite(emb->data, 1, emb->size, f);
-			fclose(f);
-			exported++;
-		}
-	}
+	exported = ui_theme_populate_full_pack(theme_dir, clean_id, clean_id,
+		"Full categorized UI & HUD starter pack (editable PNGs, fonts, cursor, and theme.toml map).");
 
 	ui_theme_scan();
 	if (status_out && status_size)
@@ -746,7 +1355,7 @@ int ui_theme_export_starter(char const *theme_id, char *status_out, unsigned lon
 		snprintf(status_out, (size_t)status_size, "Exported %ld files to Faber_data/themes/%s/",
 			exported, clean_id);
 	}
-	platform_log("ui_theme: exported starter pack (%ld menu files) to %s", exported, theme_dir);
+	platform_log("ui_theme: exported full categorized starter pack (%ld files) to %s", exported, theme_dir);
 	return 1;
 }
 
@@ -771,10 +1380,9 @@ int ui_theme_create_new(char const *base_id, char *out_id, unsigned long out_siz
 	char clean_base[UI_THEME_ID_MAX];
 	char chosen_id[UI_THEME_ID_MAX];
 	char theme_dir[1200];
-	char path[1200];
-	char toml_buf[1024];
 	struct posix_file_information info;
 	int n;
+	long exported;
 
 	if (!s_initialized)
 		ui_theme_init();
@@ -792,47 +1400,19 @@ int ui_theme_create_new(char const *base_id, char *out_id, unsigned long out_siz
 	if (!chosen_id[0])
 		snprintf(chosen_id, sizeof(chosen_id), "%s_new", clean_base);
 	snprintf(theme_dir, sizeof(theme_dir), "%s/%s", root, chosen_id);
-	posix_make_directory(theme_dir);
 
-	snprintf(toml_buf, sizeof(toml_buf),
-		"name = \"%s\"\n"
-		"id = \"%s\"\n"
-		"author = \"Player\"\n"
-		"version = \"1.0\"\n"
-		"inherits = \"default\"\n"
-		"description = \"New custom UI & HUD theme\"\n",
-		chosen_id, chosen_id);
-	snprintf(path, sizeof(path), "%s/theme.toml", theme_dir);
-	write_text_file(path, toml_buf);
-
-	snprintf(path, sizeof(path), "%s/menus/overrides.xml", theme_dir);
-	write_text_file(path,
-		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-		"<!-- Generated by FaberCE UI Edit Mode [F7] -->\n"
-		"<menus>\n"
-		"</menus>\n");
-
-	snprintf(path, sizeof(path), "%s/hud/hud_layout.xml", theme_dir);
-	write_text_file(path,
-		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-		"<hud_layout>\n"
-		"</hud_layout>\n");
-
-	snprintf(path, sizeof(path), "%s/overlays/overlays.xml", theme_dir);
-	write_text_file(path,
-		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-		"<overlays>\n"
-		"</overlays>\n");
+	exported = ui_theme_populate_full_pack(theme_dir, chosen_id, chosen_id,
+		"Custom categorized UI & HUD theme (editable PNGs, fonts, cursor, and theme.toml map).");
 
 	config_write("display.ui_theme", chosen_id);
 	ui_theme_menu_edits_clear();
 	ui_theme_reload_all_configs();
 	ui_theme_request_reload();
-	platform_log("ui_theme: created and activated new theme %s", chosen_id);
+	platform_log("ui_theme: created and activated full theme %s (%ld files)", chosen_id, exported);
 	if (out_id && out_size)
 		copy_str(out_id, out_size, chosen_id);
 	if (status_out && status_size)
-		snprintf(status_out, (size_t)status_size, "Created & activated theme: %s", chosen_id);
+		snprintf(status_out, (size_t)status_size, "Created & activated %s (%ld files)", chosen_id, exported);
 	return 1;
 }
 
@@ -1038,7 +1618,9 @@ void ui_theme_hud_reload(void)
 
 	s_hud_override_count = 0;
 	s_hud_tex_override_count = 0;
-	raw = ui_theme_read_file("hud/hud_layout.xml", &sz);
+	raw = ui_theme_read_file("05_hud/hud_layout.xml", &sz);
+	if (!raw)
+		raw = ui_theme_read_file("hud/hud_layout.xml", &sz);
 	if (!raw)
 		return;
 	parser = XML_ParserCreate("UTF-8");
@@ -1094,11 +1676,56 @@ struct ui_theme_hud_override *ui_theme_hud_get_mut(char const *id)
 	return slot;
 }
 
+void ui_theme_hud_restore(char const *id, int had_entry, struct ui_theme_hud_override const *snapshot)
+{
+	long i;
+	long idx = -1;
+
+	if (!id || !*id)
+		return;
+	for (i = 0; i < s_hud_override_count; i++)
+	{
+		if (!UI_THEME_STRCASECMP(s_hud_overrides[i].id, id))
+		{
+			idx = i;
+			break;
+		}
+	}
+	if (!had_entry)
+	{
+		if (idx >= 0)
+		{
+			for (i = idx; i + 1 < s_hud_override_count; i++)
+				s_hud_overrides[i] = s_hud_overrides[i + 1];
+			s_hud_override_count--;
+		}
+		return;
+	}
+	if (!snapshot)
+		return;
+	if (idx >= 0)
+		s_hud_overrides[idx] = *snapshot;
+	else if (s_hud_override_count < UI_THEME_MAX_HUD_OVERRIDES)
+		s_hud_overrides[s_hud_override_count++] = *snapshot;
+}
+
 int ui_theme_hud_save_xml(void)
 {
 	char buf[16384];
+	char dir_check[1200];
+	char root[1024];
+	struct posix_file_information info;
+	char const *target_rel = "hud/hud_layout.xml";
 	size_t off = 0;
 	long i;
+
+	if (!ui_theme_is_default_active())
+	{
+		themes_root_dir(root, sizeof(root), 0);
+		snprintf(dir_check, sizeof(dir_check), "%s/%s/05_hud", root, ui_theme_active_id());
+		if (posix_stat(dir_check, &info) == 0 && (info.flags & _posix_file_is_directory))
+			target_rel = "05_hud/hud_layout.xml";
+	}
 
 	off += (size_t)snprintf(buf + off, sizeof(buf) - off,
 		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<hud_layout>\n");
@@ -1135,7 +1762,7 @@ int ui_theme_hud_save_xml(void)
 			t->tag, t->bitmap, t->png, t->match_stock_only ? "true" : "false");
 	}
 	off += (size_t)snprintf(buf + off, sizeof(buf) - off, "</hud_layout>\n");
-	return ui_theme_write_file("hud/hud_layout.xml", buf, (unsigned long)off);
+	return ui_theme_write_file(target_rel, buf, (unsigned long)off);
 }
 
 int ui_theme_hud_texture_for(char const *tag, long bitmap, char *out_png, unsigned long out_size,
@@ -1325,6 +1952,39 @@ struct ui_theme_overlay_override *ui_theme_overlay_get_mut(char const *id)
 	return slot;
 }
 
+void ui_theme_overlay_restore(char const *id, int had_entry, struct ui_theme_overlay_override const *snapshot)
+{
+	long i;
+	long idx = -1;
+
+	if (!id || !*id)
+		return;
+	for (i = 0; i < s_overlay_override_count; i++)
+	{
+		if (!UI_THEME_STRCASECMP(s_overlay_overrides[i].id, id))
+		{
+			idx = i;
+			break;
+		}
+	}
+	if (!had_entry)
+	{
+		if (idx >= 0)
+		{
+			for (i = idx; i + 1 < s_overlay_override_count; i++)
+				s_overlay_overrides[i] = s_overlay_overrides[i + 1];
+			s_overlay_override_count--;
+		}
+		return;
+	}
+	if (!snapshot)
+		return;
+	if (idx >= 0)
+		s_overlay_overrides[idx] = *snapshot;
+	else if (s_overlay_override_count < UI_THEME_MAX_OVERLAY_OVERRIDES)
+		s_overlay_overrides[s_overlay_override_count++] = *snapshot;
+}
+
 int ui_theme_overlays_save_xml(void)
 {
 	char buf[16384];
@@ -1474,6 +2134,11 @@ static void XMLCALL menu_edits_xml_start(void *userdata, const XML_Char *name, c
 			slot->has_hidden = 1;
 			slot->hidden = (!UI_THEME_STRCASECMP(v, "false") || !strcmp(v, "0")) ? 1 : 0;
 		}
+		else if (!strcmp(k, "align"))
+		{
+			slot->has_align = 1;
+			copy_str(slot->align, sizeof(slot->align), v);
+		}
 	}
 }
 
@@ -1502,6 +2167,20 @@ void ui_theme_menu_edits_reload(void)
 	free(raw);
 }
 
+struct ui_theme_menu_widget_edit const *ui_theme_menu_edit_find_const(char const *widget_name)
+{
+	long i;
+
+	if (!widget_name || !*widget_name)
+		return NULL;
+	for (i = 0; i < s_menu_edit_count; i++)
+	{
+		if (!strcmp(s_menu_edits[i].widget, widget_name))
+			return &s_menu_edits[i];
+	}
+	return NULL;
+}
+
 struct ui_theme_menu_widget_edit *ui_theme_menu_edit_get_mut(char const *widget_name)
 {
 	long i;
@@ -1520,6 +2199,39 @@ struct ui_theme_menu_widget_edit *ui_theme_menu_edit_get_mut(char const *widget_
 	memset(slot, 0, sizeof(*slot));
 	copy_str(slot->widget, sizeof(slot->widget), widget_name);
 	return slot;
+}
+
+void ui_theme_menu_edit_restore(char const *widget_name, int had_entry, struct ui_theme_menu_widget_edit const *snapshot)
+{
+	long i;
+	long idx = -1;
+
+	if (!widget_name || !*widget_name)
+		return;
+	for (i = 0; i < s_menu_edit_count; i++)
+	{
+		if (!strcmp(s_menu_edits[i].widget, widget_name))
+		{
+			idx = i;
+			break;
+		}
+	}
+	if (!had_entry)
+	{
+		if (idx >= 0)
+		{
+			for (i = idx; i + 1 < s_menu_edit_count; i++)
+				s_menu_edits[i] = s_menu_edits[i + 1];
+			s_menu_edit_count--;
+		}
+		return;
+	}
+	if (!snapshot)
+		return;
+	if (idx >= 0)
+		s_menu_edits[idx] = *snapshot;
+	else if (s_menu_edit_count < UI_THEME_MAX_MENU_OVERRIDES)
+		s_menu_edits[s_menu_edit_count++] = *snapshot;
 }
 
 int ui_theme_menu_edits_save_xml(void)
@@ -1564,6 +2276,8 @@ int ui_theme_menu_edits_save_xml(void)
 			off += (size_t)snprintf(buf + off, cap - off, " height=\"%ld\"", e->height);
 		if (e->has_color)
 			off += (size_t)snprintf(buf + off, cap - off, " color=\"%s\"", e->color);
+		if (e->has_align && e->align[0])
+			off += (size_t)snprintf(buf + off, cap - off, " align=\"%s\"", e->align);
 		if (e->has_bitmap && e->widget[0])
 			off += (size_t)snprintf(buf + off, cap - off, " bitmap=\"%s\"", e->bitmap);
 		if (e->has_png)

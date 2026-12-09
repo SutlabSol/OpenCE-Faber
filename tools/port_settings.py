@@ -1282,7 +1282,7 @@ def _ui_profile_item() -> list:
     """Settings' UI row, before About: chooses custom ui.map and 2D style"""
     name = f"{PE}/ui_profile_item"
     return _widget(name, [("type", "text"), ("left", 51), ("top", profile_row_top("ui_profile_item")), ("width", 232), ("height", 32),
-                          ("bitmap", "bitmaps/list_item_bkd"), ("text", "UI"), ("font", "ui\\large_ui"),
+                          ("bitmap", "bitmaps/list_item_bkd"), ("text", "USER INTERFACE"), ("font", "ui\\large_ui"),
                           ("color", "#FF2896FF"), ("text_x", 13), ("text_y", 5)],
                    [f'<on event="a" open="{PE}/ui/ui_settings_screen"/>',
                     f'<on event="start" open="{PE}/ui/ui_settings_screen"/>',
@@ -2216,7 +2216,7 @@ TITLES = {
     f"{MT}/coop/header_player_2": "PLAYER 2 PROFILE",
     f"{MT}/lobby/header_add_player": "ADD PLAYER",
     f"{PE}/gameplay/header_gameplay": "GAMEPLAY",
-    f"{PE}/ui/header_ui": "UI",
+    f"{PE}/ui/header_ui": "USER INTERFACE",
     f"{PE}/social/header_social": "SOCIAL",
     f"{PE}/forge_settings/header_forge_settings": "FORGE SETTINGS",
 }

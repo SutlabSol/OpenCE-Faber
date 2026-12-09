@@ -1482,8 +1482,22 @@ static void menu_cursor_mouse_used(BOOL in_menus)
 
 static void menu_cursor_load_picture(void)
 {
+	char mapped_rel[256];
 	unsigned long sz = 0;
-	unsigned char *theme_png = ui_theme_read_file("cursor/menu_cursor.png", &sz);
+	unsigned char *theme_png = NULL;
+
+	if (ui_theme_asset_map_lookup(UI_THEME_SECTION_CURSOR, "menu_cursor", mapped_rel, sizeof(mapped_rel)))
+		theme_png = ui_theme_read_file(mapped_rel, &sz);
+	if (!theme_png || !sz)
+	{
+		free(theme_png);
+		theme_png = ui_theme_read_file("08_fonts_and_cursor/menu_cursor.png", &sz);
+	}
+	if (!theme_png || !sz)
+	{
+		free(theme_png);
+		theme_png = ui_theme_read_file("cursor/menu_cursor.png", &sz);
+	}
 
 	if (theme_png && sz)
 	{
@@ -1626,6 +1640,7 @@ unsigned int platform_ui_editor_poll_keys(unsigned int *pressed_out)
 	if (input_state.keys[SDL_SCANCODE_F9]) held |= PLATFORM_UI_ED_KEY_F9;
 	if (input_state.keys[SDL_SCANCODE_F10]) held |= PLATFORM_UI_ED_KEY_F10;
 	if (input_state.keys[SDL_SCANCODE_TAB]) held |= PLATFORM_UI_ED_KEY_TAB;
+	if (input_state.keys[SDL_SCANCODE_Z]) held |= PLATFORM_UI_ED_KEY_Z;
 	if (pressed_out)
 	{
 		*pressed_out = ui_editor_keys_pressed;
@@ -1643,6 +1658,7 @@ unsigned int platform_guide_poll_keys(unsigned int *pressed_out)
 	if (input_state.keys[SDL_SCANCODE_F9]) held |= PLATFORM_UI_ED_KEY_F9;
 	if (input_state.keys[SDL_SCANCODE_F10]) held |= PLATFORM_UI_ED_KEY_F10;
 	if (input_state.keys[SDL_SCANCODE_TAB]) held |= PLATFORM_UI_ED_KEY_TAB;
+	if (input_state.keys[SDL_SCANCODE_Z]) held |= PLATFORM_UI_ED_KEY_Z;
 	if (input_state.keys[SDL_SCANCODE_LSHIFT] || input_state.keys[SDL_SCANCODE_RSHIFT]) held |= PLATFORM_UI_ED_KEY_SHIFT;
 	if (input_state.keys[SDL_SCANCODE_ESCAPE]) held |= PLATFORM_UI_ED_KEY_ESC;
 	if (pressed_out)
@@ -2998,6 +3014,9 @@ void platform_pump_events(void)
 					case SDL_SCANCODE_TAB:
 						ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_TAB;
 						guide_keys_pressed |= PLATFORM_UI_ED_KEY_TAB;
+						break;
+					case SDL_SCANCODE_Z:
+						ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_Z;
 						break;
 					default: break;
 					}

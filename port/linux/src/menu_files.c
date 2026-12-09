@@ -48,6 +48,8 @@ static int s_menus_read;
 static struct halo_menus s_menus_cached;
 static int s_menus_succeeded;
 static int s_force_embedded;
+static int s_skip_full_theme_xml;
+static int s_used_external_xml;
 
 /* ---------- the files */
 
@@ -217,8 +219,20 @@ static void theme_scan_menus_dir(char const *root_dir, char const *sub_rel, int 
 	posix_directory_close(dir);
 }
 
+static int is_mergeable_xml(const char *path)
+{
+	return path && (!strcmp(path, "ce/bitmaps.xml") || !strcmp(path, "ce/strings.xml"));
+}
+
+static int file_is_xml(const char *path)
+{
+	size_t len = path ? strlen(path) : 0;
+	return len > 4 && !strcmp(path + len - 4, ".xml");
+}
+
 /* the embedded files, then active theme's, then legacy menus folder: one of
-the same name replaces an embedded one, and additional .xml files are added */
+the same name replaces an embedded one (or merges bitmaps.xml/strings.xml),
+and additional .xml files are added */
 static void files_gather(void)
 {
 	unsigned int index;
@@ -227,6 +241,7 @@ static void files_gather(void)
 
 	ui_theme_init();
 	files_clear();
+	s_used_external_xml = 0;
 	config_folder(folder, sizeof(folder));
 	snprintf(folder + strlen(folder), sizeof(folder) - strlen(folder), "menus");
 	for (index = 0; index < menu_files_embedded_count; index++)
@@ -234,43 +249,135 @@ static void files_gather(void)
 		const struct menu_file_embedded *embedded = &menu_files_embedded[index];
 		unsigned long size = 0;
 		unsigned char *data = NULL;
+		int is_xml = file_is_xml(embedded->path);
 
 		if (!s_force_embedded)
 		{
-			char rel_theme[1100];
+			if (!is_xml)
+			{
+				char mapped_rel[256];
 
-			snprintf(rel_theme, sizeof(rel_theme), "menus/%s", embedded->path);
-			data = ui_theme_read_file(rel_theme, &size);
-			if (data)
-			{
-				platform_log("menus: theme replaces %s", embedded->path);
-				file_add(embedded->path, data, size, 1);
-				continue;
+				if (ui_theme_asset_map_lookup(UI_THEME_SECTION_BITMAPS, embedded->path, mapped_rel, sizeof(mapped_rel)))
+				{
+					data = ui_theme_read_file(mapped_rel, &size);
+					if (data)
+					{
+						if (size == embedded->size && memcmp(data, embedded->data, size) == 0)
+						{
+							free(data);
+							data = NULL;
+						}
+						else
+						{
+							platform_log("menus: theme.toml maps %s -> %s", embedded->path, mapped_rel);
+							file_add(embedded->path, data, size, 1);
+							continue;
+						}
+					}
+				}
 			}
-			snprintf(path, sizeof(path), "%s/%s", folder, embedded->path);
-			data = file_read(path, &size);
-			if (data)
+			if (!is_xml || !s_skip_full_theme_xml)
 			{
-				platform_log("menus: %s replaces the built-in one", path);
-				file_add(embedded->path, data, size, 1);
-				continue;
+				char rel_theme[1100];
+
+				snprintf(rel_theme, sizeof(rel_theme), "menus/%s", embedded->path);
+				data = ui_theme_read_file(rel_theme, &size);
+				if (data)
+				{
+					if (size == embedded->size && memcmp(data, embedded->data, size) == 0)
+					{
+						free(data);
+						data = NULL;
+					}
+					else if (is_xml && is_mergeable_xml(embedded->path))
+					{
+						char merge_name[512];
+
+						s_used_external_xml = 1;
+						platform_log("menus: theme merges %s onto built-in", embedded->path);
+						file_add(embedded->path, (const unsigned char *)embedded->data, embedded->size, 0);
+						snprintf(merge_name, sizeof(merge_name), "__merge_theme__/%s", embedded->path);
+						file_add(merge_name, data, size, 1);
+						continue;
+					}
+					else
+					{
+						if (is_xml)
+							s_used_external_xml = 1;
+						platform_log("menus: theme replaces %s", embedded->path);
+						file_add(embedded->path, data, size, 1);
+						continue;
+					}
+				}
+				snprintf(path, sizeof(path), "%s/%s", folder, embedded->path);
+				data = file_read(path, &size);
+				if (data)
+				{
+					if (size == embedded->size && memcmp(data, embedded->data, size) == 0)
+					{
+						free(data);
+						data = NULL;
+					}
+					else if (is_xml && is_mergeable_xml(embedded->path))
+					{
+						char merge_name[512];
+
+						s_used_external_xml = 1;
+						platform_log("menus: %s merges onto built-in", path);
+						file_add(embedded->path, (const unsigned char *)embedded->data, embedded->size, 0);
+						snprintf(merge_name, sizeof(merge_name), "__merge_disk__/%s", embedded->path);
+						file_add(merge_name, data, size, 1);
+						continue;
+					}
+					else
+					{
+						if (is_xml)
+							s_used_external_xml = 1;
+						platform_log("menus: %s replaces the built-in one", path);
+						file_add(embedded->path, data, size, 1);
+						continue;
+					}
+				}
 			}
 		}
 		file_add(embedded->path, (const unsigned char *)embedded->data, embedded->size, 0);
 	}
 	if (!s_force_embedded && !ui_theme_is_default_active())
 	{
-		char const *root = platform_data_root();
-
-		if (root && *root)
+		if (s_skip_full_theme_xml)
 		{
-			snprintf(theme_menus_dir, sizeof(theme_menus_dir), "%s/Faber_data/themes/%s/menus",
-				root, ui_theme_active_id());
-			theme_scan_menus_dir(theme_menus_dir, "", 0);
+			unsigned long ov_sz = 0;
+			unsigned char *ov_data = ui_theme_read_file("menus/overrides.xml", &ov_sz);
+
+			if (ov_data)
+			{
+				file_add("overrides.xml", ov_data, ov_sz, 1);
+			}
+		}
+		else
+		{
+			char const *root = platform_data_root();
+
+			if (root && *root)
+			{
+				long prev_count = file_count;
+				snprintf(theme_menus_dir, sizeof(theme_menus_dir), "%s/Faber_data/themes/%s/menus",
+					root, ui_theme_active_id());
+				theme_scan_menus_dir(theme_menus_dir, "", 0);
+				if (file_count > prev_count)
+				{
+					long k;
+					for (k = prev_count; k < file_count; k++)
+					{
+						if (strcmp(files[k].path, "overrides.xml") != 0)
+							s_used_external_xml = 1;
+					}
+				}
+			}
 		}
 	}
 #ifndef HALO_ANDROID
-	if (!s_force_embedded)
+	if (!s_force_embedded && !s_skip_full_theme_xml)
 	{
 		/* (the folder's own and its folders': SDL's * does not cross a /) */
 		static const char *const patterns[] = { "*.xml", "*/*.xml" };
@@ -293,6 +400,7 @@ static void files_gather(void)
 			data = file_read(path, &size);
 			if (data)
 			{
+				s_used_external_xml = 1;
 				platform_log("menus: adding %s", path);
 				file_add(names[name], data, size, 1);
 			}
@@ -342,8 +450,15 @@ static const unsigned char *file_data(const char *path, unsigned long *size)
 		unsigned char *data = NULL;
 		char rel_theme[1100];
 
-		snprintf(rel_theme, sizeof(rel_theme), "menus/%s", path);
-		data = ui_theme_read_file(rel_theme, size);
+		if (ui_theme_asset_map_lookup(UI_THEME_SECTION_BITMAPS, path, rel_theme, sizeof(rel_theme)))
+			data = ui_theme_read_file(rel_theme, size);
+		if (!data)
+			data = ui_theme_read_file(path, size);
+		if (!data)
+		{
+			snprintf(rel_theme, sizeof(rel_theme), "menus/%s", path);
+			data = ui_theme_read_file(rel_theme, size);
+		}
 		if (!data)
 		{
 			snprintf(full, sizeof(full), "%s/%s", folder, path);
@@ -641,6 +756,15 @@ function returns (out of memory: the reading has failed) */
 		(array) = grown; \
 	} while (0)
 
+#define GROW_RET(reader, array, count, retval) \
+	do \
+	{ \
+		void *grown = grow((reader), (array), (count), sizeof(*(array))); \
+		if (!grown) \
+			return (retval); \
+		(array) = grown; \
+	} while (0)
+
 /* adds index to a widget's list (first, and each item's next) */
 #define LIST_ADD(reader, owner, first, last, items, index) \
 	do \
@@ -652,12 +776,13 @@ function returns (out of memory: the reading has failed) */
 		(reader)->last[owner] = (index); \
 	} while (0)
 
-static void read_bitmap(struct reader *reader, const XML_Char **attributes)
+static long read_bitmap(struct reader *reader, const XML_Char **attributes)
 {
 	struct halo_menus *menus = &reader->menus;
 	struct halo_menu_bitmap bitmap;
 	const char *frames = NULL;
 	long width = 0, height = 0;
+	long i, target = HALO_MENU_NONE;
 	struct attribute table[] =
 	{
 		{ "name", &bitmap.name }, { "frames", &frames }, { "width", NULL, &width }, { "height", NULL, &height },
@@ -704,8 +829,26 @@ static void read_bitmap(struct reader *reader, const XML_Char **attributes)
 	}
 	if (!reader->failed && !bitmap.name)
 		reader_error(reader, "a <bitmap> needs a name");
-	GROW(reader, menus->bitmaps, menus->bitmap_count);
-	menus->bitmaps[menus->bitmap_count++] = bitmap;
+	if (!reader->failed && bitmap.name)
+	{
+		for (i = 0; i < menus->bitmap_count; i++)
+		{
+			if (!strcmp(menus->bitmaps[i].name, bitmap.name))
+			{
+				target = i;
+				break;
+			}
+		}
+	}
+	if (target >= 0)
+	{
+		menus->bitmaps[target] = bitmap;
+		return target;
+	}
+	GROW_RET(reader, menus->bitmaps, menus->bitmap_count, HALO_MENU_NONE);
+	target = menus->bitmap_count++;
+	menus->bitmaps[target] = bitmap;
+	return target;
 }
 
 static void read_frame(struct reader *reader, const XML_Char **attributes, long owner)
@@ -746,10 +889,11 @@ static void read_frame(struct reader *reader, const XML_Char **attributes, long 
 	menus->bitmaps[owner].frame_count++;
 }
 
-static void read_strings(struct reader *reader, const XML_Char **attributes)
+static long read_strings(struct reader *reader, const XML_Char **attributes)
 {
 	struct halo_menus *menus = &reader->menus;
 	struct halo_menu_strings strings;
+	long i, target = HALO_MENU_NONE;
 	struct attribute table[] = { { "name", &strings.name }, { "map", &strings.map } };
 
 	memset(&strings, 0, sizeof(strings));
@@ -759,8 +903,26 @@ static void read_strings(struct reader *reader, const XML_Char **attributes)
 	read_attributes(reader, "strings", attributes, table, sizeof(table) / sizeof(*table));
 	if (!reader->failed && !strings.name)
 		reader_error(reader, "a <strings> needs a name");
-	GROW(reader, menus->string_lists, menus->string_list_count);
-	menus->string_lists[menus->string_list_count++] = strings;
+	if (!reader->failed && strings.name)
+	{
+		for (i = 0; i < menus->string_list_count; i++)
+		{
+			if (!strcmp(menus->string_lists[i].name, strings.name))
+			{
+				target = i;
+				break;
+			}
+		}
+	}
+	if (target >= 0)
+	{
+		menus->string_lists[target] = strings;
+		return target;
+	}
+	GROW_RET(reader, menus->string_lists, menus->string_list_count, HALO_MENU_NONE);
+	target = menus->string_list_count++;
+	menus->string_lists[target] = strings;
+	return target;
 }
 
 static void read_string(struct reader *reader, const XML_Char **attributes, long owner)
@@ -1179,6 +1341,52 @@ static void apply_overrides(struct reader *reader)
 			}
 		}
 	}
+	/* Also apply any [bitmaps] entries in theme.toml keyed by bitmap group name (e.g. "bitmaps/alert_bkd" or "bitmaps/alert_bkd:0") */
+	if (!reader->failed && !s_force_embedded && !ui_theme_is_default_active())
+	{
+		long bcount = ui_theme_asset_map_count(UI_THEME_SECTION_BITMAPS);
+		long bi;
+
+		for (bi = 0; bi < bcount; bi++)
+		{
+			char bkey[160], bpath[256];
+			size_t klen;
+			char *colon;
+			long fidx = 0;
+			long i;
+
+			if (!ui_theme_asset_map_get(UI_THEME_SECTION_BITMAPS, bi, bkey, sizeof(bkey), bpath, sizeof(bpath)))
+				continue;
+			klen = strlen(bkey);
+			if (klen > 4 && (!strcmp(bkey + klen - 4, ".png") || !strcmp(bkey + klen - 4, ".PNG")))
+				continue;
+			colon = strrchr(bkey, ':');
+			if (colon && colon[1] >= '0' && colon[1] <= '9')
+			{
+				*colon = '\0';
+				fidx = strtol(colon + 1, NULL, 10);
+			}
+			for (i = 0; i < menus->bitmap_count; i++)
+			{
+				if (!strcmp(menus->bitmaps[i].name, bkey) &&
+					fidx >= 0 && fidx < menus->bitmaps[i].frame_count)
+				{
+					struct halo_menu_frame *fr = &menus->frames[menus->bitmaps[i].first_frame + fidx];
+					unsigned long test_sz = 0;
+					unsigned char *test_data = ui_theme_read_file(bpath, &test_sz);
+
+					if (test_data)
+					{
+						free(test_data);
+						fr->png = copy(bpath);
+						fr->map = NULL;
+						menus->bitmaps[i].fit_bounds = 1;
+					}
+					break;
+				}
+			}
+		}
+	}
 }
 
 static void XMLCALL element_start(void *data, const XML_Char *name, const XML_Char **attributes)
@@ -1208,8 +1416,7 @@ static void XMLCALL element_start(void *data, const XML_Char *name, const XML_Ch
 	else if (!strcmp(name, "bitmap") && parent == _element_menus)
 	{
 		element = _element_bitmap;
-		read_bitmap(reader, attributes);
-		owner = reader->menus.bitmap_count - 1;
+		owner = read_bitmap(reader, attributes);
 	}
 	else if (!strcmp(name, "frame") && parent == _element_bitmap)
 	{
@@ -1219,8 +1426,7 @@ static void XMLCALL element_start(void *data, const XML_Char *name, const XML_Ch
 	else if (!strcmp(name, "strings") && parent == _element_menus)
 	{
 		element = _element_strings;
-		read_strings(reader, attributes);
-		owner = reader->menus.string_list_count - 1;
+		owner = read_strings(reader, attributes);
 	}
 	else if (!strcmp(name, "override") && parent == _element_menus)
 	{
@@ -1358,6 +1564,36 @@ static void menus_free_cached(void)
 	tracked_strings = NULL;
 	tracked_string_count = 0;
 	tracked_string_cap = 0;
+}
+
+struct halo_menus const *halo_menus_load_safe_fallback(int drop_overrides)
+{
+	halo_menus_art_forget();
+	files_clear();
+	menus_free_cached();
+	s_menus_read = 0;
+	s_menus_succeeded = 0;
+	if (drop_overrides)
+	{
+		struct halo_menus const *fb;
+		s_force_embedded = 1;
+		s_skip_full_theme_xml = 0;
+		fb = halo_menus_load();
+		s_force_embedded = 0;
+		return fb;
+	}
+	{
+		struct halo_menus const *fb;
+		s_skip_full_theme_xml = 1;
+		fb = halo_menus_load();
+		s_skip_full_theme_xml = 0;
+		return fb;
+	}
+}
+
+int halo_menus_used_external_xml(void)
+{
+	return s_used_external_xml;
 }
 
 void halo_menus_reload(void)
@@ -1547,10 +1783,18 @@ int halo_menus_art_is_disk_override(char const *png)
 
 	if (!png || !png[0] || !path_inside_folder(png))
 		return 0;
+	index = file_find(png);
+	if (index >= 0)
+		return files[index].loaded ? 1 : 0;
 	{
 		char rel_theme[1100];
 		char resolved[1200];
 
+		if (ui_theme_asset_map_lookup(UI_THEME_SECTION_BITMAPS, png, rel_theme, sizeof(rel_theme)) &&
+			ui_theme_resolve_file(rel_theme, resolved, sizeof(resolved)))
+			return 1;
+		if (ui_theme_resolve_file(png, resolved, sizeof(resolved)))
+			return 1;
 		snprintf(rel_theme, sizeof(rel_theme), "menus/%s", png);
 		if (ui_theme_resolve_file(rel_theme, resolved, sizeof(resolved)))
 			return 1;
@@ -1563,9 +1807,6 @@ int halo_menus_art_is_disk_override(char const *png)
 				return 1;
 		}
 	}
-	index = file_find(png);
-	if (index >= 0)
-		return files[index].loaded ? 1 : 0;
 	if (!folder[0])
 	{
 		config_folder(folder, sizeof(folder));

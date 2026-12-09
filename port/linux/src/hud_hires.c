@@ -176,6 +176,24 @@ long hud_hires_asset_bitmap(long asset)
 
 static unsigned int s_theme_reload_pending = 0;
 
+static int hud_hires_is_same_as_embedded(char const *rel_path, struct hud_hires_embedded const *embedded)
+{
+	unsigned long disk_sz = 0;
+	unsigned char *disk_bytes;
+	int same = 0;
+
+	if (!rel_path || !embedded || !embedded->png || !embedded->png_size)
+		return 0;
+	disk_bytes = ui_theme_read_file(rel_path, &disk_sz);
+	if (disk_bytes)
+	{
+		if (disk_sz == (unsigned long)embedded->png_size && memcmp(disk_bytes, embedded->png, disk_sz) == 0)
+			same = 1;
+		free(disk_bytes);
+	}
+	return same;
+}
+
 static int hud_hires_resolve_theme_png_path(long asset, char *out_rel, unsigned long out_size, int *out_match_stock_only)
 {
 	const struct hud_hires_embedded *embedded;
@@ -195,13 +213,15 @@ static int hud_hires_resolve_theme_png_path(long asset, char *out_rel, unsigned 
 			snprintf(out_rel, (size_t)out_size, "%s", explicit_png);
 		else
 			snprintf(out_rel, (size_t)out_size, "hud/images/%s", explicit_png);
-		if (ui_theme_resolve_file(out_rel, resolved, sizeof(resolved)))
+		if (ui_theme_resolve_file(out_rel, resolved, sizeof(resolved)) &&
+			!hud_hires_is_same_as_embedded(out_rel, embedded))
 		{
 			if (out_match_stock_only)
 				*out_match_stock_only = match_stock;
 			return 1;
 		}
-		if (ui_theme_resolve_file(explicit_png, resolved, sizeof(resolved)))
+		if (ui_theme_resolve_file(explicit_png, resolved, sizeof(resolved)) &&
+			!hud_hires_is_same_as_embedded(explicit_png, embedded))
 		{
 			snprintf(out_rel, (size_t)out_size, "%s", explicit_png);
 			if (out_match_stock_only)
@@ -211,16 +231,28 @@ static int hud_hires_resolve_theme_png_path(long asset, char *out_rel, unsigned 
 	}
 	if (embedded->name && embedded->name[0])
 	{
-		static char const *const folders[] = { "hud/images", "titles", "buttons" };
-		int f;
-
-		for (f = 0; f < 3; f++)
+		int sec = embedded->title ? UI_THEME_SECTION_TITLES : UI_THEME_SECTION_HUD;
+		if (ui_theme_asset_map_lookup(sec, embedded->name, candidate, sizeof(candidate)) &&
+			ui_theme_resolve_file(candidate, resolved, sizeof(resolved)) &&
+			!hud_hires_is_same_as_embedded(candidate, embedded))
 		{
-			snprintf(candidate, sizeof(candidate), "%s/%s.png", folders[f], embedded->name);
-			if (ui_theme_resolve_file(candidate, resolved, sizeof(resolved)))
+			snprintf(out_rel, (size_t)out_size, "%s", candidate);
+			return 1;
+		}
+		{
+			static char const *const folders[] = { "05_hud", "01_logos_and_headers", "hud/images", "titles", "buttons" };
+			int f;
+
+			for (f = 0; f < 5; f++)
 			{
-				snprintf(out_rel, (size_t)out_size, "%s", candidate);
-				return 1;
+				snprintf(candidate, sizeof(candidate), "%s/%s%s.png",
+					folders[f], (f == 1 && embedded->title) ? "title_" : "", embedded->name);
+				if (ui_theme_resolve_file(candidate, resolved, sizeof(resolved)) &&
+					!hud_hires_is_same_as_embedded(candidate, embedded))
+				{
+					snprintf(out_rel, (size_t)out_size, "%s", candidate);
+					return 1;
+				}
 			}
 		}
 	}
