@@ -61,7 +61,7 @@ def test_launcher_modules_and_version_isolation_present():
     eng_h = _read("port/forge/include/forge_engine.h")
     net_h = _read("port/linux/game/network_distributed.h")
 
-    assert '#define FORGE_VERSION_STRING "2.27.2"' in eng_h
+    assert '#define FORGE_VERSION_STRING "2.27.3"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     for rel in (
@@ -80,6 +80,13 @@ def test_launcher_modules_and_version_isolation_present():
     assert "_distributed_message_skulls_state" in net_h
     assert "_distributed_message_spv3_coop" in net_h
     assert "_distributed_message_spv3_coop_request" in net_h
+
+
+def test_xbox_launch_does_not_auto_swap_to_faberce():
+    ms_c = _read("port/linux/game/menu_switch.c")
+    assert "menu_switch.pc_chosen = menu_tags_pc_chosen();" in ms_c
+    assert "boolean prev_chosen = menu_switch.pc_chosen;" in ms_c
+    assert "if (chosen != prev_chosen && chosen != menu_switch.pc_menus)" in ms_c
 
 
 def test_spv3_pickup_icon_vertical_centering():

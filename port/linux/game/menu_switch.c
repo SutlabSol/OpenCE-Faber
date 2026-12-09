@@ -185,7 +185,7 @@ boolean menu_switch_pc_for_map(
 	if (main_menu)
 	{
 		menu_switch.read_at = config_changes();
-		menu_switch.pc_chosen = menu_switch_pc_chosen();
+		menu_switch.pc_chosen = menu_tags_pc_chosen();
 	}
 	return menu_switch.pc_menus;
 }
@@ -224,9 +224,10 @@ boolean menu_switch_update(
 	if (!launchpad_is_at_screen() && launchpad_active_title() != _launchpad_title_spv3 &&
 		menu_switch.read_at != config_changes())
 	{
+		boolean prev_chosen = menu_switch.pc_chosen;
 		boolean chosen = menu_switch_pc_chosen();
 
-		if (chosen != menu_switch.pc_menus)
+		if (chosen != prev_chosen && chosen != menu_switch.pc_menus)
 		{
 			platform_log("menus: the main menu switches to the %s menus",
 				menu_switch.pc_menus ? "Xbox's" : "PC version's");

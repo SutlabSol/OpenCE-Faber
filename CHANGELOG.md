@@ -1,5 +1,8 @@
 # Changelog
 
+## FaberCE v2.27.3
+- **Fixed Original Xbox Launch Auto-Swapping Back to FaberCE (`menu_switch.c`):** Fixed `menu_switch_pc_for_map()` setting `read_at = config_changes()` before reading `menu_tags_pc_chosen()`, and updated `menu_switch_update()` to check whether `display.menus` itself actually changed (`chosen != prev_chosen`) so unrelated startup config updates (such as loading a player profile on boot) no longer cause Original Xbox mode to immediately switch back to PC/FaberCE menus.
+
 ## FaberCE v2.27.2
 - **Fixed WebView2 Guide Blade Tab Routing (`win32_webview.c`):** Stopped `build_guide_script()` from returning early before routing on subsequent tab clicks / `NavigationCompleted`, added reliable view-activation polling against both legacy and updated HaloStats.cc builds (plus Service Record row lookup for `?player=`), and added instant zero-reload same-origin tab switching via `history.replaceState` + `window.__faberRoute`.
 - **Self-Updater Defense-in-Depth (`updater.c`):** Added `Faber_data/cosmetics/` and `spv3/` to the preserved upgrade exclusions alongside `config.toml`, `saves/`, `Faber_data/saves/`, `Faber_data/themes/`, `Faber_data/webview_cache/`, and `Faber_data/hologram_cache/`.

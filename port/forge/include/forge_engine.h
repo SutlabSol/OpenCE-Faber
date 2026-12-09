@@ -14,9 +14,9 @@
 extern "C" {
 #endif
 
-/* ---------- Forge Release Version & Network Protocol Isolation (v2.27.2, 0x4631) */
+/* ---------- Forge Release Version & Network Protocol Isolation (v2.27.3, 0x4631) */
 
-#define FORGE_VERSION_STRING "2.27.2"
+#define FORGE_VERSION_STRING "2.27.3"
 #define FORGE_NETWORK_VERSION 0x4631
 /* Standard (non-Forge) sessions use OpenCE's own HALO_PORT_NETWORK_VERSION
  * (port/linux/include/halo_port_limits.h), read in forge_get_network_version(),

@@ -25,11 +25,11 @@ def test_v2250_version_bump_and_docs():
     changelog = _read("CHANGELOG.md")
     readme = _read("README.md")
 
-    assert '#define FORGE_VERSION_STRING "2.27.2"' in eng_h
+    assert '#define FORGE_VERSION_STRING "2.27.3"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
-    assert '\\"client_version\\": \\"2.27.2\\"' in stats_c or '"client_version": "2.27.2"' in stats_c
-    assert "## FaberCE v2.27.2" in changelog
-    assert "FaberCE v2.27.2" in readme
+    assert '\\"client_version\\": \\"2.27.3\\"' in stats_c or '"client_version": "2.27.3"' in stats_c
+    assert "## FaberCE v2.27.3" in changelog
+    assert "FaberCE v2.27.3" in readme
 
 
 def test_webview2_sdk_staging_and_packaging():
