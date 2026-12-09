@@ -71,11 +71,11 @@ def _http_request(url: str, method: str = "GET", payload: dict | None = None) ->
 
 def test_source_invariants_and_version_bump():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.28.1"' in eng_h
+    assert '#define FORGE_VERSION_STRING "2.28.2"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
-    assert '\\"client_version\\": \\"2.28.1\\"' in stats_c or '"client_version": "2.28.1"' in stats_c
+    assert '\\"client_version\\": \\"2.28.2\\"' in stats_c or '"client_version": "2.28.2"' in stats_c
 
     png_h = (ROOT / "port/linux/src/png_decode.h").read_text(encoding="utf-8")
     png_c = (ROOT / "port/linux/src/png_decode.c").read_text(encoding="utf-8")
@@ -631,3 +631,25 @@ def test_v2281_live_png_preview_import_export_unsaved_warning_and_widescreen_edi
 
     mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
     assert "ui_live_editor_faber_logo_preview" in mf_c
+
+
+def test_v2282_hidden_menu_widgets_persist_and_unhide_cleanly():
+    menus_h = (ROOT / "port/linux/include/halo_menus.h").read_text(encoding="utf-8")
+    assert "int hidden;" in menus_h
+
+    menu_files_c = (ROOT / "port/linux/src/menu_files.c").read_text(encoding="utf-8")
+    assert "w->hidden = 1;" in menu_files_c
+    assert "w->left = -2000" not in menu_files_c
+
+    menu_tags_c = (ROOT / "port/linux/game/menu_tags.c").read_text(encoding="utf-8")
+    assert "ui_widget_theme_hidden_mark(" in menu_tags_c
+
+    ui_w = (ROOT / "source/interface/ui_widget.c").read_text(encoding="utf-8")
+    assert "ui_widget_theme_hidden_mark(" in ui_w
+    assert "ui_widget_theme_hidden_enabled(" in ui_w
+    assert "ui_widget_theme_hidden_set(" in ui_w
+
+    live_c = (ROOT / "port/linux/game/ui_live_editor.c").read_text(encoding="utf-8")
+    assert '"[HIDDEN]"' in live_c
+    assert '"SHOW ITEM"' in live_c
+    assert '"HIDE ITEM"' in live_c

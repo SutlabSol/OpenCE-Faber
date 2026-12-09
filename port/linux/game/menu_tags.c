@@ -86,6 +86,7 @@ char const *ui_widget_event_handler_function_name(long function_index);
 struct ui_widget_definition;
 extern void ui_widget_fit_bounds_clear(void);
 extern void ui_widget_fit_bounds_mark(struct ui_widget_definition const *def);
+extern void ui_widget_theme_hidden_mark(struct ui_widget_definition const *def);
 
 static struct
 {
@@ -1848,6 +1849,8 @@ static void *widget_build(long widget_index)
 	}
 	if (source->fit_bounds)
 		ui_widget_fit_bounds_mark(definition);
+	if (source->hidden)
+		ui_widget_theme_hidden_mark(definition);
 	if (launchpad_is_spv3_theme_active() &&
 		!strcmp(source->name, "main_menu/multiplayer_type_select/multiplayer_type_coop_item") &&
 		definition->event_handlers.count >= 2)

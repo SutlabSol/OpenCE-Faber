@@ -115,6 +115,7 @@ struct halo_menu_widget
 	long text_scale;
 	long has_width, has_height;
 	int fit_bounds;
+	int hidden;
 	/* indices in their arrays, or HALO_MENU_NONE */
 	long parent, first_child, first_handler, first_input, first_conditional, first_replace;
 	char const *file;

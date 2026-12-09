@@ -1,5 +1,8 @@
 # Changelog
 
+## FaberCE v2.28.2
+- **Fixed Hidden Menu Items Disappearing Permanently After Save & Reopen (`halo_menus.h`, `menu_files.c`, `menu_tags.c`, `ui_widget.c`, `ui_live_editor.c`):** Stopped `menu_files.c` `apply_overrides()` from teleporting `hidden="true"` widgets and child slots to `(-2000, -2000)` (which moved them off-screen and overwrote their saved coordinates on subsequent edits). Added real `halo_menu_widget.hidden` -> `ui_widget_theme_hidden_mark()` -> `widget->visible = FALSE` runtime initialization while keeping original widget coordinates intact, rendered translucent crimson `[HIDDEN]` ghost boxes in `[F7]` UI Forge Mode so hidden widgets remain visible and selectable after saving/reloading, and updated the toggle button to show **`SHOW ITEM`** (highlighted gold) vs **`HIDE ITEM`**.
+
 ## FaberCE v2.28.1
 - **Live `[F7]` PNG Preview Without Saving + Native `IMPORT PNG` / `EXPORT PNG` (`ui_live_editor.c`, `ui_widget.c`, `menu_files.c`, `menu_functions.c`, `sdl_platform.c`):** Importing a PNG into any menu widget or `faber_logo` now decodes and previews it live on screen immediately from memory (`halo_menus_art_register_bytes()`, `ui_widget_live_set_preview_png()`) without touching disk until you click `SAVE XML`, and works cleanly with `UNDO`/`Ctrl+Z`. Replaced the cramped `PNG` button with dedicated `IMPORT PNG` and `EXPORT PNG` actions (saving the currently displayed UI/menu artwork via `SDL_ShowSaveFileDialog`).
 - **Unsaved-Changes Close Warning Modal (`ui_live_editor.c`):** Closing `[F7]` UI Forge Mode (via `DONE [F7]`, `[F7]`, or `[ESC]`) while un-saved edits or imported PNG previews exist now opens a centered confirmation dialog (`SAVE & EXIT`, `DISCARD`, `CANCEL`) so changes are never silently kept or lost.

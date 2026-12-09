@@ -1255,12 +1255,16 @@ static void apply_overrides(struct reader *reader)
 
 						if (!strcmp(cname, ov->child))
 						{
-							if (ov->has_x) ch->x = ov->x;
-							if (ov->has_y) ch->y = ov->y;
+							if (ov->has_x && ov->x > -1500) ch->x = ov->x;
+							if (ov->has_y && ov->y > -1500) ch->y = ov->y;
 							if (ov->hidden && !strcmp(ov->hidden, "true"))
 							{
-								ch->x = -2000;
-								ch->y = -2000;
+								long wi;
+								for (wi = 0; wi < menus->widget_count; wi++)
+								{
+									if (!strcmp(menus->widgets[wi].name, cname))
+										menus->widgets[wi].hidden = 1;
+								}
 							}
 						}
 						c = ch->next;
@@ -1277,10 +1281,10 @@ static void apply_overrides(struct reader *reader)
 					struct halo_menu_widget *w = &menus->widgets[i];
 					long k;
 
-					if (ov->has_x) w->x = ov->x;
-					if (ov->has_y) w->y = ov->y;
-					if (ov->has_left) w->left = ov->left;
-					if (ov->has_top) w->top = ov->top;
+					if (ov->has_x && ov->x > -1500) w->x = ov->x;
+					if (ov->has_y && ov->y > -1500) w->y = ov->y;
+					if (ov->has_left && ov->left > -1500) w->left = ov->left;
+					if (ov->has_top && ov->top > -1500) w->top = ov->top;
 					if (ov->has_width) { w->width = ov->width; w->has_width = 1; w->fit_bounds = 1; }
 					if (ov->has_height) { w->height = ov->height; w->has_height = 1; w->fit_bounds = 1; }
 					if (ov->color) w->color = ov->color;
@@ -1351,14 +1355,15 @@ static void apply_overrides(struct reader *reader)
 							w->bitmap = menus->bitmaps[bmatch].name;
 						}
 					}
-					if (ov->has_x || ov->has_y || (ov->hidden && !strcmp(ov->hidden, "true")))
+					if (ov->hidden)
 					{
-						int hide_flag = (ov->hidden && !strcmp(ov->hidden, "true"));
-						if (hide_flag)
-						{
-							w->left = -2000;
-							w->top = -2000;
-						}
+						if (!strcmp(ov->hidden, "true"))
+							w->hidden = 1;
+						else if (!strcmp(ov->hidden, "false"))
+							w->hidden = 0;
+					}
+					if (ov->has_x || ov->has_y)
+					{
 						for (k = 0; k < menus->child_count; k++)
 						{
 							struct halo_menu_child *ch = &menus->children[k];
@@ -1367,16 +1372,8 @@ static void apply_overrides(struct reader *reader)
 
 							if (cname && !strcmp(cname, ov->widget))
 							{
-								if (hide_flag)
-								{
-									ch->x = -2000;
-									ch->y = -2000;
-								}
-								else
-								{
-									if (ov->has_x) ch->x = ov->x;
-									if (ov->has_y) ch->y = ov->y;
-								}
+								if (ov->has_x && ov->x > -1500) ch->x = ov->x;
+								if (ov->has_y && ov->y > -1500) ch->y = ov->y;
 							}
 						}
 					}

@@ -2043,11 +2043,29 @@ void ui_live_editor_draw(void)
 			struct ed_widget_entry const *e = &s_widgets[i];
 			if (i == s_selected_widget)
 				continue;
-			ed_draw_outline(e->screen_x0, e->screen_y0, e->screen_x1, e->screen_y1, 1, 0x602896FFUL);
+			if (!e->visible)
+			{
+				rectangle2d gbox = { e->screen_x0, e->screen_y0, e->screen_x1, e->screen_y1 };
+				draw_quad(&gbox, 0x38FF3355UL);
+				ed_draw_outline(e->screen_x0, e->screen_y0, e->screen_x1, e->screen_y1, 1, 0xD8FF5566UL);
+				ed_draw_text(font_idx, (short)(e->screen_x0 + 3), (short)(e->screen_y0 + 2),
+					e->screen_x1, e->screen_y1, 0, &coral, "[HIDDEN]");
+			}
+			else
+			{
+				ed_draw_outline(e->screen_x0, e->screen_y0, e->screen_x1, e->screen_y1, 1, 0x602896FFUL);
+			}
 		}
 		if (s_selected_widget >= 0 && s_selected_widget < s_widget_count)
 		{
 			struct ed_widget_entry const *sel = &s_widgets[s_selected_widget];
+			if (!sel->visible)
+			{
+				rectangle2d gbox = { sel->screen_x0, sel->screen_y0, sel->screen_x1, sel->screen_y1 };
+				draw_quad(&gbox, 0x45FF3355UL);
+				ed_draw_text(font_idx, (short)(sel->screen_x0 + 3), (short)(sel->screen_y0 + 2),
+					sel->screen_x1, sel->screen_y1, 0, &gold, "[HIDDEN]");
+			}
 			ed_draw_outline(sel->screen_x0, sel->screen_y0, sel->screen_x1, sel->screen_y1, 2, 0xFFFFCC33UL);
 			ed_draw_corner_handles(sel->screen_x0, sel->screen_y0, sel->screen_x1, sel->screen_y1, 0xFFFFCC33UL);
 		}
@@ -2096,6 +2114,8 @@ void ui_live_editor_draw(void)
 	s_btn_count = 0;
 	if (in_menu)
 	{
+		int sel_hidden = (s_selected_widget >= 0 && s_selected_widget < s_widget_count && !s_widgets[s_selected_widget].visible);
+
 		/* Row 1: Navigation, Backdrop, Grid, Undo, Save, Close */
 		ed_add_btn(6,   3, 52, 19, "PREV", _ed_act_prev, font_idx, &white);
 		ed_add_btn(62,  3, 52, 19, "NEXT", _ed_act_next, font_idx, &white);
@@ -2111,10 +2131,25 @@ void ui_live_editor_draw(void)
 		ed_add_btn(198, 24, 66, 19, "COLOR", _ed_act_color, font_idx, &white);
 		ed_add_btn(268, 24, 84, 19, align_lbl, _ed_act_align, font_idx, &cyan);
 		ed_add_btn(356, 24, 72, 19, "SNAP H", _ed_act_snap, font_idx, &cyan);
-		ed_add_btn(432, 24, 92, 19, "HIDE / SHOW", _ed_act_hide, font_idx, &white);
+		ed_add_btn(432, 24, 92, 19, sel_hidden ? "SHOW ITEM" : "HIDE ITEM", _ed_act_hide, font_idx, sel_hidden ? &gold : &white);
 	}
 	else
 	{
+		int sel_hidden = 0;
+		if (s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
+		{
+			struct ed_hud_candidate const *c = &s_hud_items[s_selected_hud];
+			if (c->is_overlay)
+			{
+				struct ui_theme_overlay_override const *ov = ui_theme_overlay_get(c->id);
+				sel_hidden = (ov && ov->hidden);
+			}
+			else
+			{
+				struct ui_theme_hud_override const *hv = ui_theme_hud_get(c->id);
+				sel_hidden = (hv && hv->hidden);
+			}
+		}
 		ed_add_btn(6,   3, 54, 19, "PREV", _ed_act_prev, font_idx, &white);
 		ed_add_btn(64,  3, 54, 19, "NEXT", _ed_act_next, font_idx, &white);
 		ed_add_btn(122, 3, 76, 19, "ANCHOR", _ed_act_grid_or_anchor, font_idx, &cyan);
@@ -2125,7 +2160,7 @@ void ui_live_editor_draw(void)
 		ed_add_btn(6,   24, 96, 19, "IMPORT PNG", _ed_act_export_png, font_idx, &cyan);
 		ed_add_btn(106, 24, 72, 19, "SCALE+", _ed_act_scale_or_import, font_idx, &white);
 		ed_add_btn(182, 24, 64, 19, "TINT", _ed_act_color, font_idx, &white);
-		ed_add_btn(250, 24, 92, 19, "HIDE / SHOW", _ed_act_hide, font_idx, &white);
+		ed_add_btn(250, 24, 92, 19, sel_hidden ? "SHOW ITEM" : "HIDE ITEM", _ed_act_hide, font_idx, sel_hidden ? &gold : &white);
 	}
 
 	/* Bottom Status Bar */
@@ -2140,8 +2175,8 @@ void ui_live_editor_draw(void)
 	if (in_menu && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
 	{
 		struct ed_widget_entry const *sel = &s_widgets[s_selected_widget];
-		snprintf(info, sizeof(info), "THEME:%s%s | %s [%d,%d %dx%d] | %s",
-			ui_theme_active_id(), dirty ? "*" : "", sel->widget_id,
+		snprintf(info, sizeof(info), "THEME:%s%s | %s%s [%d,%d %dx%d] | %s",
+			ui_theme_active_id(), dirty ? "*" : "", sel->widget_id, sel->visible ? "" : " [HIDDEN]",
 			(int)sel->x_off, (int)sel->y_off,
 			(int)(sel->bounds.x1 - sel->bounds.x0), (int)(sel->bounds.y1 - sel->bounds.y0),
 			(system_milliseconds() < s_status_until) ? s_status_msg : "DRAG CORNERS=RESIZE | CTRL+Z=UNDO");

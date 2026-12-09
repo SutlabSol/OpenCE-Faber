@@ -1426,6 +1426,9 @@ texture from, or the sheet if it has none (port/linux/game/hud_hires_tags.c) */
 struct bitmap_data const *hud_hires_sprite_bitmap(
 	struct bitmap_data const *sheet,
 	short sequence_index);
+static boolean ui_widget_theme_hidden_enabled(
+	struct ui_widget_definition const *def);
+
 static void widget_instance_initialize(
 	struct widget_instance *widget,
 	struct widget_instance *parent,
@@ -4084,6 +4087,9 @@ static char const *ui_resolve_pause_widget_name(
 	return preferred;
 }
 
+static boolean ui_widget_theme_hidden_enabled(
+	struct ui_widget_definition const *def);
+
 static void widget_instance_initialize(
 	struct widget_instance *widget,
 	struct widget_instance *parent,
@@ -4105,7 +4111,7 @@ static void widget_instance_initialize(
 	widget->name = definition->name;
 	widget->local_player_index = local_player_index;
 	widget->type = definition->type;
-	widget->visible = TRUE;
+	widget->visible = ui_widget_theme_hidden_enabled(definition) ? FALSE : TRUE;
 	widget->render_regardless_of_controller_index =
 		TEST_FLAG(definition->flags, _widget_render_regardless_of_controller_index_bit);
 	/* port: a network co-op game, multi-machine network game, or CE-authored
@@ -4870,9 +4876,65 @@ struct ui_live_preview_slot
 static struct ui_live_preview_slot s_live_previews[MAXIMUM_UI_LIVE_PREVIEWS];
 static struct ui_widget_definition const *s_fit_bounds_defs[MAXIMUM_UI_FIT_BOUNDS_DEFS];
 static long s_fit_bounds_count = 0;
+static struct ui_widget_definition const *s_theme_hidden_defs[MAXIMUM_UI_FIT_BOUNDS_DEFS];
+static long s_theme_hidden_count = 0;
 
 void ui_widget_fit_bounds_mark(
 	struct ui_widget_definition const *def);
+
+static boolean ui_widget_theme_hidden_enabled(
+	struct ui_widget_definition const *def)
+{
+	long i;
+
+	if (!def)
+		return FALSE;
+	for (i = 0; i < s_theme_hidden_count; i++)
+	{
+		if (s_theme_hidden_defs[i] == def)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+void ui_widget_theme_hidden_mark(
+	struct ui_widget_definition const *def)
+{
+	long i;
+
+	if (!def)
+		return;
+	for (i = 0; i < s_theme_hidden_count; i++)
+	{
+		if (s_theme_hidden_defs[i] == def)
+			return;
+	}
+	if (s_theme_hidden_count < MAXIMUM_UI_FIT_BOUNDS_DEFS)
+		s_theme_hidden_defs[s_theme_hidden_count++] = def;
+}
+
+void ui_widget_theme_hidden_set(
+	struct ui_widget_definition const *def,
+	boolean hidden)
+{
+	long i;
+
+	if (!def)
+		return;
+	if (hidden)
+	{
+		ui_widget_theme_hidden_mark(def);
+		return;
+	}
+	for (i = 0; i < s_theme_hidden_count; i++)
+	{
+		if (s_theme_hidden_defs[i] == def)
+		{
+			s_theme_hidden_defs[i] = s_theme_hidden_defs[--s_theme_hidden_count];
+			return;
+		}
+	}
+}
 
 static struct bitmap_data *ui_widget_live_find_preview(
 	long def_tag_index)
@@ -5038,6 +5100,7 @@ void ui_widget_fit_bounds_clear(
 {
 	ui_widget_live_clear_all_previews();
 	s_fit_bounds_count = 0;
+	s_theme_hidden_count = 0;
 }
 
 void ui_widget_fit_bounds_mark(
@@ -5091,6 +5154,7 @@ void ui_widget_live_apply(
 		def = ui_widget_definition_get(w->definition_tag_index);
 		if (def)
 		{
+			ui_widget_theme_hidden_set(def, !visible);
 			if (bounds)
 			{
 				def->bounds = *bounds;
