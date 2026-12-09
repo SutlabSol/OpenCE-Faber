@@ -287,6 +287,7 @@ void platform_menu_cursor_reload(void);
 and polls result; call with out_path to poll, or start=1 to open dialog.
 Returns 1 when a path was chosen, -1 if cancelled/unavailable, 0 while pending. */
 int platform_pick_png_file(int start_dialog, char *out_path, unsigned long out_size);
+int platform_save_png_file(int start_dialog, char const *default_name, char *out_path, unsigned long out_size);
 int platform_ui_pointer_left_down(void);
 
 #define PLATFORM_UI_ED_KEY_F7    (1u << 0)

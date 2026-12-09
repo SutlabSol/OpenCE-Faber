@@ -653,12 +653,15 @@ struct widget_instance;
 #include "interface/hud_definitions.h"
 #include "interface/hud_draw.h"
 #include "bitmaps/bitmap_color_conversion.h"
+#include "bitmaps/bitmap_group.h"
 #include "interface/interface.h"
 #include "interface/player_ui.h"
 #include "interface/progress_bar.h"
 #include "interface/ui_widget_game_data_input_functions.h"
 #include "custom_edition_maps.h" /* port: port/linux/game/custom_edition_maps.c */
 #include "tag_preview.h" /* port: port/linux/game/tag_preview.c */
+#include "rasterizer/xbox/rasterizer_xbox_hardware_bitmaps.h"
+#include "halo_menus.h"
 #include "interface/ui_widget_event_handler_functions.h"
 #include "interface/ui_widget_text_search_and_replace_functions.h"
 #include "interface/virtual_keyboard.h"
@@ -4857,12 +4860,183 @@ boolean ui_widget_live_info(
 
 /* port: track widgets whose bounds/png were customized so their bitmap scales cleanly */
 #define MAXIMUM_UI_FIT_BOUNDS_DEFS 256
+#define MAXIMUM_UI_LIVE_PREVIEWS 32
+struct ui_live_preview_slot
+{
+	long def_tag_index;
+	struct bitmap_data bitmap;
+	boolean active;
+};
+static struct ui_live_preview_slot s_live_previews[MAXIMUM_UI_LIVE_PREVIEWS];
 static struct ui_widget_definition const *s_fit_bounds_defs[MAXIMUM_UI_FIT_BOUNDS_DEFS];
 static long s_fit_bounds_count = 0;
+
+void ui_widget_fit_bounds_mark(
+	struct ui_widget_definition const *def);
+
+static struct bitmap_data *ui_widget_live_find_preview(
+	long def_tag_index)
+{
+	long i;
+
+	if (def_tag_index == NONE)
+		return NULL;
+	for (i = 0; i < MAXIMUM_UI_LIVE_PREVIEWS; i++)
+	{
+		if (s_live_previews[i].active && s_live_previews[i].def_tag_index == def_tag_index)
+			return &s_live_previews[i].bitmap;
+	}
+	return NULL;
+}
+
+void ui_widget_live_clear_all_previews(
+	void)
+{
+	long i;
+
+	for (i = 0; i < MAXIMUM_UI_LIVE_PREVIEWS; i++)
+	{
+		if (s_live_previews[i].active)
+		{
+			if (s_live_previews[i].bitmap.hardware_format)
+				halo_menus_art_unregister(s_live_previews[i].bitmap.hardware_format);
+			rasterizer_bitmap_delete(&s_live_previews[i].bitmap);
+			csmemset(&s_live_previews[i], 0, sizeof(s_live_previews[i]));
+		}
+	}
+}
+
+void ui_widget_live_clear_preview_png(
+	struct widget_instance *w)
+{
+	long i;
+
+	if (!w || w->definition_tag_index == NONE)
+		return;
+	for (i = 0; i < MAXIMUM_UI_LIVE_PREVIEWS; i++)
+	{
+		if (s_live_previews[i].active && s_live_previews[i].def_tag_index == w->definition_tag_index)
+		{
+			if (s_live_previews[i].bitmap.hardware_format)
+				halo_menus_art_unregister(s_live_previews[i].bitmap.hardware_format);
+			rasterizer_bitmap_delete(&s_live_previews[i].bitmap);
+			csmemset(&s_live_previews[i], 0, sizeof(s_live_previews[i]));
+			break;
+		}
+	}
+}
+
+boolean ui_widget_live_set_preview_png(
+	struct widget_instance *w,
+	unsigned char const *png_data,
+	unsigned long png_size,
+	unsigned long width,
+	unsigned long height)
+{
+	long i, free_idx = -1;
+	struct ui_live_preview_slot *slot;
+	struct ui_widget_definition *def;
+	char png_key[96];
+
+	if (!w || w->definition_tag_index == NONE || !png_data || !png_size)
+		return FALSE;
+	for (i = 0; i < MAXIMUM_UI_LIVE_PREVIEWS; i++)
+	{
+		if (s_live_previews[i].active && s_live_previews[i].def_tag_index == w->definition_tag_index)
+		{
+			free_idx = i;
+			break;
+		}
+		if (!s_live_previews[i].active && free_idx < 0)
+			free_idx = i;
+	}
+	if (free_idx < 0)
+	{
+		if (s_live_previews[0].bitmap.hardware_format)
+			halo_menus_art_unregister(s_live_previews[0].bitmap.hardware_format);
+		rasterizer_bitmap_delete(&s_live_previews[0].bitmap);
+		csmemset(&s_live_previews[0], 0, sizeof(s_live_previews[0]));
+		free_idx = 0;
+	}
+	slot = &s_live_previews[free_idx];
+	if (!slot->active)
+	{
+		csmemset(&slot->bitmap, 0, sizeof(slot->bitmap));
+		slot->bitmap.signature = BITMAP_GROUP_TAG;
+		slot->bitmap.width = 4;
+		slot->bitmap.height = 4;
+		slot->bitmap.depth = 1;
+		slot->bitmap.type = 0; /* _bitmap_type_2d */
+		slot->bitmap.format = 11; /* _bitmap_format_a8r8g8b8 */
+		slot->bitmap.flags = FLAG(0); /* _bitmap_has_power_of_two_dimensions_bit */
+		slot->bitmap.tag_index = w->definition_tag_index;
+		slot->bitmap.cache_block_index = NONE;
+		if (!rasterizer_bitmap_new(&slot->bitmap) || !slot->bitmap.hardware_format)
+		{
+			csmemset(slot, 0, sizeof(*slot));
+			return FALSE;
+		}
+		slot->def_tag_index = w->definition_tag_index;
+		slot->active = TRUE;
+	}
+	slot->bitmap.width = (short)PIN((long)width, 1L, 4096L);
+	slot->bitmap.height = (short)PIN((long)height, 1L, 4096L);
+	snprintf(png_key, sizeof(png_key), "live_preview/w_%ld.png", slot->def_tag_index);
+	halo_menus_art_register_bytes(slot->bitmap.hardware_format, png_key, png_data, png_size);
+	def = ui_widget_definition_get(w->definition_tag_index);
+	if (def)
+		ui_widget_fit_bounds_mark(def);
+	return TRUE;
+}
+
+void const *ui_widget_live_get_bitmap_texture(
+	struct widget_instance *w,
+	short *out_w,
+	short *out_h)
+{
+	struct ui_widget_definition *def;
+	struct bitmap_data *live;
+	struct bitmap_data *bmp;
+
+	if (out_w) *out_w = 0;
+	if (out_h) *out_h = 0;
+	if (!w || w->definition_tag_index == NONE)
+		return NULL;
+	live = ui_widget_live_find_preview(w->definition_tag_index);
+	if (live && live->hardware_format)
+	{
+		if (out_w) *out_w = live->width;
+		if (out_h) *out_h = live->height;
+		return live->hardware_format;
+	}
+	def = ui_widget_definition_get(w->definition_tag_index);
+	if (!def || def->background_bitmap.index == NONE)
+		return NULL;
+	bmp = bitmap_group_get_bitmap_from_sequence(
+		def->background_bitmap.index,
+		0,
+		w->animation.current_frame_index);
+	if (!bmp || !bmp->hardware_format)
+		return NULL;
+	if (out_w) *out_w = bmp->width;
+	if (out_h) *out_h = bmp->height;
+	return bmp->hardware_format;
+}
+
+struct widget_instance *ui_widget_live_extended_description(
+	struct widget_instance *w)
+{
+	if (!w)
+		return NULL;
+	if (w->type == _ui_widget_type_column_list || w->type == _ui_widget_type_spinner_list)
+		return w->parameters.list.extended_description;
+	return NULL;
+}
 
 void ui_widget_fit_bounds_clear(
 	void)
 {
+	ui_widget_live_clear_all_previews();
 	s_fit_bounds_count = 0;
 }
 
@@ -8261,10 +8435,17 @@ static void widget_instance_render_recursive(
 	}
 	if (tag_preview_picture_shown)
 		custom_edition_picture = tag_preview_picture_shown;
-	bitmap = custom_edition_picture ? custom_edition_picture : bitmap_group_get_bitmap_from_sequence(
-		definition->background_bitmap.index,
-		0,
-		frame_index);
+	{
+		struct bitmap_data *live_preview = ui_widget_live_find_preview(widget->definition_tag_index);
+
+		if (live_preview)
+			bitmap = live_preview;
+		else
+			bitmap = custom_edition_picture ? custom_edition_picture : bitmap_group_get_bitmap_from_sequence(
+				definition->background_bitmap.index,
+				0,
+				frame_index);
+	}
 	if (bitmap)
 	{
 		real alpha = alpha_modifier;
@@ -8274,11 +8455,9 @@ static void widget_instance_render_recursive(
 		pixel32 color;
 		struct rasterizer_dynamic_screen_geometry_parameters multitexture_params;
 		struct bitmap_group *bitmap_group =
-			bitmap_group_get(definition->background_bitmap.index);
-		struct bitmap_group_sequence *sequence = TAG_BLOCK_GET_ELEMENT(
-			&bitmap_group->sequences,
-			0,
-			struct bitmap_group_sequence);
+			(definition->background_bitmap.index != NONE) ?
+			bitmap_group_get(definition->background_bitmap.index) :
+			NULL;
 		/* port: a widget whose bounds cover the whole 640x480 design space (the
 		 * pause menu's dim, for example) should cover the whole screen too,
 		 * not just the centered 640 columns -- same as the fade_to_black
@@ -8290,12 +8469,20 @@ static void widget_instance_render_recursive(
 		/* (a split screen's too: the pause menu's dim of a half screen,
 		640x240, and of a quarter, 320x240, whose right edge is already the
 		quarter's: the 640 columns are centred in the screen) */
+		boolean has_live_preview = ui_widget_live_find_preview(widget->definition_tag_index) != NULL;
 		boolean fit_bounds =
+			has_live_preview ||
 			ui_widget_fit_bounds_enabled(definition) ||
 			(bitmap_group && TEST_FLAG(bitmap_group->flags, _bitmap_group_ui_fit_bounds_bit));
-		boolean widen_to_screen =
+		boolean stock_fullscreen_rect =
+			bounds.x0 == 0 && bounds.y0 == 0 &&
+			bounds.x1 >= 638 && bounds.y1 >= 478;
+		boolean split_fullscreen_rect =
+			local_player_count() > 1 &&
 			bounds.x0 <= 0 && bounds.y0 <= 0 &&
-			bounds.x1 >= 320 && bounds.y1 >= 240 &&
+			bounds.x1 >= 320 && bounds.y1 >= 240;
+		boolean widen_to_screen =
+			(stock_fullscreen_rect || split_fullscreen_rect) &&
 			(bitmap->width <= 16 || (fit_bounds && bounds.x1 >= 638 && bounds.y1 >= 478)) &&
 			halo_screen_width() > 640;
 		/* (the view's margins: the centring shift, on either side of the
@@ -8334,10 +8521,10 @@ static void widget_instance_render_recursive(
 			/* widen the clip by the same amount (it is offset-shifted but
 			 * still 640-wide at the edges) so the dim is not clipped back
 			 * to the centered columns */
-			if (clip->x0 <= 0)
-				clip->x0 -= (short)extra;
-			if (clip->x1 >= design_right)
-				clip->x1 = (short)(clip->x1 + extra);
+			if (clip->x0 <= 0 && clip->x0 > (short)(-extra))
+				clip->x0 = (short)(-extra);
+			if (clip->x1 >= design_right && clip->x1 < (short)(design_right + extra))
+				clip->x1 = (short)(design_right + extra);
 		}
 		if (TEST_FLAG(definition->flags, _widget_flash_background_bitmap_bit))
 		{
@@ -8535,9 +8722,12 @@ void render_ui_widgets_postgame(
 		}
 		if (should_render)
 		{
-			bounds.x0 = 0;
+			long ui_extra = (local_player_count() <= 1 && halo_screen_width() > 640) ?
+				halo_screen_ui_offset_current() : 0L;
+
+			bounds.x0 = (short)(-ui_extra);
 			bounds.y0 = 0;
-			bounds.x1 = window_bounds->x1 - window_bounds->x0;
+			bounds.x1 = (short)((window_bounds->x1 - window_bounds->x0) + ui_extra);
 			bounds.y1 = window_bounds->y1 - window_bounds->y0;
 			widget_instance_render_recursive(
 				widget_globals.active_widgets[widget_index],
@@ -8636,10 +8826,12 @@ void render_ui_widgets(
 			if (should_render)
 			{
 				point2d offset;
+				long ui_extra = (local_player_count() <= 1 && halo_screen_width() > 640) ?
+					halo_screen_ui_offset_current() : 0L;
 
-				bounds.x0 = 0;
+				bounds.x0 = (short)(-ui_extra);
 				bounds.y0 = 0;
-				bounds.x1 = window_bounds->x1 - window_bounds->x0;
+				bounds.x1 = (short)((window_bounds->x1 - window_bounds->x0) + ui_extra);
 				bounds.y1 = window_bounds->y1 - window_bounds->y0;
 				offset.x = 0;
 				offset.y = 0;

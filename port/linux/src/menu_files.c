@@ -1166,6 +1166,48 @@ static void read_override(struct reader *reader, const XML_Char **attributes)
 	s_overrides[s_override_count++] = ov;
 }
 
+static void menu_frame_ensure_png_dims(struct halo_menu_frame *fr, char const *png_path)
+{
+	unsigned long sz = 0;
+	unsigned char const *d = NULL;
+	unsigned char *owned = NULL;
+
+	if (!fr)
+		return;
+	if (fr->width > 0 && fr->height > 0)
+	{
+		if (fr->width > 4096) fr->width = 4096;
+		if (fr->height > 4096) fr->height = 4096;
+		return;
+	}
+	if (png_path && png_path[0] && path_inside_folder(png_path))
+	{
+		d = file_data(png_path, &sz);
+		if (!d)
+		{
+			owned = ui_theme_read_file(png_path, &sz);
+			d = owned;
+		}
+	}
+	if (d && sz >= 24 && memcmp(d, "\x89PNG\r\n\x1a\n", 8) == 0)
+	{
+		unsigned long pw = ((unsigned long)d[16] << 24) | ((unsigned long)d[17] << 16) |
+			((unsigned long)d[18] << 8) | (unsigned long)d[19];
+		unsigned long ph = ((unsigned long)d[20] << 24) | ((unsigned long)d[21] << 16) |
+			((unsigned long)d[22] << 8) | (unsigned long)d[23];
+
+		if (pw >= 1 && ph >= 1)
+		{
+			fr->width = (long)(pw > 4096 ? 4096 : pw);
+			fr->height = (long)(ph > 4096 ? 4096 : ph);
+		}
+	}
+	if (owned)
+		free(owned);
+	if (fr->width <= 0) fr->width = 256;
+	if (fr->height <= 0) fr->height = 256;
+}
+
 static void apply_overrides(struct reader *reader)
 {
 	struct halo_menus *menus = &reader->menus;
@@ -1191,6 +1233,7 @@ static void apply_overrides(struct reader *reader)
 						if (ov->png) { fr->png = ov->png; fr->map = NULL; menus->bitmaps[i].fit_bounds = 1; }
 						if (ov->has_width && ov->width > 0) { fr->width = ov->width; menus->bitmaps[i].fit_bounds = 1; }
 						if (ov->has_height && ov->height > 0) { fr->height = ov->height; menus->bitmaps[i].fit_bounds = 1; }
+						if (ov->png) menu_frame_ensure_png_dims(fr, fr->png);
 					}
 					break;
 				}
@@ -1280,8 +1323,9 @@ static void apply_overrides(struct reader *reader)
 							bmp.file = ov->widget;
 							bmp.line = 1;
 							fr.png = ov->png;
-							fr.width = w->width > 0 ? w->width : 256;
-							fr.height = w->height > 0 ? w->height : 64;
+							fr.width = w->width > 0 ? (w->width > 4096 ? 4096 : w->width) : 0;
+							fr.height = w->height > 0 ? (w->height > 4096 ? 4096 : w->height) : 0;
+							menu_frame_ensure_png_dims(&fr, fr.png);
 							fg = grow(reader, menus->frames, menus->frame_count, sizeof(*menus->frames));
 							if (fg)
 							{
@@ -1381,6 +1425,7 @@ static void apply_overrides(struct reader *reader)
 						fr->png = copy(bpath);
 						fr->map = NULL;
 						menus->bitmaps[i].fit_bounds = 1;
+						menu_frame_ensure_png_dims(fr, fr->png);
 					}
 					break;
 				}
@@ -1773,6 +1818,123 @@ void halo_menus_art_register(void const *texture, char const *png)
 	art_serial++;
 #endif
 	art_filter[art_filter_bit(data) >> 3] |= (unsigned char)(1 << (art_filter_bit(data) & 7));
+}
+
+void halo_menus_art_register_bytes(void const *texture, char const *png_key,
+	unsigned char const *png_data, unsigned long png_size)
+{
+	unsigned long data;
+	unsigned char *copy_buf;
+	long index;
+
+	if (!texture || !png_key || !png_key[0] || !png_data || !png_size || !path_inside_folder(png_key))
+		return;
+	copy_buf = malloc(png_size);
+	if (!copy_buf)
+		return;
+	memcpy(copy_buf, png_data, png_size);
+	if (file_add(png_key, copy_buf, png_size, 1) < 0)
+		return;
+
+	data = ((const unsigned long *)texture)[1];
+	for (index = 0; index < art_count; index++)
+	{
+		if (art[index].data == data)
+			break;
+	}
+	if (index == art_count)
+	{
+		if (art_count == MAXIMUM_ART)
+			return;
+		art_count++;
+	}
+	else
+	{
+		free(art[index].png);
+		if (art[index].texture)
+		{
+			xgpu_gl_texture_deleted(art[index].texture);
+			glDeleteTextures(1, &art[index].texture);
+		}
+	}
+	memset(&art[index], 0, sizeof(art[index]));
+	art[index].data = data;
+	art[index].png = strdup(png_key);
+#if defined(HALO_SWITCH) || defined(HALO_ANDROID) || defined(HALO_PS5)
+	art_serial++;
+#endif
+	art_filter[art_filter_bit(data) >> 3] |= (unsigned char)(1 << (art_filter_bit(data) & 7));
+}
+
+void halo_menus_art_unregister(void const *texture)
+{
+	unsigned long data;
+	long index;
+
+	if (!texture)
+		return;
+	data = ((const unsigned long *)texture)[1];
+	for (index = 0; index < art_count; index++)
+	{
+		if (art[index].data == data)
+			break;
+	}
+	if (index == art_count)
+		return;
+	free(art[index].png);
+	if (art[index].texture)
+	{
+		xgpu_gl_texture_deleted(art[index].texture);
+		glDeleteTextures(1, &art[index].texture);
+	}
+	art[index] = art[--art_count];
+	memset(art_filter, 0, sizeof(art_filter));
+	for (index = 0; index < art_count; index++)
+		art_filter[art_filter_bit(art[index].data) >> 3] |=
+			(unsigned char)(1 << (art_filter_bit(art[index].data) & 7));
+#if defined(HALO_SWITCH) || defined(HALO_ANDROID) || defined(HALO_PS5)
+	art_serial++;
+#endif
+}
+
+unsigned char *halo_menus_art_copy_png_bytes(void const *texture,
+	unsigned long *out_size, char *out_name, unsigned long out_name_cap)
+{
+	unsigned long data;
+	long index;
+	unsigned long sz = 0;
+	const unsigned char *bytes;
+	unsigned char *out;
+
+	if (out_size) *out_size = 0;
+	if (out_name && out_name_cap) out_name[0] = 0;
+	if (!texture)
+		return NULL;
+	data = ((const unsigned long *)texture)[1];
+	for (index = 0; index < art_count; index++)
+	{
+		if (art[index].data == data)
+			break;
+	}
+	if (index == art_count || !art[index].png || strncmp(art[index].png, "launchpad:", 10) == 0)
+		return NULL;
+	bytes = file_data(art[index].png, &sz);
+	if (!bytes || !sz)
+		return NULL;
+	out = malloc(sz);
+	if (!out)
+		return NULL;
+	memcpy(out, bytes, sz);
+	if (out_size)
+		*out_size = sz;
+	if (out_name && out_name_cap)
+	{
+		char const *base = strrchr(art[index].png, '/');
+		char const *bs = strrchr(art[index].png, '\\');
+		if (bs && (!base || bs > base)) base = bs;
+		snprintf(out_name, (size_t)out_name_cap, "%s", base ? (base + 1) : art[index].png);
+	}
+	return out;
 }
 
 int halo_menus_art_is_disk_override(char const *png)

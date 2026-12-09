@@ -1600,6 +1600,61 @@ int platform_pick_png_file(int start_dialog, char *out_path, unsigned long out_s
 	return 0;
 }
 
+static struct
+{
+	SDL_AtomicInt state; /* 0 = idle, 1 = waiting, 2 = picked, 3 = cancelled */
+	char path[1024];
+} s_png_saver;
+
+static void SDLCALL ui_png_file_saved(void *userdata, const char * const *files, int filter)
+{
+	(void)userdata;
+	(void)filter;
+	if (files && files[0])
+	{
+		snprintf(s_png_saver.path, sizeof(s_png_saver.path), "%s", files[0]);
+		SDL_SetAtomicInt(&s_png_saver.state, 2);
+	}
+	else
+	{
+		s_png_saver.path[0] = 0;
+		SDL_SetAtomicInt(&s_png_saver.state, 3);
+	}
+}
+
+int platform_save_png_file(int start_dialog, char const *default_name, char *out_path, unsigned long out_size)
+{
+	static const SDL_DialogFileFilter filters[] =
+	{
+		{ "PNG images", "png" },
+		{ "All files", "*" },
+	};
+	int st;
+
+	if (start_dialog)
+	{
+		s_png_saver.path[0] = 0;
+		SDL_SetAtomicInt(&s_png_saver.state, 1);
+		SDL_ShowSaveFileDialog(ui_png_file_saved, NULL, platform_window, filters, 2,
+			(default_name && default_name[0]) ? default_name : "exported_ui.png");
+		return 0;
+	}
+	st = SDL_GetAtomicInt(&s_png_saver.state);
+	if (st == 2)
+	{
+		if (out_path && out_size)
+			snprintf(out_path, (size_t)out_size, "%s", s_png_saver.path);
+		SDL_SetAtomicInt(&s_png_saver.state, 0);
+		return 1;
+	}
+	if (st == 3)
+	{
+		SDL_SetAtomicInt(&s_png_saver.state, 0);
+		return -1;
+	}
+	return 0;
+}
+
 int platform_ui_pointer_left_down(void)
 {
 	return (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK) != 0 ? 1 : 0;
@@ -1608,6 +1663,15 @@ int platform_ui_pointer_left_down(void)
 int platform_pick_png_file(int start_dialog, char *out_path, unsigned long out_size)
 {
 	(void)start_dialog;
+	if (out_path && out_size)
+		out_path[0] = 0;
+	return -1;
+}
+
+int platform_save_png_file(int start_dialog, char const *default_name, char *out_path, unsigned long out_size)
+{
+	(void)start_dialog;
+	(void)default_name;
 	if (out_path && out_size)
 		out_path[0] = 0;
 	return -1;

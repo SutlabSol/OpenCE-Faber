@@ -17539,8 +17539,77 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 		}
 
 		/* Top-Right FABER logo: right under nameplate in top-right, else snaps right up to top-right corner */
-		faber_tag = tag_loaded(BITMAP_GROUP_TAG, "pc\\main_menu\\faber_logo");
-		faber_bmp = (faber_tag != NONE) ? bitmap_group_try_and_get_bitmap(faber_tag, 0) : NULL;
+		{
+			extern struct bitmap_data *ui_live_editor_faber_logo_preview(void);
+			static struct bitmap_data s_faber_logo_custom;
+			static int s_faber_logo_custom_active = 0;
+			static unsigned long s_faber_logo_custom_gen = 0;
+			static char s_faber_logo_custom_path[128];
+			unsigned long cur_theme_gen = ui_theme_generation();
+			char const *want_png = (ov_logo && ov_logo->png[0]) ? ov_logo->png : "";
+
+			if (s_faber_logo_custom_active &&
+				(s_faber_logo_custom_gen != cur_theme_gen || strcmp(s_faber_logo_custom_path, want_png) != 0))
+			{
+				if (s_faber_logo_custom.hardware_format)
+					halo_menus_art_unregister(s_faber_logo_custom.hardware_format);
+				rasterizer_bitmap_delete(&s_faber_logo_custom);
+				memset(&s_faber_logo_custom, 0, sizeof(s_faber_logo_custom));
+				s_faber_logo_custom_active = 0;
+				s_faber_logo_custom_path[0] = 0;
+			}
+			faber_bmp = ui_live_editor_faber_logo_preview();
+			if (!faber_bmp && want_png[0])
+			{
+				if (!s_faber_logo_custom_active)
+				{
+					unsigned long psz = 0;
+					unsigned char *pdata = ui_theme_read_file(want_png, &psz);
+					if (!pdata && strncmp(want_png, "menus/", 6) != 0)
+					{
+						char alt[160];
+						snprintf(alt, sizeof(alt), "menus/%s", want_png);
+						pdata = ui_theme_read_file(alt, &psz);
+					}
+					if (pdata && psz >= 24 && memcmp(pdata, "\x89PNG\r\n\x1a\n", 8) == 0)
+					{
+						unsigned long pw = ((unsigned long)pdata[16] << 24) | ((unsigned long)pdata[17] << 16) |
+							((unsigned long)pdata[18] << 8) | (unsigned long)pdata[19];
+						unsigned long ph = ((unsigned long)pdata[20] << 24) | ((unsigned long)pdata[21] << 16) |
+							((unsigned long)pdata[22] << 8) | (unsigned long)pdata[23];
+						memset(&s_faber_logo_custom, 0, sizeof(s_faber_logo_custom));
+						s_faber_logo_custom.signature = BITMAP_GROUP_TAG;
+						s_faber_logo_custom.width = 4;
+						s_faber_logo_custom.height = 4;
+						s_faber_logo_custom.depth = 1;
+						s_faber_logo_custom.type = 0; /* _bitmap_type_2d */
+						s_faber_logo_custom.format = 11; /* _bitmap_format_a8r8g8b8 */
+						s_faber_logo_custom.flags = FLAG(0); /* _bitmap_has_power_of_two_dimensions_bit */
+						s_faber_logo_custom.tag_index = NONE;
+						s_faber_logo_custom.cache_block_index = NONE;
+						if (rasterizer_bitmap_new(&s_faber_logo_custom) && s_faber_logo_custom.hardware_format)
+						{
+							s_faber_logo_custom.width = (short)PIN((long)pw, 1L, 4096L);
+							s_faber_logo_custom.height = (short)PIN((long)ph, 1L, 4096L);
+							halo_menus_art_register_bytes(s_faber_logo_custom.hardware_format,
+								"live_preview/faber_logo_saved.png", pdata, psz);
+							s_faber_logo_custom_active = 1;
+							s_faber_logo_custom_gen = cur_theme_gen;
+							snprintf(s_faber_logo_custom_path, sizeof(s_faber_logo_custom_path), "%s", want_png);
+						}
+					}
+					if (pdata)
+						free(pdata);
+				}
+				if (s_faber_logo_custom_active)
+					faber_bmp = &s_faber_logo_custom;
+			}
+			if (!faber_bmp)
+			{
+				faber_tag = tag_loaded(BITMAP_GROUP_TAG, "pc\\main_menu\\faber_logo");
+				faber_bmp = (faber_tag != NONE) ? bitmap_group_try_and_get_bitmap(faber_tag, 0) : NULL;
+			}
+		}
 		if (faber_bmp)
 		{
 			short logo_w = (ov_logo && ov_logo->has_w && ov_logo->w >= 24) ? ov_logo->w : (short)104;

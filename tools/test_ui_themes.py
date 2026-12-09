@@ -71,11 +71,11 @@ def _http_request(url: str, method: str = "GET", payload: dict | None = None) ->
 
 def test_source_invariants_and_version_bump():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.28.0"' in eng_h
+    assert '#define FORGE_VERSION_STRING "2.28.1"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
-    assert '\\"client_version\\": \\"2.28.0\\"' in stats_c or '"client_version": "2.28.0"' in stats_c
+    assert '\\"client_version\\": \\"2.28.1\\"' in stats_c or '"client_version": "2.28.1"' in stats_c
 
     png_h = (ROOT / "port/linux/src/png_decode.h").read_text(encoding="utf-8")
     png_c = (ROOT / "port/linux/src/png_decode.c").read_text(encoding="utf-8")
@@ -585,3 +585,49 @@ def test_v2280_categorized_theme_pack_fallback_live_align_undo_and_ui_label(tmp_
     up = svc.upload_asset("custom_kit", "01_logos_and_headers", "logo_test.png", base64.b64encode(tiny_png).decode("ascii"))
     assert up["rel_path"] == "01_logos_and_headers/logo_test.png"
     assert (tdir / "01_logos_and_headers/logo_test.png").is_file()
+
+
+def test_v2281_live_png_preview_import_export_unsaved_warning_and_widescreen_edit():
+    menus_h = (ROOT / "port/linux/include/halo_menus.h").read_text(encoding="utf-8")
+    menu_files_c = (ROOT / "port/linux/src/menu_files.c").read_text(encoding="utf-8")
+    for sym in (
+        "halo_menus_art_register_bytes",
+        "halo_menus_art_unregister",
+        "halo_menus_art_copy_png_bytes",
+    ):
+        assert sym in menus_h and sym in menu_files_c
+    assert "menu_frame_ensure_png_dims(" in menu_files_c
+
+    plat_h = (ROOT / "port/linux/src/platform.h").read_text(encoding="utf-8")
+    sdl_c = (ROOT / "port/linux/src/sdl_platform.c").read_text(encoding="utf-8")
+    assert "platform_save_png_file(" in plat_h
+    assert "SDL_ShowSaveFileDialog(" in sdl_c
+
+    ui_w = (ROOT / "source/interface/ui_widget.c").read_text(encoding="utf-8")
+    for sym in (
+        "ui_widget_live_set_preview_png",
+        "ui_widget_live_clear_preview_png",
+        "ui_widget_live_clear_all_previews",
+        "ui_widget_live_extended_description",
+        "ui_widget_live_get_bitmap_texture",
+        "bounds.x0 = (short)(-ui_extra);",
+    ):
+        assert sym in ui_w
+
+    live_c = (ROOT / "port/linux/game/ui_live_editor.c").read_text(encoding="utf-8")
+    for marker in (
+        '"IMPORT PNG"',
+        '"EXPORT PNG"',
+        '"UNSAVED UI CHANGES"',
+        '"SAVE & EXIT"',
+        '"DISCARD"',
+        '"CANCEL"',
+        "ed_is_dirty(",
+        "ed_discard_all(",
+        "ui_widget_live_extended_description(",
+        "is_root_screen",
+    ):
+        assert marker in live_c
+
+    mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
+    assert "ui_live_editor_faber_logo_preview" in mf_c

@@ -4,22 +4,28 @@ UI_LIVE_EDITOR.C
 In-Engine Live UI Forge Mode ([F7]) for FaberCE UI & HUD Theme Customization.
 Supports:
 - Menu Mode over live 3D ui.map (and in-game Pause Menu): click/drag/resize
-  any menu widget, nudge with arrows, cycle text color, swap PNG, toggle
-  visibility, and save to menus/overrides.xml.
+  any menu widget (including Settings panels & root backdrops), nudge with
+  arrows, cycle text color/alignment, snap horizontally (including widescreen
+  wings), import/export PNGs with instant unsaved preview, undo up to 64 edits,
+  and warn before discarding unsaved edits on close.
 - HUD & Overlays Mode in-game: select any drawn HUD panel or overlay (plus
   hidden elements via Prev/Next), drag offsets, cycle anchors (TL/TR/BL/BR/C),
-  adjust scale, cycle tint, swap HUD PNG, hide/show, and save to
-  hud/hud_layout.xml + overlays/overlays.xml.
+  adjust scale, cycle tint, import HUD PNG, hide/show, undo, and save to
+  05_hud/hud_layout.xml + overlays/overlays.xml.
 */
 
 #include "cseries.h"
+#include "bitmaps/bitmap_group.h"
+#include "bitmaps/bitmaps.h"
 #include "input/input.h"
 #include "main/console.h"
+#include "rasterizer/xbox/rasterizer_xbox_hardware_bitmaps.h"
 #include "render/render.h"
 #include "tag_files/tag_groups.h"
 #include "text/draw_string.h"
 #include "text/font_group.h"
 
+#include "halo_menus.h"
 #include "halo_ui_pointer.h"
 #include "halo_ui_theme.h"
 #include "../src/platform.h"
@@ -43,27 +49,37 @@ extern struct widget_instance *ui_widget_port_active_screen(void);
 extern boolean ui_widget_live_info(struct widget_instance *w, long *def_tag, char const **name_out,
 	short *x_off, short *y_off, boolean *visible_out, rectangle2d *bounds_out,
 	real_argb_color *text_color_out, struct widget_instance **child_out, struct widget_instance **next_out);
+extern struct widget_instance *ui_widget_live_extended_description(struct widget_instance *w);
 extern void ui_widget_live_apply(struct widget_instance *w, short x_off, short y_off, boolean visible,
 	rectangle2d const *bounds, real_argb_color const *text_color);
 extern short ui_widget_live_get_justification(struct widget_instance *w);
 extern void ui_widget_live_set_justification(struct widget_instance *w, short justification);
+extern boolean ui_widget_live_set_preview_png(struct widget_instance *w,
+	unsigned char const *png_data, unsigned long png_size, unsigned long width, unsigned long height);
+extern void ui_widget_live_clear_preview_png(struct widget_instance *w);
+extern void ui_widget_live_clear_all_previews(void);
+extern void const *ui_widget_live_get_bitmap_texture(struct widget_instance *w, short *out_w, short *out_h);
 extern void draw_quad(rectangle2d *rectangle, pixel32 color);
 extern long halo_screen_width(void);
+extern long halo_screen_ui_offset_current(void);
 extern long ui_theme_font(boolean large);
 extern int g_forge_session_enabled;
 extern int platform_pick_png_file(int start_dialog, char *out_path, unsigned long out_size);
+extern int platform_save_png_file(int start_dialog, char const *default_name, char *out_path, unsigned long out_size);
 extern int platform_ui_pointer_left_down(void);
 extern unsigned long system_milliseconds(void);
 extern FILE *platform_fopen_host(const char *path, const char *mode);
 
 #define ED_MAX_WIDGETS 128
-#define ED_MAX_BTNS 20
+#define ED_MAX_BTNS 24
 #define ED_MAX_UNDO 64
+#define ED_MAX_BLOBS 64
 
 struct ed_widget_entry
 {
 	struct widget_instance *inst;
 	int is_menu_overlay;
+	int is_root_screen;
 	char widget_id[160];
 	short x_off, y_off;
 	boolean visible;
@@ -86,13 +102,33 @@ struct ed_toolbar_btn
 	int action;
 };
 
+struct ed_png_blob
+{
+	char target_id[160];
+	char rel_path[160];
+	char filename[128];
+	unsigned char *bytes;
+	unsigned long size;
+	unsigned long width;
+	unsigned long height;
+	int is_hud;
+	int is_overlay;
+};
+
+struct ed_active_blob_ref
+{
+	char target_id[160];
+	int blob_idx;
+};
+
 enum
 {
 	_ed_act_mode = 0,
 	_ed_act_prev,
 	_ed_act_next,
 	_ed_act_grid_or_anchor,
-	_ed_act_scale_or_swap,
+	_ed_act_scale_or_import,
+	_ed_act_export_png,
 	_ed_act_color,
 	_ed_act_align,
 	_ed_act_snap,
@@ -102,7 +138,10 @@ enum
 	_ed_act_save,
 	_ed_act_close,
 	_ed_act_new_theme,
-	_ed_act_reset_default
+	_ed_act_reset_default,
+	_ed_act_modal_save,
+	_ed_act_modal_discard,
+	_ed_act_modal_cancel
 };
 
 enum
@@ -122,6 +161,7 @@ struct ed_undo_entry
 	rectangle2d bounds;
 	real_argb_color text_color;
 	short justification;
+	int prev_blob_idx;
 	int had_override;
 	struct ui_theme_menu_widget_edit menu_snap;
 	struct ui_theme_overlay_override overlay_snap;
@@ -132,6 +172,13 @@ static int s_active = 0;
 static int s_grid_snap = 1;
 static int s_picking_png = 0;
 static int s_picking_is_hud = 0;
+static int s_saving_png = 0;
+static int s_confirm_close = 0;
+static short s_hover_x = -1000;
+static short s_hover_y = -1000;
+
+static unsigned char *s_export_buf = NULL;
+static unsigned long s_export_size = 0;
 
 static struct ed_widget_entry s_widgets[ED_MAX_WIDGETS];
 static long s_widget_count = 0;
@@ -151,6 +198,16 @@ static unsigned long s_status_until = 0;
 
 static struct ed_undo_entry s_undo_stack[ED_MAX_UNDO];
 static long s_undo_count = 0;
+static long s_saved_undo_depth = 0;
+static int s_dirty_overflow = 0;
+
+static struct ed_png_blob s_png_blobs[ED_MAX_BLOBS];
+static long s_png_blob_count = 0;
+static struct ed_active_blob_ref s_active_blobs[ED_MAX_BLOBS];
+static long s_active_blob_count = 0;
+
+static struct bitmap_data s_faber_logo_preview;
+static int s_faber_logo_preview_active = 0;
 
 static struct ed_toolbar_btn s_btns[ED_MAX_BTNS];
 static int s_btn_count = 0;
@@ -175,11 +232,183 @@ static void ed_set_status(char const *msg)
 	s_status_until = system_milliseconds() + 4500UL;
 }
 
+static int ed_is_dirty(void)
+{
+	return (s_undo_count != s_saved_undo_depth) || (s_dirty_overflow != 0);
+}
+
+static void ed_clear_export_buf(void)
+{
+	if (s_export_buf)
+	{
+		free(s_export_buf);
+		s_export_buf = NULL;
+	}
+	s_export_size = 0;
+}
+
+static void ed_clear_faber_logo_preview(void)
+{
+	if (s_faber_logo_preview_active)
+	{
+		if (s_faber_logo_preview.hardware_format)
+			halo_menus_art_unregister(s_faber_logo_preview.hardware_format);
+		rasterizer_bitmap_delete(&s_faber_logo_preview);
+		memset(&s_faber_logo_preview, 0, sizeof(s_faber_logo_preview));
+		s_faber_logo_preview_active = 0;
+	}
+}
+
+static void ed_set_faber_logo_preview_blob(int blob_idx)
+{
+	if (blob_idx < 0 || blob_idx >= s_png_blob_count || !s_png_blobs[blob_idx].bytes)
+	{
+		ed_clear_faber_logo_preview();
+		return;
+	}
+	{
+		struct ed_png_blob const *b = &s_png_blobs[blob_idx];
+		if (!s_faber_logo_preview_active)
+		{
+			memset(&s_faber_logo_preview, 0, sizeof(s_faber_logo_preview));
+			s_faber_logo_preview.signature = BITMAP_GROUP_TAG;
+			s_faber_logo_preview.width = 4;
+			s_faber_logo_preview.height = 4;
+			s_faber_logo_preview.depth = 1;
+			s_faber_logo_preview.type = 0; /* _bitmap_type_2d */
+			s_faber_logo_preview.format = 11; /* _bitmap_format_a8r8g8b8 */
+			s_faber_logo_preview.flags = FLAG(0); /* _bitmap_has_power_of_two_dimensions_bit */
+			s_faber_logo_preview.tag_index = NONE;
+			s_faber_logo_preview.cache_block_index = NONE;
+			if (!rasterizer_bitmap_new(&s_faber_logo_preview) || !s_faber_logo_preview.hardware_format)
+			{
+				memset(&s_faber_logo_preview, 0, sizeof(s_faber_logo_preview));
+				return;
+			}
+			s_faber_logo_preview_active = 1;
+		}
+		s_faber_logo_preview.width = (short)PIN((long)b->width, 1L, 4096L);
+		s_faber_logo_preview.height = (short)PIN((long)b->height, 1L, 4096L);
+		halo_menus_art_register_bytes(s_faber_logo_preview.hardware_format,
+			"live_preview/faber_logo_live.png", b->bytes, b->size);
+	}
+}
+
+struct bitmap_data *ui_live_editor_faber_logo_preview(void)
+{
+	return s_faber_logo_preview_active ? &s_faber_logo_preview : NULL;
+}
+
+static int ed_find_active_blob(char const *target_id)
+{
+	long i;
+
+	if (!target_id || !target_id[0])
+		return -1;
+	for (i = 0; i < s_active_blob_count; i++)
+	{
+		if (!ED_STRCASECMP(s_active_blobs[i].target_id, target_id))
+			return s_active_blobs[i].blob_idx;
+	}
+	return -1;
+}
+
+static void ed_set_active_blob(char const *target_id, int blob_idx)
+{
+	long i;
+
+	if (!target_id || !target_id[0])
+		return;
+	for (i = 0; i < s_active_blob_count; i++)
+	{
+		if (!ED_STRCASECMP(s_active_blobs[i].target_id, target_id))
+		{
+			s_active_blobs[i].blob_idx = blob_idx;
+			return;
+		}
+	}
+	if (blob_idx >= 0 && s_active_blob_count < ED_MAX_BLOBS)
+	{
+		snprintf(s_active_blobs[s_active_blob_count].target_id,
+			sizeof(s_active_blobs[s_active_blob_count].target_id), "%s", target_id);
+		s_active_blobs[s_active_blob_count].blob_idx = blob_idx;
+		s_active_blob_count++;
+	}
+}
+
+static int ed_blob_add(char const *target_id, char const *rel_path, char const *filename,
+	unsigned char const *bytes, unsigned long size, unsigned long w, unsigned long h, int is_hud, int is_overlay)
+{
+	int slot_idx;
+	struct ed_png_blob *b;
+	unsigned char *copy_buf;
+
+	if (!bytes || !size)
+		return -1;
+	copy_buf = (unsigned char *)malloc(size);
+	if (!copy_buf)
+		return -1;
+	memcpy(copy_buf, bytes, size);
+	if (s_png_blob_count >= ED_MAX_BLOBS)
+	{
+		long i;
+		free(s_png_blobs[0].bytes);
+		for (i = 0; i + 1 < s_png_blob_count; i++)
+			s_png_blobs[i] = s_png_blobs[i + 1];
+		s_png_blob_count--;
+		for (i = 0; i < s_active_blob_count; i++)
+		{
+			if (s_active_blobs[i].blob_idx == 0)
+				s_active_blobs[i].blob_idx = -1;
+			else if (s_active_blobs[i].blob_idx > 0)
+				s_active_blobs[i].blob_idx--;
+		}
+		for (i = 0; i < s_undo_count; i++)
+		{
+			if (s_undo_stack[i].prev_blob_idx == 0)
+				s_undo_stack[i].prev_blob_idx = -1;
+			else if (s_undo_stack[i].prev_blob_idx > 0)
+				s_undo_stack[i].prev_blob_idx--;
+		}
+	}
+	slot_idx = (int)s_png_blob_count++;
+	b = &s_png_blobs[slot_idx];
+	memset(b, 0, sizeof(*b));
+	snprintf(b->target_id, sizeof(b->target_id), "%s", target_id ? target_id : "");
+	snprintf(b->rel_path, sizeof(b->rel_path), "%s", rel_path ? rel_path : "");
+	snprintf(b->filename, sizeof(b->filename), "%s", filename ? filename : "imported.png");
+	b->bytes = copy_buf;
+	b->size = size;
+	b->width = w;
+	b->height = h;
+	b->is_hud = is_hud;
+	b->is_overlay = is_overlay;
+	return slot_idx;
+}
+
+static void ed_blobs_clear(void)
+{
+	long i;
+
+	for (i = 0; i < s_png_blob_count; i++)
+	{
+		if (s_png_blobs[i].bytes)
+			free(s_png_blobs[i].bytes);
+	}
+	memset(s_png_blobs, 0, sizeof(s_png_blobs));
+	s_png_blob_count = 0;
+	memset(s_active_blobs, 0, sizeof(s_active_blobs));
+	s_active_blob_count = 0;
+	ed_clear_faber_logo_preview();
+}
+
 static struct ed_undo_entry *ed_undo_alloc_slot(void)
 {
 	if (s_undo_count >= ED_MAX_UNDO)
 	{
 		long i;
+		if (s_saved_undo_depth < s_undo_count)
+			s_dirty_overflow = 1;
 		for (i = 0; i + 1 < s_undo_count; i++)
 			s_undo_stack[i] = s_undo_stack[i + 1];
 		s_undo_count--;
@@ -196,6 +425,7 @@ static void ed_undo_push_menu(struct ed_widget_entry const *e)
 	u = ed_undo_alloc_slot();
 	memset(u, 0, sizeof(*u));
 	snprintf(u->id, sizeof(u->id), "%s", e->widget_id);
+	u->prev_blob_idx = ed_find_active_blob(e->widget_id);
 	if (e->is_menu_overlay)
 	{
 		struct ui_theme_overlay_override const *ov = ui_theme_overlay_get(e->widget_id);
@@ -229,6 +459,7 @@ static void ed_undo_push_hud(struct ed_hud_candidate const *c)
 	u = ed_undo_alloc_slot();
 	memset(u, 0, sizeof(*u));
 	snprintf(u->id, sizeof(u->id), "%s", c->id);
+	u->prev_blob_idx = ed_find_active_blob(c->id);
 	if (c->is_overlay)
 	{
 		struct ui_theme_overlay_override const *ov = ui_theme_overlay_get(c->id);
@@ -258,6 +489,7 @@ static void ed_undo_pop(void)
 		return;
 	}
 	u = s_undo_stack[--s_undo_count];
+	ed_set_active_blob(u.id, u.prev_blob_idx);
 	if (u.kind == _ed_undo_menu_widget)
 	{
 		long i;
@@ -273,6 +505,15 @@ static void ed_undo_pop(void)
 				s_widgets[i].text_color = u.text_color;
 				ui_widget_live_apply(s_widgets[i].inst, u.x_off, u.y_off, u.visible, &u.bounds, &u.text_color);
 				ui_widget_live_set_justification(s_widgets[i].inst, u.justification);
+				if (u.prev_blob_idx >= 0 && u.prev_blob_idx < s_png_blob_count && s_png_blobs[u.prev_blob_idx].bytes)
+				{
+					struct ed_png_blob const *b = &s_png_blobs[u.prev_blob_idx];
+					ui_widget_live_set_preview_png(s_widgets[i].inst, b->bytes, b->size, b->width, b->height);
+				}
+				else
+				{
+					ui_widget_live_clear_preview_png(s_widgets[i].inst);
+				}
 				s_selected_widget = i;
 				break;
 			}
@@ -281,6 +522,8 @@ static void ed_undo_pop(void)
 	else if (u.kind == _ed_undo_menu_overlay || u.kind == _ed_undo_overlay)
 	{
 		ui_theme_overlay_restore(u.id, u.had_override, &u.overlay_snap);
+		if (!ED_STRCASECMP(u.id, "faber_logo"))
+			ed_set_faber_logo_preview_blob(u.prev_blob_idx);
 	}
 	else if (u.kind == _ed_undo_hud)
 	{
@@ -305,7 +548,8 @@ static void ed_normalize_widget_name(char const *raw, char *out, size_t cap)
 	out[i] = 0;
 }
 
-static void ed_collect_widgets_rec(struct widget_instance *w, short parent_x, short parent_y)
+static void ed_collect_widgets_rec(struct widget_instance *w, struct widget_instance *root_screen,
+	short parent_x, short parent_y)
 {
 	while (w && s_widget_count < ED_MAX_WIDGETS)
 	{
@@ -314,7 +558,7 @@ static void ed_collect_widgets_rec(struct widget_instance *w, short parent_x, sh
 		boolean visible = TRUE;
 		rectangle2d bounds;
 		real_argb_color tc;
-		struct widget_instance *child = NULL, *next = NULL;
+		struct widget_instance *child = NULL, *next = NULL, *ext = NULL;
 
 		if (ui_widget_live_info(w, NULL, &name, &x_off, &y_off, &visible, &bounds, &tc, &child, &next))
 		{
@@ -330,6 +574,7 @@ static void ed_collect_widgets_rec(struct widget_instance *w, short parent_x, sh
 				struct ed_widget_entry *e = &s_widgets[s_widget_count++];
 				e->inst = w;
 				e->is_menu_overlay = 0;
+				e->is_root_screen = (w == root_screen) ? 1 : 0;
 				ed_normalize_widget_name(name, e->widget_id, sizeof(e->widget_id));
 				e->x_off = x_off;
 				e->y_off = y_off;
@@ -341,8 +586,11 @@ static void ed_collect_widgets_rec(struct widget_instance *w, short parent_x, sh
 				e->screen_x1 = sx1;
 				e->screen_y1 = sy1;
 			}
+			ext = ui_widget_live_extended_description(w);
+			if (ext)
+				ed_collect_widgets_rec(ext, root_screen, parent_x, parent_y);
 			if (child)
-				ed_collect_widgets_rec(child, abs_x, abs_y);
+				ed_collect_widgets_rec(child, root_screen, abs_x, abs_y);
 		}
 		w = next;
 	}
@@ -372,6 +620,7 @@ static void ed_append_menu_overlays(void)
 			memset(e, 0, sizeof(*e));
 			e->inst = NULL;
 			e->is_menu_overlay = 1;
+			e->is_root_screen = 0;
 			snprintf(e->widget_id, sizeof(e->widget_id), "%s", id);
 			e->x_off = (ov && ov->has_x) ? ov->x : 0;
 			e->y_off = (ov && ov->has_y) ? ov->y : 0;
@@ -396,9 +645,8 @@ static void ed_refresh_hud_items(void)
 	s_hud_item_count = 0;
 	for (i = 0; i < rec_count && s_hud_item_count < 64; i++)
 	{
-		struct ed_hud_candidate *c = &s_hud_items[s_hud_item_count];
-		if (hud_theme_recorded_get(i, c->id, sizeof(c->id), &c->is_overlay, &c->x0, &c->y0, &c->x1, &c->y1))
-			s_hud_item_count++;
+		struct ed_hud_candidate *c = &s_hud_items[s_hud_item_count++];
+		hud_theme_recorded_get(i, c->id, sizeof(c->id), &c->is_overlay, &c->x0, &c->y0, &c->x1, &c->y1);
 	}
 	for (i = 0; i < (long)NUMBEROF(k_standard_hud_ids) && s_hud_item_count < 64; i++)
 	{
@@ -469,7 +717,7 @@ static void ed_handle_png_copy(char const *src_path, int is_hud)
 	unsigned char *rgba;
 	unsigned long pw = 0, ph = 0;
 	char const *base;
-	char rel[256];
+	char rel[160];
 
 	/* Use platform_fopen_host so real OS paths from SDL file picker are not mangled by Xbox path translation. */
 	f = platform_fopen_host(src_path, "rb");
@@ -510,15 +758,17 @@ static void ed_handle_png_copy(char const *src_path, int is_hud)
 	}
 	base = base ? (base + 1) : src_path;
 
-	ui_theme_ensure_editable_active(NULL, 0);
-	if (is_hud)
+	if (is_hud && s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
 	{
-		snprintf(rel, sizeof(rel), "hud/images/%s", base);
-		if (ui_theme_write_file(rel, buf, (unsigned long)sz) &&
-			s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
+		struct ed_hud_candidate *c = &s_hud_items[s_selected_hud];
+		int bidx;
+
+		snprintf(rel, sizeof(rel), "05_hud/%s", base);
+		bidx = ed_blob_add(c->id, rel, base, buf, (unsigned long)sz, pw, ph, 1, c->is_overlay);
+		if (bidx >= 0)
 		{
-			struct ed_hud_candidate *c = &s_hud_items[s_selected_hud];
 			ed_undo_push_hud(c);
+			ed_set_active_blob(c->id, bidx);
 			if (c->is_overlay)
 			{
 				struct ui_theme_overlay_override *ov = ui_theme_overlay_get_mut(c->id);
@@ -529,27 +779,89 @@ static void ed_handle_png_copy(char const *src_path, int is_hud)
 				struct ui_theme_hud_override *hv = ui_theme_hud_get_mut(c->id);
 				if (hv) snprintf(hv->png_override, sizeof(hv->png_override), "%s", rel);
 			}
-			ed_set_status("COPIED PNG INTO THEME HUD/IMAGES/");
+			ed_set_status("STAGED HUD PNG (CLICK SAVE TO APPLY & KEEP)");
 		}
 	}
-	else if (s_selected_widget >= 0 && s_selected_widget < s_widget_count)
+	else if (!is_hud && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
 	{
 		struct ed_widget_entry *e = &s_widgets[s_selected_widget];
-		snprintf(rel, sizeof(rel), "menus/custom/%s", base);
-		if (ui_theme_write_file(rel, buf, (unsigned long)sz))
+
+		if (e->is_menu_overlay)
 		{
-			struct ui_theme_menu_widget_edit *me;
-			ed_undo_push_menu(e);
-			me = ui_theme_menu_edit_get_mut(e->widget_id);
-			if (me)
+			if (!ED_STRCASECMP(e->widget_id, "faber_logo"))
 			{
-				me->has_png = 1;
-				snprintf(me->png, sizeof(me->png), "custom/%s", base);
+				int bidx;
+				snprintf(rel, sizeof(rel), "menus/custom/%s", base);
+				bidx = ed_blob_add(e->widget_id, rel, base, buf, (unsigned long)sz, pw, ph, 0, 1);
+				if (bidx >= 0)
+				{
+					struct ui_theme_overlay_override *ov;
+					ed_undo_push_menu(e);
+					ed_set_active_blob(e->widget_id, bidx);
+					ed_set_faber_logo_preview_blob(bidx);
+					ov = ui_theme_overlay_get_mut(e->widget_id);
+					if (ov) snprintf(ov->png, sizeof(ov->png), "%s", rel);
+					ed_set_status("PREVIEWING IMPORTED PNG (UNSAVED - CLICK SAVE TO KEEP)");
+				}
 			}
-			ed_set_status("SWAPPED PNG! PRESS [SAVE] TO APPLY");
+			else
+			{
+				ed_set_status("SELECT A MENU WIDGET OR FABER LOGO TO IMPORT PNG");
+			}
+		}
+		else
+		{
+			int bidx;
+			snprintf(rel, sizeof(rel), "menus/custom/%s", base);
+			bidx = ed_blob_add(e->widget_id, rel, base, buf, (unsigned long)sz, pw, ph, 0, 0);
+			if (bidx >= 0)
+			{
+				struct ui_theme_menu_widget_edit *me;
+				ed_undo_push_menu(e);
+				ed_set_active_blob(e->widget_id, bidx);
+				ui_widget_live_set_preview_png(e->inst, buf, (unsigned long)sz, pw, ph);
+				me = ui_theme_menu_edit_get_mut(e->widget_id);
+				if (me)
+				{
+					me->has_png = 1;
+					snprintf(me->png, sizeof(me->png), "custom/%s", base);
+				}
+				ed_set_status("PREVIEWING IMPORTED PNG (UNSAVED - CLICK SAVE TO KEEP)");
+			}
 		}
 	}
 	free(buf);
+}
+
+static void ed_handle_png_export_write(char const *raw_dst_path)
+{
+	char final_path[1088];
+	size_t len;
+	FILE *f;
+
+	if (!s_export_buf || !s_export_size || !raw_dst_path || !raw_dst_path[0])
+	{
+		ed_clear_export_buf();
+		return;
+	}
+	len = strlen(raw_dst_path);
+	if (len >= 4 && !ED_STRCASECMP(raw_dst_path + len - 4, ".png"))
+		snprintf(final_path, sizeof(final_path), "%s", raw_dst_path);
+	else
+		snprintf(final_path, sizeof(final_path), "%s.png", raw_dst_path);
+
+	f = platform_fopen_host(final_path, "wb");
+	if (f && fwrite(s_export_buf, 1, (size_t)s_export_size, f) == (size_t)s_export_size)
+	{
+		fclose(f);
+		ed_set_status("EXPORTED PNG SUCCESSFULLY");
+	}
+	else
+	{
+		if (f) fclose(f);
+		ed_set_status("FAILED WRITING EXPORTED PNG");
+	}
+	ed_clear_export_buf();
 }
 
 static void ed_record_menu_edit(struct ed_widget_entry const *e)
@@ -569,10 +881,13 @@ static void ed_record_menu_edit(struct ed_widget_entry const *e)
 	me->width = (long)(e->bounds.x1 - e->bounds.x0);
 	me->has_height = 1;
 	me->height = (long)(e->bounds.y1 - e->bounds.y0);
-	me->has_x = 1;
-	me->x = e->x_off;
-	me->has_y = 1;
-	me->y = e->y_off;
+	if (!e->is_root_screen)
+	{
+		me->has_x = 1;
+		me->x = e->x_off;
+		me->has_y = 1;
+		me->y = e->y_off;
+	}
 	me->has_hidden = 1;
 	me->hidden = e->visible ? 0 : 1;
 }
@@ -637,10 +952,10 @@ static void ed_scale_selected_hud(float delta_scale, short dw, short dh)
 			return;
 		if (dw != 0 || dh != 0)
 		{
-			long cur_w = ov->has_w ? ov->w : (long)(c->x1 - c->x0);
-			long cur_h = ov->has_h ? ov->h : (long)(c->y1 - c->y0);
-			if (cur_w < 16) cur_w = 120;
-			if (cur_h < 12) cur_h = 40;
+			long cur_w = (ov->has_w && ov->w > 0) ? ov->w : (long)(c->x1 - c->x0);
+			long cur_h = (ov->has_h && ov->h > 0) ? ov->h : (long)(c->y1 - c->y0);
+			if (cur_w < 16) cur_w = 160;
+			if (cur_h < 12) cur_h = 60;
 			ov->has_w = 1;
 			ov->w = MAX(16L, cur_w + (long)dw);
 			ov->has_h = 1;
@@ -678,7 +993,9 @@ static void ed_nudge_selected(short dx, short dy, int resize_mode)
 		{
 			struct ed_widget_entry *e = &s_widgets[s_selected_widget];
 			if (resize_mode)
+			{
 				ed_resize_menu_widget(e, 0, 0, dx, dy);
+			}
 			else if (e->is_menu_overlay)
 			{
 				struct ui_theme_overlay_override *ov = ui_theme_overlay_get_mut(e->widget_id);
@@ -689,6 +1006,16 @@ static void ed_nudge_selected(short dx, short dy, int resize_mode)
 					ov->has_y = 1;
 					ov->y = (short)(ov->y + dy);
 				}
+			}
+			else if (e->is_root_screen)
+			{
+				/* Move only the backdrop bounds, not all child widgets of the screen */
+				e->bounds.x0 = (short)(e->bounds.x0 + dx);
+				e->bounds.x1 = (short)(e->bounds.x1 + dx);
+				e->bounds.y0 = (short)(e->bounds.y0 + dy);
+				e->bounds.y1 = (short)(e->bounds.y1 + dy);
+				ui_widget_live_apply(e->inst, 0, 0, e->visible, &e->bounds, NULL);
+				ed_record_menu_edit(e);
 			}
 			else
 			{
@@ -730,24 +1057,110 @@ static void ed_nudge_selected(short dx, short dy, int resize_mode)
 	}
 }
 
+static void ed_save_all(int in_menu)
+{
+	char active_id[UI_THEME_ID_MAX];
+	long i;
+
+	ui_theme_ensure_editable_active(active_id, sizeof(active_id));
+	for (i = 0; i < s_active_blob_count; i++)
+	{
+		int bidx = s_active_blobs[i].blob_idx;
+		if (bidx >= 0 && bidx < s_png_blob_count && s_png_blobs[bidx].bytes && s_png_blobs[bidx].rel_path[0])
+		{
+			ui_theme_write_file(s_png_blobs[bidx].rel_path, s_png_blobs[bidx].bytes, s_png_blobs[bidx].size);
+		}
+	}
+	if (in_menu)
+	{
+		ui_theme_menu_edits_save_xml();
+		ui_theme_overlays_save_xml();
+	}
+	else
+	{
+		ui_theme_hud_save_xml();
+		ui_theme_overlays_save_xml();
+	}
+	ed_blobs_clear();
+	ui_widget_live_clear_all_previews();
+	s_undo_count = 0;
+	s_saved_undo_depth = 0;
+	s_dirty_overflow = 0;
+	s_confirm_close = 0;
+	ui_live_editor_reset_widgets();
+	ui_theme_request_reload();
+	ed_set_status("SAVED OVERRIDES & RELOADED THEME!");
+}
+
+static void ed_discard_all(void)
+{
+	while (s_undo_count > s_saved_undo_depth && s_undo_count > 0)
+		ed_undo_pop();
+	ed_blobs_clear();
+	ui_widget_live_clear_all_previews();
+	ui_theme_reload_all_configs();
+	if (s_dirty_overflow)
+		ui_theme_request_reload();
+	s_undo_count = 0;
+	s_saved_undo_depth = 0;
+	s_dirty_overflow = 0;
+	s_confirm_close = 0;
+	s_dragging = 0;
+	s_drag_undo_pushed = 0;
+	s_active = 0;
+	ed_set_status("DISCARDED UNSAVED CHANGES");
+}
+
+static void ed_request_close(void)
+{
+	if (ed_is_dirty())
+	{
+		s_confirm_close = 1;
+		s_dragging = 0;
+		s_drag_undo_pushed = 0;
+	}
+	else
+	{
+		ed_blobs_clear();
+		ui_widget_live_clear_all_previews();
+		s_confirm_close = 0;
+		s_dragging = 0;
+		s_drag_undo_pushed = 0;
+		s_active = 0;
+	}
+}
+
 void ui_live_editor_reset_widgets(void)
 {
 	s_widget_count = 0;
 	s_selected_widget = -1;
 	s_dragging = 0;
 	s_drag_undo_pushed = 0;
+	s_confirm_close = 0;
 	s_undo_count = 0;
+	s_saved_undo_depth = 0;
+	s_dirty_overflow = 0;
+	ed_blobs_clear();
+	ed_clear_export_buf();
+	ui_widget_live_clear_all_previews();
 }
 
 void ui_live_editor_toggle(void)
 {
-	s_active = !s_active;
-	s_dragging = 0;
 	if (s_active)
 	{
-		s_selected_widget = -1;
-		ed_set_status("UI FORGE MODE [F7]: CLICK ELEMENT, DRAG=MOVE, CORNERS=RESIZE");
+		ed_request_close();
+		return;
 	}
+	s_active = 1;
+	s_dragging = 0;
+	s_drag_undo_pushed = 0;
+	s_confirm_close = 0;
+	s_selected_widget = -1;
+	s_undo_count = 0;
+	s_saved_undo_depth = 0;
+	s_dirty_overflow = 0;
+	ed_set_status("UI FORGE MODE [F7]: CLICK ELEMENT, DRAG=MOVE, CORNERS=RESIZE");
 }
 
 int ui_live_editor_active(void)
@@ -779,7 +1192,24 @@ void ui_live_editor_poll_hotkeys(void)
 		else if (res < 0)
 		{
 			s_picking_png = 0;
-			ed_set_status("PNG PICKER CANCELLED");
+			ed_set_status("PNG IMPORT CANCELLED");
+		}
+	}
+
+	if (s_saving_png)
+	{
+		char saved_path[1024];
+		int res = platform_save_png_file(0, NULL, saved_path, sizeof(saved_path));
+		if (res > 0)
+		{
+			s_saving_png = 0;
+			ed_handle_png_export_write(saved_path);
+		}
+		else if (res < 0)
+		{
+			s_saving_png = 0;
+			ed_clear_export_buf();
+			ed_set_status("PNG EXPORT CANCELLED");
 		}
 	}
 
@@ -802,10 +1232,24 @@ void ui_live_editor_poll_hotkeys(void)
 	if (!s_active)
 		return;
 
+	if (s_confirm_close)
+	{
+		if (pressed & PLATFORM_UI_ED_KEY_ESC)
+		{
+			s_confirm_close = 0;
+			ed_set_status("KEPT EDITOR OPEN");
+		}
+		else if (pressed & PLATFORM_UI_ED_KEY_ENTER)
+		{
+			ed_save_all(ui_widget_port_active_screen() != NULL);
+			s_active = 0;
+		}
+		return;
+	}
+
 	if (pressed & PLATFORM_UI_ED_KEY_ESC)
 	{
-		s_active = 0;
-		s_dragging = 0;
+		ed_request_close();
 		return;
 	}
 
@@ -865,11 +1309,27 @@ void ui_live_editor_poll_hotkeys(void)
 
 static void ed_execute_button(int act, int in_menu)
 {
+	if (act == _ed_act_modal_cancel)
+	{
+		s_confirm_close = 0;
+		ed_set_status("KEPT EDITOR OPEN");
+		return;
+	}
+	else if (act == _ed_act_modal_discard)
+	{
+		ed_discard_all();
+		return;
+	}
+	else if (act == _ed_act_modal_save)
+	{
+		ed_save_all(in_menu);
+		s_active = 0;
+		return;
+	}
+
 	if (act == _ed_act_close)
 	{
-		s_active = 0;
-		s_dragging = 0;
-		s_drag_undo_pushed = 0;
+		ed_request_close();
 	}
 	else if (act == _ed_act_undo)
 	{
@@ -886,7 +1346,7 @@ static void ed_execute_button(int act, int in_menu)
 	else if (act == _ed_act_backdrop && in_menu && s_widget_count > 0)
 	{
 		s_selected_widget = 0;
-		ed_set_status("SELECTED SCREEN BACKDROP - CLICK SWAP PNG OR DRAG CORNERS");
+		ed_set_status("SELECTED BACKDROP - DRAG, RESIZE CORNERS, OR IMPORT PNG");
 	}
 	else if (act == _ed_act_prev && !in_menu && s_hud_item_count > 0)
 	{
@@ -919,15 +1379,16 @@ static void ed_execute_button(int act, int in_menu)
 			}
 		}
 	}
-	else if (act == _ed_act_scale_or_swap)
+	else if (act == _ed_act_scale_or_import)
 	{
 		if (in_menu)
 		{
 			if (s_selected_widget >= 0 && s_selected_widget < s_widget_count)
 			{
-				if (s_widgets[s_selected_widget].is_menu_overlay)
+				struct ed_widget_entry *e = &s_widgets[s_selected_widget];
+				if (e->is_menu_overlay && ED_STRCASECMP(e->widget_id, "faber_logo") != 0)
 				{
-					ed_set_status("SELECTED OVERLAY: DRAG TO MOVE, CORNERS=RESIZE, COLOR=TINT, SAVE XML");
+					ed_set_status("NAMEPLATE ART IS MANAGED IN PROFILE -> CUSTOMISE EMBLEM");
 				}
 				else
 				{
@@ -965,6 +1426,96 @@ static void ed_execute_button(int act, int in_menu)
 					ov->scale = next;
 				}
 			}
+		}
+	}
+	else if (act == _ed_act_export_png)
+	{
+		if (in_menu && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
+		{
+			struct ed_widget_entry const *e = &s_widgets[s_selected_widget];
+			char def_name[128];
+			unsigned char *png_out = NULL;
+			unsigned long png_sz = 0;
+
+			ed_clear_export_buf();
+			snprintf(def_name, sizeof(def_name), "ui_export.png");
+			if (e->is_menu_overlay)
+			{
+				if (!ED_STRCASECMP(e->widget_id, "faber_logo"))
+				{
+					int bidx = ed_find_active_blob(e->widget_id);
+					if (bidx >= 0 && bidx < s_png_blob_count && s_png_blobs[bidx].bytes)
+					{
+						png_sz = s_png_blobs[bidx].size;
+						png_out = (unsigned char *)malloc(png_sz);
+						if (png_out) memcpy(png_out, s_png_blobs[bidx].bytes, png_sz);
+						snprintf(def_name, sizeof(def_name), "%s", s_png_blobs[bidx].filename);
+					}
+					else
+					{
+						struct ui_theme_overlay_override const *ov = ui_theme_overlay_get("faber_logo");
+						if (ov && ov->png[0])
+						{
+							png_out = ui_theme_read_file(ov->png, &png_sz);
+							snprintf(def_name, sizeof(def_name), "faber_logo.png");
+						}
+						if (!png_out)
+						{
+							long tag = tag_loaded(BITMAP_GROUP_TAG, "pc\\main_menu\\faber_logo");
+							struct bitmap_data *b;
+							if (tag == NONE)
+								tag = tag_loaded(BITMAP_GROUP_TAG, "ui\\shell\\main_menu\\faber_logo");
+							b = (tag != NONE) ? bitmap_group_try_and_get_bitmap(tag, 0) : NULL;
+							if (b && b->hardware_format)
+								png_out = halo_menus_art_copy_png_bytes(b->hardware_format, &png_sz, def_name, sizeof(def_name));
+						}
+					}
+				}
+				else
+				{
+					ed_set_status("NO EXPORTABLE PNG ON THIS OVERLAY");
+					return;
+				}
+			}
+			else
+			{
+				int bidx = ed_find_active_blob(e->widget_id);
+				if (bidx >= 0 && bidx < s_png_blob_count && s_png_blobs[bidx].bytes)
+				{
+					png_sz = s_png_blobs[bidx].size;
+					png_out = (unsigned char *)malloc(png_sz);
+					if (png_out) memcpy(png_out, s_png_blobs[bidx].bytes, png_sz);
+					snprintf(def_name, sizeof(def_name), "%s", s_png_blobs[bidx].filename);
+				}
+				else if (e->inst)
+				{
+					void const *tex = ui_widget_live_get_bitmap_texture(e->inst, NULL, NULL);
+					if (tex)
+						png_out = halo_menus_art_copy_png_bytes(tex, &png_sz, def_name, sizeof(def_name));
+				}
+			}
+			if (png_out && png_sz > 0)
+			{
+				s_export_buf = png_out;
+				s_export_size = png_sz;
+				s_saving_png = 1;
+				platform_save_png_file(1, def_name, NULL, 0);
+			}
+			else
+			{
+				if (png_out) free(png_out);
+				ed_set_status("NO EXPORTABLE PNG ON SELECTED ELEMENT");
+			}
+		}
+		else if (!in_menu && s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
+		{
+			s_picking_png = 1;
+			s_picking_is_hud = 1;
+			platform_pick_png_file(1, NULL, 0);
+		}
+		else
+		{
+			ed_set_status("SELECT AN ELEMENT FIRST");
 		}
 	}
 	else if (act == _ed_act_color)
@@ -1055,29 +1606,40 @@ static void ed_execute_button(int act, int in_menu)
 		{
 			struct ed_widget_entry *e = &s_widgets[s_selected_widget];
 			short w = (short)(e->screen_x1 - e->screen_x0);
-			short left_x = 16;
-			short center_x = (short)((640 - w) / 2);
-			short right_x = (short)(624 - w);
-			short target_x;
-			short dx;
-			char const *msg;
+			short ui_extra = (short)((halo_screen_width() > 640) ? halo_screen_ui_offset_current() : 0);
+			short targets[5];
+			char const *msgs[5];
+			int tcount = 0;
+			int pick = 0, ti;
+			short target_x, dx;
 
 			if (w <= 0) w = 128;
-			if (e->screen_x0 < center_x - 8)
+			if (ui_extra > 16)
 			{
-				target_x = center_x;
-				msg = "SNAPPED HORIZONTAL: CENTER";
+				targets[tcount] = (short)(-ui_extra + 16);
+				msgs[tcount++] = "SNAPPED: WIDESCREEN LEFT";
 			}
-			else if (e->screen_x0 < right_x - 8)
+			targets[tcount] = 16;
+			msgs[tcount++] = "SNAPPED: 4:3 LEFT";
+			targets[tcount] = (short)((640 - w) / 2);
+			msgs[tcount++] = "SNAPPED: CENTER";
+			targets[tcount] = (short)(624 - w);
+			msgs[tcount++] = "SNAPPED: 4:3 RIGHT";
+			if (ui_extra > 16)
 			{
-				target_x = right_x;
-				msg = "SNAPPED HORIZONTAL: RIGHT";
+				targets[tcount] = (short)(640 + ui_extra - 16 - w);
+				msgs[tcount++] = "SNAPPED: WIDESCREEN RIGHT";
 			}
-			else
+
+			for (ti = 0; ti < tcount; ti++)
 			{
-				target_x = left_x;
-				msg = "SNAPPED HORIZONTAL: LEFT";
+				if (e->screen_x0 < targets[ti] - 8)
+				{
+					pick = ti;
+					break;
+				}
 			}
+			target_x = targets[pick];
 			dx = (short)(target_x - e->screen_x0);
 			ed_undo_push_menu(e);
 			if (e->is_menu_overlay)
@@ -1089,13 +1651,20 @@ static void ed_execute_button(int act, int in_menu)
 					ov->x = (short)(ov->x + dx);
 				}
 			}
+			else if (e->is_root_screen && e->inst)
+			{
+				e->bounds.x0 = (short)(e->bounds.x0 + dx);
+				e->bounds.x1 = (short)(e->bounds.x1 + dx);
+				ui_widget_live_apply(e->inst, 0, 0, e->visible, &e->bounds, NULL);
+				ed_record_menu_edit(e);
+			}
 			else if (e->inst)
 			{
 				e->x_off = (short)(e->x_off + dx);
 				ui_widget_live_apply(e->inst, e->x_off, e->y_off, e->visible, NULL, NULL);
 				ed_record_menu_edit(e);
 			}
-			ed_set_status(msg);
+			ed_set_status(msgs[pick]);
 		}
 		else
 		{
@@ -1145,21 +1714,7 @@ static void ed_execute_button(int act, int in_menu)
 	}
 	else if (act == _ed_act_save)
 	{
-		char active_id[UI_THEME_ID_MAX];
-		ui_theme_ensure_editable_active(active_id, sizeof(active_id));
-		if (in_menu)
-		{
-			ui_theme_menu_edits_save_xml();
-			ui_theme_overlays_save_xml();
-		}
-		else
-		{
-			ui_theme_hud_save_xml();
-			ui_theme_overlays_save_xml();
-		}
-		ui_live_editor_reset_widgets();
-		ui_theme_request_reload();
-		ed_set_status("SAVED OVERRIDES & RELOADED THEME!");
+		ed_save_all(in_menu);
 	}
 	else if (act == _ed_act_new_theme)
 	{
@@ -1228,6 +1783,27 @@ int ui_live_editor_pointer(struct halo_ui_pointer const *pointer)
 		real full_w = (real)halo_screen_width();
 		px = (short)(((real)pointer->x + (full_w - 640.0f) * 0.5f) * (real)vp_w / (full_w > 0.0f ? full_w : 640.0f));
 		py = (short)((real)pointer->y * (real)vp_h / 480.0f);
+	}
+	s_hover_x = px;
+	s_hover_y = py;
+
+	if (s_confirm_close)
+	{
+		if (pointer->left_clicks)
+		{
+			short cx = in_menu ? pointer->click_x : px;
+			short cy = in_menu ? pointer->click_y : py;
+
+			for (b = 0; b < s_btn_count; b++)
+			{
+				if (cx >= s_btns[b].x0 && cx <= s_btns[b].x1 && cy >= s_btns[b].y0 && cy <= s_btns[b].y1)
+				{
+					ed_execute_button(s_btns[b].action, in_menu);
+					return 1;
+				}
+			}
+		}
+		return 1;
 	}
 
 	if (pointer->left_clicks)
@@ -1379,13 +1955,15 @@ static void ed_add_btn(short x, short y, short w, short h, char const *label, in
 	long font_idx, real_argb_color const *tc)
 {
 	rectangle2d r;
+	int hovered;
 
 	if (s_btn_count >= ED_MAX_BTNS)
 		return;
 	r.x0 = x; r.y0 = y; r.x1 = (short)(x + w); r.y1 = (short)(y + h);
-	draw_quad(&r, 0xCC0D2342UL);
-	ed_draw_outline(r.x0, r.y0, r.x1, r.y1, 1, 0xFF2896FFUL);
-	ed_draw_text(font_idx, (short)(r.x0 + 2), (short)(r.y0 + 2), (short)(r.x1 - 2), r.y1, 2, tc, label);
+	hovered = (s_hover_x >= r.x0 && s_hover_x <= r.x1 && s_hover_y >= r.y0 && s_hover_y <= r.y1);
+	draw_quad(&r, hovered ? 0xEB193B6EUL : 0xCC0D2342UL);
+	ed_draw_outline(r.x0, r.y0, r.x1, r.y1, 1, hovered ? 0xFFFFCC33UL : 0xFF2896FFUL);
+	ed_draw_text(font_idx, (short)(r.x0 + 3), (short)(r.y0 + 3), (short)(r.x1 - 3), r.y1, 2, tc, label);
 	s_btns[s_btn_count].x0 = r.x0;
 	s_btns[s_btn_count].y0 = r.y0;
 	s_btns[s_btn_count].x1 = r.x1;
@@ -1403,16 +1981,24 @@ void ui_live_editor_draw(void)
 	real_argb_color white = { 1.0f, 1.0f, 1.0f, 1.0f };
 	real_argb_color cyan = { 1.0f, 0.35f, 0.78f, 1.0f };
 	real_argb_color gold = { 1.0f, 1.0f, 0.85f, 0.25f };
+	real_argb_color coral = { 1.0f, 1.0f, 0.45f, 0.45f };
 	short scr_w, scr_h;
+	short ui_extra = 0;
+	short bar_left = 0, bar_right = 640;
 	rectangle2d bar;
 	long i;
 	char info[160];
+	char undo_lbl[20];
+	char save_lbl[16];
+	char align_lbl[16];
+	int dirty;
 
 	if (!s_active)
 		return;
 
 	screen = ui_widget_port_active_screen();
 	in_menu = (screen != NULL);
+	dirty = ed_is_dirty();
 	font_idx = ui_theme_font(FALSE);
 	if (font_idx == NONE)
 		font_idx = tag_loaded(FONT_GROUP_TAG, "ui\\small_ui");
@@ -1421,8 +2007,11 @@ void ui_live_editor_draw(void)
 	{
 		scr_w = 640;
 		scr_h = 480;
+		ui_extra = (short)((halo_screen_width() > 640) ? halo_screen_ui_offset_current() : 0);
+		bar_left = (short)(-ui_extra);
+		bar_right = (short)(640 + ui_extra);
 		s_widget_count = 0;
-		ed_collect_widgets_rec(screen, 0, 0);
+		ed_collect_widgets_rec(screen, screen, 0, 0);
 		ed_append_menu_overlays();
 		if (s_selected_widget >= s_widget_count)
 			s_selected_widget = s_widget_count > 0 ? 0 : -1;
@@ -1430,16 +2019,23 @@ void ui_live_editor_draw(void)
 		if (s_grid_snap)
 		{
 			short gx, gy;
-			for (gx = 32; gx < 640; gx = (short)(gx + 32))
+			for (gx = (short)(bar_left + 32); gx < bar_right; gx = (short)(gx + 32))
 			{
-				rectangle2d line = { gx, 26, (short)(gx + 1), 456 };
-				draw_quad(&line, 0x18FFFFFFUL);
+				rectangle2d line = { gx, 46, (short)(gx + 1), 456 };
+				draw_quad(&line, (gx == 0 || gx == 640) ? 0x552896FFUL : 0x16FFFFFFUL);
 			}
-			for (gy = 32; gy < 456; gy = (short)(gy + 32))
+			for (gy = 48; gy < 456; gy = (short)(gy + 32))
 			{
-				rectangle2d line = { 0, gy, 640, (short)(gy + 1) };
-				draw_quad(&line, 0x18FFFFFFUL);
+				rectangle2d line = { bar_left, gy, bar_right, (short)(gy + 1) };
+				draw_quad(&line, 0x16FFFFFFUL);
 			}
+		}
+		else if (ui_extra > 0)
+		{
+			rectangle2d g0 = { 0, 46, 1, 456 };
+			rectangle2d g1 = { 640, 46, 641, 456 };
+			draw_quad(&g0, 0x402896FFUL);
+			draw_quad(&g1, 0x402896FFUL);
 		}
 
 		for (i = 0; i < s_widget_count; i++)
@@ -1460,6 +2056,8 @@ void ui_live_editor_draw(void)
 	{
 		scr_w = (short)(render.camera.viewport_bounds.x1 - render.camera.viewport_bounds.x0);
 		scr_h = (short)(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0);
+		bar_left = 0;
+		bar_right = scr_w;
 		ed_refresh_hud_items();
 		for (i = 0; i < s_hud_item_count; i++)
 		{
@@ -1474,61 +2072,114 @@ void ui_live_editor_draw(void)
 		}
 	}
 
-	/* Top Toolbar */
-	bar.x0 = 0; bar.y0 = 0; bar.x1 = scr_w; bar.y1 = 24;
-	draw_quad(&bar, 0xD8060F1CUL);
+	if (s_undo_count > 0)
+		snprintf(undo_lbl, sizeof(undo_lbl), "UNDO (%ld)", s_undo_count);
+	else
+		snprintf(undo_lbl, sizeof(undo_lbl), "UNDO");
+	snprintf(save_lbl, sizeof(save_lbl), dirty ? "SAVE XML*" : "SAVE XML");
+
+	snprintf(align_lbl, sizeof(align_lbl), "ALIGN");
+	if (in_menu && s_selected_widget >= 0 && s_selected_widget < s_widget_count &&
+		!s_widgets[s_selected_widget].is_menu_overlay && s_widgets[s_selected_widget].inst)
+	{
+		short j = ui_widget_live_get_justification(s_widgets[s_selected_widget].inst);
+		snprintf(align_lbl, sizeof(align_lbl), j == 2 ? "ALIGN: C" : (j == 1 ? "ALIGN: R" : "ALIGN: L"));
+	}
+
+	/* 2-Row Spacious Top Toolbar */
+	bar.x0 = bar_left; bar.y0 = 0; bar.x1 = bar_right; bar.y1 = 46;
+	draw_quad(&bar, 0xDE060F1CUL);
+	{
+		rectangle2d sep = { bar_left, 45, bar_right, 46 };
+		draw_quad(&sep, 0x902896FFUL);
+	}
 	s_btn_count = 0;
 	if (in_menu)
 	{
-		ed_add_btn(4, 3, 38, 18, "PREV", _ed_act_prev, font_idx, &white);
-		ed_add_btn(44, 3, 38, 18, "NEXT", _ed_act_next, font_idx, &white);
-		ed_add_btn(84, 3, 28, 18, "BG", _ed_act_backdrop, font_idx, &cyan);
-		ed_add_btn(114, 3, 48, 18, s_grid_snap ? "GRID:8" : "GRID:0", _ed_act_grid_or_anchor, font_idx, &cyan);
-		ed_add_btn(164, 3, 34, 18, "PNG", _ed_act_scale_or_swap, font_idx, &white);
-		ed_add_btn(200, 3, 34, 18, "COL", _ed_act_color, font_idx, &white);
-		ed_add_btn(236, 3, 44, 18, "ALIGN", _ed_act_align, font_idx, &cyan);
-		ed_add_btn(282, 3, 40, 18, "SNAP", _ed_act_snap, font_idx, &cyan);
-		ed_add_btn(324, 3, 38, 18, "HIDE", _ed_act_hide, font_idx, &white);
-		ed_add_btn(364, 3, 42, 18, "UNDO", _ed_act_undo, font_idx, s_undo_count > 0 ? &gold : &white);
-		ed_add_btn(scr_w - 144, 3, 68, 18, "SAVE XML", _ed_act_save, font_idx, &gold);
-		ed_add_btn(scr_w - 72, 3, 68, 18, "DONE [F7]", _ed_act_close, font_idx, &white);
+		/* Row 1: Navigation, Backdrop, Grid, Undo, Save, Close */
+		ed_add_btn(6,   3, 52, 19, "PREV", _ed_act_prev, font_idx, &white);
+		ed_add_btn(62,  3, 52, 19, "NEXT", _ed_act_next, font_idx, &white);
+		ed_add_btn(118, 3, 78, 19, "BACKDROP", _ed_act_backdrop, font_idx, &cyan);
+		ed_add_btn(200, 3, 78, 19, s_grid_snap ? "GRID: 8PX" : "GRID: OFF", _ed_act_grid_or_anchor, font_idx, &cyan);
+		ed_add_btn(282, 3, 84, 19, undo_lbl, _ed_act_undo, font_idx, s_undo_count > 0 ? &gold : &white);
+		ed_add_btn(462, 3, 84, 19, save_lbl, _ed_act_save, font_idx, dirty ? &gold : &white);
+		ed_add_btn(550, 3, 84, 19, "DONE [F7]", _ed_act_close, font_idx, &white);
+
+		/* Row 2: Selected Element Art, Color, Justification, Snap, Visibility */
+		ed_add_btn(6,   24, 92, 19, "IMPORT PNG", _ed_act_scale_or_import, font_idx, &white);
+		ed_add_btn(102, 24, 92, 19, "EXPORT PNG", _ed_act_export_png, font_idx, &cyan);
+		ed_add_btn(198, 24, 66, 19, "COLOR", _ed_act_color, font_idx, &white);
+		ed_add_btn(268, 24, 84, 19, align_lbl, _ed_act_align, font_idx, &cyan);
+		ed_add_btn(356, 24, 72, 19, "SNAP H", _ed_act_snap, font_idx, &cyan);
+		ed_add_btn(432, 24, 92, 19, "HIDE / SHOW", _ed_act_hide, font_idx, &white);
 	}
 	else
 	{
-		ed_add_btn(6, 3, 44, 18, "PREV", _ed_act_prev, font_idx, &white);
-		ed_add_btn(54, 3, 44, 18, "NEXT", _ed_act_next, font_idx, &white);
-		ed_add_btn(102, 3, 62, 18, "ANCHOR", _ed_act_grid_or_anchor, font_idx, &cyan);
-		ed_add_btn(168, 3, 60, 18, "SCALE+", _ed_act_scale_or_swap, font_idx, &white);
-		ed_add_btn(232, 3, 46, 18, "TINT", _ed_act_color, font_idx, &white);
-		ed_add_btn(282, 3, 44, 18, "HIDE", _ed_act_hide, font_idx, &white);
-		ed_add_btn(330, 3, 48, 18, "UNDO", _ed_act_undo, font_idx, s_undo_count > 0 ? &gold : &white);
-		ed_add_btn(scr_w - 150, 3, 72, 18, "SAVE XML", _ed_act_save, font_idx, &gold);
-		ed_add_btn(scr_w - 74, 3, 68, 18, "DONE [F7]", _ed_act_close, font_idx, &white);
+		ed_add_btn(6,   3, 54, 19, "PREV", _ed_act_prev, font_idx, &white);
+		ed_add_btn(64,  3, 54, 19, "NEXT", _ed_act_next, font_idx, &white);
+		ed_add_btn(122, 3, 76, 19, "ANCHOR", _ed_act_grid_or_anchor, font_idx, &cyan);
+		ed_add_btn(202, 3, 84, 19, undo_lbl, _ed_act_undo, font_idx, s_undo_count > 0 ? &gold : &white);
+		ed_add_btn((short)(scr_w - 178), 3, 86, 19, save_lbl, _ed_act_save, font_idx, dirty ? &gold : &white);
+		ed_add_btn((short)(scr_w - 88),  3, 82, 19, "DONE [F7]", _ed_act_close, font_idx, &white);
+
+		ed_add_btn(6,   24, 96, 19, "IMPORT PNG", _ed_act_export_png, font_idx, &cyan);
+		ed_add_btn(106, 24, 72, 19, "SCALE+", _ed_act_scale_or_import, font_idx, &white);
+		ed_add_btn(182, 24, 64, 19, "TINT", _ed_act_color, font_idx, &white);
+		ed_add_btn(250, 24, 92, 19, "HIDE / SHOW", _ed_act_hide, font_idx, &white);
 	}
 
 	/* Bottom Status Bar */
-	bar.x0 = 0; bar.y0 = (short)(scr_h - 22); bar.x1 = scr_w; bar.y1 = scr_h;
-	draw_quad(&bar, 0xD8060F1CUL);
-	ed_add_btn((short)(scr_w - 160), (short)(scr_h - 20), 74, 18, "NEW THEME", _ed_act_new_theme, font_idx, &cyan);
-	ed_add_btn((short)(scr_w - 82), (short)(scr_h - 20), 78, 18, "DEFAULT UI", _ed_act_reset_default, font_idx, &gold);
+	bar.x0 = bar_left; bar.y0 = (short)(scr_h - 24); bar.x1 = bar_right; bar.y1 = scr_h;
+	draw_quad(&bar, 0xDE060F1CUL);
+	{
+		rectangle2d sep = { bar_left, (short)(scr_h - 24), bar_right, (short)(scr_h - 23) };
+		draw_quad(&sep, 0x902896FFUL);
+	}
+	ed_add_btn((short)(scr_w - 182), (short)(scr_h - 21), 86, 19, "NEW THEME", _ed_act_new_theme, font_idx, &cyan);
+	ed_add_btn((short)(scr_w - 92),  (short)(scr_h - 21), 86, 19, "DEFAULT UI", _ed_act_reset_default, font_idx, &gold);
 	if (in_menu && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
 	{
 		struct ed_widget_entry const *sel = &s_widgets[s_selected_widget];
-		snprintf(info, sizeof(info), "THEME:%s | %s [%d,%d %dx%d] | %s",
-			ui_theme_active_id(), sel->widget_id,
+		snprintf(info, sizeof(info), "THEME:%s%s | %s [%d,%d %dx%d] | %s",
+			ui_theme_active_id(), dirty ? "*" : "", sel->widget_id,
 			(int)sel->x_off, (int)sel->y_off,
 			(int)(sel->bounds.x1 - sel->bounds.x0), (int)(sel->bounds.y1 - sel->bounds.y0),
-			(system_milliseconds() < s_status_until) ? s_status_msg : "DRAG CORNERS=RESIZE | CTRL+ARROWS=SIZE");
+			(system_milliseconds() < s_status_until) ? s_status_msg : "DRAG CORNERS=RESIZE | CTRL+Z=UNDO");
 	}
 	else if (!in_menu && s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
 	{
-		snprintf(info, sizeof(info), "THEME:%s | HUD:%s | %s",
-			ui_theme_active_id(), s_hud_items[s_selected_hud].id,
-			(system_milliseconds() < s_status_until) ? s_status_msg : "DRAG CORNERS=RESIZE | CTRL+ARROWS=SIZE");
+		snprintf(info, sizeof(info), "THEME:%s%s | HUD:%s | %s",
+			ui_theme_active_id(), dirty ? "*" : "", s_hud_items[s_selected_hud].id,
+			(system_milliseconds() < s_status_until) ? s_status_msg : "DRAG CORNERS=RESIZE | CTRL+Z=UNDO");
 	}
 	else
 	{
-		snprintf(info, sizeof(info), "THEME:%s | %s", ui_theme_active_id(), s_status_msg);
+		snprintf(info, sizeof(info), "THEME:%s%s | %s", ui_theme_active_id(), dirty ? "*" : "", s_status_msg);
 	}
-	ed_draw_text(font_idx, 8, (short)(scr_h - 19), (short)(scr_w - 166), scr_h, 0, &cyan, info);
+	ed_draw_text(font_idx, (short)(bar_left + 8), (short)(scr_h - 20), (short)(scr_w - 190), scr_h, 0, &cyan, info);
+
+	/* Unsaved-Changes Close Confirmation Modal */
+	if (s_confirm_close)
+	{
+		short mx0 = (short)((scr_w / 2) - 170);
+		short my0 = (short)((scr_h / 2) - 60);
+		short mx1 = (short)(mx0 + 340);
+		short my1 = (short)(my0 + 120);
+		rectangle2d dim = { bar_left, 0, bar_right, scr_h };
+		rectangle2d box = { mx0, my0, mx1, my1 };
+
+		draw_quad(&dim, 0xA8000000UL);
+		draw_quad(&box, 0xF408162EUL);
+		ed_draw_outline(mx0, my0, mx1, my1, 2, 0xFFFFCC33UL);
+		ed_draw_text(font_idx, (short)(mx0 + 14), (short)(my0 + 14), (short)(mx1 - 14), (short)(my0 + 36),
+			2, &gold, "UNSAVED UI CHANGES");
+		ed_draw_text(font_idx, (short)(mx0 + 14), (short)(my0 + 42), (short)(mx1 - 14), (short)(my0 + 66),
+			2, &white, "SAVE CHANGES BEFORE CLOSING UI EDITOR?");
+
+		/* Restrict click targets strictly to the 3 modal buttons */
+		s_btn_count = 0;
+		ed_add_btn((short)(mx0 + 16),  (short)(my0 + 78), 96, 26, "SAVE & EXIT", _ed_act_modal_save, font_idx, &gold);
+		ed_add_btn((short)(mx0 + 122), (short)(my0 + 78), 96, 26, "DISCARD", _ed_act_modal_discard, font_idx, &coral);
+		ed_add_btn((short)(mx0 + 228), (short)(my0 + 78), 96, 26, "CANCEL", _ed_act_modal_cancel, font_idx, &cyan);
+	}
 }
