@@ -4271,11 +4271,14 @@ boolean hs_compile_and_evaluate(char const *source)
 		{
 			g_forge_session_enabled = 1;
 			forge_runtime_init();
-			forge_3d_toggle_mode();
-			console_printf(
-				FALSE,
-				"Mode: %s",
-				g_forge.mode == _forge_mode_3d_monitor ? "Forge Mode" : "Spartan Play");
+			if (!forge_is_main_menu_active() && global_scenario_try_and_get() != NULL)
+			{
+				forge_3d_toggle_mode();
+				console_printf(
+					FALSE,
+					"Mode: %s",
+					g_forge.mode == _forge_mode_3d_monitor ? "Forge Mode" : "Spartan Play");
+			}
 			return TRUE;
 		}
 	}

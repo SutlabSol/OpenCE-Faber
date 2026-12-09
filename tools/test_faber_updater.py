@@ -140,6 +140,8 @@ int main(void)
     ASSERT_EQ_INT(zip_name_allowed("mods/pack/mod.toml"), 0);
     ASSERT_EQ_INT(zip_name_allowed("Faber_data/saves/x.bin"), 0);
     ASSERT_EQ_INT(zip_name_allowed("Faber_data/cached_tags/xbox_cache/a10.map"), 0);
+    ASSERT_EQ_INT(zip_name_allowed("Faber_data/cached_tags/xbox_pack.bin"), 0);
+    ASSERT_EQ_INT(zip_name_allowed("Faber_data/cached_tags/xbox_pack.idx"), 0);
     ASSERT_EQ_INT(zip_name_allowed("Faber_data/custom_tags/tag.ftag"), 0);
     ASSERT_EQ_INT(zip_name_allowed("Faber_data/custom_bmp/thumb.bmp"), 0);
     ASSERT_EQ_INT(zip_name_allowed("Faber_data/device_identity.txt"), 0);

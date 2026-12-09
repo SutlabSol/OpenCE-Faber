@@ -30,6 +30,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#undef malloc
+#undef calloc
+#undef realloc
+#undef free
+
 #define holo_isfinite(v) ((v) == (v) && ((v) - (v)) == 0.0f)
 
 #define PLATFORM_UI_ED_KEY_ESC   (1u << 2)
