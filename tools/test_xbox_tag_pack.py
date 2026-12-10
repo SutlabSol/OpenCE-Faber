@@ -601,7 +601,7 @@ def test_xbox_tag_pack_runtime_wiring_and_updater_guards():
     upd_c = (ROOT / "port/linux/src/updater.c").read_text(encoding="utf-8")
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
 
-    assert '#define FORGE_VERSION_STRING "2.30.0"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.1.0"' in eng_h
     assert '#include "forge_xbox_pack.h"' in rt_c
     for sym in (
         "forge_xbox_pack_builder_begin(",

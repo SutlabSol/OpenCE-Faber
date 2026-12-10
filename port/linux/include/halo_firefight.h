@@ -919,6 +919,7 @@ struct firefight_h3_ranked_info
 #define FIREFIGHT_EMBLEM_BACKGROUND_COUNT 16
 #define FIREFIGHT_EMBLEM_COLOR_COUNT 18
 #define FIREFIGHT_NAMEPLATE_COUNT 84
+#define FIREFIGHT_NAMEPLATE_MAX_ID 511
 #define FIREFIGHT_NAMEPLATE_EVENT_START 56
 #define FIREFIGHT_NAMEPLATE_EVENT_COUNT 4
 #define FIREFIGHT_NAMEPLATE_FLAG_START 60
@@ -1162,6 +1163,8 @@ void firefight_draw_mcc_rank_icon(short x0, short y0, short size, short tour_num
 void firefight_draw_h3_ranked_icon(short x0, short y0, short size, short ranked_index, real alpha);
 void firefight_draw_player_emblem(short x0, short y0, short size, struct firefight_emblem_info const *emblem, real alpha);
 void firefight_draw_mcc_nameplate(short x0, short y0, short x1, short y1, short nameplate_id, pixel32 armor_accent, real alpha);
+void firefight_hud_invalidate_cosmetics_cache(void);
+void firefight_stats_on_cosmetics_updated(void);
 void firefight_hud_draw_pgcr_extras(long mvp_player_index, short mvp_row);
 void firefight_draw_ce_rounded_box(
 	short px0,

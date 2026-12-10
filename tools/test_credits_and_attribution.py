@@ -48,7 +48,7 @@ def test_all_direct_and_transitive_attributions_present_in_md_and_c():
         "PeterRichardsonGolf",
         "Nielk1",
         "SDL",
-        "WebView2",
+        "FaberOnline",
         "Kenney",
         "Rose on Toast",
         "Lucide",
@@ -94,8 +94,6 @@ def test_credits_menu_wiring_and_version_sync():
     int_c = _read("source/interface/interface.c")
     hs_c = _read("source/hs/hs.c")
     lp_mode = _read("port/linux/game/launchpad_mode.c")
-    lp_art = _read("port/linux/src/launchpad_art.c")
-    lp_xml = _read("port/assets/menus/ce/main_menu.launchpad.xml")
     pe_xml = _read("port/assets/menus/ce/main_menu.settings_select.player_setup.player_profile_edit.xml")
     mt_c = _read("port/linux/game/menu_tags.c")
     mf_c = _read("port/linux/game/menu_functions.c")
@@ -104,8 +102,8 @@ def test_credits_menu_wiring_and_version_sync():
     xin_c = _read("port/linux/src/xinput_sdl.c")
     wb_py = _read("tools/windows_build.py")
 
-    assert '#define FORGE_VERSION_STRING "2.30.0"' in eng_h
-    assert '#define FABER_CREDITS_VERSION "2.30.0"' in credits_c
+    assert '#define FORGE_VERSION_STRING "3.1.0"' in eng_h
+    assert '#define FABER_CREDITS_VERSION "3.1.0"' in credits_c
 
     for sym in (
         "faber_credits_open",
@@ -126,8 +124,6 @@ def test_credits_menu_wiring_and_version_sync():
     assert '"port credits open"' in mt_c and '"port credits open"' in mf_c
     assert "faber_credits_open()" in mf_c
     assert "hs_credits" in hs_c and '"credits"' in hs_c
-    assert "btn_credits_0" in lp_art and "btn_credits_1" in lp_art
-    assert "btn_credits" in lp_xml and 'run="port credits open"' in lp_xml
     assert 'run="port credits open"' in pe_xml
     assert "platform_credits_poll_keys" in plat_h and "platform_credits_poll_keys" in sdl_c
     assert "platform_credits_poll_gamepad" in plat_h and "platform_credits_poll_gamepad" in xin_c
@@ -142,6 +138,7 @@ def test_credits_menu_wiring_and_version_sync():
         "stb-LICENSE.txt",
         "stb-vorbis-LICENSE.txt",
         "tomlc17-LICENSE.txt",
+        "zstd-LICENSE.txt",
         "Newtown-LICENSE.txt",
         "Kenney-LICENSE.txt",
     ):

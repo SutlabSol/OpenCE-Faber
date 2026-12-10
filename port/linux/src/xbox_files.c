@@ -35,6 +35,9 @@ seconds.
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#ifndef O_BINARY
+#define O_BINARY 0
+#endif
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,7 +61,36 @@ static BOOL directory_exists(const char *path)
 	return posix_stat(path, &information) == 0;
 }
 
-/* whether directory has a maps folder, in any case */
+/* whether directory has a maps/ui.map file (recovering stranded maps.partial if present) */
+static BOOL has_xbox_ui_map(const char *directory)
+{
+	char maps_on_disk[256], ui_on_disk[256], maps_dir[MAX_PATH], partial_dir[MAX_PATH], partial_ui[MAX_PATH];
+
+	if (!directory || !directory[0] || !directory_exists(directory))
+		return FALSE;
+	if (posix_find_entry_case_insensitive(directory, "maps", maps_on_disk, sizeof(maps_on_disk)))
+	{
+		snprintf(maps_dir, sizeof(maps_dir), "%s/%s", directory, maps_on_disk);
+		if (posix_find_entry_case_insensitive(maps_dir, "ui.map", ui_on_disk, sizeof(ui_on_disk)))
+			return TRUE;
+	}
+	if (posix_find_entry_case_insensitive(directory, "maps.partial", maps_on_disk, sizeof(maps_on_disk)))
+	{
+		snprintf(partial_dir, sizeof(partial_dir), "%s/%s", directory, maps_on_disk);
+		if (posix_find_entry_case_insensitive(partial_dir, "ui.map", ui_on_disk, sizeof(ui_on_disk)))
+		{
+			snprintf(maps_dir, sizeof(maps_dir), "%s/maps", directory);
+			snprintf(partial_ui, sizeof(partial_ui), "%s/.gitkeep", maps_dir);
+			remove(partial_ui);
+			rmdir(maps_dir);
+			if (rename(partial_dir, maps_dir) == 0)
+				return TRUE;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 static BOOL has_maps(const char *directory)
 {
 	char on_disk[256];
@@ -69,8 +101,21 @@ static BOOL has_maps(const char *directory)
 
 static void trim_separators(char *path)
 {
-	while (strlen(path) > 1 && path[strlen(path) - 1] == '/')
+	while (strlen(path) > 1 && (path[strlen(path) - 1] == '/' || path[strlen(path) - 1] == '\\'))
 		path[strlen(path) - 1] = '\0';
+}
+
+static BOOL has_suite_data(const char *directory)
+{
+	char on_disk[256];
+
+	if (!directory || !directory[0] || !directory_exists(directory))
+		return FALSE;
+	return posix_find_entry_case_insensitive(directory, "maps", on_disk, sizeof(on_disk)) ||
+		posix_find_entry_case_insensitive(directory, "custom_maps", on_disk, sizeof(on_disk)) ||
+		posix_find_entry_case_insensitive(directory, "mcc_maps", on_disk, sizeof(on_disk)) ||
+		posix_find_entry_case_insensitive(directory, "spv3_maps", on_disk, sizeof(on_disk)) ||
+		posix_find_entry_case_insensitive(directory, "yelo_maps", on_disk, sizeof(on_disk));
 }
 
 const char *platform_data_root(void)
@@ -80,93 +125,138 @@ const char *platform_data_root(void)
 	if (!root[0])
 	{
 		const char *environment = config_string("paths.data");
+		char executable[MAX_PATH];
+		char executable_directory[MAX_PATH] = "";
+		char parent_dir[MAX_PATH] = "";
+		char grand[MAX_PATH] = "";
+		char root_grand[MAX_PATH] = "";
+		char suite_probe[MAX_PATH];
+		ssize_t length = readlink("/proc/self/exe", executable, sizeof(executable) - 1);
 
-		if (*environment)
+		if (length > 0)
 		{
+			char *slash, *s1, *s2, *s3, *s4;
+			executable[length] = '\0';
+			snprintf(executable_directory, sizeof(executable_directory), "%s", executable);
+			slash = strrchr(executable_directory, '/');
+			if (!slash) slash = strrchr(executable_directory, '\\');
+			if (slash) *slash = '\0';
+			snprintf(parent_dir, sizeof(parent_dir), "%s", executable_directory);
+			s1 = strrchr(parent_dir, '/');
+			if (!s1) s1 = strrchr(parent_dir, '\\');
+			if (s1)
+				*s1 = '\0';
+			else
+				parent_dir[0] = '\0';
+
+			snprintf(grand, sizeof(grand), "%s", executable_directory);
+			s1 = strrchr(grand, '/');
+			if (!s1) s1 = strrchr(grand, '\\');
+			if (s1)
+			{
+				*s1 = '\0';
+				s2 = strrchr(grand, '/');
+				if (!s2) s2 = strrchr(grand, '\\');
+				if (s2) *s2 = '\0';
+				else grand[0] = '\0';
+			}
+			else
+			{
+				grand[0] = '\0';
+			}
+			if (grand[0])
+			{
+				snprintf(root_grand, sizeof(root_grand), "%s", grand);
+				s3 = strrchr(root_grand, '/');
+				if (!s3) s3 = strrchr(root_grand, '\\');
+				if (s3)
+				{
+					*s3 = '\0';
+					s4 = strrchr(root_grand, '/');
+					if (!s4) s4 = strrchr(root_grand, '\\');
+					if (s4) *s4 = '\0';
+					else root_grand[0] = '\0';
+				}
+				else
+				{
+					root_grand[0] = '\0';
+				}
+			}
+		}
+
+		root[0] = '\0';
+		/* Pass 1: Strict standalone precedence preferring a real maps/ui.map root:
+		 * HALO_DATA_ROOT/paths.data -> <exe_dir>\maps\ -> ./maps -> GAME MAPS/ fallback -> assets/ */
+		if (*environment && has_xbox_ui_map(environment))
 			snprintf(root, sizeof(root), "%s", environment);
-		}
+		else if (executable_directory[0] && has_xbox_ui_map(executable_directory))
+			snprintf(root, sizeof(root), "%s", executable_directory);
+		else if (has_xbox_ui_map("."))
+			snprintf(root, sizeof(root), ".");
+		else if (executable_directory[0] && snprintf(suite_probe, sizeof(suite_probe), "%s/GAME MAPS", executable_directory) > 0 && has_xbox_ui_map(suite_probe))
+			snprintf(root, sizeof(root), "%s", suite_probe);
+		else if (executable_directory[0] && snprintf(suite_probe, sizeof(suite_probe), "%s/MAPS", executable_directory) > 0 && has_xbox_ui_map(suite_probe))
+			snprintf(root, sizeof(root), "%s", suite_probe);
+		else if (has_xbox_ui_map("GAME MAPS"))
+			snprintf(root, sizeof(root), "GAME MAPS");
+		else if (has_xbox_ui_map("MAPS"))
+			snprintf(root, sizeof(root), "MAPS");
+		else if (parent_dir[0] && has_xbox_ui_map(parent_dir))
+			snprintf(root, sizeof(root), "%s", parent_dir);
+		else if (grand[0] && has_xbox_ui_map(grand))
+			snprintf(root, sizeof(root), "%s", grand);
+		else if (grand[0] && snprintf(suite_probe, sizeof(suite_probe), "%s/GAME MAPS", grand) > 0 && has_xbox_ui_map(suite_probe))
+			snprintf(root, sizeof(root), "%s", suite_probe);
+		else if (root_grand[0] && snprintf(suite_probe, sizeof(suite_probe), "%s/GAME MAPS", root_grand) > 0 && has_xbox_ui_map(suite_probe))
+			snprintf(root, sizeof(root), "%s", suite_probe);
+		else if (grand[0] && snprintf(suite_probe, sizeof(suite_probe), "%s/MAPS", grand) > 0 && has_xbox_ui_map(suite_probe))
+			snprintf(root, sizeof(root), "%s", suite_probe);
+		else if (has_xbox_ui_map("assets"))
+			snprintf(root, sizeof(root), "assets");
+		/* Pass 2: Fallback folder structure */
+		else if (*environment && (has_maps(environment) || has_suite_data(environment)))
+			snprintf(root, sizeof(root), "%s", environment);
+		else if (executable_directory[0] && has_maps(executable_directory))
+			snprintf(root, sizeof(root), "%s", executable_directory);
 		else if (has_maps("."))
-		{
 			snprintf(root, sizeof(root), ".");
-		}
+		else if (directory_exists("GAME MAPS"))
+			snprintf(root, sizeof(root), "GAME MAPS");
+		else if (grand[0] && snprintf(suite_probe, sizeof(suite_probe), "%s/GAME MAPS", grand) > 0 && directory_exists(suite_probe))
+			snprintf(root, sizeof(root), "%s", suite_probe);
+		else if (root_grand[0] && snprintf(suite_probe, sizeof(suite_probe), "%s/GAME MAPS", root_grand) > 0 && directory_exists(suite_probe))
+			snprintf(root, sizeof(root), "%s", suite_probe);
+		else if (*environment)
+			snprintf(root, sizeof(root), "%s", environment);
 		else
-		{
-			char executable[MAX_PATH];
-			char executable_directory[MAX_PATH] = "";
-			ssize_t length = readlink("/proc/self/exe", executable, sizeof(executable) - 1);
-
-			if (length > 0)
-			{
-				char *slash;
-
-				executable[length] = '\0';
-				snprintf(executable_directory, sizeof(executable_directory), "%s", executable);
-				slash = strrchr(executable_directory, '/');
-				if (slash)
-					*slash = '\0';
-			}
 			snprintf(root, sizeof(root), ".");
-			if (executable_directory[0] && has_maps(executable_directory))
-			{
-				/* next to the executable, where the desktop ports' first start
-				extracts it (platform_offer_game_data) */
-				snprintf(root, sizeof(root), "%s", executable_directory);
-			}
-			else if (executable_directory[0])
-			{
-				char parent_dir[MAX_PATH];
-				char *parent_slash;
 
-				snprintf(parent_dir, sizeof(parent_dir), "%s", executable_directory);
-				parent_slash = strrchr(parent_dir, '/');
-				if (parent_slash)
-				{
-					*parent_slash = '\0';
-					if (has_maps(parent_dir))
-						snprintf(root, sizeof(root), "%s", parent_dir);
-				}
-			}
-			if (!has_maps(root) && has_maps("assets"))
-			{
-				snprintf(root, sizeof(root), "assets");
-			}
-			else if (!has_maps(root) && length > 0)
-			{
-				/* <repository>/build/linux/halo -> <repository>/assets */
-				char *slash;
-				int level;
-
-				executable[length] = '\0';
-				for (level = 0; level < 3 && (slash = strrchr(executable, '/')); level++)
-					*slash = '\0';
-				if (level == 3 && strlen(executable) + sizeof("/assets") <= sizeof(executable))
-				{
-					strcat(executable, "/assets");
-					if (has_maps(executable))
-						snprintf(root, sizeof(root), "%s", executable);
-				}
-			}
-#if !defined(HALO_ANDROID) && !defined(HALO_WEB)
-			/* (a dedicated server asks nobody: it says what is missing and
-			stops, server_mode.c) */
-			if (!has_maps(root) && executable_directory[0] && !halo_server_mode() &&
-				platform_offer_game_data(executable_directory) &&
-				has_maps(executable_directory))
-			{
-				snprintf(root, sizeof(root), "%s", executable_directory);
-			}
-#endif
-			if (!has_maps(root))
-				platform_log("no maps/ folder found; set paths.data in config.toml to the folder that holds maps/");
-		}
-#if !defined(HALO_ANDROID) && !defined(HALO_WEB)
-		if (*environment && !has_maps(root) && !halo_server_mode())
+		if (!has_xbox_ui_map(root) && length > 0 && !directory_exists("GAME MAPS"))
 		{
-			platform_offer_game_data(root);
-			if (!has_maps(root))
-				platform_log("no maps/ folder found; set paths.data in config.toml to the folder that holds maps/");
+			/* <repository>/build/linux/halo -> <repository>/assets */
+			char *slash;
+			int level;
+
+			executable[length] = '\0';
+			for (level = 0; level < 3 && (slash = strrchr(executable, '/')); level++)
+				*slash = '\0';
+			if (level == 3 && strlen(executable) + sizeof("/assets") <= sizeof(executable))
+			{
+				strcat(executable, "/assets");
+				if (has_maps(executable))
+					snprintf(root, sizeof(root), "%s", executable);
+			}
+		}
+#if !defined(HALO_ANDROID) && !defined(HALO_WEB)
+		if (!has_maps(root) && executable_directory[0] && !halo_server_mode() &&
+			platform_offer_game_data(executable_directory) &&
+			has_maps(executable_directory))
+		{
+			snprintf(root, sizeof(root), "%s", executable_directory);
 		}
 #endif
+		if (!has_maps(root))
+			platform_log("no maps/ folder found; set paths.data in config.toml or place Xbox maps/ next to FaberCE.exe");
 		trim_separators(root);
 		platform_log("data root: %s (the game's log: debug.txt there)", root);
 	}
@@ -467,21 +557,32 @@ static int translate_elsewhere(const char *cursor, char *resolved, unsigned long
 		snprintf(resolved, size, "%s", spv3_path);
 		trim_separators(resolved);
 		snprintf(check, sizeof(check), "%s/ui.yelo", resolved);
-		if (posix_stat(check, &info) != 0)
+		if (posix_stat(check, &info) == 0)
 		{
-			snprintf(check, sizeof(check), "%s/maps/ui.yelo", resolved);
-			if (posix_stat(check, &info) == 0)
-				snprintf(resolved, size, "%s/maps", spv3_path);
-			else if (posix_stat(resolved, &info) == 0 && (info.flags & _posix_file_is_directory))
-			{
-				snprintf(check, sizeof(check), "%s/maps", resolved);
-				if (posix_stat(check, &info) == 0 && (info.flags & _posix_file_is_directory))
-					snprintf(resolved, size, "%s/maps", spv3_path);
-			}
-			trim_separators(resolved);
+			*rest = cursor + 9;
+			return 1;
 		}
-		*rest = cursor + 9;
-		return 1;
+		snprintf(check, sizeof(check), "%s/maps/ui.yelo", resolved);
+		if (posix_stat(check, &info) == 0)
+		{
+			snprintf(resolved, size, "%s/maps", spv3_path);
+			trim_separators(resolved);
+			*rest = cursor + 9;
+			return 1;
+		}
+		if (posix_stat(resolved, &info) == 0 && (info.flags & _posix_file_is_directory))
+		{
+			snprintf(check, sizeof(check), "%s/maps", resolved);
+			if (posix_stat(check, &info) == 0 && (info.flags & _posix_file_is_directory))
+			{
+				snprintf(resolved, size, "%s/maps", spv3_path);
+				trim_separators(resolved);
+			}
+			*rest = cursor + 9;
+			return 1;
+		}
+		/* Stale paths.spv3 directory that does not exist on disk: fall back to data root */
+		return 0;
 	}
 	return 0;
 }
@@ -527,8 +628,18 @@ void platform_translate_path(const char *xbox_path, char *host_path, unsigned lo
 	}
 	else
 	{
-		/* (a path without a drive, as the package resources are named) */
-		translate_workshop(cursor, resolved, sizeof(resolved), &cursor);
+		/* App-owned Faber_data/ paths stay relative to the executable's working directory
+		 * rather than routing into an external HALO_DATA_ROOT (e.g. FaberOnline's GAME MAPS/). */
+		if (names_match(cursor, "Faber_data", 10) && (!cursor[10] || cursor[10] == '/' || cursor[10] == '\\'))
+		{
+			snprintf(resolved, sizeof(resolved), ".");
+			on_data_root = FALSE;
+		}
+		else
+		{
+			/* (a path without a drive, as the package resources are named) */
+			translate_workshop(cursor, resolved, sizeof(resolved), &cursor);
+		}
 	}
 
 	while (*cursor)
@@ -864,7 +975,7 @@ HANDLE WINAPI CreateFileA(LPCSTR file_name, DWORD desired_access, DWORD share_mo
 		return INVALID_HANDLE_VALUE;
 	}
 
-	descriptor = open(path, flags | O_CLOEXEC, 0644);
+	descriptor = open(path, flags | O_CLOEXEC | O_BINARY, 0644);
 	if (descriptor < 0)
 	{
 		platform_set_last_error_from_errno(errno);
@@ -1503,13 +1614,13 @@ BOOL WINAPI CopyFileA(LPCSTR existing_file_name, LPCSTR new_file_name, BOOL fail
 
 	platform_translate_path(existing_file_name, from, sizeof(from));
 	platform_translate_path(new_file_name, to, sizeof(to));
-	source = open(from, O_RDONLY | O_CLOEXEC);
+	source = open(from, O_RDONLY | O_CLOEXEC | O_BINARY);
 	if (source < 0)
 	{
 		platform_set_last_error_from_errno(errno);
 		return FALSE;
 	}
-	destination = open(to, O_WRONLY | O_CREAT | O_CLOEXEC | (fail_if_exists ? O_EXCL : O_TRUNC), 0644);
+	destination = open(to, O_WRONLY | O_CREAT | O_CLOEXEC | O_BINARY | (fail_if_exists ? O_EXCL : O_TRUNC), 0644);
 	if (destination < 0)
 	{
 		platform_set_last_error_from_errno(errno);

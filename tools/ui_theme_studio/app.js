@@ -25,9 +25,19 @@
     manifest: {},
     fontsData: { fonts: [], available_ttf: [] },
     assetsData: { theme_pngs: [], stock_pngs: [] },
+    mapCards: [],
+    hasBackup: false,
+    selectedMapId: "a10",
+    mapCategory: "all",
+    mapFilter: "",
+    guideMarkdown: "",
     menuFilter: "",
     drag: null,
   };
+
+  function escHtml(s) {
+    return String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[ch]));
+  }
 
   const $ = (id) => document.getElementById(id);
 
@@ -80,7 +90,7 @@
   async function loadCurrentThemeData() {
     const tid = encodeURIComponent(state.currentTheme);
     setStatus(`Loading ${state.currentTheme}...`);
-    const [manifest, menus, hud, overlays, forge, fonts, assets] = await Promise.all([
+    const [manifest, menus, hud, overlays, forge, fonts, assets, mapCardsResp, guideResp] = await Promise.all([
       api(`/api/theme/${tid}/manifest`),
       api(`/api/theme/${tid}/menus`),
       api(`/api/theme/${tid}/hud`),
@@ -88,6 +98,8 @@
       api(`/api/theme/${tid}/forge`),
       api(`/api/theme/${tid}/fonts`),
       api(`/api/theme/${tid}/assets`),
+      api(`/api/theme/${tid}/map-cards`),
+      api(`/api/theme/${tid}/guide`),
     ]);
     state.manifest = manifest;
     state.screens = menus.screens || [];
@@ -104,6 +116,14 @@
     state.forgeData = forge;
     state.fontsData = fonts;
     state.assetsData = assets;
+    state.mapCards = mapCardsResp.cards || [];
+    state.hasBackup = !!mapCardsResp.has_backup;
+    state.guideMarkdown = guideResp.markdown || "";
+    if (!state.mapCards.find((c) => c.map_id === state.selectedMapId) && state.mapCards.length) {
+      state.selectedMapId = state.mapCards[0].map_id;
+    }
+    const restoreBtn = $("btnRestoreBackup");
+    if (restoreBtn) restoreBtn.disabled = !state.hasBackup;
     state.selectedWidget = null;
     if (state.selectedScreenIdx >= state.screens.length) state.selectedScreenIdx = 0;
     if (!state.selectedHudId && state.hudData.elements.length) state.selectedHudId = state.hudData.elements[0].id;
@@ -145,6 +165,34 @@
           renderAll();
         };
         list.appendChild(item);
+      }
+    } else if (state.tab === "maps") {
+      const pills = document.createElement("div");
+      pills.className = "filter-pills";
+      [["all", "All"], ["campaign", "Campaign"], ["multiplayer", "MP"], ["custom", "Custom"]].forEach(([cat, lbl]) => {
+        const b = document.createElement("button");
+        b.className = "pill-btn" + (state.mapCategory === cat ? " active" : "");
+        b.textContent = lbl;
+        b.onclick = () => { state.mapCategory = cat; renderSidebar(); };
+        pills.appendChild(b);
+      });
+      list.appendChild(pills);
+      const search = document.createElement("input");
+      search.className = "search-box";
+      search.placeholder = "Filter maps by name or ID...";
+      search.value = state.mapFilter;
+      search.oninput = () => { state.mapFilter = search.value; renderSidebar(); };
+      list.appendChild(search);
+      const q = state.mapFilter.trim().toLowerCase();
+      for (const c of state.mapCards) {
+        if (state.mapCategory !== "all" && c.category !== state.mapCategory) continue;
+        const disp = c.name || c.default_name;
+        if (q && !c.map_id.toLowerCase().includes(q) && !disp.toLowerCase().includes(q)) continue;
+        const row = document.createElement("div");
+        row.className = "list-item" + (c.map_id === state.selectedMapId ? " active" : "");
+        row.textContent = `${disp} [${c.map_id}]${c.customized ? " *" : ""}`;
+        row.onclick = () => { state.selectedMapId = c.map_id; renderAll(); };
+        list.appendChild(row);
       }
     } else if (state.tab === "backdrops") {
       const pills = document.createElement("div");
@@ -230,10 +278,15 @@
         row.className = "list-item";
         row.textContent = p;
         row.onclick = () => {
-          $("inspectorBody").innerHTML = `<div class="field"><label>${p}</label><img src="/api/asset/${encodeURIComponent(state.currentTheme)}/${p}" style="max-width:100%;background:#000;border:1px solid #1e3f6e"/></div>`;
+          $("inspectorBody").innerHTML = `<div class="field"><label>${escHtml(p)}</label><img src="/api/asset/${encodeURIComponent(state.currentTheme)}/${p}" style="max-width:100%;background:#000;border:1px solid #1e3f6e"/></div>`;
         };
         list.appendChild(row);
       }
+    } else if (state.tab === "guide") {
+      const p = document.createElement("div");
+      p.className = "muted";
+      p.textContent = "Modding guide, [F7] shortcuts, map_cards.toml schema, and 1-click recovery tips.";
+      list.appendChild(p);
     }
   }
 
@@ -419,6 +472,40 @@
           },
         }));
       }
+    } else if (state.tab === "maps") {
+      $("canvasModeLabel").textContent = "MAP CARD LIVE PREVIEW (BOUND TO CANONICAL MAP ID)";
+      const sel = state.mapCards.find((c) => c.map_id === state.selectedMapId) || state.mapCards[0];
+      if (!sel) return;
+      const box = document.createElement("div");
+      box.className = "map-card-preview";
+      const siblings = state.mapCards.filter((c) => c.category === sel.category).slice(0, 8);
+      const rowsHtml = siblings.map((c) =>
+        `<div class="mc-row${c.map_id === sel.map_id ? " active" : ""}">${escHtml(c.name || c.default_name)}</div>`
+      ).join("");
+      const imgUrl = sel.image
+        ? `/api/asset/${encodeURIComponent(state.currentTheme)}/${sel.image}`
+        : "";
+      box.innerHTML = `
+        <div class="mc-list-mock">${rowsHtml}</div>
+        <div class="mc-right">
+          ${imgUrl ? `<img class="mc-thumb" src="${imgUrl}" />` : `<div class="mc-thumb" style="display:flex;align-items:center;justify-content:center;color:#7ca4d4;font-size:11px;">Using Stock / .map Thumbnail</div>`}
+          <div class="mc-title">${escHtml(sel.name || sel.default_name)}</div>
+          <div class="mc-desc">${escHtml(sel.description || sel.default_description)}</div>
+          <div class="muted">Canonical ID: <code>${escHtml(sel.map_id)}</code> (${escHtml(sel.category)})</div>
+        </div>`;
+      stage.appendChild(box);
+    } else if (state.tab === "guide") {
+      $("canvasModeLabel").textContent = "FABERCE MODDER GUIDE & BACKUP REFERENCE";
+      const panel = document.createElement("div");
+      panel.className = "guide-panel";
+      const htmlLines = state.guideMarkdown.split("\n").map((ln) => {
+        if (ln.startsWith("# ")) return `<h2>${escHtml(ln.slice(2))}</h2>`;
+        if (ln.startsWith("## ")) return `<h3>${escHtml(ln.slice(3))}</h3>`;
+        if (!ln.trim()) return "<br/>";
+        return `<p>${escHtml(ln).replace(/`([^`]+)`/g, "<code>$1</code>")}</p>`;
+      });
+      panel.innerHTML = htmlLines.join("");
+      stage.appendChild(panel);
     } else if (state.tab === "backdrops") {
       $("canvasModeLabel").textContent = "BACKDROPS, PLACEHOLDERS & SHARED MENU ART";
       const wrap = document.createElement("div");
@@ -751,6 +838,58 @@
         m.colors = { ...cols, accent: $("cAcc").value.trim(), panel_fill: $("cFill").value.trim(), panel_bottom: $("cBot").value.trim() };
       };
       ["mName", "mAuth", "mInh", "cAcc", "cFill", "cBot"].forEach((id) => $(id).oninput = sync);
+    } else if (state.tab === "maps") {
+      const sel = state.mapCards.find((c) => c.map_id === state.selectedMapId);
+      if (!sel) {
+        body.innerHTML = `<p class="muted">Select a map from the sidebar to customize its title, description, and preview picture.</p>`;
+        return;
+      }
+      body.innerHTML = `
+        <div class="field"><label>Canonical Map ID</label><input value="${escHtml(sel.map_id)} (${escHtml(sel.category)})" readonly /></div>
+        <div class="field"><label>Display Name (Default: ${escHtml(sel.default_name)})</label><input id="mcName" value="${escHtml(sel.name)}" placeholder="${escHtml(sel.default_name)}" /></div>
+        <div class="field"><label>Description</label><textarea id="mcDesc" rows="5" placeholder="${escHtml(sel.default_description)}">${escHtml(sel.description)}</textarea></div>
+        <div class="field"><label>Image Path</label><input id="mcImg" value="${escHtml(sel.image)}" placeholder="03_menu_screens_and_maps/map_cards/${escHtml(sel.map_id)}.png" /></div>
+        <div class="field"><label>Upload Preview Picture (.png)</label><input id="mcFile" type="file" accept=".png" /></div>
+        <div class="field-row">
+          <button id="btnSaveMapCard" class="btn btn-gold">Save Map Card</button>
+          <button id="btnRevertMapCard" class="btn">Revert to Stock</button>
+        </div>
+      `;
+      $("mcName").oninput = () => { sel.name = $("mcName").value; sel.customized = !!(sel.name || sel.description || sel.image); renderCanvas(); };
+      $("mcDesc").oninput = () => { sel.description = $("mcDesc").value; sel.customized = !!(sel.name || sel.description || sel.image); renderCanvas(); };
+      $("mcImg").oninput = () => { sel.image = $("mcImg").value.trim(); sel.customized = !!(sel.name || sel.description || sel.image); renderCanvas(); };
+      $("btnSaveMapCard").onclick = async () => {
+        if (!ensureEditableThemeNotice()) return;
+        const tid = encodeURIComponent(state.currentTheme);
+        await api(`/api/theme/${tid}/map-cards/${encodeURIComponent(sel.map_id)}`, {
+          method: "PUT",
+          body: JSON.stringify({ name: sel.name, description: sel.description, image: sel.image }),
+        });
+        setStatus(`Saved map card [${sel.map_id}] & triggered hot-reload!`);
+        await loadCurrentThemeData();
+      };
+      $("btnRevertMapCard").onclick = async () => {
+        if (!ensureEditableThemeNotice()) return;
+        const tid = encodeURIComponent(state.currentTheme);
+        await api(`/api/theme/${tid}/map-cards/${encodeURIComponent(sel.map_id)}`, { method: "DELETE" });
+        setStatus(`Reverted map card [${sel.map_id}] to stock!`);
+        await loadCurrentThemeData();
+      };
+      $("mcFile").onchange = async (ev) => {
+        if (!ensureEditableThemeNotice()) return;
+        const file = ev.target.files[0];
+        if (!file) return;
+        const buf = await file.arrayBuffer();
+        let bin = "";
+        new Uint8Array(buf).forEach((b) => (bin += String.fromCharCode(b)));
+        const tid = encodeURIComponent(state.currentTheme);
+        await api(`/api/theme/${tid}/map-cards/${encodeURIComponent(sel.map_id)}/image`, {
+          method: "POST",
+          body: JSON.stringify({ data_base64: btoa(bin) }),
+        });
+        setStatus(`Updated preview image for [${sel.map_id}]!`);
+        await loadCurrentThemeData();
+      };
     }
   }
 
@@ -772,6 +911,15 @@
       api(`/api/theme/${tid}/forge`, { method: "PUT", body: JSON.stringify(state.forgeData) }),
     ]);
     await api("/api/reload", { method: "POST", body: "{}" });
+    if (state.tab === "maps" && state.selectedMapId) {
+      const sel = state.mapCards.find((c) => c.map_id === state.selectedMapId);
+      if (sel) {
+        await api(`/api/theme/${tid}/map-cards/${encodeURIComponent(sel.map_id)}`, {
+          method: "PUT",
+          body: JSON.stringify({ name: sel.name, description: sel.description, image: sel.image }),
+        });
+      }
+    }
     setStatus("Saved all theme files & triggered FaberCE hot-reload!");
   }
 
@@ -801,6 +949,31 @@
     const newId = prompt(`Clone "${state.currentTheme}" to new theme ID:`, `${state.currentTheme}_custom`);
     if (!newId) return;
     const res = await api("/api/themes/clone", { method: "POST", body: JSON.stringify({ source_id: state.currentTheme, new_id: newId }) });
+    await loadThemes(res.id);
+  };
+  $("btnRestoreBackup").onclick = async () => {
+    if (!ensureEditableThemeNotice()) return;
+    const tid = encodeURIComponent(state.currentTheme);
+    await api(`/api/theme/${tid}/restore-backup`, { method: "POST", body: "{}" });
+    setStatus(`Restored last good backup for '${state.currentTheme}'!`);
+    await loadCurrentThemeData();
+  };
+  $("btnExportZip").onclick = () => {
+    if (!ensureEditableThemeNotice()) return;
+    window.location.href = `/api/theme/${encodeURIComponent(state.currentTheme)}/export-zip`;
+  };
+  $("inpImportZip").onchange = async (ev) => {
+    const file = ev.target.files[0];
+    if (!file) return;
+    const buf = await file.arrayBuffer();
+    let bin = "";
+    new Uint8Array(buf).forEach((b) => (bin += String.fromCharCode(b)));
+    const hint = file.name.replace(/\.zip$/i, "");
+    const res = await api("/api/themes/import-zip", {
+      method: "POST",
+      body: JSON.stringify({ theme_id: hint, filename: file.name, data_base64: btoa(bin) }),
+    });
+    setStatus(`Imported theme '${res.id}' from ZIP!`);
     await loadThemes(res.id);
   };
   $("btnActivateTheme").onclick = async () => {

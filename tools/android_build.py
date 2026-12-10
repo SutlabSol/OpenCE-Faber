@@ -439,6 +439,7 @@ def generate_android_build(n: Writer, sln: Any) -> None:
         # the headers of the port's own game units (port/linux/game), for the
         # game sources that call them
         f"-iquote {Path(config['game_sources'])}",
+        "-Iport/faberlite_sdk",
         game_defines_and_includes(config), *libc_includes, f"-idirafter {XDK_INCLUDE}",
     ])
     for source in game_sources(config):
@@ -473,6 +474,7 @@ def generate_android_build(n: Writer, sln: Any) -> None:
         objects.append(guest_object(source, platform_cflags))
     # the settings file's parser (port/third_party/tomlc17)
     objects.append(guest_object(TOML_DIR / "tomlc17.c", platform_cflags))
+    objects.append(guest_object(Path("port/faberlite_sdk/faber_lite_loader.c"), platform_cflags))
     # the menus' XML parser (port/third_party/expat; menu_files.c)
     for name in EXPAT_SOURCES:
         objects.append(guest_object(EXPAT_DIR / name, platform_cflags))

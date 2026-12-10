@@ -16,6 +16,7 @@ extern "C" {
 #endif
 
 extern int g_forge_session_enabled;
+extern int forge_network_version_is_isolated(void);
 extern long forge_get_network_version(void);
 
 #ifdef __cplusplus
@@ -27,7 +28,7 @@ extern long forge_get_network_version(void);
 
 #undef HALO_PORT_NETWORK_VERSION_PLAYS
 #define HALO_PORT_NETWORK_VERSION_PLAYS(theirs, mcc) \
-	(g_forge_session_enabled ? \
+	(forge_network_version_is_isolated() ? \
 		((unsigned int)(theirs) == (unsigned int)(forge_get_network_version())) : \
 		((unsigned int)(theirs) >= ((mcc) ? HALO_PORT_NETWORK_VERSION_OLDEST_MCC : HALO_PORT_NETWORK_VERSION_OLDEST) && \
 		 (unsigned int)(theirs) <= (unsigned int)(forge_get_network_version())))

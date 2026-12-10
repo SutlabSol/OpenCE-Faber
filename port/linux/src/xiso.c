@@ -72,6 +72,9 @@ void platform_log(const char *format, ...) __attribute__((format(printf, 1, 2)))
 #ifndef O_NOFOLLOW
 #define O_NOFOLLOW 0
 #endif
+#ifndef O_BINARY
+#define O_BINARY 0
+#endif
 
 #define XISO_SECTOR_SIZE 2048
 #define XISO_DESCRIPTOR_OFFSET 0x10000
@@ -391,21 +394,31 @@ static void xiso_empty_directory(const char *path, char *file_path, size_t file_
 /* copies one file of the image to path, adding to *done as it goes */
 static int xiso_copy_file(struct xiso_image *image, const struct xiso_entry *entry, const char *path,
 	unsigned char *buffer, unsigned long long *done, unsigned long long total, xiso_progress_proc progress,
-	void *context, char *error, int error_size)
+	void *context, volatile long *cancel_flag, char *error, int error_size)
 {
 	unsigned long long offset = xiso_sector_offset(image, entry->sector);
 	unsigned long remaining = entry->size;
-	int output = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+	int output = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW | O_BINARY, 0644);
 
 	if (output < 0)
 	{
 		xiso_error(error, error_size, "Could not write %s.", path);
 		return 0;
 	}
+	if (progress)
+		progress(context, entry->name, *done, total);
 	while (remaining)
 	{
 		unsigned long count = remaining < XISO_COPY_CHUNK ? remaining : XISO_COPY_CHUNK;
 		unsigned long written = 0;
+
+		if (cancel_flag && *cancel_flag)
+		{
+			close(output);
+			remove(path);
+			xiso_error(error, error_size, "Xbox ISO extraction cancelled.");
+			return 0;
+		}
 
 		if (!xiso_read(image, offset, buffer, count))
 		{
@@ -583,7 +596,7 @@ static void xiso_write_loading_picture(struct xiso_image *image, const struct xi
 	}
 	if (snprintf(path, path_size, "%s/loading.tga", folder) >= (int)path_size)
 		goto done;
-	output = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+	output = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW | O_BINARY, 0644);
 	if (output < 0)
 		goto done;
 	whole = xiso_write_all(output, tga, XISO_LOADING_TGA_SIZE);
@@ -602,8 +615,8 @@ done:
 
 /* ---------- public code */
 
-int xiso_extract_maps(const char *image_path, const char *destination, xiso_progress_proc progress, void *context,
-	char *error, int error_size)
+int xiso_extract_maps_ex(const char *image_path, const char *destination, xiso_progress_proc progress, void *context,
+	volatile long *cancel_flag, char *error, int error_size)
 {
 	struct xiso_image image;
 	struct xiso_entry *entries = NULL;
@@ -619,7 +632,7 @@ int xiso_extract_maps(const char *image_path, const char *destination, xiso_prog
 
 	memset(&image, 0, sizeof(image));
 	memset(&xbe, 0, sizeof(xbe));
-	image.descriptor = open(image_path, O_RDONLY | O_LARGEFILE | O_CLOEXEC);
+	image.descriptor = open(image_path, O_RDONLY | O_LARGEFILE | O_CLOEXEC | O_BINARY);
 	if (image.descriptor < 0)
 	{
 		xiso_error(error, error_size, "Could not open %s.", image_path);
@@ -736,6 +749,13 @@ int xiso_extract_maps(const char *image_path, const char *destination, xiso_prog
 	xiso_empty_directory(partial_path, file_path, XISO_MAXIMUM_PATH);
 	for (index = 0; index < count; index++)
 	{
+		if (cancel_flag && *cancel_flag)
+		{
+			xiso_empty_directory(partial_path, file_path, XISO_MAXIMUM_PATH);
+			rmdir(partial_path);
+			xiso_error(error, error_size, "Xbox ISO extraction cancelled.");
+			goto done;
+		}
 		platform_log("extracting maps/%s (%lu bytes)", entries[index].name, entries[index].size);
 		if (snprintf(file_path, XISO_MAXIMUM_PATH, "%s/%s", partial_path, entries[index].name) >= XISO_MAXIMUM_PATH)
 		{
@@ -743,17 +763,63 @@ int xiso_extract_maps(const char *image_path, const char *destination, xiso_prog
 			goto done;
 		}
 		if (!xiso_copy_file(&image, &entries[index], file_path, buffer, &done, total, progress, context,
-			error, error_size))
+			cancel_flag, error, error_size))
 		{
+			if (cancel_flag && *cancel_flag)
+			{
+				xiso_empty_directory(partial_path, file_path, XISO_MAXIMUM_PATH);
+				rmdir(partial_path);
+			}
 			goto done;
 		}
 	}
 	if (!has_loading)
 		xiso_write_loading_picture(&image, &xbe, partial_path, file_path, XISO_MAXIMUM_PATH);
+	if (snprintf(file_path, XISO_MAXIMUM_PATH, "%s/.gitkeep", maps_path) < XISO_MAXIMUM_PATH)
+	{
+		posix_set_read_only(file_path, 0);
+		remove(file_path);
+	}
+	rmdir(maps_path);
 	if (rename(partial_path, maps_path) != 0)
 	{
-		xiso_error(error, error_size, "Could not create %s.", maps_path);
-		goto done;
+		void *dir = posix_directory_open(partial_path);
+		int move_ok = 0;
+		if (dir)
+		{
+			char name[260];
+			char *dst_path = malloc(XISO_MAXIMUM_PATH);
+			if (dst_path)
+			{
+				posix_make_directory(maps_path);
+				move_ok = 1;
+				while (posix_directory_next(dir, name, sizeof(name)))
+				{
+					if (snprintf(file_path, XISO_MAXIMUM_PATH, "%s/%s", partial_path, name) >= XISO_MAXIMUM_PATH ||
+						snprintf(dst_path, XISO_MAXIMUM_PATH, "%s/%s", maps_path, name) >= XISO_MAXIMUM_PATH)
+					{
+						move_ok = 0;
+						break;
+					}
+					posix_set_read_only(dst_path, 0);
+					remove(dst_path);
+					if (rename(file_path, dst_path) != 0)
+					{
+						move_ok = 0;
+						break;
+					}
+				}
+				free(dst_path);
+			}
+			posix_directory_close(dir);
+			if (move_ok)
+				rmdir(partial_path);
+		}
+		if (!move_ok)
+		{
+			xiso_error(error, error_size, "Could not create %s.", maps_path);
+			goto done;
+		}
 	}
 	succeeded = 1;
 
@@ -766,6 +832,12 @@ done:
 	free(entries);
 	close(image.descriptor);
 	return succeeded;
+}
+
+int xiso_extract_maps(const char *image_path, const char *destination, xiso_progress_proc progress, void *context,
+	char *error, int error_size)
+{
+	return xiso_extract_maps_ex(image_path, destination, progress, context, NULL, error, error_size);
 }
 
 int xiso_write_missing_loading_picture(const char *image_path, const char *destination)
@@ -793,7 +865,7 @@ int xiso_write_missing_loading_picture(const char *image_path, const char *desti
 		free(maps_path);
 		return 0;
 	}
-	image.descriptor = open(image_path, O_RDONLY | O_LARGEFILE | O_CLOEXEC);
+	image.descriptor = open(image_path, O_RDONLY | O_LARGEFILE | O_CLOEXEC | O_BINARY);
 	if (image.descriptor < 0)
 	{
 		free(file_path);

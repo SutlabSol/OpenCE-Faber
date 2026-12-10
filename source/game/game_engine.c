@@ -2901,7 +2901,34 @@ static void game_engine_rasterize_scoreboard(
 			row_string[NUMBEROF(row_string) - 1] = 0;
 			row_color = &color;
 
-			if (player_index == entry->player_index)
+			if (player->local_player_index != NONE)
+			{
+				/* port: render local FaberLive nameplate backdrop + emblem + rank inside SPV3/co-op scoreboard */
+				rectangle2d row_rect;
+				struct firefight_emblem_info emb;
+				struct firefight_mcc_rank_info rk;
+				long prof_idx = player_ui_get_active_player_profile_index(player->local_player_index);
+				real_rgb_color arm_rgb = player_profile_get_rgb_color(PIN(player->network_player_data.primary_color_index, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1));
+				pixel32 accent_col = (0xFFU << 24) |
+					((unsigned long)PIN((long)(arm_rgb.red * 255.0f + 0.5f), 0L, 255L) << 16) |
+					((unsigned long)PIN((long)(arm_rgb.green * 255.0f + 0.5f), 0L, 255L) << 8) |
+					(unsigned long)PIN((long)(arm_rgb.blue * 255.0f + 0.5f), 0L, 255L);
+				short ic_sz, ic_y, rk_x, em_x;
+
+				firefight_stats_get_emblem(prof_idx, &emb);
+				get_player_mcc_rank(entry->player_index, &rk);
+				scoreboard_rectangle(&row_rect, bounds.x0, top, line_height, row_left, col_width, head_rows + row, 1);
+				firefight_draw_mcc_nameplate(row_rect.x0, row_rect.y0, row_rect.x1, row_rect.y1,
+					emb.nameplate, accent_col, alpha * 0.55f);
+				draw_quad(&row_rect, ((pixel32)(long)(92.0f * PIN(alpha, 0.0f, 1.0f)) << 24) | 0x00060E1A);
+				ic_sz = (short)PIN((long)((row_rect.y1 - row_rect.y0) - 3), 10L, 14L);
+				ic_y = (short)(row_rect.y0 + ((row_rect.y1 - row_rect.y0) - ic_sz) / 2);
+				rk_x = (short)(row_rect.x0 + (short)(SCOREBOARD_PLACE_WIDTH * SCOREBOARD_SCALE) - ic_sz - 2);
+				em_x = (short)(rk_x - ic_sz - 2);
+				firefight_draw_player_emblem(em_x, ic_y, ic_sz, &emb, alpha);
+				firefight_draw_mcc_rank_icon(rk_x, ic_y, ic_sz, rk.tour_number, rk.rank_in_tour, alpha);
+			}
+			else if (player_index == entry->player_index)
 			{
 				rectangle2d hi;
 				long hi_alpha = (long)(68.0f * PIN(alpha, 0.0f, 1.0f));
@@ -2986,37 +3013,77 @@ static void game_engine_rasterize_scoreboard(
 		row_string[NUMBEROF(row_string) - 1] = 0;
 		row_color = firefight_active() ? &team_colors[0] :
 			(has_teams ? &team_colors[PIN(player->team_index, 0, 1)] : &color);
-		/* port: draw MCC Rank Icon with Tour tier background color (and Halo 3 Ranked Emblem in Ranked mode) */
+		/* port: draw FaberLive Nameplate backdrop + Emblem + MCC Rank Icon */
 		{
 			struct firefight_mcc_rank_info rk;
-			rectangle2d rank_rect;
-			short row_left = (short)(left + column * (SCOREBOARD_COLUMN_WIDTH + SCOREBOARD_COLUMN_GAP));
+			rectangle2d row_rect, rank_rect;
+			short row_left = (short)(left + column * (col_width + SCOREBOARD_COLUMN_GAP));
 			short rk_size;
 			short rk_x, rk_y;
 			boolean is_ranked_mode = (!firefight_active() && !campaign && config_boolean("network.ranked") != 0);
 
+			scoreboard_rectangle(&row_rect, bounds.x0, top, line_height, row_left, col_width, head_rows + row, 1);
+			if (player->local_player_index != NONE)
+			{
+				struct firefight_emblem_info emb;
+				long prof_idx = player_ui_get_active_player_profile_index(player->local_player_index);
+				real_rgb_color arm_rgb = player_profile_get_rgb_color(PIN(player->network_player_data.primary_color_index, 0, FIREFIGHT_EMBLEM_COLOR_COUNT - 1));
+				pixel32 accent_col = (0xFFU << 24) |
+					((unsigned long)PIN((long)(arm_rgb.red * 255.0f + 0.5f), 0L, 255L) << 16) |
+					((unsigned long)PIN((long)(arm_rgb.green * 255.0f + 0.5f), 0L, 255L) << 8) |
+					(unsigned long)PIN((long)(arm_rgb.blue * 255.0f + 0.5f), 0L, 255L);
+
+				firefight_stats_get_emblem(prof_idx, &emb);
+				firefight_draw_mcc_nameplate(row_rect.x0, row_rect.y0, row_rect.x1, row_rect.y1,
+					emb.nameplate, accent_col, alpha * 0.55f);
+				draw_quad(&row_rect, ((pixel32)(long)(92.0f * PIN(alpha, 0.0f, 1.0f)) << 24) | 0x00060E18);
+			}
+
 			get_player_mcc_rank(entry->player_index, &rk);
 			scoreboard_rectangle(&rank_rect, bounds.x0, top, line_height, row_left, 32, head_rows + row, 1);
-			rk_size = (short)MAX(12, (rank_rect.y1 - rank_rect.y0) - 2);
-			rk_x = (short)(rank_rect.x0 + (firefight_active() ? 2 : (scoreboard_widths.place > 20 ? (scoreboard_widths.place - 20) * SCOREBOARD_SCALE : 0)));
+			rk_size = (short)PIN((long)((rank_rect.y1 - rank_rect.y0) - 3), 10L, 14L);
 			rk_y = (short)(rank_rect.y0 + ((rank_rect.y1 - rank_rect.y0) - rk_size) / 2);
-			firefight_draw_mcc_rank_icon(
-				(short)(is_ranked_mode ? (rk_x - rk_size / 2) : rk_x),
-				rk_y,
-				rk_size,
-				rk.tour_number,
-				rk.rank_in_tour,
-				alpha);
-			if (is_ranked_mode)
+
+			if (firefight_active())
+			{
+				rk_x = (short)(rank_rect.x0 + 2);
+				if (player->local_player_index != NONE)
+				{
+					struct firefight_emblem_info emb;
+					firefight_stats_get_emblem(player_ui_get_active_player_profile_index(player->local_player_index), &emb);
+					firefight_draw_player_emblem(rk_x, rk_y, rk_size, &emb, alpha);
+					firefight_draw_mcc_rank_icon((short)(rk_x + rk_size + 2), rk_y, rk_size, rk.tour_number, rk.rank_in_tour, alpha);
+				}
+				else
+				{
+					firefight_draw_mcc_rank_icon(rk_x, rk_y, rk_size, rk.tour_number, rk.rank_in_tour, alpha);
+				}
+			}
+			else if (is_ranked_mode)
 			{
 				struct firefight_h3_ranked_info h3_rk;
+				rk_x = (short)(rank_rect.x0 + (scoreboard_widths.place > 20 ? (scoreboard_widths.place - 22) * SCOREBOARD_SCALE : 0));
 				get_player_h3_ranked(entry->player_index, &h3_rk);
-				firefight_draw_h3_ranked_icon(
-					(short)(rk_x + rk_size / 2 + 1),
-					rk_y,
-					rk_size,
-					h3_rk.rank_index,
-					alpha);
+				firefight_draw_mcc_rank_icon(rk_x, rk_y, rk_size, rk.tour_number, rk.rank_in_tour, alpha);
+				firefight_draw_h3_ranked_icon((short)(rk_x + rk_size + 1), rk_y, rk_size, h3_rk.rank_index, alpha);
+				if (player->local_player_index != NONE)
+				{
+					struct firefight_emblem_info emb;
+					short em_x = (short)(bounds.x0 + (row_left + scoreboard_widths.place + scoreboard_widths.name - bounds.x0) * SCOREBOARD_SCALE - rk_size - 2);
+					firefight_stats_get_emblem(player_ui_get_active_player_profile_index(player->local_player_index), &emb);
+					firefight_draw_player_emblem(em_x, rk_y, rk_size, &emb, alpha);
+				}
+			}
+			else
+			{
+				rk_x = (short)(rank_rect.x0 + (short)(scoreboard_widths.place * SCOREBOARD_SCALE) - rk_size - 2);
+				if (player->local_player_index != NONE)
+				{
+					struct firefight_emblem_info emb;
+					firefight_stats_get_emblem(player_ui_get_active_player_profile_index(player->local_player_index), &emb);
+					firefight_draw_player_emblem((short)(rk_x - rk_size - 2), rk_y, rk_size, &emb, alpha);
+				}
+				firefight_draw_mcc_rank_icon(rk_x, rk_y, rk_size, rk.tour_number, rk.rank_in_tour, alpha);
 			}
 		}
 		/* port: a player talking (or muted) in voice chat, its speaker just

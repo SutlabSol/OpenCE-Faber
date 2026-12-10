@@ -32,6 +32,7 @@
 #include "faber_social.h"
 #include "faber_guide.h"
 #include "faber_armor.h"
+#include "faber_lite_loader.h"
 #include "halo_firefight.h"
 #include "halo_ui_theme.h"
 #include "hud_theme_bridge.h"
@@ -505,6 +506,7 @@ static void parse_armor_obj(char const *obj_s, char const *obj_e, struct faber_a
 
 static void get_local_identity(char *out_id, size_t id_sz, char *out_gt, size_t gt_sz, char *out_fc, size_t fc_sz)
 {
+	char const *env_gt;
 	struct player_profile prof;
 	long pidx = player_ui_get_active_player_profile_index(0);
 	size_t i = 0;
@@ -515,15 +517,33 @@ static void get_local_identity(char *out_id, size_t id_sz, char *out_gt, size_t 
 	firefight_stats_get_friend_code(pidx, out_fc, fc_sz);
 
 	out_gt[0] = '\0';
-	if (pidx != NONE && player_profile_get(pidx, &prof))
+	env_gt = getenv("HALO_FABER_GAMERTAG");
+	if (env_gt && env_gt[0])
 	{
-		for (; i < MAXIMUM_PLAYER_PROFILE_NAME_LENGTH && prof.player_name[i] && i + 1 < gt_sz; i++)
+		for (; env_gt[i] && i + 1 < gt_sz; i++)
+		{
+			unsigned char ch = (unsigned char)env_gt[i];
+			out_gt[i] = (ch >= 32 && ch < 127) ? (char)ch : '_';
+		}
+		out_gt[i] = '\0';
+	}
+	if (!out_gt[0] && !fl_loader_is_hub_managed() && fl_loader_is_signed_in())
+	{
+		struct fl_profile_view fv;
+		if (fl_loader_get_profile(&fv) && fv.gamertag[0])
+			snprintf(out_gt, gt_sz, "%s", fv.gamertag);
+		if (fv.player_id[0] && out_id && id_sz > 0)
+			snprintf(out_id, id_sz, "%s", fv.player_id);
+	}
+	if (!out_gt[0] && pidx != NONE && player_profile_get(pidx, &prof))
+	{
+		for (i = 0; i < MAXIMUM_PLAYER_PROFILE_NAME_LENGTH && prof.player_name[i] && i + 1 < gt_sz; i++)
 		{
 			wchar_t ch = prof.player_name[i];
 			out_gt[i] = (ch >= 32 && ch < 127) ? (char)ch : '_';
 		}
+		out_gt[i] = '\0';
 	}
-	out_gt[i] = '\0';
 	if (!out_gt[0])
 		snprintf(out_gt, gt_sz, "Spartan");
 }
@@ -1050,7 +1070,7 @@ static void send_chat_message(short channel, char const *raw_text)
 	char body[1024];
 	int wire_ch = 0;
 
-	if (!faber_social_is_enabled())
+	if (!faber_social_is_enabled() || faber_overlay_host_active())
 		return;
 	if (!raw_text || !raw_text[0])
 		return;
@@ -1216,6 +1236,11 @@ void faber_social_cycle_status(void)
 
 void faber_social_toggle_drawer(void)
 {
+	if (faber_overlay_host_active())
+	{
+		faber_overlay_signal_host(0);
+		return;
+	}
 	if (!faber_social_is_enabled())
 	{
 		s_drawer_open = FALSE;
@@ -1402,7 +1427,7 @@ void faber_social_inspect_profile(char const *player_id, char const *gamertag)
 	s_remote_profile.loaded = TRUE;
 	s_pending_inspect_open = TRUE;
 
-	if (!faber_social_is_enabled())
+	if (!faber_social_is_enabled() || faber_overlay_host_active())
 		return;
 	firefight_stats_get_api_base_url(api_base, sizeof(api_base));
 	json_escape((player_id && player_id[0]) ? player_id : gamertag, e_tgt, sizeof(e_tgt));
@@ -1688,8 +1713,8 @@ void faber_social_update(void)
 		}
 	}
 
-	/* Dispatch periodic heartbeat & social poll (governed by social.enabled, decoupled from stats.web_sync) */
-	if (faber_social_is_enabled())
+	/* Dispatch periodic heartbeat & social poll ONLY when Hub-managed or signed in via FaberOnlineLite */
+	if (faber_social_is_enabled() && (fl_loader_is_hub_managed() || fl_loader_is_signed_in()))
 	{
 		if (s_hb_ticket == 0 && (s_last_hb_ms == 0 || (now_ms - s_last_hb_ms) >= SOCIAL_HEARTBEAT_INTERVAL_MS))
 		{
@@ -1713,6 +1738,9 @@ void faber_social_update(void)
 			}
 		}
 	}
+
+	if (faber_overlay_host_active())
+		return;
 
 	if (console_is_active())
 	{
@@ -1748,10 +1776,9 @@ void faber_social_update(void)
 	f8_down  = input_key_is_down(_key_f8);
 	esc_down = input_key_is_down(_key_escape);
 
-	if (f10_down && !s_prev_f10)
-	{
-		faber_social_toggle_drawer();
-	}
+	/* F10 is reserved strictly for screenshots; F12 handles mouse release, Alt+F1 handles overlay. */
+	(void)f10_down;
+	(void)s_prev_f10;
 	/* [T] menu shortcut removed; main-menu chat opens by clicking CHAT; in-game [U] routes through native network_chat */
 	if (s_invite.active && f9_down && !s_prev_f9)
 	{
@@ -1820,7 +1847,7 @@ void faber_social_draw(boolean in_main_menu)
 	short online_friends = 0, i;
 	unsigned long now_ms = system_milliseconds();
 
-	if (!faber_social_is_enabled())
+	if (!faber_social_is_enabled() || faber_overlay_host_active())
 		return;
 	if (in_game_now || !chat_on)
 	{
@@ -2349,7 +2376,7 @@ boolean faber_social_handle_pointer(struct halo_ui_pointer const *pointer)
 	short mx, my, cx, cy, i;
 	short dx0, dy0, dx1, dy1, tab_x0, tab_y0, tab_x1, tab_y1;
 
-	if (!pointer || !faber_social_is_enabled())
+	if (!pointer || !faber_social_is_enabled() || faber_overlay_host_active())
 		return FALSE;
 
 	mx = (short)(pointer->x + half_extra);

@@ -314,9 +314,8 @@ static const struct config_setting config_settings[] =
 		"have no server browser, internet play or the port's settings screens.\n"
 		"Video Setup's MAIN MENU sets it, and Y (Tab) on the Xbox's main menu\n"
 		"sets \"pc\"; the menus switch at the main menu." },
-	{ "display.startup_screen", _config_string, "\"launchpad\"", "HALO_STARTUP_SCREEN", _environment_value, _platform_all,
-		"Initial frontend: \"launchpad\" (title selector), \"xbox\" (Original Xbox\n"
-		"menus), \"opence\" (OpenCE PC menus), or \"spv3\" (SPV3 UI)." },
+	{ "display.startup_screen", _config_string, "\"faberce\"", "HALO_STARTUP_SCREEN", _environment_value, _platform_all,
+		"Startup entry screen (standalone FaberCE boots directly into \"faberce\")." },
 	{ "display.menu_language", _config_string, "\"maps\"", "HALO_MENU_LANGUAGE", _environment_value, _platform_all,
 		"The PC menus' language: \"maps\" for the language of the Custom Edition\n"
 		"whose loc.map is in custom_maps (as that edition shows them; English\n"

@@ -1,8 +1,8 @@
 /*
 LAUNCHPAD_MODE.C
 
-Manages whether OpenCE is currently displaying the Launchpad root screen
-or running one of the three titles (Original Xbox, OpenCE, Halo SPV3).
+Manages standalone FaberCE boot mode and clean return to external FaberOnline hub
+when HALO_EXTERNAL_LAUNCHPAD=1.
 Strict C89 (gnu89) for compatibility across Windows, Linux, Android, and Web.
 */
 
@@ -10,13 +10,17 @@ Strict C89 (gnu89) for compatibility across Windows, Linux, Android, and Web.
 #include "main/main.h"
 #include "launchpad_mode.h"
 #include "spv3_coop.h"
+#include "faber_lite_loader.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 extern int halo_server_mode(void);
 extern char const *config_string(char const *name);
 extern void main_menu_unload(void);
 extern void main_goto_main_menu(void);
+extern void faber_guide_close(void);
+extern void faber_credits_close(void);
 
 static boolean lp_initialized = FALSE;
 static boolean lp_at_screen = FALSE;
@@ -24,61 +28,29 @@ static enum launchpad_title lp_active = _launchpad_title_opence;
 
 void launchpad_mode_initialize(void)
 {
-	char const *menu_open;
-	char const *net_test;
-	char const *startup;
-	int pre_title;
-
 	if (lp_initialized)
 		return;
 	lp_initialized = TRUE;
+	/* Standalone FaberCE boots directly into FaberCE (3-card Launchpad and SPV3/Xbox modes live in FaberOnline/FaberCore). */
 	lp_at_screen = FALSE;
 	lp_active = _launchpad_title_opence;
-
-	if (halo_server_mode())
-		return;
-
-	menu_open = config_string("debug.menu_open");
-	net_test = config_string("debug.network_test");
-	if ((menu_open && menu_open[0]) || (net_test && net_test[0]))
-		return;
-
-	pre_title = launchpad_pre_initial_title();
-	if (pre_title == _launchpad_title_xbox ||
-		pre_title == _launchpad_title_opence ||
-		pre_title == _launchpad_title_spv3)
-	{
-		lp_active = (enum launchpad_title)pre_title;
-		lp_at_screen = FALSE;
-		return;
-	}
-
-	startup = config_string("display.startup_screen");
-	if (startup && !strcmp(startup, "xbox"))
-		lp_active = _launchpad_title_xbox;
-	else if (startup && (!strcmp(startup, "faberce") || !strcmp(startup, "opence")))
-		lp_active = _launchpad_title_opence;
-	else if (startup && !strcmp(startup, "spv3"))
-		lp_active = _launchpad_title_spv3;
-	else
-		lp_at_screen = TRUE;
 }
 
 boolean launchpad_is_at_screen(void)
 {
 	launchpad_mode_initialize();
-	return lp_at_screen;
+	return FALSE;
 }
 
 boolean launchpad_spv3_full_ui_active(void)
 {
 	launchpad_mode_initialize();
-	return !lp_at_screen && lp_active == _launchpad_title_spv3;
+	return FALSE;
 }
 
 int launchpad_is_spv3_theme_active(void)
 {
-	return (launchpad_spv3_full_ui_active() || spv3_coop_is_spv3_map(NULL)) ? 1 : 0;
+	return spv3_coop_is_spv3_map(NULL) ? 1 : 0;
 }
 
 enum launchpad_title launchpad_active_title(void)
@@ -89,14 +61,9 @@ enum launchpad_title launchpad_active_title(void)
 
 void launchpad_select_title(enum launchpad_title title)
 {
+	(void)title;
 	launchpad_mode_initialize();
-	if (title != _launchpad_title_xbox &&
-		title != _launchpad_title_opence &&
-		title != _launchpad_title_spv3)
-	{
-		title = _launchpad_title_opence;
-	}
-	lp_active = title;
+	lp_active = _launchpad_title_opence;
 	lp_at_screen = FALSE;
 	spv3_menu_reset_for_mode_switch();
 	if (main_menu_is_active())
@@ -106,18 +73,18 @@ void launchpad_select_title(enum launchpad_title title)
 
 void launchpad_return_to_screen(void)
 {
-	extern void faber_guide_close(void);
-	extern void faber_credits_close(void);
+	char const *ext_lp = getenv("HALO_EXTERNAL_LAUNCHPAD");
+
 	launchpad_mode_initialize();
 	if (halo_server_mode())
 		return;
-	if (lp_at_screen && main_menu_is_active())
+	/* Only exit back to hub when launched externally by FaberOnline.exe. */
+	if (!ext_lp || strcmp(ext_lp, "1") != 0)
 		return;
 	faber_guide_close();
 	faber_credits_close();
-	lp_at_screen = TRUE;
-	spv3_menu_reset_for_mode_switch();
+	fl_loader_shutdown();
 	if (main_menu_is_active())
 		main_menu_unload();
-	main_goto_main_menu();
+	exit(0);
 }

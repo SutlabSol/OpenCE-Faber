@@ -17,6 +17,7 @@
 
 #include "cseries/cseries.h"
 #include "faber_events.h"
+#include "faber_lite_loader.h"
 #include "halo_firefight.h"
 #include "../src/community_net.h"
 
@@ -455,7 +456,8 @@ void faber_events_update(void)
 		return;
 	}
 
-	if (!config_boolean("stats.web_sync"))
+	if (!config_boolean("stats.web_sync") ||
+		(!fl_loader_is_hub_managed() && !fl_loader_is_signed_in()))
 	{
 		sync_events_with_profile_state();
 		return;

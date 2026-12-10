@@ -50,6 +50,8 @@ Faber_data/hologram_cache/
 saves/
 replays/
 screenshots/
+crashes/
+/FaberOnlineLite.dll
 
 # CI build outputs (tools/ci_build.py)
 dist/

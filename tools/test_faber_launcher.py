@@ -1,5 +1,5 @@
-"""Regression invariants for FaberCE v2.26.1 integrated 3-card Launchpad,
-OpenSauce (.yelo), Lua 5.4.9, and SPV3 co-op/settings integration.
+"""Regression invariants for FaberCE v3.0.0 standalone direct-boot architecture,
+retained OpenSauce (.yelo), Lua 5.4.9, and SPV3 co-op settings integration.
 
 Run:
     python -m pytest -v tools/test_faber_launcher.py
@@ -14,54 +14,44 @@ def _read(rel: str) -> str:
     return (ROOT / rel).read_text(encoding="utf-8")
 
 
-def test_launchpad_card_order_and_faberce_branding():
-    art_c = _read("port/linux/src/launchpad_art.c")
+def test_direct_boot_without_three_card_launchpad():
+    mode_c = _read("port/linux/game/launchpad_mode.c")
     pre_c = _read("port/linux/src/launchpad_pre.c")
-
-    assert "LP_CARD_XBOX = 0" in art_c
-    assert "LP_CARD_OPENCE = 1" in art_c
-    assert "LP_CARD_SPV3 = 2" in art_c
-    assert '"ORIGINAL XBOX"' in art_c
-    assert '(card == LP_CARD_OPENCE ? "FABERCE" : "HALO SPV3")' in art_c
-    assert 'lp_build_chrome_wordmark(font_disp, "FABERCE"' in art_c
-    assert 'const char *title = "FABERCE";' in art_c
-    assert '(card == LP_CARD_OPENCE ? "OPEN COMMUNITY EDITION" :' not in art_c
-    assert '"OPEN COMMUNITY EDITION"' not in art_c
-    assert "FABERCE CONTENT SETUP & IMPORTER" in pre_c
-
-
-def test_return_to_launchpad_f6_and_f9_guide_isolation():
-    art_c = _read("port/linux/src/launchpad_art.c")
-    sdl_c = _read("port/linux/src/sdl_platform.c")
-    guide_c = _read("port/linux/game/faber_guide.c")
-    mode_c = _read("port/linux/game/launchpad_mode.c")
-
-    assert "F6  Return Here Anytime" in art_c
-    assert "F9  Return Here" not in art_c
-    assert "SDL_SCANCODE_F6" in sdl_c
-    assert "launchpad_request_return()" in sdl_c
-    assert "faber_guide_close()" in mode_c
-    assert "faber_guide_toggle" in guide_c
-
-
-def test_startup_screen_config_supports_faberce_and_legacy_alias():
-    mode_c = _read("port/linux/game/launchpad_mode.c")
+    mt_c = _read("port/linux/game/menu_tags.c")
     cfg_c = _read("port/linux/src/port_config.c")
 
-    assert '"faberce"' in mode_c
-    assert '"opence"' in mode_c
-    assert '"xbox"' in mode_c
-    assert '"spv3"' in mode_c
-    assert "lp_at_screen = TRUE" in mode_c
+    assert "lp_active = _launchpad_title_opence;" in mode_c
+    assert "lp_at_screen = FALSE;" in mode_c
+    assert "HALO_EXTERNAL_LAUNCHPAD" in mode_c
+    assert '"faberce"' in cfg_c
     assert "display.startup_screen" in cfg_c
-    assert '\\"launchpad\\"' in cfg_c
+    assert "HALO_EXTERNAL_LAUNCHPAD" in pre_c
+    assert "spv3_extractor" not in pre_c
+    assert "INSTALL SPV3" not in pre_c
+    assert not (ROOT / "port/assets/menus/ce/main_menu.launchpad.xml").exists()
+    assert not (ROOT / "port/linux/src/spv3_extractor.c").exists()
+    assert not (ROOT / "port/linux/src/spv3_extractor.h").exists()
+    assert "menu_tags_main_menu_name" in mt_c
+
+
+def test_external_launchpad_f9_and_f10_screenshot_reservation():
+    sdl_c = _read("port/linux/src/sdl_platform.c")
+    guide_c = _read("port/linux/game/faber_guide.c")
+    ms_c = _read("port/linux/game/menu_switch.c")
+    soc_c = _read("port/linux/game/faber_social.c")
+
+    assert "HALO_EXTERNAL_LAUNCHPAD" in ms_c
+    assert "F9: FABERONLINE" in ms_c
+    assert "SDL_SCANCODE_F10" not in soc_c
+    assert "fl_loader_open_guide" in guide_c
+    assert "PLATFORM_UI_ED_KEY_ALT_F1" in sdl_c
 
 
 def test_launcher_modules_and_version_isolation_present():
     eng_h = _read("port/forge/include/forge_engine.h")
     net_h = _read("port/linux/game/network_distributed.h")
 
-    assert '#define FORGE_VERSION_STRING "2.30.0"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.1.0"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     for rel in (
@@ -74,19 +64,12 @@ def test_launcher_modules_and_version_isolation_present():
         "port/linux/game/spv3_maps.c",
         "port/linux/include/xgpu_spv3_post.h",
     ):
-        assert (ROOT / rel).is_file(), f"Missing integrated launcher file: {rel}"
+        assert (ROOT / rel).is_file(), f"Missing retained .yelo/SPV3-coop file: {rel}"
 
     assert "_distributed_message_vehicle_riding_map" in net_h
     assert "_distributed_message_skulls_state" in net_h
     assert "_distributed_message_spv3_coop" in net_h
     assert "_distributed_message_spv3_coop_request" in net_h
-
-
-def test_xbox_launch_does_not_auto_swap_to_faberce():
-    ms_c = _read("port/linux/game/menu_switch.c")
-    assert "menu_switch.pc_chosen = menu_tags_pc_chosen();" in ms_c
-    assert "boolean prev_chosen = menu_switch.pc_chosen;" in ms_c
-    assert "if (chosen != prev_chosen && chosen != menu_switch.pc_menus)" in ms_c
 
 
 def test_spv3_pickup_icon_vertical_centering():

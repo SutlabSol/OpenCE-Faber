@@ -71,4 +71,9 @@ void forge_ui_theme_reload(void)
 {
 }
 
+int forge_network_version_is_isolated(void)
+{
+	return 0;
+}
+
 #endif /* HALO_WINDOWS */

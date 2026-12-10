@@ -17,7 +17,6 @@ and the debug keyboard that the game's console reads.
 #include "launchpad_bridge.h"
 #include "port_config.h"
 #include "posix.h"
-#include "spv3_extractor.h"
 #include "p2p.h"
 #include "port_mods.h"
 #include "server_mode.h"
@@ -28,6 +27,8 @@ and the debug keyboard that the game's console reads.
 #include "halo_keyboard.h"
 #include "dualsense.h"
 #include "../game/text_filter.h"
+#include "faber_lite_loader.h"
+#include "faber_migrator.h"
 
 #include <SDL3/SDL.h>
 #include <stdio.h>
@@ -35,22 +36,30 @@ and the debug keyboard that the game's console reads.
 #include <string.h>
 #include <time.h>
 #ifdef HALO_WINDOWS
-/* port/windows/src/win32_window.c & win32_webview.c, compiled with the Windows SDK */
+/* port/windows/src/win32_window.c, compiled with the Windows SDK */
 void win32_window_borderless_apply(SDL_Window *window);
 int win32_window_open_web_overlay(SDL_Window *window, const char *url);
-int win32_webview_available(void);
-int win32_webview_open(SDL_Window *window, const char *data_root, const char *url,
-	int x, int y, int w, int h, unsigned long accent_argb, unsigned long panel_argb, unsigned long panel_bot_argb);
-void win32_webview_set_bounds(int x, int y, int w, int h, int visible);
-void win32_webview_navigate(const char *url);
-void win32_webview_go_back(void);
-void win32_webview_reload(void);
-void win32_webview_close(void);
-void win32_webview_update(void);
-int win32_webview_is_open(void);
-int win32_webview_is_loading(void);
-int win32_webview_poll_close_requested(void);
-void win32_webview_get_url(char *out, unsigned long cap);
+extern char const *forge_version_string(void);
+extern void firefight_hud_invalidate_cosmetics_cache(void);
+extern void firefight_stats_on_cosmetics_updated(void);
+
+static void fl_host_on_toast_cb(const char *msg)
+{
+	if (msg && msg[0])
+		platform_log("faberlite: %s", msg);
+}
+
+static void fl_host_on_cosmetics_updated_cb(void)
+{
+	firefight_stats_on_cosmetics_updated();
+	firefight_hud_invalidate_cosmetics_cache();
+	platform_log("faberlite: cosmetics cache updated");
+}
+
+static struct fl_host_callbacks s_fl_host_callbacks = {
+	fl_host_on_toast_cb,
+	fl_host_on_cosmetics_updated_cb
+};
 #endif
 #if !defined(_WIN32) && !defined(HALO_ANDROID)
 #include <signal.h>
@@ -360,6 +369,7 @@ BOOL platform_sdl_initialize(void)
 	/* found (or offered to the player, platform_offer_game_data) before the
 	game's window opens, and checked to be the Xbox maps (a dedicated
 	server's were, by server_mode.c) */
+	faber_migrator_run_exe_dir();
 	platform_data_root();
 #ifndef HALO_WEB
 	if (!halo_server_mode())
@@ -369,6 +379,7 @@ BOOL platform_sdl_initialize(void)
 	dedicated server's is server.auto_update's) */
 	if (!halo_server_mode())
 	{
+		fl_loader_init(&s_fl_host_callbacks, "faberce", forge_version_string());
 		updater_start();
 		/* (a player's public game on the master servers too, with a
 		publisher key: server_master.c) */
@@ -1765,109 +1776,24 @@ unsigned int platform_credits_poll_keys(unsigned int *pressed_out)
 	return held;
 }
 
-int platform_webview_available(void)
+int platform_overlay_host_active(void)
 {
-#ifdef HALO_WINDOWS
-	return win32_webview_available();
-#else
-	return 0;
-#endif
+	return fl_loader_is_hub_managed();
 }
 
-int platform_webview_open(const char *url, int x, int y, int w, int h,
-	unsigned long accent_argb, unsigned long panel_argb, unsigned long panel_bot_argb)
+int platform_overlay_signal_host(int open_guide)
 {
-#ifdef HALO_WINDOWS
-	return win32_webview_open(platform_window, platform_data_root(), url, x, y, w, h,
-		accent_argb, panel_argb, panel_bot_argb);
-#else
-	(void)url; (void)x; (void)y; (void)w; (void)h;
-	(void)accent_argb; (void)panel_argb; (void)panel_bot_argb;
-	return 0;
-#endif
+	return open_guide ? fl_loader_open_guide(0) : fl_loader_open_auth(0);
 }
 
-void platform_webview_set_bounds(int x, int y, int w, int h, int visible)
+void platform_faber_lite_poll(void)
 {
-#ifdef HALO_WINDOWS
-	win32_webview_set_bounds(x, y, w, h, visible);
-#else
-	(void)x; (void)y; (void)w; (void)h; (void)visible;
-#endif
+	fl_loader_poll();
 }
 
-void platform_webview_navigate(const char *url)
+void platform_faber_lite_shutdown(void)
 {
-#ifdef HALO_WINDOWS
-	win32_webview_navigate(url);
-#else
-	(void)url;
-#endif
-}
-
-void platform_webview_go_back(void)
-{
-#ifdef HALO_WINDOWS
-	win32_webview_go_back();
-#endif
-}
-
-void platform_webview_reload(void)
-{
-#ifdef HALO_WINDOWS
-	win32_webview_reload();
-#endif
-}
-
-void platform_webview_close(void)
-{
-#ifdef HALO_WINDOWS
-	win32_webview_close();
-#endif
-}
-
-void platform_webview_update(void)
-{
-#ifdef HALO_WINDOWS
-	win32_webview_update();
-#endif
-}
-
-int platform_webview_is_open(void)
-{
-#ifdef HALO_WINDOWS
-	return win32_webview_is_open();
-#else
-	return 0;
-#endif
-}
-
-int platform_webview_is_loading(void)
-{
-#ifdef HALO_WINDOWS
-	return win32_webview_is_loading();
-#else
-	return 0;
-#endif
-}
-
-int platform_webview_poll_close_requested(void)
-{
-#ifdef HALO_WINDOWS
-	return win32_webview_poll_close_requested();
-#else
-	return 0;
-#endif
-}
-
-void platform_webview_get_url(char *out, unsigned long cap)
-{
-#ifdef HALO_WINDOWS
-	win32_webview_get_url(out, cap);
-#else
-	if (out && cap)
-		out[0] = 0;
-#endif
+	fl_loader_shutdown();
 }
 
 /* the swap interval set, each change only (on the desktop
@@ -3067,7 +2993,7 @@ void platform_pump_events(void)
 		{
 		case SDL_EVENT_QUIT:
 			pthread_mutex_unlock(&input_lock);
-			platform_webview_close();
+			fl_loader_shutdown();
 			platform_log("window closed");
 			exit(EXIT_SUCCESS);
 		case SDL_EVENT_KEY_DOWN:
@@ -3132,9 +3058,17 @@ void platform_pump_events(void)
 						break;
 					case SDL_SCANCODE_RETURN:
 					case SDL_SCANCODE_KP_ENTER: ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_ENTER; break;
+					case SDL_SCANCODE_F1:
+						if ((event.key.mod & SDL_KMOD_ALT) != 0)
+							guide_keys_pressed |= PLATFORM_UI_ED_KEY_ALT_F1;
+						break;
 					case SDL_SCANCODE_F9:
 						ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_F9;
-						guide_keys_pressed |= PLATFORM_UI_ED_KEY_F9;
+						{
+							const char *ext_lp = getenv("HALO_EXTERNAL_LAUNCHPAD");
+							if (!ext_lp || strcmp(ext_lp, "1") != 0)
+								guide_keys_pressed |= PLATFORM_UI_ED_KEY_F9;
+						}
 						break;
 					case SDL_SCANCODE_F10:
 						ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_F10;
@@ -3186,11 +3120,13 @@ void platform_pump_events(void)
 				platform_window_set_fullscreen(!platform_window_fullscreen());
 			}
 #endif
-			/* F6 returns to Launchpad anytime (client mode), keeping F9 free for Faber Guide */
-			if (event.key.down && !event.key.repeat && event.key.scancode == SDL_SCANCODE_F6 &&
+			/* F9 returns to external FaberOnline hub ONLY when HALO_EXTERNAL_LAUNCHPAD=1 (F6 unbound standalone) */
+			if (event.key.down && !event.key.repeat && event.key.scancode == SDL_SCANCODE_F9 &&
 				!halo_server_mode())
 			{
-				launchpad_request_return();
+				const char *ext_lp = getenv("HALO_EXTERNAL_LAUNCHPAD");
+				if (ext_lp && strcmp(ext_lp, "1") == 0)
+					launchpad_request_return();
 			}
 			break;
 		case SDL_EVENT_MOUSE_MOTION:

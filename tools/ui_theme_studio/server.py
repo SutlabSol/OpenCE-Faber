@@ -11,6 +11,7 @@ import argparse
 import base64
 import html
 import http.server
+import io
 import json
 import os
 import pathlib
@@ -19,19 +20,80 @@ import shutil
 import socket
 import threading
 import time
+import tomllib
 import urllib.parse
 import webbrowser
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 STUDIO_DIR = Path(__file__).resolve().parent
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,60}$")
+SAFE_MAP_ID_RE = re.compile(r"^[a-z0-9_-]{1,60}$")
 VALID_UPLOAD_CATEGORIES = {
     "menus", "menus/custom", "hud/images", "social", "forge", "cursor",
     "01_logos_and_headers", "02_buttons_and_panels", "03_menu_screens_and_maps",
+    "03_menu_screens_and_maps/map_cards",
     "04_medals_skulls_and_icons", "05_hud", "06_social_drawer",
     "07_forge_ui", "08_fonts_and_cursor",
 }
+
+STOCK_CAMPAIGN_MAPS = [
+    ("a10", "The Pillar of Autumn", "Escape intact as Covenant forces board your ship."),
+    ("a30", "Halo", "Seek out surviving Marines and help them fight the Covenant."),
+    ("a50", "The Truth and Reconciliation", "Board the Covenant cruiser and rescue Captain Keyes."),
+    ("b30", "The Silent Cartographer", "Locate the map room that leads to Halo's control center."),
+    ("b40", "Assault on the Control Room", "Fight through snowy canyons to seize the Control Room."),
+    ("c10", "343 Guilty Spark", "Track down Captain Keyes in the ominous swamp facility."),
+    ("c20", "The Library", "Retrieve the Activation Index alongside 343 Guilty Spark."),
+    ("c40", "Two Betrayals", "Disable the Pulse Generators before Halo can be activated."),
+    ("d20", "Keyes", "Fight aboard the infested Truth and Reconciliation to recover the neural implants."),
+    ("d40", "The Maw", "Detonate the Pillar of Autumn's fusion reactors and escape."),
+]
+
+STOCK_MP_MAPS = [
+    ("beavercreek", "Battle Creek", "Close-quarters canyon divided by two symmetrical bases and a stream."),
+    ("sidewinder", "Sidewinder", "Glacial horseshoe gulch built for heavy vehicle assaults."),
+    ("damnation", "Damnation", "Multi-tiered Covenant hydro facility with tight vertical sightlines."),
+    ("ratrace", "Rat Race", "Twisting stone corridors rewarding flank speed and close combat."),
+    ("prisoner", "Prisoner", "Vertical cage arena where holding the top walkways wins games."),
+    ("hangemhigh", "Hang 'Em High", "Open warehouse catwalks built for sniper and pistol duels."),
+    ("chillout", "Chill Out", "Compact industrial cryo-chambers with fast teleporter rotations."),
+    ("carousel", "Derelict", "Rotating zero-gravity research station packed with power weapons."),
+    ("boardingaction", "Boarding Action", "Two opposing ship hulls bridged only by teleporters and sightlines."),
+    ("bloodgulch", "Blood Gulch", "Classic twin-base desert canyon built for Warthogs and CTF."),
+    ("wizard", "Wizard", "Four-corner symmetrical stone shrine with elevated sniper perches."),
+    ("putput", "Chiron TL34", "Interconnected teleporter maze for chaotic close-range skirmishes."),
+    ("longest", "Longest", "Narrow parallel trench corridor built for non-stop close action."),
+    ("icefields", "Ice Fields", "Frozen twin-fortress valley connected by icy bridges."),
+    ("deathisland", "Death Island", "Massive tropical island fortified with coastal tunnels and Banshees."),
+    ("dangercanyon", "Danger Canyon", "Twin-arch chasm with subterranean tunnels and sniper bluffs."),
+    ("infinity", "Infinity", "Sprawling canyon stronghold connected by elevated skyways."),
+    ("timberland", "Timberland", "Pine-forested basin anchored by twin hilltop bases."),
+    ("gephyrophobia", "Gephyrophobia", "Towering cliffside chasm spanned by high-altitude suspension bridges."),
+]
+
+BACKUP_FILE_MAP = [
+    ("theme.toml", "theme.toml"),
+    ("map_cards.toml", "map_cards.toml"),
+    ("menus/overrides.xml", "menus_overrides.xml"),
+    ("05_hud/hud_layout.xml", "hud_layout.xml"),
+    ("hud/hud_layout.xml", "hud_layout_legacy.xml"),
+    ("overlays/overlays.xml", "overlays.xml"),
+    ("forge/forge_ui.xml", "forge_ui.xml"),
+    ("fonts/fonts.json", "fonts.json"),
+]
+
+THEMING_GUIDE_TEXT = """# FaberCE UI & Map Card Modding Guide
+
+## Quick Workflows
+1. In-Game Live Forge (`[F7]`): Open any screen or map selector and press `F7`. Drag/resize widgets, click `NAME` / `DESC` / `IMPORT PIC` on the Map Card Editor panel, then click `SAVE XML*`.
+2. Companion Studio (`Launch_UI_Studio.bat`): Edit menus, `Maps & Cards`, HUD, overlays, Forge UI, palettes, and PNG artwork in your browser with automatic live reload.
+3. Backups & One-Click Recovery: Every save snapshots editable files into `backup_last_good/`. Click `REVERT` in-game (`[F7]`) or `Restore Backup` in Studio anytime.
+
+## `map_cards.toml` Canonical IDs
+Entries use `[map."<canonical_id>"]` (`name`, `description`, `image`), matching map filenames (e.g. `a10`, `bloodgulch`, custom `.map` stems), so overrides stay locked to each map even when lists reorder.
+"""
 
 DEFAULT_HUD_ELEMENTS = [
     {"id": "shield_panel", "anchor": "top_right", "offset_x": 20, "offset_y": 18, "scale": 1.0, "tint": "", "visible": True, "default_rect": [430, 14, 190, 42]},
@@ -108,6 +170,65 @@ def safe_theme_id(tid: str) -> str:
     if not tid or not SAFE_ID_RE.match(tid):
         raise ValueError("Invalid theme id (use A-Z, 0-9, _, -)")
     return tid
+
+
+def canonical_map_id(raw: str) -> str:
+    stem = Path((raw or "").replace("\\", "/")).stem.lower()
+    clean = re.sub(r"[^a-z0-9_-]+", "_", stem).strip("_")[:56]
+    if not clean or not SAFE_MAP_ID_RE.match(clean):
+        raise ValueError("Invalid canonical map id")
+    return clean
+
+
+def parse_map_cards_toml(text: str) -> dict[str, dict]:
+    if not text.strip():
+        return {}
+    try:
+        parsed = tomllib.loads(text)
+    except Exception:
+        return {}
+    out: dict[str, dict] = {}
+    raw_map = parsed.get("map") if isinstance(parsed.get("map"), dict) else parsed.get("maps", {})
+    if isinstance(raw_map, dict):
+        for raw_id, entry in raw_map.items():
+            if not isinstance(entry, dict):
+                continue
+            try:
+                mid = canonical_map_id(str(raw_id))
+            except ValueError:
+                continue
+            out[mid] = {
+                "name": str(entry.get("name", "") or ""),
+                "description": str(entry.get("description", "") or ""),
+                "image": str(entry.get("image", "") or ""),
+            }
+    return out
+
+
+def format_map_cards_toml(cards: dict[str, dict]) -> str:
+    def esc(val: str) -> str:
+        return str(val or "").replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "\\n")
+
+    lines = [
+        "# FaberCE Per-Map Card Overrides (keys are canonical map filename stems)",
+        "",
+    ]
+    for mid in sorted(cards.keys()):
+        c = cards[mid]
+        name = (c.get("name") or "").strip()
+        desc = (c.get("description") or "").strip()
+        img = (c.get("image") or "").strip()
+        if not name and not desc and not img:
+            continue
+        lines.append(f'[map."{esc(mid)}"]')
+        if name:
+            lines.append(f'name = "{esc(name)}"')
+        if desc:
+            lines.append(f'description = "{esc(desc)}"')
+        if img:
+            lines.append(f'image = "{esc(img)}"')
+        lines.append("")
+    return "\n".join(lines)
 
 
 def parse_simple_toml(text: str) -> dict:
@@ -282,7 +403,8 @@ class ThemeStudioService:
         tdir = self.themes_root / clean
         if tdir.exists():
             raise ValueError(f"Theme '{clean}' already exists")
-        for sub in ("menus", "menus/custom", "hud/images", "overlays", "social", "forge", "fonts", "cursor"):
+        for sub in ("menus", "menus/custom", "hud/images", "overlays", "social", "forge", "fonts", "cursor",
+                    "03_menu_screens_and_maps/map_cards", "backup_last_good"):
             (tdir / sub).mkdir(parents=True, exist_ok=True)
         meta = {
             "id": clean,
@@ -294,6 +416,8 @@ class ThemeStudioService:
             "colors": {},
         }
         (tdir / "theme.toml").write_text(format_theme_toml(meta), encoding="utf-8")
+        (tdir / "map_cards.toml").write_text(format_map_cards_toml({}), encoding="utf-8")
+        (tdir / "THEMING_GUIDE.md").write_text(THEMING_GUIDE_TEXT, encoding="utf-8")
         (tdir / "menus/overrides.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<menus>\n</menus>\n', encoding="utf-8")
         (tdir / "hud/hud_layout.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<hud_layout>\n</hud_layout>\n', encoding="utf-8")
         (tdir / "overlays/overlays.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<overlays>\n</overlays>\n', encoding="utf-8")
@@ -338,6 +462,7 @@ class ThemeStudioService:
     def save_manifest(self, tid: str, payload: dict) -> dict:
         if tid.lower() == "default":
             raise ValueError("Built-in default theme cannot be modified; create or clone a theme first")
+        self.snapshot_backup(tid)
         tdir = self.theme_dir(tid)
         tdir.mkdir(parents=True, exist_ok=True)
         tf = tdir / "theme.toml"
@@ -529,6 +654,7 @@ class ThemeStudioService:
     def save_menu_overrides(self, tid: str, overrides: list[dict], bitmap_overrides: list[dict] | None = None) -> dict:
         if tid.lower() == "default":
             raise ValueError("Built-in default theme cannot be modified")
+        self.snapshot_backup(tid)
         tdir = self.theme_dir(tid)
         ov_path = tdir / "menus/overrides.xml"
         ov_path.parent.mkdir(parents=True, exist_ok=True)
@@ -608,6 +734,7 @@ class ThemeStudioService:
     def save_hud(self, tid: str, payload: dict) -> dict:
         if tid.lower() == "default":
             raise ValueError("Built-in default theme cannot be modified")
+        self.snapshot_backup(tid)
         tdir = self.theme_dir(tid)
         hp = (tdir / "05_hud/hud_layout.xml") if (tdir / "05_hud").is_dir() else (tdir / "hud/hud_layout.xml")
         hp.parent.mkdir(parents=True, exist_ok=True)
@@ -638,6 +765,7 @@ class ThemeStudioService:
         self.touch_reload_trigger()
         return {"xml": xml_str}
 
+
     def get_overlays(self, tid: str) -> dict:
         by_id = {e["id"]: dict(e) for e in DEFAULT_OVERLAY_ELEMENTS}
         raw_xml = ""
@@ -665,6 +793,7 @@ class ThemeStudioService:
     def save_overlays(self, tid: str, payload: dict) -> dict:
         if tid.lower() == "default":
             raise ValueError("Built-in default theme cannot be modified")
+        self.snapshot_backup(tid)
         op = self.theme_dir(tid) / "overlays/overlays.xml"
         op.parent.mkdir(parents=True, exist_ok=True)
         lines = ['<?xml version="1.0" encoding="UTF-8"?>', "<overlays>"]
@@ -685,6 +814,7 @@ class ThemeStudioService:
         op.write_text(xml_str, encoding="utf-8")
         self.touch_reload_trigger()
         return {"xml": xml_str}
+
 
     def get_forge(self, tid: str) -> dict:
         areas = {aid: {"id": aid, "font": "large", "size": 1.0, "title_color": "#FFFFFFFF", "text_color": "#FF2896FF",
@@ -721,6 +851,7 @@ class ThemeStudioService:
     def save_forge(self, tid: str, payload: dict) -> dict:
         if tid.lower() == "default":
             raise ValueError("Built-in default theme cannot be modified")
+        self.snapshot_backup(tid)
         fp = self.theme_dir(tid) / "forge/forge_ui.xml"
         fp.parent.mkdir(parents=True, exist_ok=True)
         lines = ['<?xml version="1.0" encoding="UTF-8"?>', "<forge_ui>"]
@@ -745,6 +876,218 @@ class ThemeStudioService:
         fp.write_text(xml_str, encoding="utf-8")
         self.touch_reload_trigger()
         return {"xml": xml_str}
+
+    def snapshot_backup(self, tid: str) -> None:
+        if tid.lower() == "default":
+            return
+        tdir = self.theme_dir(tid)
+        if not tdir.is_dir():
+            return
+        bdir = tdir / "backup_last_good"
+        bdir.mkdir(parents=True, exist_ok=True)
+        for rel_src, bname in BACKUP_FILE_MAP:
+            src = tdir / rel_src
+            if src.is_file():
+                shutil.copy2(src, bdir / bname)
+
+    def has_backup(self, tid: str) -> bool:
+        if tid.lower() == "default":
+            return False
+        bdir = self.theme_dir(tid) / "backup_last_good"
+        if not bdir.is_dir():
+            return False
+        return any((bdir / bname).is_file() for _, bname in BACKUP_FILE_MAP)
+
+    def restore_backup(self, tid: str) -> dict:
+        if tid.lower() == "default":
+            raise ValueError("Built-in default theme has no editable backup")
+        tdir = self.theme_dir(tid)
+        bdir = tdir / "backup_last_good"
+        if not self.has_backup(tid):
+            raise ValueError("No backup_last_good snapshot found for this theme")
+        restored = []
+        for rel_dst, bname in BACKUP_FILE_MAP:
+            src = bdir / bname
+            if src.is_file():
+                dst = tdir / rel_dst
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+                restored.append(rel_dst)
+        ts = self.touch_reload_trigger()
+        return {"restored": restored, "trigger": ts}
+
+    def _discover_custom_map_ids(self) -> list[str]:
+        seen: dict[str, None] = {}
+        stock_ids = {m[0] for m in STOCK_CAMPAIGN_MAPS} | {m[0] for m in STOCK_MP_MAPS}
+        for folder in (
+            self.data_root / "custom_maps",
+            self.data_root / "GAME MAPS" / "custom_maps",
+            self.data_root / "maps",
+        ):
+            if folder.is_dir():
+                for mf in sorted(folder.rglob("*.map")):
+                    try:
+                        cid = canonical_map_id(mf.stem)
+                    except ValueError:
+                        continue
+                    if cid not in stock_ids:
+                        seen[cid] = None
+        return list(seen.keys())
+
+    def get_map_cards(self, tid: str) -> dict:
+        overrides: dict[str, dict] = {}
+        if tid.lower() != "default":
+            mc_path = self.theme_dir(tid) / "map_cards.toml"
+            if mc_path.is_file():
+                overrides = parse_map_cards_toml(mc_path.read_text(encoding="utf-8", errors="ignore"))
+        cards = []
+        seen_ids: set[str] = set()
+        for mid, dname, ddesc in STOCK_CAMPAIGN_MAPS:
+            seen_ids.add(mid)
+            ov = overrides.get(mid, {})
+            cards.append({
+                "map_id": mid,
+                "category": "campaign",
+                "default_name": dname,
+                "default_description": ddesc,
+                "name": ov.get("name", ""),
+                "description": ov.get("description", ""),
+                "image": ov.get("image", ""),
+                "customized": bool(ov.get("name") or ov.get("description") or ov.get("image")),
+            })
+        for mid, dname, ddesc in STOCK_MP_MAPS:
+            seen_ids.add(mid)
+            ov = overrides.get(mid, {})
+            cards.append({
+                "map_id": mid,
+                "category": "multiplayer",
+                "default_name": dname,
+                "default_description": ddesc,
+                "name": ov.get("name", ""),
+                "description": ov.get("description", ""),
+                "image": ov.get("image", ""),
+                "customized": bool(ov.get("name") or ov.get("description") or ov.get("image")),
+            })
+        custom_ids = sorted(set(self._discover_custom_map_ids()) | (set(overrides.keys()) - seen_ids))
+        for mid in custom_ids:
+            ov = overrides.get(mid, {})
+            cards.append({
+                "map_id": mid,
+                "category": "custom",
+                "default_name": mid.replace("_", " ").title(),
+                "default_description": "Halo Custom Edition map",
+                "name": ov.get("name", ""),
+                "description": ov.get("description", ""),
+                "image": ov.get("image", ""),
+                "customized": bool(ov.get("name") or ov.get("description") or ov.get("image")),
+            })
+        return {"theme_id": tid, "has_backup": self.has_backup(tid), "cards": cards}
+
+    def save_map_card(self, tid: str, raw_map_id: str, payload: dict) -> dict:
+        if tid.lower() == "default":
+            raise ValueError("Built-in default theme cannot be modified")
+        mid = canonical_map_id(raw_map_id)
+        tdir = self.theme_dir(tid)
+        tdir.mkdir(parents=True, exist_ok=True)
+        self.snapshot_backup(tid)
+        mc_path = tdir / "map_cards.toml"
+        cards = parse_map_cards_toml(mc_path.read_text(encoding="utf-8", errors="ignore")) if mc_path.is_file() else {}
+        cur = cards.get(mid, {"name": "", "description": "", "image": ""})
+        if "name" in payload:
+            cur["name"] = str(payload.get("name") or "").strip()[:95]
+        if "description" in payload:
+            cur["description"] = str(payload.get("description") or "").strip()[:383]
+        if "image" in payload:
+            img_val = str(payload.get("image") or "").strip()[:159]
+            cur["image"] = safe_rel_path(img_val) if img_val else ""
+        if cur["name"] or cur["description"] or cur["image"]:
+            cards[mid] = cur
+        else:
+            cards.pop(mid, None)
+        mc_path.write_text(format_map_cards_toml(cards), encoding="utf-8")
+        ts = self.touch_reload_trigger()
+        return {"map_id": mid, "card": cards.get(mid, {"name": "", "description": "", "image": ""}), "trigger": ts}
+
+    def upload_map_card_image(self, tid: str, raw_map_id: str, data_b64: str) -> dict:
+        if tid.lower() == "default":
+            raise ValueError("Built-in default theme cannot be modified")
+        mid = canonical_map_id(raw_map_id)
+        res = self.upload_asset(tid, "03_menu_screens_and_maps/map_cards", f"{mid}.png", data_b64)
+        saved = self.save_map_card(tid, mid, {"image": res["rel_path"]})
+        return {**res, **saved}
+
+    def delete_map_card(self, tid: str, raw_map_id: str) -> dict:
+        if tid.lower() == "default":
+            raise ValueError("Built-in default theme cannot be modified")
+        mid = canonical_map_id(raw_map_id)
+        tdir = self.theme_dir(tid)
+        mc_path = tdir / "map_cards.toml"
+        self.snapshot_backup(tid)
+        cards = parse_map_cards_toml(mc_path.read_text(encoding="utf-8", errors="ignore")) if mc_path.is_file() else {}
+        cards.pop(mid, None)
+        mc_path.write_text(format_map_cards_toml(cards), encoding="utf-8")
+        ts = self.touch_reload_trigger()
+        return {"map_id": mid, "removed": True, "trigger": ts}
+
+    def export_theme_zip(self, tid: str) -> bytes:
+        if tid.lower() == "default":
+            raise ValueError("Built-in default theme cannot be exported")
+        tdir = self.theme_dir(tid)
+        if not tdir.is_dir():
+            raise ValueError(f"Theme '{tid}' not found")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for item in sorted(tdir.rglob("*")):
+                if not item.is_file():
+                    continue
+                rel = item.relative_to(tdir).as_posix()
+                if rel.startswith("backup_last_good/"):
+                    continue
+                zf.write(item, rel)
+        return buf.getvalue()
+
+    def import_theme_zip(self, tid_hint: str, data_b64: str) -> dict:
+        raw = base64.b64decode(data_b64, validate=True)
+        if len(raw) > (40 << 20):
+            raise ValueError("ZIP archive exceeds 40MB limit")
+        clean_id = safe_theme_id(re.sub(r"[^A-Za-z0-9_-]+", "_", (tid_hint or "imported_theme").strip()).strip("_") or "imported_theme")
+        if clean_id.lower() == "default":
+            clean_id = "imported_default_custom"
+        dst_dir = self.themes_root / clean_id
+        idx = 2
+        while dst_dir.exists() and idx < 99:
+            dst_dir = self.themes_root / f"{clean_id[:52]}_{idx}"
+            idx += 1
+        if dst_dir.exists():
+            raise ValueError("Target theme directory already exists")
+        final_id = dst_dir.name
+        buf = io.BytesIO(raw)
+        with zipfile.ZipFile(buf, "r") as zf:
+            infos = zf.infolist()
+            # Detect optional single top-level wrapper folder
+            non_dir = [i.filename.replace("\\", "/") for i in infos if not i.is_dir()]
+            strip_prefix = ""
+            if non_dir and all("/" in n for n in non_dir):
+                first_segs = {n.split("/", 1)[0] for n in non_dir}
+                if len(first_segs) == 1 and f"{next(iter(first_segs))}/theme.toml" in non_dir:
+                    strip_prefix = next(iter(first_segs)) + "/"
+            for info in infos:
+                if info.is_dir():
+                    continue
+                name = info.filename.replace("\\", "/")
+                if strip_prefix and name.startswith(strip_prefix):
+                    name = name[len(strip_prefix):]
+                rel = safe_rel_path(name)
+                if rel.startswith("backup_last_good/"):
+                    continue
+                target = (dst_dir / rel).resolve()
+                if not str(target).startswith(str(dst_dir.resolve())):
+                    raise ValueError("Archive path escapes theme folder")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(zf.read(info))
+        if not (dst_dir / "theme.toml").is_file():
+            self.save_manifest(final_id, {"name": final_id, "author": "Imported", "version": "1.0", "inherits": "default"})
+        return self.get_manifest(final_id)
 
     def get_fonts(self, tid: str) -> dict:
         tdir = self.theme_dir(tid) if tid.lower() != "default" else None
@@ -856,7 +1199,7 @@ def make_handler(service: ThemeStudioService):
 
         def _read_json_body(self) -> dict:
             length = int(self.headers.get("Content-Length", "0") or "0")
-            if length <= 0 or length > (20 << 20):
+            if length <= 0 or length > (60 << 20):
                 raise ValueError("Invalid request body length")
             return json.loads(self.rfile.read(length).decode("utf-8"))
 
@@ -890,6 +1233,19 @@ def make_handler(service: ThemeStudioService):
                         return self._send_json(200, service.get_forge(tid))
                     if sub == "fonts":
                         return self._send_json(200, service.get_fonts(tid))
+                    if sub == "map-cards":
+                        return self._send_json(200, service.get_map_cards(tid))
+                    if sub == "guide":
+                        return self._send_json(200, {"markdown": THEMING_GUIDE_TEXT})
+                    if sub == "export-zip":
+                        zbytes = service.export_theme_zip(tid)
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/zip")
+                        self.send_header("Content-Disposition", f'attachment; filename="{tid}.zip"')
+                        self.send_header("Content-Length", str(len(zbytes)))
+                        self.end_headers()
+                        self.wfile.write(zbytes)
+                        return
                     if sub == "assets":
                         return self._send_json(200, service.list_assets(tid))
                 if path.startswith("/api/asset/"):
@@ -930,6 +1286,20 @@ def make_handler(service: ThemeStudioService):
                     return self._send_json(200, {"active": tid, "trigger": ts})
                 if path == "/api/reload":
                     return self._send_json(200, {"trigger": service.touch_reload_trigger()})
+                if path.startswith("/api/theme/") and path.endswith("/restore-backup"):
+                    parts = path.split("/")
+                    tid = safe_theme_id(parts[3])
+                    return self._send_json(200, service.restore_backup(tid))
+                if path == "/api/themes/import-zip":
+                    return self._send_json(200, service.import_theme_zip(
+                        body.get("theme_id", body.get("filename", "imported_theme")),
+                        body.get("data_base64", "")))
+                if path.startswith("/api/theme/") and "/map-cards/" in path and path.endswith("/image"):
+                    parts = path.split("/")
+                    if len(parts) >= 7:
+                        tid = safe_theme_id(parts[3])
+                        mid = parts[5]
+                        return self._send_json(200, service.upload_map_card_image(tid, mid, body.get("data_base64", "")))
                 if path.startswith("/api/theme/") and path.endswith("/assets/upload"):
                     parts = path.split("/")
                     tid = safe_theme_id(parts[3])
@@ -964,6 +1334,25 @@ def make_handler(service: ThemeStudioService):
                         return self._send_json(200, service.save_forge(tid, body))
                     if sub == "fonts":
                         return self._send_json(200, service.save_fonts(tid, body))
+                    if sub.startswith("map-cards/"):
+                        mid = sub.split("/", 1)[1]
+                        return self._send_json(200, service.save_map_card(tid, mid, body))
+                return self._send_json(404, {"error": "Unknown route"})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
+        def do_DELETE(self):
+            parsed = urllib.parse.urlparse(self.path)
+            path = urllib.parse.unquote(parsed.path)
+            try:
+                if path.startswith("/api/theme/"):
+                    parts = path.split("/", 4)
+                    if len(parts) >= 5 and parts[4].startswith("map-cards/"):
+                        tid = safe_theme_id(parts[3])
+                        mid = parts[4].split("/", 1)[1]
+                        return self._send_json(200, service.delete_map_card(tid, mid))
                 return self._send_json(404, {"error": "Unknown route"})
             except ValueError as e:
                 return self._send_json(400, {"error": str(e)})

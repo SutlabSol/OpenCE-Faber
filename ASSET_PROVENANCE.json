@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "product": "FaberCE (OpenCE : Faber)",
+  "version": "3.1.0",
+  "clean_room_policy": "Zero Bungie/343i/Stubbs game textures or ripped Forge meshes shipped, except the kept high-res OpenCE main menu halo_logo__0.png per owner sign-off and documented OpenCE HUD template bitmaps.",
+  "assets": [
+    {
+      "path_glob": "opence-icon*.png, port/windows/opence-icon.ico, port/web/site/icons/*",
+      "provenance": "original_generated",
+      "generator": "tools/app_icon.py",
+      "description": "Geometric hexagonal shield + F + orbital ring icon"
+    },
+    {
+      "path_glob": "port/assets/menus/ce/shell/main_menu/halo_logo__0*.png",
+      "provenance": "opence_upstream_kept_by_owner",
+      "description": "High-resolution OpenCE main menu Halo logo explicitly retained by project owner"
+    },
+    {
+      "path_glob": "port/assets/menus/ce/shell/main_menu/{multiplayer_type_select/mp_options__*,settings_select/**/gametype_options__*,settings_select/**/profile_options__*}.png",
+      "provenance": "original_generated",
+      "generator": "tools/generate_menu_placeholders.py",
+      "description": "Clean-room vector menu fallback & loading frame replacements for NON_HANDDRAWN.md slots"
+    },
+    {
+      "path_glob": "port/assets/medals/*.png, port/assets/skulls/*.png, port/assets/menus/ce/port/{medals,skulls}/*.png",
+      "provenance": "original_generated",
+      "generator": "tools/generate_original_medals_skulls.py",
+      "description": "38 original Firefight/MP medals and 45 original cyber-skulls (96x96 RGBA)"
+    },
+    {
+      "path_glob": "port/assets/sounds/{grunt_birthday_party,skull_sfx1..3}.wav",
+      "provenance": "original_synthesized",
+      "generator": "tools/generate_original_sounds.py",
+      "description": "Procedural 22050Hz 16-bit mono PCM sound effects"
+    },
+    {
+      "path_glob": "Faber_data/cached_tags/markers/*.ftag, port/forge/assets/cached_tags/markers/*.ftag, port/forge/src/forge_marker_ftags_embed.h",
+      "provenance": "original_procedural_geometry",
+      "generator": "tools/generate_procedural_markers.py",
+      "description": "17 clean-room procedural FTAG v1 holographic low-poly marker primitives"
+    },
+    {
+      "path_glob": "port/linux/game/mcc_emblem_nameplate_data.h, port/linux/game/mcc_rank_icons_data.h",
+      "provenance": "original_generated",
+      "description": "Slim clean-room fallback emblem bitmasks and procedural rank icons synced from FaberOnline"
+    },
+    {
+      "path_glob": "port/assets/hud/corrections/*",
+      "provenance": "opence_upstream_corrections",
+      "description": "OpenCE supplied high-res HUD correction templates verified by tools/test_hud_corrections.py"
+    }
+  ]
+}

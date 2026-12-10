@@ -71,11 +71,11 @@ def _http_request(url: str, method: str = "GET", payload: dict | None = None) ->
 
 def test_source_invariants_and_version_bump():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "2.30.0"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.1.0"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
-    assert '\\"client_version\\": \\"2.30.0\\"' in stats_c or '"client_version": "2.30.0"' in stats_c
+    assert '\\"client_version\\": \\"3.1.0\\"' in stats_c or '"client_version": "3.1.0"' in stats_c
 
     png_h = (ROOT / "port/linux/src/png_decode.h").read_text(encoding="utf-8")
     png_c = (ROOT / "port/linux/src/png_decode.c").read_text(encoding="utf-8")
@@ -664,7 +664,7 @@ def test_v2283_edit_profile_ok_commits_and_exits():
     assert "row = profile_list.edit_row;" not in edit_blk
     ok_blk = edit_blk.split("if (row == NONE)", 1)[1].split("if (row == 0)", 1)[0]
     for expected in (
-        "player_profile_save(pid, chosen)",
+        "player_profile_save_synchronous(pid, chosen)",
         "player_ui_set_active_player_profile(0, pid, chosen)",
         "firefight_stats_set_emblem(pid, &profile_list.emblem)",
         "faber_armor_set_loadout(pid, &ar)",

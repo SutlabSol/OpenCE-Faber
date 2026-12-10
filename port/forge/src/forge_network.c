@@ -26,6 +26,7 @@
 #include "network_chat.h"
 
 #include "forge_engine.h"
+#include "shared_forge_packs.h"
 
 extern unsigned long system_milliseconds(void);
 extern void orig_network_objects_handle_changes(void const *entries, short count);
@@ -1014,9 +1015,41 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 		{
 			if (machine_index >= 0 && machine_index < FORGE_MAX_CLIENT_MACHINES)
 			{
+				char pack_csv[48];
 				g_host_machine_known[machine_index] = 1;
 				g_host_machine_sync_cursor[machine_index] = 0;
 				g_host_machine_mon_synced[machine_index] = 0;
+				if (shared_forge_packs_format_active_summary(pack_csv, sizeof(pack_csv)) > 0)
+				{
+					char pack_pkt[64];
+					snprintf(pack_pkt, sizeof(pack_pkt), "!FP:%s", pack_csv);
+					forge_broadcast_packet_to_clients(pack_pkt, NONE);
+				}
+			}
+		}
+		return 1;
+	}
+
+	/* 2b. Host -> Client Active .ofpack Manifest (!FP:<csv>) for MP Asset Guard */
+	if (strncmp(text, "!FP:", 4) == 0)
+	{
+		if (!is_from_client_to_host && game_connection() == _game_connection_network_client)
+		{
+			char copy[64];
+			char *tok;
+			snprintf(copy, sizeof(copy), "%s", text + 4);
+			tok = copy;
+			while (tok && *tok)
+			{
+				char *comma = strchr(tok, ',');
+				if (comma)
+					*comma = '\0';
+				if (tok[0] && !shared_forge_packs_has_pack_id(tok))
+				{
+					forge_set_status("MP ASSET GUARD: Missing .ofpack '%s' (Faber_data/packs/ or SharedForge/packs/)", tok);
+					break;
+				}
+				tok = comma ? (comma + 1) : NULL;
 			}
 		}
 		return 1;

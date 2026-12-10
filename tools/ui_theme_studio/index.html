@@ -17,6 +17,9 @@
       <select id="themeSelect"></select>
       <button id="btnNewTheme" class="btn">+ New</button>
       <button id="btnCloneTheme" class="btn">Clone</button>
+      <button id="btnRestoreBackup" class="btn">Restore Backup</button>
+      <button id="btnExportZip" class="btn">Export ZIP</button>
+      <label class="btn" style="cursor:pointer;">Import ZIP<input id="inpImportZip" type="file" accept=".zip" hidden /></label>
       <button id="btnActivateTheme" class="btn btn-accent">Activate in FaberCE</button>
       <button id="btnSaveReload" class="btn btn-gold">Save &amp; Live Reload</button>
     </div>
@@ -26,12 +29,14 @@
     <aside class="sidebar">
       <nav class="tabs">
         <button class="tab active" data-tab="menus">Menus (All Screens)</button>
+        <button class="tab" data-tab="maps">Maps &amp; Cards</button>
         <button class="tab" data-tab="backdrops">Backdrops &amp; Art</button>
         <button class="tab" data-tab="hud">In-Game HUD</button>
         <button class="tab" data-tab="overlays">Overlays &amp; Social</button>
         <button class="tab" data-tab="forge">Forge Mode UI</button>
         <button class="tab" data-tab="colors">Colors &amp; Fonts</button>
         <button class="tab" data-tab="assets">PNG Asset Library</button>
+        <button class="tab" data-tab="guide">Modder Guide</button>
       </nav>
       <div id="sidebarList" class="sidebar-list"></div>
     </aside>

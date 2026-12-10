@@ -21,6 +21,9 @@ in a game, whose Video Setup (the pause menu's SETTINGS) writes the choice
 for the next main menu.
 */
 
+#include <stdlib.h>
+#include <string.h>
+
 #include "cseries.h"
 #include "bink/bink_playback.h"
 #include "input/input.h"
@@ -54,9 +57,9 @@ static rectangle2d const menu_switch_line_bounds = { { 403, 64, 421, 320 } };
 static rectangle2d const menu_switch_click_bounds = { { 395, 56, 431, 260 } };
 
 #ifdef HALO_ANDROID
-static char const menu_switch_line[] = "Y: LAUNCHPAD";
+static char const menu_switch_line[] = "Y: FABERONLINE";
 #else
-static char const menu_switch_line[] = "Y (TAB) / F6: LAUNCHPAD";
+static char const menu_switch_line[] = "F9: FABERONLINE";
 #endif
 
 /* ---------- prototypes */
@@ -91,20 +94,6 @@ static struct
 
 /* ---------- private code */
 
-/* whether display.menus chooses the PC version's menus now, read when the
-settings change */
-static boolean menu_switch_pc_chosen(
-	void)
-{
-	if (menu_switch.read_at != config_changes())
-	{
-		menu_switch.read_at = config_changes();
-		menu_switch.pc_chosen = menu_tags_pc_chosen();
-	}
-
-	return menu_switch.pc_chosen;
-}
-
 /* whether the screen is the main menu's own (the one main_screen_shell_load
 opens), with nothing on top of it, a movie or a network game */
 static boolean menu_switch_at_main_menu(
@@ -121,12 +110,19 @@ static boolean menu_switch_at_main_menu(
 	return definition_tag_index == menu_switch.main_menu_tag;
 }
 
-/* whether the Xbox's main menu is up, with its line */
+static boolean menu_switch_external_hub_active(
+	void)
+{
+	char const *ext = getenv("HALO_EXTERNAL_LAUNCHPAD");
+
+	return (ext && strcmp(ext, "1") == 0) ? TRUE : FALSE;
+}
+
+/* whether the main menu prompt to return to FaberOnline is shown (only when HALO_EXTERNAL_LAUNCHPAD=1) */
 static boolean menu_switch_line_shown(
 	long definition_tag_index)
 {
-	return !menu_switch.pc_menus && !launchpad_is_at_screen() &&
-		launchpad_active_title() != _launchpad_title_spv3 &&
+	return menu_switch_external_hub_active() &&
 		menu_switch_at_main_menu(definition_tag_index);
 }
 
@@ -150,14 +146,6 @@ static real menu_switch_line_alpha(
 	return (real)(MENU_SWITCH_LINE_MILLISECONDS - elapsed) / MENU_SWITCH_LINE_FADE_MILLISECONDS;
 }
 
-/* chooses the PC version's menus, for menu_switch_update to load */
-static void menu_switch_choose_pc(
-	void)
-{
-	if (!config_write("display.menus", "pc"))
-		platform_log("menus: could not write display.menus to config.toml");
-}
-
 /* ---------- public code */
 
 boolean menu_switch_pc_for_map(
@@ -165,27 +153,16 @@ boolean menu_switch_pc_for_map(
 {
 	launchpad_mode_initialize();
 
-	/* A direct launch can start on a gameplay map. After that, only
-	loading ui.map commits the title/menu style chosen at Launchpad. */
-	if (main_menu || !menu_switch.choice_initialized)
-	{
-		if (launchpad_is_at_screen())
-			menu_switch.pc_menus = TRUE;
-		else if (launchpad_active_title() == _launchpad_title_spv3 && custom_edition_spv3_ui_present())
-			menu_switch.pc_menus = FALSE;
-		else if (launchpad_active_title() == _launchpad_title_xbox)
-			menu_switch.pc_menus = FALSE;
-		else
-			menu_switch.pc_menus = TRUE;
-		menu_switch.choice_initialized = TRUE;
-	}
+	/* Standalone FaberCE always runs FaberCE/PC menus (Original Xbox & SPV3 live in FaberOnline/FaberCore). */
+	menu_switch.pc_menus = TRUE;
+	menu_switch.choice_initialized = TRUE;
 	menu_switch.ui_loaded = main_menu;
 	menu_switch.main_menu_tag = NONE;
 	menu_switch.main_menu_focused = FALSE;
 	if (main_menu)
 	{
 		menu_switch.read_at = config_changes();
-		menu_switch.pc_chosen = menu_tags_pc_chosen();
+		menu_switch.pc_chosen = TRUE;
 	}
 	return menu_switch.pc_menus;
 }
@@ -205,7 +182,7 @@ boolean menu_switch_update(
 		menu_switch.main_menu_focused = TRUE;
 		menu_switch.main_menu_since = system_milliseconds();
 	}
-	/* (Y pressed this frame, on any controller: returns from Original Xbox to Launchpad) */
+	/* (Y pressed this frame when HALO_EXTERNAL_LAUNCHPAD=1: returns cleanly to FaberOnline) */
 	if (menu_switch_line_shown(definition_tag_index))
 	{
 		for (gamepad_index = 0; gamepad_index < MAXIMUM_GAMEPADS; gamepad_index++)
@@ -221,21 +198,6 @@ boolean menu_switch_update(
 			}
 		}
 	}
-	if (!launchpad_is_at_screen() && launchpad_active_title() != _launchpad_title_spv3 &&
-		menu_switch.read_at != config_changes())
-	{
-		boolean prev_chosen = menu_switch.pc_chosen;
-		boolean chosen = menu_switch_pc_chosen();
-
-		if (chosen != prev_chosen && chosen != menu_switch.pc_menus)
-		{
-			platform_log("menus: the main menu switches to the %s menus",
-				menu_switch.pc_menus ? "Xbox's" : "PC version's");
-			menu_switch.ui_loaded = FALSE;
-			launchpad_select_title(chosen ? _launchpad_title_opence : _launchpad_title_xbox);
-			return TRUE;
-		}
-	}
 	return FALSE;
 }
 
@@ -249,7 +211,7 @@ void menu_switch_render(
 		return;
 	draw_string_set_draw_mode(tag_loaded(FONT_GROUP_TAG, "ui\\small_ui"), NONE, _menu_switch_text_left, 0, &color);
 	rasterizer_draw_string(&menu_switch_line_bounds, NULL, NULL, 0,
-		platform_menu_has_touchscreen() ? "LAUNCHPAD" : menu_switch_line);
+		platform_menu_has_touchscreen() ? "FABERONLINE" : menu_switch_line);
 
 	return;
 }

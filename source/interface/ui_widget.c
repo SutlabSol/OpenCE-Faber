@@ -5779,6 +5779,7 @@ static unsigned long __stdcall filesystem_initialization_thread_proc(
 
 		playlist_profiles_enumerate_available_to_local_player_index(NONE, &number_of_profiles, &profile_index);
 		player_profiles_enumerate_available_to_local_player_index(NONE, &number_of_profiles, &profile_index, TRUE);
+		player_ui_sync_faberlive_profile();
 		player_ui_get_player1_last_used_profile_index();
 	}
 
@@ -6206,10 +6207,15 @@ static void widget_instance_render_text_box(
 		randomized (port/linux/game/randomizer.c) */
 		{
 			extern wchar_t const *randomizer_level_title_text(void *widget, wchar_t const *string);
+			extern wchar_t const *menu_functions_map_card_widget_text(struct widget_instance *widget);
 			wchar_t const *prefixed = randomizer_level_title_text(widget, string);
+			wchar_t const *mc_override;
 
 			if (prefixed)
 				string = (wchar_t *)prefixed;
+			mc_override = menu_functions_map_card_widget_text(widget);
+			if (mc_override)
+				string = mc_override;
 		}
 		length = ustrlen(string);
 		widget->parameters.text_box.text = pool_resize_pointer(

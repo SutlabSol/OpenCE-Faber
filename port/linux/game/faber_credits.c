@@ -29,7 +29,7 @@
 #include "ui_live_editor.h"
 #include "../src/platform.h"
 
-#define FABER_CREDITS_VERSION "2.30.0"
+#define FABER_CREDITS_VERSION "3.1.0"
 
 unsigned long system_milliseconds(void);
 long hud_get_font_index(void);
@@ -75,9 +75,9 @@ static struct faber_credit_row const k_credit_rows[] = {
 	/* 1. FaberCE Original Systems */
 	{ _credit_section,  "1. FABERCE ORIGINAL SYSTEMS" },
 	{ _credit_title,    "Mota-lev (SutlabSol) -- Creator & Lead Developer" },
-	{ _credit_detail,   "3D Forge Mode, .ftag cross-map tag injection, Firefight 2.0, AI Bots (0-15)," },
-	{ _credit_detail,   "3-card Launchpad, OpenSauce .yelo runtime & SPV3 Co-op, Dual Lua 5.4.9 sandbox," },
-	{ _credit_detail,   "Service Record, [F10] Social & [F9] WebView2 Guide, Live [F7] UI Editor & PR #821." },
+	{ _credit_detail,   "3D Forge Mode, .ftag cross-map injection, SharedForge .ofpack packs, Firefight 2.0, AI Bots," },
+	{ _credit_detail,   "OpenSauce .yelo runtime & SPV3 Co-op, Dual Lua 5.4.9 sandbox, FXBP pack, Boot Auto-Migrator," },
+	{ _credit_detail,   "Service Record, Social & Guide via FaberOnlineLite SDK, Live [F7] UI Editor & PR #821." },
 	{ _credit_chain,    "  License: AGPL-3.0-or-later  |  github.com/SutlabSol/OpenCE-Faber" },
 	{ _credit_spacer,   "" },
 
@@ -201,15 +201,15 @@ static struct faber_credit_row const k_credit_rows[] = {
 	{ _credit_spacer,   "" },
 
 	{ _credit_title,    "lzma, zlib 1.3.2 & zstd 1.5.7" },
-	{ _credit_detail,   "lzma (Igor Pavlov, Public Domain) & zstd (Meta Platforms, BSD-3): Android Steam depot unpacking." },
+	{ _credit_detail,   "lzma (Igor Pavlov, Public Domain) & zstd (Meta Platforms, BSD-3): .ofpack archives & Steam unpacking." },
 	{ _credit_detail,   "zlib 1.3.2 (Jean-loup Gailly, Mark Adler, zlib License): PNG, maps, sharing & Forge compression." },
 	{ _credit_spacer,   "" },
 
 	/* 6. External Runtime SDKs & Build Tooling */
 	{ _credit_section,  "6. EXTERNAL SDKS & BUILD TOOLING" },
-	{ _credit_title,    "SDL 3 (release-3.4.16) & Microsoft Edge WebView2 SDK" },
+	{ _credit_title,    "SDL 3 (release-3.4.16) & FaberOnline Lite SDK (ABI v1)" },
 	{ _credit_detail,   "SDL3 windowing, audio, HID & file pickers (Sam Lantinga & SDL Contributors, zlib)." },
-	{ _credit_detail,   "WebView2 SDK (Microsoft Corporation, BSD-style): out-of-process Faber Guide Blade on Windows." },
+	{ _credit_detail,   "FaberOnline Lite SDK (FaberOnlineLite.dll, SutlabSol): optional auth, Guide & cosmetics streaming." },
 	{ _credit_spacer,   "" },
 
 	{ _credit_title,    "LLVM compiler-rt, musl libc, Ninja & Emscripten" },

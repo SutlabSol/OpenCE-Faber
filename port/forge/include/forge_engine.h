@@ -14,9 +14,9 @@
 extern "C" {
 #endif
 
-/* ---------- Forge Release Version & Network Protocol Isolation (v2.30.0, 0x4631) */
+/* ---------- Forge Release Version & Network Protocol Isolation (v3.1.0, 0x4631) */
 
-#define FORGE_VERSION_STRING "2.30.0"
+#define FORGE_VERSION_STRING "3.1.0"
 #define FORGE_NETWORK_VERSION 0x4631
 /* Standard (non-Forge) sessions use OpenCE's own HALO_PORT_NETWORK_VERSION
  * (port/linux/include/halo_port_limits.h), read in forge_get_network_version(),
@@ -24,6 +24,7 @@ extern "C" {
 #define _forge_ai_team_friendly_human _forge_ai_team_friendly
 
 extern int g_forge_session_enabled;
+int forge_network_version_is_isolated(void);
 long forge_get_network_version(void);
 
 /* Engine function (source/main/main.h) used by several Forge modules */

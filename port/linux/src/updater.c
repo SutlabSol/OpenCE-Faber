@@ -1072,10 +1072,25 @@ static void updater_clean_up(void)
 
 /* ---------- the game's */
 
+static int updater_disabled_by_env(void)
+{
+	char const *v = getenv("HALO_DISABLE_SELF_UPDATE");
+
+	if (!v || !v[0])
+		return 0;
+	return strcmp(v, "1") == 0 || strcmp(v, "true") == 0 || strcmp(v, "TRUE") == 0;
+}
+
 /* at start-up (sdl_platform.c): looks for a new version, in the background */
 void updater_start(void)
 {
 	char *slash;
+
+	if (updater_disabled_by_env())
+	{
+		platform_log("update: not looked for: disabled by HALO_DISABLE_SELF_UPDATE");
+		return;
+	}
 
 	if (!update_executable_path(updater_executable, sizeof(updater_executable)))
 		return;
@@ -1125,6 +1140,9 @@ operator's): 0 if it cannot be looked for (a build without a number) */
 int updater_server_check(void)
 {
 	char *slash;
+
+	if (updater_disabled_by_env())
+		return 0;
 
 	if (HALO_BUILD_NUMBER <= 0)
 		return 0;

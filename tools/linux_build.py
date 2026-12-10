@@ -156,6 +156,7 @@ THIRD_PARTY_INCLUDES = (
     f"-I{MONOCYPHER_DIR}",
     f"-I{ZLIB_DIR}",
     f"-I{LUA_DIR}",
+    "-Iport/faberlite_sdk",
 )
 # the self-updater's TLS (port/linux/src/posix_update.c)
 MBEDTLS_DIR = Path("port/third_party/mbedtls")
@@ -650,6 +651,7 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
             # the headers of the port's own game units (port/linux/game), for
             # the game sources that call them
             f"-iquote {Path(config['game_sources'])}",
+            "-Iport/faberlite_sdk",
             game_defines_and_includes(config),
             sdk_flags,
         ])
@@ -714,6 +716,7 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
                                                                 "-fno-builtin-wcslen", "-w"]), posix=True)
         for source, cflags in common_third_party_objects(abi):
             add_object(source, cflags)
+        add_object(Path("port/faberlite_sdk/faber_lite_loader.c"), platform_cflags)
 
         n.build(
             outputs=output,

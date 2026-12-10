@@ -153,7 +153,6 @@ their handlers open opens.
 #include "opensauce_hs.h"
 #include "spv3_coop.h"
 #include "spv3_maps.h"
-#include "../src/spv3_extractor.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -858,6 +857,368 @@ static void text_set(struct widget_instance *text_box, wchar_t const *text)
 	text_set_length(text_box, text, ROW_TEXT_LENGTH);
 }
 
+/* ---------- Map Card theme overrides (map_cards.toml, bound to canonical map IDs) */
+
+static char s_active_mc_id[64];
+static char s_active_mc_def_name[96];
+static char s_active_mc_def_desc[384];
+static struct widget_instance *s_active_mc_pic_widget;
+static boolean s_active_mc_data_suppressed;
+static long s_mc_applied_pic_def = NONE;
+static char s_mc_applied_pic_id[64];
+static unsigned long s_mc_applied_theme_gen;
+static unsigned long s_mc_applied_preview_gen;
+static wchar_t s_mc_render_name_w[128];
+static wchar_t s_mc_render_desc_w[400];
+
+static void mc_utf8_to_wide(char const *utf8, wchar_t *out, unsigned long out_len, boolean convert_newlines)
+{
+	unsigned long j = 0;
+	unsigned char const *s = (unsigned char const *)utf8;
+
+	if (!out || out_len == 0)
+		return;
+	if (!s)
+	{
+		out[0] = 0;
+		return;
+	}
+	while (*s && j + 1 < out_len)
+	{
+		unsigned int cp;
+		if (*s < 0x80)
+		{
+			cp = *s++;
+			if (cp == '\n' && convert_newlines && (j == 0 || out[j - 1] != L'\r'))
+			{
+				if (j + 2 < out_len)
+					out[j++] = L'\r';
+				cp = L'\n';
+			}
+		}
+		else if ((*s & 0xE0) == 0xC0 && (s[1] & 0xC0) == 0x80)
+		{
+			cp = ((unsigned int)(s[0] & 0x1F) << 6) | (unsigned int)(s[1] & 0x3F);
+			s += 2;
+		}
+		else if ((*s & 0xF0) == 0xE0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80)
+		{
+			cp = ((unsigned int)(s[0] & 0x0F) << 12) | ((unsigned int)(s[1] & 0x3F) << 6) | (unsigned int)(s[2] & 0x3F);
+			s += 3;
+		}
+		else
+		{
+			cp = '?';
+			s++;
+		}
+		out[j++] = (wchar_t)(cp <= 0xFFFF ? cp : '?');
+	}
+	out[j] = 0;
+}
+
+static void mc_wide_to_utf8(wchar_t const *w, char *out, unsigned long out_len)
+{
+	unsigned long j = 0;
+
+	if (!out || out_len == 0)
+		return;
+	if (!w)
+	{
+		out[0] = 0;
+		return;
+	}
+	while (*w && j + 4 < out_len)
+	{
+		unsigned int cp = (unsigned int)(unsigned short)*w++;
+		if (cp == '\r')
+			continue;
+		if (cp < 0x80)
+			out[j++] = (char)cp;
+		else if (cp < 0x800)
+		{
+			out[j++] = (char)(0xC0 | (cp >> 6));
+			out[j++] = (char)(0x80 | (cp & 0x3F));
+		}
+		else
+		{
+			out[j++] = (char)(0xE0 | (cp >> 12));
+			out[j++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+			out[j++] = (char)(0x80 | (cp & 0x3F));
+		}
+	}
+	out[j] = 0;
+}
+
+static int mc_read_png_dims(unsigned char const *data, unsigned long size, unsigned long *out_w, unsigned long *out_h)
+{
+	if (!data || size < 24 || data[0] != 0x89 || data[1] != 'P' || data[2] != 'N' || data[3] != 'G')
+		return 0;
+	*out_w = ((unsigned long)data[16] << 24) | ((unsigned long)data[17] << 16) |
+		((unsigned long)data[18] << 8) | (unsigned long)data[19];
+	*out_h = ((unsigned long)data[20] << 24) | ((unsigned long)data[21] << 16) |
+		((unsigned long)data[22] << 8) | (unsigned long)data[23];
+	return *out_w > 0 && *out_h > 0;
+}
+
+static int mc_resolve_canonical_id(short level, short map_display, char *out_id, unsigned long out_size)
+{
+	if (!out_id || out_size == 0)
+		return 0;
+	out_id[0] = 0;
+	if (level != NONE)
+	{
+		if (level >= 0 && level < NUMBER_OF_SINGLE_PLAYER_LEVELS)
+		{
+			char const *cid = ui_theme_campaign_map_id(level);
+			if (cid && cid[0])
+			{
+				snprintf(out_id, out_size, "%s", cid);
+				return 1;
+			}
+		}
+		else if (level > LEVEL_IN_PROGRESS)
+		{
+			char const *lname = custom_edition_maps_level_name(level);
+			if (lname && lname[0])
+			{
+				ui_theme_canonical_map_id(lname, out_id, out_size);
+				return out_id[0] != 0;
+			}
+		}
+	}
+	if (map_display != NONE)
+	{
+		if (map_display >= 0 && map_display < 19)
+		{
+			char const *mid = ui_theme_stock_mp_map_id(map_display);
+			if (mid && mid[0])
+			{
+				snprintf(out_id, out_size, "%s", mid);
+				return 1;
+			}
+		}
+		else
+		{
+			short camp_lvl = custom_edition_maps_campaign_level(map_display);
+			if (camp_lvl >= 0 && camp_lvl < NUMBER_OF_SINGLE_PLAYER_LEVELS)
+			{
+				char const *cid = ui_theme_campaign_map_id(camp_lvl);
+				if (cid && cid[0])
+				{
+					snprintf(out_id, out_size, "%s", cid);
+					return 1;
+				}
+			}
+			else
+			{
+				char const *lname = custom_edition_maps_level_name(map_display);
+				if (lname && lname[0])
+				{
+					ui_theme_canonical_map_id(lname, out_id, out_size);
+					return out_id[0] != 0;
+				}
+			}
+		}
+	}
+	return 0;
+}
+
+static void mc_fetch_default_text(char const *pc_tag, char const *xbox_tag, short idx, char *out, unsigned long out_len)
+{
+	long tag_index;
+	wchar_t const *s;
+
+	if (!out || out_len == 0)
+		return;
+	out[0] = 0;
+	if (idx == NONE)
+		return;
+	tag_index = pc_tag ? tag_loaded('ustr', pc_tag) : NONE;
+	if (tag_index == NONE && xbox_tag)
+		tag_index = tag_loaded('ustr', xbox_tag);
+	if (tag_index == NONE)
+		return;
+	s = unicode_string_list_get_string(tag_index, idx);
+	if (s && s != (wchar_t const *)-1 && wcsncmp(s, L"<missing string>", 16) != 0)
+		mc_wide_to_utf8(s, out, out_len);
+}
+
+static void mc_apply_picture(struct widget_instance *pic_w, char const *map_id)
+{
+	unsigned char const *preview_bytes = NULL;
+	unsigned long preview_size = 0;
+	unsigned long preview_gen = 0;
+	unsigned long theme_gen = ui_theme_generation();
+	struct ui_theme_map_card_override const *mc;
+	unsigned char *disk_bytes = NULL;
+	unsigned long disk_size = 0;
+	unsigned char const *use_bytes = NULL;
+	unsigned long use_size = 0;
+	unsigned long pw = 0, ph = 0;
+
+	if (!pic_w || pic_w->definition_tag_index == NONE)
+		return;
+	if (!map_id || !map_id[0])
+	{
+		if (s_mc_applied_pic_def == pic_w->definition_tag_index)
+		{
+			ui_widget_live_clear_preview_png(pic_w);
+			s_mc_applied_pic_def = NONE;
+			s_mc_applied_pic_id[0] = 0;
+		}
+		return;
+	}
+
+	preview_bytes = ui_live_editor_map_card_preview_png(map_id, &preview_size, &preview_gen);
+	if (s_mc_applied_pic_def == pic_w->definition_tag_index &&
+		strcmp(s_mc_applied_pic_id, map_id) == 0 &&
+		s_mc_applied_theme_gen == theme_gen &&
+		s_mc_applied_preview_gen == preview_gen)
+		return;
+
+	if (preview_bytes && preview_size >= 24)
+	{
+		use_bytes = preview_bytes;
+		use_size = preview_size;
+	}
+	else
+	{
+		mc = ui_theme_map_card_get(map_id);
+		if (mc && mc->has_image && mc->image_rel[0])
+		{
+			disk_bytes = ui_theme_read_file(mc->image_rel, &disk_size);
+			if (!disk_bytes)
+			{
+				char alt[224];
+				snprintf(alt, sizeof(alt), "03_menu_screens_and_maps/map_cards/%s.png", map_id);
+				disk_bytes = ui_theme_read_file(alt, &disk_size);
+			}
+			if (disk_bytes && disk_size >= 24)
+			{
+				use_bytes = disk_bytes;
+				use_size = disk_size;
+			}
+		}
+	}
+
+	if (use_bytes && mc_read_png_dims(use_bytes, use_size, &pw, &ph))
+	{
+		ui_widget_live_set_preview_png(pic_w, use_bytes, use_size, pw, ph);
+		s_mc_applied_pic_def = pic_w->definition_tag_index;
+		snprintf(s_mc_applied_pic_id, sizeof(s_mc_applied_pic_id), "%s", map_id);
+		s_mc_applied_theme_gen = theme_gen;
+		s_mc_applied_preview_gen = preview_gen;
+	}
+	else
+	{
+		if (s_mc_applied_pic_def == pic_w->definition_tag_index)
+			ui_widget_live_clear_preview_png(pic_w);
+		s_mc_applied_pic_def = NONE;
+		snprintf(s_mc_applied_pic_id, sizeof(s_mc_applied_pic_id), "%s", map_id);
+		s_mc_applied_theme_gen = theme_gen;
+		s_mc_applied_preview_gen = preview_gen;
+	}
+	if (disk_bytes)
+		free(disk_bytes);
+}
+
+void menu_functions_invalidate_map_card_cache(void)
+{
+	s_mc_applied_pic_def = NONE;
+	s_mc_applied_pic_id[0] = 0;
+	s_mc_applied_theme_gen = 0;
+	s_mc_applied_preview_gen = 0;
+}
+
+static void mc_set_active(char const *map_id, char const *def_name, char const *def_desc,
+	struct widget_instance *pic_w, boolean suppress_desc)
+{
+	snprintf(s_active_mc_id, sizeof(s_active_mc_id), "%s", map_id ? map_id : "");
+	snprintf(s_active_mc_def_name, sizeof(s_active_mc_def_name), "%s", def_name ? def_name : "");
+	snprintf(s_active_mc_def_desc, sizeof(s_active_mc_def_desc), "%s", def_desc ? def_desc : "");
+	s_active_mc_pic_widget = pic_w;
+	s_active_mc_data_suppressed = suppress_desc;
+	mc_apply_picture(pic_w, s_active_mc_id);
+}
+
+wchar_t const *menu_functions_map_card_widget_text(struct widget_instance *widget)
+{
+	struct ui_theme_map_card_override const *mc;
+
+	if (!widget || !widget->name || !s_active_mc_id[0])
+		return NULL;
+	mc = ui_theme_map_card_get(s_active_mc_id);
+	if (!mc)
+		return NULL;
+	if (!strcmp(widget->name, "replay_level_right_name") ||
+		!strcmp(widget->name, "load_level_right_name") ||
+		!strcmp(widget->name, "mp_map_right_name"))
+	{
+		if (mc->has_name && mc->display_name[0])
+		{
+			mc_utf8_to_wide(mc->display_name, s_mc_render_name_w, NUMBEROF(s_mc_render_name_w), FALSE);
+			return s_mc_render_name_w;
+		}
+		return NULL;
+	}
+	if (!s_active_mc_data_suppressed &&
+		(!strcmp(widget->name, "replay_level_right_data") ||
+		 !strcmp(widget->name, "load_level_right_data") ||
+		 !strcmp(widget->name, "mp_map_right_data")))
+	{
+		if (mc->has_description && mc->description[0])
+		{
+			mc_utf8_to_wide(mc->description, s_mc_render_desc_w, NUMBEROF(s_mc_render_desc_w), TRUE);
+			return s_mc_render_desc_w;
+		}
+		return NULL;
+	}
+	return NULL;
+}
+
+int menu_functions_get_selected_map_card_context(
+	char *out_map_id, unsigned long id_size,
+	char *out_def_name, unsigned long name_size,
+	char *out_def_desc, unsigned long desc_size,
+	struct widget_instance **out_pic_widget)
+{
+	extern struct widget_instance *ui_widget_port_active_screen(void);
+	struct widget_instance *screen = ui_widget_port_active_screen();
+	struct widget_instance *pic = NULL;
+
+	if (out_map_id && id_size)
+		out_map_id[0] = 0;
+	if (out_def_name && name_size)
+		out_def_name[0] = 0;
+	if (out_def_desc && desc_size)
+		out_def_desc[0] = 0;
+	if (out_pic_widget)
+		*out_pic_widget = NULL;
+
+	if (!screen || !s_active_mc_id[0])
+		return 0;
+	pic = named(screen, "replay_level_right_pic", 0);
+	if (!pic || !pic->visible)
+		pic = named(screen, "load_level_right_pic", 0);
+	if (!pic || !pic->visible)
+		pic = named(screen, "mp_map_right_pic", 0);
+	if (!pic || !pic->visible)
+		return 0;
+
+	/* Refresh live picture binding in case [F7] imported or reverted an image. */
+	mc_apply_picture(pic, s_active_mc_id);
+
+	if (out_map_id && id_size)
+		snprintf(out_map_id, id_size, "%s", s_active_mc_id);
+	if (out_def_name && name_size)
+		snprintf(out_def_name, name_size, "%s", s_active_mc_def_name);
+	if (out_def_desc && desc_size)
+		snprintf(out_def_desc, desc_size, "%s", s_active_mc_def_desc);
+	if (out_pic_widget)
+		*out_pic_widget = pic;
+	return 1;
+}
+
 /* one of our string lists' strings, on one line (its line breaks spaces),
 of up to size characters */
 static void words_get(char const *list, short index, wchar_t *text, short size)
@@ -1064,6 +1425,26 @@ static void level_description(struct widget_instance *description, char const *p
 		{
 			widget->visible = saved_difficulty != NONE ? marker == 0 : finished && finished[marker];
 			widget->animation.current_frame_index = saved_difficulty != NONE ? saved_difficulty : marker + 1;
+		}
+	}
+	{
+		char cid[64];
+		char dname[96];
+		char ddesc[384];
+		char pic_name[64];
+		struct widget_instance *pic_w;
+
+		snprintf(pic_name, sizeof(pic_name), "%s_right_pic", prefix);
+		pic_w = named(description, pic_name, 0);
+		if (mc_resolve_canonical_id(level, NONE, cid, sizeof(cid)))
+		{
+			mc_fetch_default_text("pc\\main_menu\\map_list", "ui\\shell\\main_menu\\map_list", level, dname, sizeof(dname));
+			mc_fetch_default_text("pc\\main_menu\\solo_level_select\\map_data", "ui\\shell\\main_menu\\solo_level_select\\map_data", level, ddesc, sizeof(ddesc));
+			mc_set_active(cid, dname, ddesc, pic_w, saved_difficulty != NONE);
+		}
+		else
+		{
+			mc_set_active("", "", "", pic_w, TRUE);
 		}
 	}
 }
@@ -1299,6 +1680,14 @@ static short xbox_multiplayer_map_count(short multiplayer_map_count)
 
 static void multiplayer_map_text(short map, wchar_t *text)
 {
+	char const *mid = ui_theme_stock_mp_map_id(map);
+	struct ui_theme_map_card_override const *mc = mid ? ui_theme_map_card_get(mid) : NULL;
+
+	if (mc && mc->has_name && mc->display_name[0])
+	{
+		mc_utf8_to_wide(mc->display_name, text, ROW_TEXT_LENGTH, FALSE);
+		return;
+	}
 	string_get("pc\\main_menu\\mp_map_list", map, text);
 }
 
@@ -1306,8 +1695,23 @@ static void multiplayer_map_text(short map, wchar_t *text)
 description by its display index: custom_edition_maps.c) */
 static void custom_map_text(boolean campaign, short map, wchar_t *text)
 {
-	wchar_t const *name = custom_edition_maps_name(custom_edition_maps_display_index_of(campaign, map));
+	short di = custom_edition_maps_display_index_of(campaign, map);
+	char const *lname = custom_edition_maps_level_name(di);
+	char cid[64];
+	struct ui_theme_map_card_override const *mc;
+	wchar_t const *name;
 
+	if (lname && lname[0])
+	{
+		ui_theme_canonical_map_id(lname, cid, sizeof(cid));
+		mc = ui_theme_map_card_get(cid);
+		if (mc && mc->has_name && mc->display_name[0])
+		{
+			mc_utf8_to_wide(mc->display_name, text, ROW_TEXT_LENGTH, FALSE);
+			return;
+		}
+	}
+	name = custom_edition_maps_name(di);
 	ustrncpy(text, name ? name : L"", ROW_TEXT_LENGTH - 1);
 	text[ROW_TEXT_LENGTH - 1] = 0;
 }
@@ -1546,13 +1950,34 @@ static void map_description_show(struct widget_instance *description, short leve
 			visible_set(named(description, "difficulty_indicator", marker), FALSE);
 	}
 	if (map == NONE)
+	{
+		mc_set_active("", "", "", named(description, "mp_map_right_pic", 0), TRUE);
 		return;
+	}
 	if ((widget = named(description, "mp_map_right_name", 0)) != NULL)
 		widget->parameters.text_box.string_list_index = map;
 	if ((widget = named(description, "mp_map_right_pic", 0)) != NULL)
 		widget->animation.current_frame_index = map;
 	if ((widget = named(description, "mp_map_right_data", 0)) != NULL)
 		widget->parameters.text_box.string_list_index = map;
+	{
+		char cid[64];
+		char dname[96];
+		char ddesc[384];
+		struct widget_instance *pic_w = named(description, "mp_map_right_pic", 0);
+
+		if (mc_resolve_canonical_id(level, map, cid, sizeof(cid)))
+		{
+			mc_fetch_default_text("pc\\main_menu\\mp_map_list", "ui\\shell\\main_menu\\mp_map_list", map, dname, sizeof(dname));
+			mc_fetch_default_text("pc\\main_menu\\multiplayer_type_select\\mp_map_select\\map_data",
+				"ui\\shell\\main_menu\\multiplayer_type_select\\mp_map_select\\map_data", map, ddesc, sizeof(ddesc));
+			mc_set_active(cid, dname, ddesc, pic_w, FALSE);
+		}
+		else
+		{
+			mc_set_active("", "", "", pic_w, TRUE);
+		}
+	}
 }
 
 /* MCC has its own catalog, selection state and namespace. Its name and
@@ -1971,6 +2396,16 @@ static boolean level_list_initialize(struct widget_instance *list, short control
 
 static void level_row_text(short level, wchar_t *text)
 {
+	if (campaign.levels[level].available)
+	{
+		char const *cid = ui_theme_campaign_map_id(level);
+		struct ui_theme_map_card_override const *mc = cid ? ui_theme_map_card_get(cid) : NULL;
+		if (mc && mc->has_name && mc->display_name[0])
+		{
+			mc_utf8_to_wide(mc->display_name, text, ROW_TEXT_LENGTH, FALSE);
+			return;
+		}
+	}
 	string_get("pc\\main_menu\\map_list", campaign.levels[level].available ? level : LEVEL_UNAVAILABLE, text);
 }
 
@@ -3689,7 +4124,7 @@ static void profile_name_edit_done(char const *text)
 		sizeof(profile_list.profiles[profile_list.chosen].player_name));
 	ustrncpy(profile_list.profiles[profile_list.chosen].player_name, cleaned,
 		MAXIMUM_PLAYER_PROFILE_NAME_LENGTH - 1);
-	player_profile_save(profile_list.indices[profile_list.chosen],
+	player_profile_save_synchronous(profile_list.indices[profile_list.chosen],
 		&profile_list.profiles[profile_list.chosen]);
 	player_ui_set_active_player_profile(0, profile_list.indices[profile_list.chosen],
 		&profile_list.profiles[profile_list.chosen]);
@@ -3996,7 +4431,7 @@ static boolean armor_hall_commit_and_exit(struct widget_instance *list)
 	{
 		struct player_profile *chosen = &profile_list.profiles[profile_list.chosen];
 		chosen->primary_color_index = (short)PIN(profile_list.armor.primary_color, 0, COLOR_COUNT - 1);
-		player_profile_save(pid, chosen);
+		player_profile_save_synchronous(pid, chosen);
 		player_ui_set_active_player_profile(0, pid, chosen);
 		player_ui_remember_player1_profile(TRUE);
 		faber_armor_set_loadout(pid, &profile_list.armor);
@@ -4013,7 +4448,7 @@ static boolean armor_hall_commit_and_exit(struct widget_instance *list)
 static short profile_list_rows(void)
 {
 	if (profile_list.step == PROFILE_STEP_EDIT_MENU)
-		return 4;
+		return faber_overlay_host_active() ? 2 : 4;
 	if (profile_list.step == PROFILE_STEP_EMBLEM)
 		return 8;
 	if (profile_list.step == PROFILE_STEP_NAMEPLATE ||
@@ -4079,7 +4514,9 @@ static void profile_row_text(short row, wchar_t *text)
 		}
 		else if (row == 1)
 		{
-			ustrncpy(text, L"Customise Emblem", ROW_TEXT_LENGTH - 1);
+			ustrncpy(text,
+				faber_overlay_host_active() ? L"Change Colour" : L"Customise Emblem",
+				ROW_TEXT_LENGTH - 1);
 			text[ROW_TEXT_LENGTH - 1] = 0;
 		}
 		else if (row == 2)
@@ -4221,7 +4658,9 @@ static void profile_list_update(struct widget_instance *list)
 		boolean left_down = input_key_is_down(_key_left_arrow);
 		boolean right_down = input_key_is_down(_key_right_arrow);
 
-		if (r != NONE && r < 4)
+		short max_rows = faber_overlay_host_active() ? 2 : 4;
+
+		if (r != NONE && r < max_rows)
 			profile_list.edit_row = r;
 		if (text_field_editing(NULL) && profile_list.edit_row != 0)
 			text_field_end(TRUE);
@@ -4236,7 +4675,7 @@ static void profile_list_update(struct widget_instance *list)
 					right_down = right_down || gp->buttons[_gamepad_binary_button_dpad_right] > 0;
 				}
 			}
-			if (profile_list.edit_row == 3 &&
+			if (!faber_overlay_host_active() && profile_list.edit_row == 3 &&
 				((left_down && !profile_list.prev_left) || (right_down && !profile_list.prev_right)) &&
 				profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
 			{
@@ -4703,7 +5142,7 @@ static boolean profile_choose(struct widget_instance *widget, short controller)
 				struct player_profile *chosen = &profile_list.profiles[profile_list.chosen];
 				struct faber_armor_loadout ar;
 
-				player_profile_save(pid, chosen);
+				player_profile_save_synchronous(pid, chosen);
 				player_ui_set_active_player_profile(0, pid, chosen);
 				player_ui_remember_player1_profile(TRUE);
 				firefight_stats_set_emblem(pid, &profile_list.emblem);
@@ -4732,6 +5171,18 @@ static boolean profile_choose(struct widget_instance *widget, short controller)
 		}
 		if (row == 1)
 		{
+			if (faber_overlay_host_active())
+			{
+				/* Change Colour (emblem/armor rows hidden when FaberOnline overlay manages cosmetics) */
+				struct player_profile *chosen = &profile_list.profiles[profile_list.chosen];
+				color_list.color = (short)PIN(chosen->primary_color_index, 0, COLOR_COUNT - 1);
+				color_list.first = (short)PIN(color_list.color - COLOR_ROWS / 2, 0, COLOR_COUNT - COLOR_ROWS);
+				profile_list.step = PROFILE_STEP_COLOR;
+				if (list)
+					focus_row(list, (short)(color_list.color - color_list.first));
+				ui_play_audio_feedback_sound(SOUND_FORWARD);
+				return TRUE;
+			}
 			/* Customise Emblem */
 			firefight_stats_get_emblem(profile_list.indices[profile_list.chosen], &profile_list.emblem);
 			profile_list.emblem_saved = profile_list.emblem;
@@ -4744,7 +5195,7 @@ static boolean profile_choose(struct widget_instance *widget, short controller)
 			ui_play_audio_feedback_sound(SOUND_FORWARD);
 			return TRUE;
 		}
-		if (row == 2)
+		if (row == 2 && !faber_overlay_host_active())
 		{
 			/* Change Colour */
 			struct player_profile *chosen = &profile_list.profiles[profile_list.chosen];
@@ -4756,7 +5207,7 @@ static boolean profile_choose(struct widget_instance *widget, short controller)
 			ui_play_audio_feedback_sound(SOUND_FORWARD);
 			return TRUE;
 		}
-		if (row == 3)
+		if (row == 3 && !faber_overlay_host_active())
 		{
 			/* Quick Species Toggle: Spartan <-> Elite Major (Armor Hall disabled for now) */
 			if (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
@@ -4925,7 +5376,7 @@ static boolean profile_choose(struct widget_instance *widget, short controller)
 			struct faber_armor_loadout ar;
 
 			chosen->primary_color_index = (short)PIN(color_list.color, 0, COLOR_COUNT - 1);
-			player_profile_save(pid, chosen);
+			player_profile_save_synchronous(pid, chosen);
 			player_ui_set_active_player_profile(0, pid, chosen);
 			player_ui_remember_player1_profile(TRUE);
 			firefight_stats_set_emblem(pid, &profile_list.emblem);
@@ -4934,10 +5385,13 @@ static boolean profile_choose(struct widget_instance *widget, short controller)
 			ar.secondary_color = ar.primary_color;
 			faber_armor_set_loadout(pid, &ar);
 		}
-		profile_list.step = PROFILE_STEP_EDIT_MENU;
-		profile_list.edit_row = 2;
-		if (list)
-			focus_row(list, 2);
+		{
+			short ret_row = faber_overlay_host_active() ? 1 : 2;
+			profile_list.step = PROFILE_STEP_EDIT_MENU;
+			profile_list.edit_row = ret_row;
+			if (list)
+				focus_row(list, ret_row);
+		}
 		ui_play_audio_feedback_sound(SOUND_FORWARD);
 		return TRUE;
 	}
@@ -6643,6 +7097,14 @@ static void map_step_open(struct widget_instance *list, short step, short entry)
 
 static void map_level_text(short level, wchar_t *text)
 {
+	char const *cid = ui_theme_campaign_map_id(level);
+	struct ui_theme_map_card_override const *mc = cid ? ui_theme_map_card_get(cid) : NULL;
+
+	if (mc && mc->has_name && mc->display_name[0])
+	{
+		mc_utf8_to_wide(mc->display_name, text, ROW_TEXT_LENGTH, FALSE);
+		return;
+	}
 	string_get("pc\\main_menu\\map_list", level, text);
 }
 
@@ -7044,11 +7506,21 @@ static void map_screen_row_text(short entry, wchar_t *text)
 		return;
 	if (stock != NONE)
 	{
-		ustrncpy(text, stock_map_names[stock], ROW_TEXT_LENGTH - 1);
-		text[ROW_TEXT_LENGTH - 1] = 0;
+		multiplayer_map_text(stock, text);
 		return;
 	}
 	name = names[entry];
+	{
+		char cid[64];
+		struct ui_theme_map_card_override const *mc;
+		ui_theme_canonical_map_id(name, cid, sizeof(cid));
+		mc = ui_theme_map_card_get(cid);
+		if (mc && mc->has_name && mc->display_name[0])
+		{
+			mc_utf8_to_wide(mc->display_name, text, ROW_TEXT_LENGTH, FALSE);
+			return;
+		}
+	}
 	leaf = strrchr(name, '\\');
 	leaf = leaf ? leaf + 1 : name;
 	for (index = 0; leaf[index] && index < ROW_TEXT_LENGTH - 1; index++)
@@ -15627,546 +16099,30 @@ static void hide_row_arrows(struct widget_instance *list)
 
 #include "custom_edition_menu_gamepad.inl"
 
-/* (the platform layer's, Launchpad & Setup) */
+/* Launchpad & SPV3 installer UI removed from standalone FaberCE (lives in FaberOnline/FaberCore).
+   Kept minimal event stubs below so menu_tags action names remain resolved cleanly. */
 char const *platform_data_root(void);
-
-static struct
-{
-	struct spv3_extract_plan plan;
-	boolean found;
-	boolean need_rescan_on_done;
-	boolean spv3_only;
-	boolean open_as_spv3_only;
-	int confirm_delete; /* 0 = none, 1 = spv3, 2 = xbox */
-	char status_note[128];
-} lp_setup_ui;
-
-static void lp_format_bar(char *out, size_t cap, int pct)
-{
-	int filled = (pct * 24 + 50) / 100;
-	int i;
-	size_t pos = 0;
-
-	if (filled < 0) filled = 0;
-	if (filled > 24) filled = 24;
-	out[pos++] = '[';
-	for (i = 0; i < 24 && pos + 3 < cap; i++)
-		out[pos++] = (i < filled) ? '=' : '-';
-	out[pos++] = ']';
-	out[pos] = '\0';
-}
-
-static void lp_shorten_path(char const *path, char *out, size_t cap, size_t max_chars)
-{
-	size_t len;
-
-	if (!out || cap == 0)
-		return;
-	if (!path || !path[0])
-	{
-		snprintf(out, cap, "-");
-		return;
-	}
-	len = strlen(path);
-	if (len <= max_chars || max_chars < 12)
-	{
-		snprintf(out, cap, "%s", path);
-		return;
-	}
-	if (((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
-		path[1] == ':' && (path[2] == '\\' || path[2] == '/'))
-	{
-		size_t tail = max_chars - 6;
-		snprintf(out, cap, "%c:%c...%s", path[0], path[2], path + (len - tail));
-	}
-	else
-	{
-		size_t tail = max_chars - 3;
-		snprintf(out, cap, "...%s", path + (len - tail));
-	}
-}
-
-static void lp_sync_button_bar(struct widget_instance *list)
-{
-	struct widget_instance *bar = named(list, "button_bar", 0);
-	boolean bar_focused;
-	struct widget_instance *child;
-
-	if (!bar)
-		return;
-	bar_focused = (list->focused_child == bar);
-	for (child = bar->child; child; child = child->next)
-	{
-		if (child->animation.number_of_sprite_frames == 2)
-			child->animation.current_frame_index = (bar_focused && child == bar->focused_child) ? 1 : 0;
-	}
-}
 
 static void launchpad_ui_update(struct widget_instance *list)
 {
-	static struct widget_instance *last_list = NULL;
-	static int settle_frames = 0;
-	static unsigned long last_probe = 0;
-	static int last_xbox = -1;
-	static int last_spv3 = -1;
-	unsigned long now = system_milliseconds();
-
-	if (list != last_list)
-	{
-		struct widget_instance *opence = named(list, "card_opence", 0);
-
-		last_list = list;
-		settle_frames = 8;
-		if (opence)
-		{
-			list->focused_child = opence;
-			list->parameters.list.selected_index = 1;
-		}
-	}
-	if (settle_frames > 0)
-	{
-		struct widget_instance *opence = named(list, "card_opence", 0);
-
-		settle_frames--;
-		if (opence)
-		{
-			list->focused_child = opence;
-			list->parameters.list.selected_index = 1;
-		}
-	}
-	lp_sync_button_bar(list);
-	if (!last_probe || now - last_probe > 1000)
-	{
-		char const *root = platform_data_root();
-		int xbox_now = platform_has_xbox_maps(root);
-		int spv3_now = platform_has_spv3_maps(root, NULL, 0);
-
-		last_probe = now | 1;
-		if (last_xbox >= 0 && (xbox_now != last_xbox || spv3_now != last_spv3))
-			halo_menus_art_invalidate_launchpad();
-		last_xbox = xbox_now;
-		last_spv3 = spv3_now;
-	}
+	(void)list;
 }
 
-static boolean lp_setup_open(void)
-{
-	spv3_extract_reset();
-	platform_extract_xbox_iso_reset();
-	memset(&lp_setup_ui.plan, 0, sizeof(lp_setup_ui.plan));
-	lp_setup_ui.found = FALSE;
-	lp_setup_ui.need_rescan_on_done = FALSE;
-	lp_setup_ui.spv3_only = lp_setup_ui.open_as_spv3_only;
-	lp_setup_ui.open_as_spv3_only = FALSE;
-	lp_setup_ui.confirm_delete = 0;
-	lp_setup_ui.status_note[0] = '\0';
-	return TRUE;
-}
-
-static boolean lp_setup_pick_xiso(void)
-{
-	struct platform_xiso_progress xp;
-	char picked[512];
-	char const *root = platform_data_root();
-
-	lp_setup_ui.confirm_delete = 0;
-	platform_extract_xbox_iso_poll(&xp);
-	if (xp.state == 1 || lp_setup_ui.spv3_only)
-		return TRUE;
-	if (!platform_pick_file("Xbox Disc Image", "iso;xiso", root, picked, sizeof(picked)))
-		return TRUE;
-	platform_extract_xbox_iso_reset();
-	if (platform_extract_xbox_iso_start(picked, root))
-		snprintf(lp_setup_ui.status_note, sizeof(lp_setup_ui.status_note), "Extracting Xbox .ISO...");
-	else
-		snprintf(lp_setup_ui.status_note, sizeof(lp_setup_ui.status_note), "Could not start Xbox .ISO extraction.");
-	return TRUE;
-}
-
-static boolean lp_setup_pick_spv3_zip(void)
-{
-	struct spv3_extract_progress p;
-	char picked[512];
-	char dst[512];
-
-	lp_setup_ui.confirm_delete = 0;
-	spv3_extract_poll(&p);
-	if (p.state == SPV3_EXTRACT_RUNNING)
-		return TRUE;
-	if (!platform_pick_file("SPV3 Archive", "zip", platform_data_root(), picked, sizeof(picked)))
-		return TRUE;
-	spv3_extract_set_source_dir(picked);
-	spv3_extract_default_dest_dir(dst, sizeof(dst));
-	lp_setup_ui.found = TRUE;
-	lp_setup_ui.status_note[0] = '\0';
-	spv3_extract_probe(picked, dst, &lp_setup_ui.plan);
-	return TRUE;
-}
-
-static boolean lp_setup_pick_spv3_folder(void)
-{
-	struct spv3_extract_progress p;
-	char picked[512];
-	char dst[512];
-
-	lp_setup_ui.confirm_delete = 0;
-	spv3_extract_poll(&p);
-	if (p.state == SPV3_EXTRACT_RUNNING)
-		return TRUE;
-	if (!platform_pick_folder(platform_data_root(), picked, sizeof(picked)))
-		return TRUE;
-	spv3_extract_set_source_dir(picked);
-	spv3_extract_default_dest_dir(dst, sizeof(dst));
-	lp_setup_ui.found = TRUE;
-	lp_setup_ui.status_note[0] = '\0';
-	spv3_extract_probe(picked, dst, &lp_setup_ui.plan);
-	return TRUE;
-}
-
-static boolean lp_setup_start(void)
-{
-	struct spv3_extract_progress p;
-	char const *root = platform_data_root();
-
-	lp_setup_ui.confirm_delete = 0;
-	spv3_extract_poll(&p);
-	if (p.state == SPV3_EXTRACT_RUNNING)
-	{
-		spv3_extract_cancel();
-		return TRUE;
-	}
-	if (platform_has_spv3_maps(root, NULL, 0))
-		return TRUE;
-	if (lp_setup_ui.plan.valid && !lp_setup_ui.plan.insufficient_space &&
-		(lp_setup_ui.plan.source_is_existing || lp_setup_ui.plan.remaining_count > 0))
-	{
-		lp_setup_ui.need_rescan_on_done = TRUE;
-		spv3_extract_start(&lp_setup_ui.plan);
-	}
-	return TRUE;
-}
-
-static boolean lp_setup_delete_spv3(void)
-{
-	struct spv3_extract_progress p;
-	struct platform_xiso_progress xp;
-	char const *root = platform_data_root();
-
-	spv3_extract_poll(&p);
-	platform_extract_xbox_iso_poll(&xp);
-	if (lp_setup_ui.spv3_only || p.state == SPV3_EXTRACT_RUNNING || xp.state == 1)
-		return TRUE;
-	if (!platform_has_spv3_maps(root, NULL, 0))
-		return TRUE;
-	if (lp_setup_ui.confirm_delete != 1)
-	{
-		lp_setup_ui.confirm_delete = 1;
-		snprintf(lp_setup_ui.status_note, sizeof(lp_setup_ui.status_note),
-			"Click CONFIRM DELETE again to remove/unlink SPV3.");
-		return TRUE;
-	}
-	lp_setup_ui.confirm_delete = 0;
-	if (platform_delete_spv3_maps(root, lp_setup_ui.status_note, (int)sizeof(lp_setup_ui.status_note)))
-	{
-		memset(&lp_setup_ui.plan, 0, sizeof(lp_setup_ui.plan));
-		lp_setup_ui.found = FALSE;
-		launchpad_art_clear_cached_sources();
-		halo_menus_art_invalidate_launchpad();
-	}
-	return TRUE;
-}
-
-static boolean lp_setup_delete_xbox(void)
-{
-	struct spv3_extract_progress p;
-	struct platform_xiso_progress xp;
-	char const *root = platform_data_root();
-
-	spv3_extract_poll(&p);
-	platform_extract_xbox_iso_poll(&xp);
-	if (lp_setup_ui.spv3_only || p.state == SPV3_EXTRACT_RUNNING || xp.state == 1)
-		return TRUE;
-	if (!platform_has_xbox_maps(root))
-		return TRUE;
-	if (lp_setup_ui.confirm_delete != 2)
-	{
-		lp_setup_ui.confirm_delete = 2;
-		snprintf(lp_setup_ui.status_note, sizeof(lp_setup_ui.status_note),
-			"Click CONFIRM DELETE again to remove extracted Xbox maps/.");
-		return TRUE;
-	}
-	lp_setup_ui.confirm_delete = 0;
-	if (platform_delete_xbox_maps(root, lp_setup_ui.status_note, (int)sizeof(lp_setup_ui.status_note)))
-		halo_menus_art_invalidate_launchpad();
-	return TRUE;
-}
-
+static boolean lp_setup_open(void) { return TRUE; }
+static boolean lp_setup_pick_xiso(void) { return TRUE; }
+static boolean lp_setup_pick_spv3_zip(void) { return TRUE; }
+static boolean lp_setup_pick_spv3_folder(void) { return TRUE; }
+static boolean lp_setup_start(void) { return TRUE; }
+static boolean lp_setup_delete_spv3(void) { return TRUE; }
+static boolean lp_setup_delete_xbox(void) { return TRUE; }
 static boolean lp_setup_back(struct widget_instance *widget, boolean *widget_deleted)
 {
-	struct spv3_extract_progress p;
-
-	lp_setup_ui.confirm_delete = 0;
-	spv3_extract_poll(&p);
-	if (p.state == SPV3_EXTRACT_RUNNING)
-	{
-		spv3_extract_cancel();
-		return TRUE;
-	}
-	halo_menus_art_invalidate_launchpad();
 	ui_widget_port_go_back(widget);
 	*widget_deleted = TRUE;
 	return TRUE;
 }
-
-static void lp_setup_update(struct widget_instance *screen)
-{
-	struct spv3_extract_progress sp;
-	struct platform_xiso_progress xp;
-	struct widget_instance *title = named(screen, "title", 0);
-	struct widget_instance *action_bar = named(screen, "action_bar", 0);
-	struct widget_instance *button_bar = named(screen, "button_bar", 0);
-	struct widget_instance *list = named(screen, "list", 0);
-	struct widget_instance *action = named(screen, "action", 0);
-	struct widget_instance *del_xbox = named(screen, "delete_xbox", 0);
-	struct widget_instance *del_spv3 = named(screen, "delete_spv3", 0);
-	struct widget_instance *pick_zip = named(screen, "pick_spv3_zip", 0);
-	struct widget_instance *pick_dir = named(screen, "pick_spv3_dir", 0);
-	struct widget_instance *done_setup_btn = named(screen, "done_setup", 0);
-	struct widget_instance *done_btn = named(screen, "done", 0);
-	boolean busy;
-	char const *root = platform_data_root();
-	int xbox_ok = platform_has_xbox_maps(root);
-	int spv3_ok = platform_has_spv3_maps(root, NULL, 0);
-
-	spv3_extract_poll(&sp);
-	platform_extract_xbox_iso_poll(&xp);
-	busy = (sp.state == SPV3_EXTRACT_RUNNING || xp.state == 1);
-	if (sp.state == SPV3_EXTRACT_DONE && lp_setup_ui.need_rescan_on_done)
-	{
-		lp_setup_ui.need_rescan_on_done = FALSE;
-		halo_menus_art_invalidate_launchpad();
-		snprintf(lp_setup_ui.status_note, sizeof(lp_setup_ui.status_note),
-			lp_setup_ui.plan.source_is_existing ? "Existing SPV3 folder linked!" : "SPV3 extracted cleanly!");
-	}
-	if (xp.state == 2)
-	{
-		halo_menus_art_invalidate_launchpad();
-		snprintf(lp_setup_ui.status_note, sizeof(lp_setup_ui.status_note), "Xbox maps extracted cleanly!");
-	}
-	if (title)
-		text_set(title, lp_setup_ui.spv3_only ? L"SPV3 INSTALLER" : L"CONTENT SETUP");
-	if (action)
-	{
-		boolean action_ok = FALSE;
-		action->visible = lp_setup_ui.spv3_only && (!busy || (sp.state == SPV3_EXTRACT_RUNNING));
-		if (sp.state == SPV3_EXTRACT_RUNNING)
-		{
-			text_set(action, L"CANCEL");
-			action_ok = TRUE;
-		}
-		else if (spv3_ok)
-		{
-			text_set(action, L"EXTRACT");
-		}
-		else if (lp_setup_ui.plan.valid && lp_setup_ui.plan.source_is_existing)
-		{
-			text_set(action, L"LINK SPV3");
-			action_ok = TRUE;
-		}
-		else if (lp_setup_ui.plan.valid && !lp_setup_ui.plan.insufficient_space &&
-			lp_setup_ui.plan.remaining_count > 0)
-		{
-			text_set(action, L"EXTRACT");
-			action_ok = TRUE;
-		}
-		else
-		{
-			text_set(action, L"EXTRACT");
-		}
-		action->disabled = !action->visible || !action_ok;
-		action->alpha_modifier = action_ok ? 1.0f : 0.42f;
-	}
-	if (del_xbox)
-	{
-		del_xbox->visible = !busy && !lp_setup_ui.spv3_only;
-		del_xbox->disabled = !del_xbox->visible || !xbox_ok;
-		del_xbox->alpha_modifier = !del_xbox->disabled ? 1.0f : 0.42f;
-		text_set(del_xbox, lp_setup_ui.confirm_delete == 2 ? L"CONFIRM DEL" : L"DELETE XBOX");
-	}
-	if (del_spv3)
-	{
-		del_spv3->visible = !busy && !lp_setup_ui.spv3_only;
-		del_spv3->disabled = !del_spv3->visible || !spv3_ok;
-		del_spv3->alpha_modifier = !del_spv3->disabled ? 1.0f : 0.42f;
-		text_set(del_spv3, lp_setup_ui.confirm_delete == 1 ? L"CONFIRM DEL" : L"DELETE SPV3");
-	}
-	if (pick_zip)
-	{
-		pick_zip->visible = lp_setup_ui.spv3_only && !busy;
-		pick_zip->disabled = !pick_zip->visible;
-	}
-	if (pick_dir)
-	{
-		pick_dir->visible = lp_setup_ui.spv3_only && !busy;
-		pick_dir->disabled = !pick_dir->visible;
-	}
-	if (done_setup_btn)
-	{
-		done_setup_btn->visible = !lp_setup_ui.spv3_only && !busy;
-		done_setup_btn->disabled = !done_setup_btn->visible;
-		text_set(done_setup_btn, L"BACK");
-	}
-	if (done_btn)
-	{
-		done_btn->visible = lp_setup_ui.spv3_only && (sp.state != SPV3_EXTRACT_RUNNING);
-		done_btn->disabled = !done_btn->visible;
-		text_set(done_btn, L"BACK");
-	}
-
-	if (action_bar && (!action_bar->focused_child || !action_bar->focused_child->visible || action_bar->focused_child->disabled))
-	{
-		struct widget_instance *c;
-		action_bar->focused_child = NULL;
-		for (c = action_bar->child; c; c = c->next)
-		{
-			if (c->visible && !c->disabled)
-			{
-				action_bar->focused_child = c;
-				break;
-			}
-		}
-	}
-	if (button_bar && (!button_bar->focused_child || !button_bar->focused_child->visible || button_bar->focused_child->disabled))
-	{
-		if (pick_zip && pick_zip->visible && !pick_zip->disabled)
-			button_bar->focused_child = pick_zip;
-		else if (done_setup_btn && done_setup_btn->visible && !done_setup_btn->disabled)
-			button_bar->focused_child = done_setup_btn;
-		else if (done_btn && done_btn->visible && !done_btn->disabled)
-			button_bar->focused_child = done_btn;
-		else
-			button_bar->focused_child = NULL;
-	}
-	if (list && (!list->focused_child ||
-		(list->focused_child == action_bar && action_bar && !action_bar->focused_child) ||
-		(list->focused_child == button_bar && button_bar && !button_bar->focused_child)))
-	{
-		if (button_bar && button_bar->focused_child)
-			list->focused_child = button_bar;
-		else if (action_bar && action_bar->focused_child)
-			list->focused_child = action_bar;
-	}
-}
-
-static void lp_setup_text(struct widget_instance *widget)
-{
-	struct spv3_extract_progress sp;
-	struct platform_xiso_progress xp;
-	char buf[1024];
-	wchar_t wide[1024];
-	char src_short[80];
-	char dst_short[80];
-	char bar[32];
-	char spv3_dir[512];
-	char const *root = platform_data_root();
-	int xbox_ok = platform_has_xbox_maps(root);
-	int spv3_ok = platform_has_spv3_maps(root, spv3_dir, (int)sizeof(spv3_dir));
-
-	spv3_extract_poll(&sp);
-	platform_extract_xbox_iso_poll(&xp);
-	if (xp.state == 1)
-	{
-		int pct = xp.total ? (int)((xp.done * 100ULL) / xp.total) : 0;
-		lp_format_bar(bar, sizeof(bar), pct);
-		lp_shorten_path(xp.image, src_short, sizeof(src_short), 52);
-		snprintf(buf, sizeof(buf),
-			"EXTRACTING XBOX HALO MAPS (.ISO)\n"
-			"  Source:   %s\n"
-			"  Progress: %s %d%% (%llu / %llu MB)\n"
-			"  File:     %s",
-			src_short, bar, pct, xp.done >> 20, xp.total >> 20,
-			xp.current_file[0] ? xp.current_file : "-");
-	}
-	else if (sp.state == SPV3_EXTRACT_RUNNING || sp.state == SPV3_EXTRACT_ERROR)
-	{
-		int pct = sp.bytes_total ? (int)((sp.bytes_done * 100ULL) / sp.bytes_total) : 0;
-		lp_format_bar(bar, sizeof(bar), pct);
-		lp_shorten_path(sp.source_data_dir, src_short, sizeof(src_short), 52);
-		lp_shorten_path(sp.dest_spv3_dir, dst_short, sizeof(dst_short), 52);
-		snprintf(buf, sizeof(buf),
-			"SPV3 IMPORTER\n"
-			"  Source:   %s\n"
-			"  Target:   %s\n"
-			"  Progress: %s %d%% (%d/%d files, %.2f / %.2f GB)\n"
-			"  Status:   %s",
-			src_short, dst_short, bar, pct, sp.files_done, sp.files_total,
-			(double)sp.bytes_done / 1073741824.0, (double)sp.bytes_total / 1073741824.0,
-			sp.state == SPV3_EXTRACT_ERROR ? sp.error_message : sp.current_status);
-	}
-	else if (lp_setup_ui.spv3_only)
-	{
-		lp_shorten_path(root, dst_short, sizeof(dst_short), 48);
-		if (lp_setup_ui.plan.valid && lp_setup_ui.plan.source_is_existing)
-		{
-			lp_shorten_path(lp_setup_ui.plan.source_data_dir, src_short, sizeof(src_short), 48);
-			snprintf(buf, sizeof(buf),
-				"HALO SPV3: %s\n\n"
-				"SELECTED EXISTING SPV3 INSTALL:\n"
-				"  Folder: %s\n"
-				"  Maps:   %d .yelo + bitmaps/sounds/loc\n\n"
-				"Click LINK SPV3 to save paths.spv3 without copying files.\n%s",
-				spv3_ok ? "INSTALLED" : "READY TO LINK",
-				src_short, lp_setup_ui.plan.maps_count,
-				lp_setup_ui.status_note);
-		}
-		else if (lp_setup_ui.plan.valid)
-		{
-			lp_shorten_path(lp_setup_ui.plan.source_data_dir, src_short, sizeof(src_short), 48);
-			snprintf(buf, sizeof(buf),
-				"HALO SPV3: %s\n\n"
-				"SPV3 INSTALLER PLAN:\n"
-				"  Source:    %s\n"
-				"  Contents:  %d maps + %d shared + %d Bink + %d Lua\n"
-				"  Remaining: %d files (%.2f GB / %.1f GB free)\n\n%s",
-				spv3_ok ? "INSTALLED" : "READY TO EXTRACT",
-				src_short, lp_setup_ui.plan.maps_count, lp_setup_ui.plan.resources_count,
-				lp_setup_ui.plan.bink_count, lp_setup_ui.plan.lua_count,
-				lp_setup_ui.plan.remaining_count,
-				(double)lp_setup_ui.plan.remaining_bytes / 1073741824.0,
-				(double)lp_setup_ui.plan.disk_free_bytes / 1073741824.0,
-				lp_setup_ui.status_note);
-		}
-		else
-		{
-			lp_shorten_path(spv3_ok ? spv3_dir : "-", src_short, sizeof(src_short), 48);
-			snprintf(buf, sizeof(buf),
-				"HALO SPV3: %s (%s)\n\n"
-				"Pick your SPV3 .ZIP archive, unpacked SPV3 installer folder,\n"
-				"or an already-installed SPV3 directory.\n\n"
-				"EXTRACT unlocks once a valid SPV3 source is selected.\n%s",
-				spv3_ok ? "INSTALLED" : "NOT INSTALLED", src_short,
-				lp_setup_ui.plan.error_message[0] ? lp_setup_ui.plan.error_message : lp_setup_ui.status_note);
-		}
-	}
-	else
-	{
-		lp_shorten_path(root, dst_short, sizeof(dst_short), 48);
-		lp_shorten_path(spv3_ok ? spv3_dir : "-", src_short, sizeof(src_short), 48);
-		snprintf(buf, sizeof(buf),
-			"DATA ROOT: %s\n"
-			"ORIGINAL XBOX: %s   |   OPENCE: %s\n"
-			"HALO SPV3: %s (%s)\n\n"
-			"Use DELETE XBOX / DELETE SPV3 below to remove or unlink installs,\n"
-			"or click BACK to return to the Launchpad.\n%s",
-			dst_short,
-			xbox_ok ? "READY" : "NOT INSTALLED",
-			xbox_ok ? "READY" : "NOT INSTALLED",
-			spv3_ok ? "READY" : "NOT INSTALLED", src_short,
-			lp_setup_ui.plan.error_message[0] ? lp_setup_ui.plan.error_message : lp_setup_ui.status_note);
-	}
-	mods_wide_text(buf, wide, NUMBEROF(wide));
-	text_set_length(widget, wide, NUMBEROF(wide));
-}
+static void lp_setup_update(struct widget_instance *screen) { (void)screen; }
+static void lp_setup_text(struct widget_instance *widget) { (void)widget; }
 
 /* ---------- public code */
 
@@ -16950,28 +16906,12 @@ boolean pc_menu_event_function_invoke(
 			ui_widget_port_go_back(widget);
 			*widget_deleted = TRUE;
 		}
-		else if (!strcmp(name, "port launchpad xbox"))
-		{
-			ui_play_audio_feedback_sound(SOUND_FORWARD);
-			launchpad_select_title(_launchpad_title_xbox);
-		}
-		else if (!strcmp(name, "port launchpad opence"))
+		else if (!strcmp(name, "port launchpad xbox") ||
+			!strcmp(name, "port launchpad opence") ||
+			!strcmp(name, "port launchpad spv3"))
 		{
 			ui_play_audio_feedback_sound(SOUND_FORWARD);
 			launchpad_select_title(_launchpad_title_opence);
-		}
-		else if (!strcmp(name, "port launchpad spv3"))
-		{
-			if (platform_has_spv3_maps(platform_data_root(), NULL, 0))
-			{
-				ui_play_audio_feedback_sound(SOUND_FORWARD);
-				launchpad_select_title(_launchpad_title_spv3);
-			}
-			else
-			{
-				lp_setup_ui.open_as_spv3_only = TRUE;
-				return ui_widget_port_open(widget, "pc\\main_menu\\setup\\screen", widget_deleted);
-			}
 		}
 		else if (!strcmp(name, "port return to launchpad"))
 		{
@@ -17421,7 +17361,8 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 	{
 		short screen_left = (short)(-(halo_screen_width() - 640) / 2);
 		short screen_right = (short)(640 + (halo_screen_width() - 640) / 2);
-		boolean np_enabled = (config_boolean("display.nameplate_enabled") != 0) &&
+		boolean np_enabled = !faber_overlay_host_active() &&
+			(config_boolean("display.nameplate_enabled") != 0) &&
 			(config_boolean("social.enabled") != 0) &&
 			(config_boolean("social.main_menu_ui") != 0);
 		short np_corner = menu_nameplate_corner_get();
@@ -17568,7 +17509,12 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			}
 		}
 
-		/* Top-Right FABER logo: right under nameplate in top-right, else snaps right up to top-right corner */
+		/* Top-Right FABER logo: ONLY visible on root Main Menu screen */
+		{
+			boolean on_root_main_menu =
+				(named(screen, "main_menu_select_list", 0) != NULL ||
+				 named(screen, "halo_logo", 0) != NULL);
+			if (on_root_main_menu)
 		{
 			extern struct bitmap_data *ui_live_editor_faber_logo_preview(void);
 			static struct bitmap_data s_faber_logo_custom;
@@ -17679,6 +17625,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				draw_bitmap_in_rect(faber_bmp, &shadow_rect, NULL, NULL, 0x80000000UL, NULL, TRUE);
 				draw_bitmap_in_rect(faber_bmp, &logo_rect, NULL, NULL, logo_tint, NULL, TRUE);
 			}
+		}
 		}
 		}
 	}

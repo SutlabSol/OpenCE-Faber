@@ -33,6 +33,13 @@ Supports:
 #include "hud_theme_bridge.h"
 #include "ui_live_editor.h"
 
+extern int menu_functions_get_selected_map_card_context(
+	char *out_map_id, unsigned long id_size,
+	char *out_def_name, unsigned long name_size,
+	char *out_def_desc, unsigned long desc_size,
+	struct widget_instance **out_pic_widget);
+extern void menu_functions_invalidate_map_card_cache(void);
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -135,6 +142,13 @@ enum
 	_ed_act_hide,
 	_ed_act_undo,
 	_ed_act_backdrop,
+	_ed_act_hidden_next,
+	_ed_act_revert_backup,
+	_ed_act_mc_name,
+	_ed_act_mc_desc,
+	_ed_act_mc_import,
+	_ed_act_mc_export,
+	_ed_act_mc_revert,
 	_ed_act_save,
 	_ed_act_close,
 	_ed_act_new_theme,
@@ -149,7 +163,8 @@ enum
 	_ed_undo_menu_widget = 0,
 	_ed_undo_menu_overlay,
 	_ed_undo_hud,
-	_ed_undo_overlay
+	_ed_undo_overlay,
+	_ed_undo_map_card
 };
 
 struct ed_undo_entry
@@ -166,16 +181,29 @@ struct ed_undo_entry
 	struct ui_theme_menu_widget_edit menu_snap;
 	struct ui_theme_overlay_override overlay_snap;
 	struct ui_theme_hud_override hud_snap;
+	struct ui_theme_map_card_override mc_snap;
 };
 
 static int s_active = 0;
 static int s_grid_snap = 1;
 static int s_picking_png = 0;
 static int s_picking_is_hud = 0;
+static int s_mc_picking_png = 0;
 static int s_saving_png = 0;
 static int s_confirm_close = 0;
 static short s_hover_x = -1000;
 static short s_hover_y = -1000;
+
+/* Docked Map Card Editor state (when solo/mp/custom map screen is active) */
+static char s_mc_id[64];
+static char s_mc_def_name[96];
+static char s_mc_def_desc[384];
+static int s_mc_panel_visible = 0;
+static int s_mc_focus = 0; /* 0 = none, 1 = name, 2 = description */
+static int s_mc_typing_undo_pushed = 0;
+static unsigned long s_mc_preview_gen = 1;
+static struct widget_instance *s_mc_pic_widget = NULL;
+enum { ED_MC_X0 = 416, ED_MC_Y0 = 50, ED_MC_X1 = 636, ED_MC_Y1 = 186 };
 
 static unsigned char *s_export_buf = NULL;
 static unsigned long s_export_size = 0;
@@ -402,6 +430,42 @@ static void ed_blobs_clear(void)
 	ed_clear_faber_logo_preview();
 }
 
+static void ed_mc_blob_key(char const *map_id, char *out, size_t cap)
+{
+	snprintf(out, cap, "map_card:%s", map_id ? map_id : "");
+}
+
+unsigned char const *ui_live_editor_map_card_preview_png(
+	char const *map_id, unsigned long *out_size, unsigned long *out_gen)
+{
+	char bkey[160];
+	int bidx;
+
+	if (out_size)
+		*out_size = 0;
+	if (out_gen)
+		*out_gen = s_mc_preview_gen;
+	if (!map_id || !map_id[0])
+		return NULL;
+	ed_mc_blob_key(map_id, bkey, sizeof(bkey));
+	bidx = ed_find_active_blob(bkey);
+	if (bidx >= 0 && bidx < s_png_blob_count && s_png_blobs[bidx].bytes)
+	{
+		if (out_size)
+			*out_size = s_png_blobs[bidx].size;
+		return s_png_blobs[bidx].bytes;
+	}
+	return NULL;
+}
+
+void ui_live_editor_note_map_cards_changed(void)
+{
+	s_mc_preview_gen++;
+	if (s_mc_preview_gen == 0)
+		s_mc_preview_gen = 1;
+	menu_functions_invalidate_map_card_cache();
+}
+
 static struct ed_undo_entry *ed_undo_alloc_slot(void)
 {
 	if (s_undo_count >= ED_MAX_UNDO)
@@ -414,6 +478,26 @@ static struct ed_undo_entry *ed_undo_alloc_slot(void)
 		s_undo_count--;
 	}
 	return &s_undo_stack[s_undo_count++];
+}
+
+static void ed_undo_push_map_card(char const *map_id)
+{
+	struct ed_undo_entry *u;
+	struct ui_theme_map_card_override const *ov;
+	char bkey[160];
+
+	if (!map_id || !map_id[0])
+		return;
+	ed_mc_blob_key(map_id, bkey, sizeof(bkey));
+	ov = ui_theme_map_card_get(map_id);
+	u = ed_undo_alloc_slot();
+	memset(u, 0, sizeof(*u));
+	u->kind = _ed_undo_map_card;
+	snprintf(u->id, sizeof(u->id), "%s", map_id);
+	u->prev_blob_idx = ed_find_active_blob(bkey);
+	u->had_override = (ov != NULL);
+	if (ov)
+		u->mc_snap = *ov;
 }
 
 static void ed_undo_push_menu(struct ed_widget_entry const *e)
@@ -489,6 +573,18 @@ static void ed_undo_pop(void)
 		return;
 	}
 	u = s_undo_stack[--s_undo_count];
+	if (u.kind == _ed_undo_map_card)
+	{
+		char bkey[160];
+		ed_mc_blob_key(u.id, bkey, sizeof(bkey));
+		ed_set_active_blob(bkey, u.prev_blob_idx);
+		ui_theme_map_card_restore(u.id, u.had_override, &u.mc_snap);
+		ui_live_editor_note_map_cards_changed();
+		s_mc_typing_undo_pushed = 0;
+		snprintf(msg, sizeof(msg), "UNDID MAP CARD EDIT (%ld LEFT)", s_undo_count);
+		ed_set_status(msg);
+		return;
+	}
 	ed_set_active_blob(u.id, u.prev_blob_idx);
 	if (u.kind == _ed_undo_menu_widget)
 	{
@@ -758,7 +854,31 @@ static void ed_handle_png_copy(char const *src_path, int is_hud)
 	}
 	base = base ? (base + 1) : src_path;
 
-	if (is_hud && s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
+	if (s_mc_picking_png && s_mc_id[0])
+	{
+		char bkey[160];
+		int bidx;
+		struct ui_theme_map_card_override *mc;
+
+		ed_mc_blob_key(s_mc_id, bkey, sizeof(bkey));
+		snprintf(rel, sizeof(rel), "03_menu_screens_and_maps/map_cards/%s.png", s_mc_id);
+		bidx = ed_blob_add(bkey, rel, base, buf, (unsigned long)sz, pw, ph, 0, 0);
+		if (bidx >= 0)
+		{
+			ed_undo_push_map_card(s_mc_id);
+			ed_set_active_blob(bkey, bidx);
+			mc = ui_theme_map_card_get_mut(s_mc_id);
+			if (mc)
+			{
+				mc->has_image = 1;
+				snprintf(mc->image_rel, sizeof(mc->image_rel), "%s", rel);
+			}
+			ui_live_editor_note_map_cards_changed();
+			ed_set_status("PREVIEWING MAP CARD PIC (CLICK SAVE XML* TO KEEP)");
+		}
+		s_mc_picking_png = 0;
+	}
+	else if (is_hud && s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
 	{
 		struct ed_hud_candidate *c = &s_hud_items[s_selected_hud];
 		int bidx;
@@ -1081,15 +1201,21 @@ static void ed_save_all(int in_menu)
 		ui_theme_hud_save_xml();
 		ui_theme_overlays_save_xml();
 	}
+	ui_theme_map_cards_save_toml();
 	ed_blobs_clear();
 	ui_widget_live_clear_all_previews();
+	menu_functions_invalidate_map_card_cache();
 	s_undo_count = 0;
 	s_saved_undo_depth = 0;
 	s_dirty_overflow = 0;
 	s_confirm_close = 0;
+	s_mc_focus = 0;
+	s_mc_picking_png = 0;
+	s_mc_typing_undo_pushed = 0;
 	ui_live_editor_reset_widgets();
 	ui_theme_request_reload();
-	ed_set_status("SAVED OVERRIDES & RELOADED THEME!");
+	ui_live_editor_note_map_cards_changed();
+	ed_set_status("SAVED OVERRIDES, MAP CARDS & RELOADED THEME!");
 }
 
 static void ed_discard_all(void)
@@ -1098,13 +1224,18 @@ static void ed_discard_all(void)
 		ed_undo_pop();
 	ed_blobs_clear();
 	ui_widget_live_clear_all_previews();
+	menu_functions_invalidate_map_card_cache();
 	ui_theme_reload_all_configs();
 	if (s_dirty_overflow)
 		ui_theme_request_reload();
+	ui_live_editor_note_map_cards_changed();
 	s_undo_count = 0;
 	s_saved_undo_depth = 0;
 	s_dirty_overflow = 0;
 	s_confirm_close = 0;
+	s_mc_focus = 0;
+	s_mc_picking_png = 0;
+	s_mc_typing_undo_pushed = 0;
 	s_dragging = 0;
 	s_drag_undo_pushed = 0;
 	s_active = 0;
@@ -1116,6 +1247,7 @@ static void ed_request_close(void)
 	if (ed_is_dirty())
 	{
 		s_confirm_close = 1;
+		s_mc_focus = 0;
 		s_dragging = 0;
 		s_drag_undo_pushed = 0;
 	}
@@ -1123,7 +1255,11 @@ static void ed_request_close(void)
 	{
 		ed_blobs_clear();
 		ui_widget_live_clear_all_previews();
+		menu_functions_invalidate_map_card_cache();
 		s_confirm_close = 0;
+		s_mc_focus = 0;
+		s_mc_picking_png = 0;
+		s_mc_typing_undo_pushed = 0;
 		s_dragging = 0;
 		s_drag_undo_pushed = 0;
 		s_active = 0;
@@ -1137,12 +1273,16 @@ void ui_live_editor_reset_widgets(void)
 	s_dragging = 0;
 	s_drag_undo_pushed = 0;
 	s_confirm_close = 0;
+	s_mc_focus = 0;
+	s_mc_picking_png = 0;
+	s_mc_typing_undo_pushed = 0;
 	s_undo_count = 0;
 	s_saved_undo_depth = 0;
 	s_dirty_overflow = 0;
 	ed_blobs_clear();
 	ed_clear_export_buf();
 	ui_widget_live_clear_all_previews();
+	menu_functions_invalidate_map_card_cache();
 }
 
 void ui_live_editor_toggle(void)
@@ -1166,6 +1306,91 @@ void ui_live_editor_toggle(void)
 int ui_live_editor_active(void)
 {
 	return s_active;
+}
+
+int ui_live_editor_key_down(short key_code, short ascii_code)
+{
+	struct ui_theme_map_card_override *mc;
+	char *buf;
+	size_t max_len;
+	size_t cur_len;
+
+	if (!s_active || s_mc_focus == 0 || !s_mc_id[0])
+		return 0;
+	if (key_code == _key_escape)
+	{
+		s_mc_focus = 0;
+		s_mc_typing_undo_pushed = 0;
+		ed_set_status("FINISHED EDITING MAP CARD TEXT");
+		return 1;
+	}
+	if (key_code == _key_tab)
+	{
+		s_mc_focus = (s_mc_focus == 1) ? 2 : 1;
+		s_mc_typing_undo_pushed = 0;
+		ed_set_status(s_mc_focus == 1 ? "TYPING MAP NAME (TAB/ENTER/ESC)" : "TYPING DESCRIPTION (TAB/ENTER/ESC)");
+		return 1;
+	}
+	if (key_code == _key_return || key_code == _keypad_enter)
+	{
+		if (s_mc_focus == 1)
+		{
+			s_mc_focus = 2;
+			s_mc_typing_undo_pushed = 0;
+			ed_set_status("TYPING DESCRIPTION (ENTER/ESC TO FINISH)");
+		}
+		else
+		{
+			s_mc_focus = 0;
+			s_mc_typing_undo_pushed = 0;
+			ed_set_status("FINISHED EDITING MAP CARD");
+		}
+		return 1;
+	}
+
+	if (!s_mc_typing_undo_pushed)
+	{
+		ed_undo_push_map_card(s_mc_id);
+		s_mc_typing_undo_pushed = 1;
+	}
+	mc = ui_theme_map_card_get_mut(s_mc_id);
+	if (!mc)
+		return 1;
+	if (s_mc_focus == 1)
+	{
+		if (!mc->has_name)
+		{
+			snprintf(mc->display_name, sizeof(mc->display_name), "%s", s_mc_def_name);
+			mc->has_name = 1;
+		}
+		buf = mc->display_name;
+		max_len = sizeof(mc->display_name) - 1;
+	}
+	else
+	{
+		if (!mc->has_description)
+		{
+			snprintf(mc->description, sizeof(mc->description), "%s", s_mc_def_desc);
+			mc->has_description = 1;
+		}
+		buf = mc->description;
+		max_len = sizeof(mc->description) - 1;
+	}
+
+	cur_len = strlen(buf);
+	if (key_code == _key_backspace)
+	{
+		if (cur_len > 0)
+			buf[cur_len - 1] = 0;
+		return 1;
+	}
+	if (ascii_code >= 32 && ascii_code <= 126 && cur_len < max_len)
+	{
+		buf[cur_len] = (char)ascii_code;
+		buf[cur_len + 1] = 0;
+		return 1;
+	}
+	return 1;
 }
 
 void ui_live_editor_poll_hotkeys(void)
@@ -1192,6 +1417,7 @@ void ui_live_editor_poll_hotkeys(void)
 		else if (res < 0)
 		{
 			s_picking_png = 0;
+			s_mc_picking_png = 0;
 			ed_set_status("PNG IMPORT CANCELLED");
 		}
 	}
@@ -1215,6 +1441,20 @@ void ui_live_editor_poll_hotkeys(void)
 
 	if (console_is_active())
 		return;
+
+	if (s_active && s_mc_focus != 0)
+	{
+		struct key_stroke ks;
+		int guard = 0;
+
+		/* Consume buffered typing before checking F7/F8/ESC/arrows so letters never nudge widgets. */
+		while (guard++ < 16 && input_get_key(&ks))
+		{
+			ui_live_editor_key_down(ks.key_code, ks.ascii_code);
+		}
+		platform_ui_editor_poll_keys(&pressed);
+		return;
+	}
 
 	held = platform_ui_editor_poll_keys(&pressed);
 	shift = (held & PLATFORM_UI_ED_KEY_SHIFT) != 0;
@@ -1733,6 +1973,126 @@ static void ed_execute_button(int act, int in_menu)
 		ui_theme_reset_to_default(status, sizeof(status));
 		ed_set_status(status);
 	}
+	else if (act == _ed_act_hidden_next && in_menu)
+	{
+		long start = (s_selected_widget >= 0 && s_selected_widget < s_widget_count) ? s_selected_widget : -1;
+		long step;
+		long found = -1;
+		for (step = 1; step <= s_widget_count; step++)
+		{
+			long idx = (start + step + s_widget_count) % s_widget_count;
+			if (!s_widgets[idx].visible)
+			{
+				found = idx;
+				break;
+			}
+		}
+		if (found >= 0)
+		{
+			char msg[160];
+			s_selected_widget = found;
+			snprintf(msg, sizeof(msg), "HIDDEN: %s - CLICK SHOW ITEM TO RESTORE", s_widgets[found].widget_id);
+			ed_set_status(msg);
+		}
+		else
+		{
+			ed_set_status("NO HIDDEN WIDGETS ON THIS SCREEN");
+		}
+	}
+	else if (act == _ed_act_revert_backup)
+	{
+		char status[160];
+		ui_live_editor_reset_widgets();
+		if (ui_theme_restore_last_backup(status, sizeof(status)))
+		{
+			ui_theme_request_reload();
+			ui_live_editor_note_map_cards_changed();
+		}
+		ed_set_status(status);
+	}
+	else if (act == _ed_act_mc_name && s_mc_panel_visible && s_mc_id[0])
+	{
+		struct key_stroke ks;
+		int guard = 0;
+		while (guard++ < 16 && input_get_key(&ks)) {}
+		s_mc_focus = 1;
+		s_mc_typing_undo_pushed = 0;
+		ed_set_status("TYPING MAP NAME (ENTER=DESC, ESC=DONE)");
+	}
+	else if (act == _ed_act_mc_desc && s_mc_panel_visible && s_mc_id[0])
+	{
+		struct key_stroke ks;
+		int guard = 0;
+		while (guard++ < 16 && input_get_key(&ks)) {}
+		s_mc_focus = 2;
+		s_mc_typing_undo_pushed = 0;
+		ed_set_status("TYPING DESCRIPTION (ENTER/ESC=DONE)");
+	}
+	else if (act == _ed_act_mc_import && s_mc_panel_visible && s_mc_id[0])
+	{
+		s_mc_focus = 0;
+		s_picking_png = 1;
+		s_picking_is_hud = 0;
+		s_mc_picking_png = 1;
+		platform_pick_png_file(1, NULL, 0);
+	}
+	else if (act == _ed_act_mc_export && s_mc_panel_visible && s_mc_id[0])
+	{
+		char bkey[160];
+		char def_name[128];
+		int bidx;
+		unsigned char *png_out = NULL;
+		unsigned long png_sz = 0;
+
+		ed_clear_export_buf();
+		ed_mc_blob_key(s_mc_id, bkey, sizeof(bkey));
+		snprintf(def_name, sizeof(def_name), "%s_card.png", s_mc_id);
+		bidx = ed_find_active_blob(bkey);
+		if (bidx >= 0 && bidx < s_png_blob_count && s_png_blobs[bidx].bytes)
+		{
+			png_sz = s_png_blobs[bidx].size;
+			png_out = (unsigned char *)malloc(png_sz);
+			if (png_out)
+				memcpy(png_out, s_png_blobs[bidx].bytes, png_sz);
+		}
+		else
+		{
+			struct ui_theme_map_card_override const *mc = ui_theme_map_card_get(s_mc_id);
+			if (mc && mc->has_image && mc->image_rel[0])
+				png_out = ui_theme_read_file(mc->image_rel, &png_sz);
+		}
+		if (!png_out && s_mc_pic_widget)
+		{
+			void const *tex = ui_widget_live_get_bitmap_texture(s_mc_pic_widget, NULL, NULL);
+			if (tex)
+				png_out = halo_menus_art_copy_png_bytes(tex, &png_sz, def_name, sizeof(def_name));
+		}
+		if (png_out && png_sz > 0)
+		{
+			s_export_buf = png_out;
+			s_export_size = png_sz;
+			s_saving_png = 1;
+			platform_save_png_file(1, def_name, NULL, 0);
+		}
+		else
+		{
+			if (png_out)
+				free(png_out);
+			ed_set_status("NO EXPORTABLE MAP CARD IMAGE");
+		}
+	}
+	else if (act == _ed_act_mc_revert && s_mc_panel_visible && s_mc_id[0])
+	{
+		char bkey[160];
+		ed_undo_push_map_card(s_mc_id);
+		ed_mc_blob_key(s_mc_id, bkey, sizeof(bkey));
+		ed_set_active_blob(bkey, -1);
+		ui_theme_map_card_remove(s_mc_id);
+		ui_live_editor_note_map_cards_changed();
+		s_mc_focus = 0;
+		s_mc_typing_undo_pushed = 0;
+		ed_set_status("REVERTED MAP CARD TO STOCK (CLICK SAVE XML* TO KEEP)");
+	}
 }
 
 static int ed_hit_corner_handle(short cx, short cy, short x0, short y0, short x1, short y1)
@@ -1819,6 +2179,14 @@ int ui_live_editor_pointer(struct halo_ui_pointer const *pointer)
 				return 1;
 			}
 		}
+
+		if (in_menu && s_mc_panel_visible &&
+			cx >= ED_MC_X0 && cx <= ED_MC_X1 && cy >= ED_MC_Y0 && cy <= ED_MC_Y1)
+		{
+			return 1;
+		}
+		s_mc_focus = 0;
+		s_mc_typing_undo_pushed = 0;
 
 		if (in_menu)
 		{
@@ -2117,21 +2485,21 @@ void ui_live_editor_draw(void)
 		int sel_hidden = (s_selected_widget >= 0 && s_selected_widget < s_widget_count && !s_widgets[s_selected_widget].visible);
 
 		/* Row 1: Navigation, Backdrop, Grid, Undo, Save, Close */
-		ed_add_btn(6,   3, 52, 19, "PREV", _ed_act_prev, font_idx, &white);
-		ed_add_btn(62,  3, 52, 19, "NEXT", _ed_act_next, font_idx, &white);
-		ed_add_btn(118, 3, 78, 19, "BACKDROP", _ed_act_backdrop, font_idx, &cyan);
-		ed_add_btn(200, 3, 78, 19, s_grid_snap ? "GRID: 8PX" : "GRID: OFF", _ed_act_grid_or_anchor, font_idx, &cyan);
-		ed_add_btn(282, 3, 84, 19, undo_lbl, _ed_act_undo, font_idx, s_undo_count > 0 ? &gold : &white);
-		ed_add_btn(462, 3, 84, 19, save_lbl, _ed_act_save, font_idx, dirty ? &gold : &white);
-		ed_add_btn(550, 3, 84, 19, "DONE [F7]", _ed_act_close, font_idx, &white);
+		ed_add_btn(6,   3, 50, 19, "PREV", _ed_act_prev, font_idx, &white);
+		ed_add_btn(60,  3, 50, 19, "NEXT", _ed_act_next, font_idx, &white);
+		ed_add_btn(114, 3, 92, 19, "BACKDROP", _ed_act_backdrop, font_idx, &cyan);
+		ed_add_btn(210, 3, 84, 19, s_grid_snap ? "GRID: 8PX" : "GRID: OFF", _ed_act_grid_or_anchor, font_idx, &cyan);
+		ed_add_btn(298, 3, 88, 19, undo_lbl, _ed_act_undo, font_idx, s_undo_count > 0 ? &gold : &white);
+		ed_add_btn(452, 3, 88, 19, save_lbl, _ed_act_save, font_idx, dirty ? &gold : &white);
+		ed_add_btn(544, 3, 90, 19, "DONE [F7]", _ed_act_close, font_idx, &white);
 
 		/* Row 2: Selected Element Art, Color, Justification, Snap, Visibility */
-		ed_add_btn(6,   24, 92, 19, "IMPORT PNG", _ed_act_scale_or_import, font_idx, &white);
-		ed_add_btn(102, 24, 92, 19, "EXPORT PNG", _ed_act_export_png, font_idx, &cyan);
-		ed_add_btn(198, 24, 66, 19, "COLOR", _ed_act_color, font_idx, &white);
-		ed_add_btn(268, 24, 84, 19, align_lbl, _ed_act_align, font_idx, &cyan);
-		ed_add_btn(356, 24, 72, 19, "SNAP H", _ed_act_snap, font_idx, &cyan);
-		ed_add_btn(432, 24, 92, 19, sel_hidden ? "SHOW ITEM" : "HIDE ITEM", _ed_act_hide, font_idx, sel_hidden ? &gold : &white);
+		ed_add_btn(6,   24, 102, 19, "IMPORT PNG", _ed_act_scale_or_import, font_idx, &white);
+		ed_add_btn(112, 24, 102, 19, "EXPORT PNG", _ed_act_export_png, font_idx, &cyan);
+		ed_add_btn(218, 24, 68,  19, "COLOR", _ed_act_color, font_idx, &white);
+		ed_add_btn(290, 24, 86,  19, align_lbl, _ed_act_align, font_idx, &cyan);
+		ed_add_btn(380, 24, 76,  19, "SNAP H", _ed_act_snap, font_idx, &cyan);
+		ed_add_btn(460, 24, 98,  19, sel_hidden ? "SHOW ITEM" : "HIDE ITEM", _ed_act_hide, font_idx, sel_hidden ? &gold : &white);
 	}
 	else
 	{
@@ -2170,16 +2538,37 @@ void ui_live_editor_draw(void)
 		rectangle2d sep = { bar_left, (short)(scr_h - 24), bar_right, (short)(scr_h - 23) };
 		draw_quad(&sep, 0x902896FFUL);
 	}
-	ed_add_btn((short)(scr_w - 182), (short)(scr_h - 21), 86, 19, "NEW THEME", _ed_act_new_theme, font_idx, &cyan);
-	ed_add_btn((short)(scr_w - 92),  (short)(scr_h - 21), 86, 19, "DEFAULT UI", _ed_act_reset_default, font_idx, &gold);
+	{
+		int hidden_cnt = 0;
+		if (in_menu)
+		{
+			for (i = 0; i < s_widget_count; i++)
+			{
+				if (!s_widgets[i].visible)
+					hidden_cnt++;
+			}
+			if (hidden_cnt > 0)
+			{
+				char hid_lbl[20];
+				snprintf(hid_lbl, sizeof(hid_lbl), "HIDDEN (%d)", hidden_cnt);
+				ed_add_btn((short)(scr_w - 376), (short)(scr_h - 21), 92, 19, hid_lbl, _ed_act_hidden_next, font_idx, &gold);
+			}
+			else
+			{
+				ed_add_btn((short)(scr_w - 376), (short)(scr_h - 21), 92, 19, "HIDDEN (0)", _ed_act_hidden_next, font_idx, &cyan);
+			}
+		}
+		ed_add_btn((short)(scr_w - 280), (short)(scr_h - 21), 74, 19, "REVERT", _ed_act_revert_backup, font_idx, &gold);
+		ed_add_btn((short)(scr_w - 202), (short)(scr_h - 21), 96, 19, "NEW THEME", _ed_act_new_theme, font_idx, &cyan);
+		ed_add_btn((short)(scr_w - 102), (short)(scr_h - 21), 96, 19, "DEFAULT UI", _ed_act_reset_default, font_idx, &gold);
+	}
 	if (in_menu && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
 	{
 		struct ed_widget_entry const *sel = &s_widgets[s_selected_widget];
-		snprintf(info, sizeof(info), "THEME:%s%s | %s%s [%d,%d %dx%d] | %s",
+		snprintf(info, sizeof(info), "THEME:%s%s | %s%s [%d,%d] | %s",
 			ui_theme_active_id(), dirty ? "*" : "", sel->widget_id, sel->visible ? "" : " [HIDDEN]",
 			(int)sel->x_off, (int)sel->y_off,
-			(int)(sel->bounds.x1 - sel->bounds.x0), (int)(sel->bounds.y1 - sel->bounds.y0),
-			(system_milliseconds() < s_status_until) ? s_status_msg : "DRAG CORNERS=RESIZE | CTRL+Z=UNDO");
+			(system_milliseconds() < s_status_until) ? s_status_msg : "DRAG=MOVE CORNERS=RESIZE");
 	}
 	else if (!in_menu && s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
 	{
@@ -2191,7 +2580,88 @@ void ui_live_editor_draw(void)
 	{
 		snprintf(info, sizeof(info), "THEME:%s%s | %s", ui_theme_active_id(), dirty ? "*" : "", s_status_msg);
 	}
-	ed_draw_text(font_idx, (short)(bar_left + 8), (short)(scr_h - 20), (short)(scr_w - 190), scr_h, 0, &cyan, info);
+	ed_draw_text(font_idx, (short)(bar_left + 8), (short)(scr_h - 20), (short)(scr_w - (in_menu ? 382 : 286)), scr_h, 0, &cyan, info);
+
+	/* Docked Map Card Editor Panel (visible when a map selection screen is open) */
+	s_mc_panel_visible = 0;
+	if (in_menu && !s_confirm_close)
+	{
+		char ctx_id[64];
+		char ctx_dname[96];
+		char ctx_ddesc[384];
+		struct widget_instance *ctx_pic = NULL;
+
+		if (menu_functions_get_selected_map_card_context(ctx_id, sizeof(ctx_id),
+			ctx_dname, sizeof(ctx_dname), ctx_ddesc, sizeof(ctx_ddesc), &ctx_pic))
+		{
+			struct ui_theme_map_card_override const *mc;
+			char hdr[80];
+			char name_disp[104];
+			char desc_disp[120];
+			char const *cur_name;
+			char const *cur_desc;
+			rectangle2d panel = { ED_MC_X0, ED_MC_Y0, ED_MC_X1, ED_MC_Y1 };
+			rectangle2d name_bg = { ED_MC_X0 + 6, ED_MC_Y0 + 22, ED_MC_X1 - 6, ED_MC_Y0 + 42 };
+			rectangle2d desc_bg = { ED_MC_X0 + 6, ED_MC_Y0 + 46, ED_MC_X1 - 6, ED_MC_Y0 + 108 };
+
+			if (strcmp(s_mc_id, ctx_id) != 0)
+			{
+				snprintf(s_mc_id, sizeof(s_mc_id), "%s", ctx_id);
+				s_mc_focus = 0;
+				s_mc_typing_undo_pushed = 0;
+			}
+			snprintf(s_mc_def_name, sizeof(s_mc_def_name), "%s", ctx_dname);
+			snprintf(s_mc_def_desc, sizeof(s_mc_def_desc), "%s", ctx_ddesc);
+			s_mc_pic_widget = ctx_pic;
+			s_mc_panel_visible = 1;
+
+			mc = ui_theme_map_card_get(s_mc_id);
+			cur_name = (mc && mc->has_name) ? mc->display_name : s_mc_def_name;
+			cur_desc = (mc && mc->has_description) ? mc->description : s_mc_def_desc;
+
+			draw_quad(&panel, 0xEC061124UL);
+			ed_draw_outline(ED_MC_X0, ED_MC_Y0, ED_MC_X1, ED_MC_Y1, 1, 0xCC2896FFUL);
+			snprintf(hdr, sizeof(hdr), "MAP CARD [%s]%s", s_mc_id, mc ? " *" : "");
+			ed_draw_text(font_idx, (short)(ED_MC_X0 + 8), (short)(ED_MC_Y0 + 4),
+				(short)(ED_MC_X1 - 8), (short)(ED_MC_Y0 + 20), 0, mc ? &gold : &cyan, hdr);
+
+			/* Clickable Map Name Field */
+			draw_quad(&name_bg, s_mc_focus == 1 ? 0xE8163A66UL : 0xD00B1C36UL);
+			ed_draw_outline(name_bg.x0, name_bg.y0, name_bg.x1, name_bg.y1, 1,
+				s_mc_focus == 1 ? 0xFFFFCC33UL : 0x802896FFUL);
+			snprintf(name_disp, sizeof(name_disp), "NAME: %s%s", cur_name,
+				(s_mc_focus == 1 && ((system_milliseconds() / 400) & 1)) ? "_" : "");
+			ed_draw_text(font_idx, (short)(name_bg.x0 + 4), (short)(name_bg.y0 + 3),
+				(short)(name_bg.x1 - 4), name_bg.y1, 0, s_mc_focus == 1 ? &gold : &white, name_disp);
+			{
+				struct ed_toolbar_btn *nb = (s_btn_count < ED_MAX_BTNS) ? &s_btns[s_btn_count++] : NULL;
+				if (nb) { nb->x0 = name_bg.x0; nb->y0 = name_bg.y0; nb->x1 = name_bg.x1; nb->y1 = name_bg.y1; nb->action = _ed_act_mc_name; }
+			}
+
+			/* Clickable Map Description Field */
+			draw_quad(&desc_bg, s_mc_focus == 2 ? 0xE8163A66UL : 0xD00B1C36UL);
+			ed_draw_outline(desc_bg.x0, desc_bg.y0, desc_bg.x1, desc_bg.y1, 1,
+				s_mc_focus == 2 ? 0xFFFFCC33UL : 0x802896FFUL);
+			snprintf(desc_disp, sizeof(desc_disp), "DESC: %.102s%s", cur_desc,
+				(s_mc_focus == 2 && ((system_milliseconds() / 400) & 1)) ? "_" : "");
+			ed_draw_text(font_idx, (short)(desc_bg.x0 + 4), (short)(desc_bg.y0 + 4),
+				(short)(desc_bg.x1 - 4), (short)(desc_bg.y1 - 2), 0, s_mc_focus == 2 ? &gold : &white, desc_disp);
+			{
+				struct ed_toolbar_btn *db = (s_btn_count < ED_MAX_BTNS) ? &s_btns[s_btn_count++] : NULL;
+				if (db) { db->x0 = desc_bg.x0; db->y0 = desc_bg.y0; db->x1 = desc_bg.x1; db->y1 = desc_bg.y1; db->action = _ed_act_mc_desc; }
+			}
+
+			ed_add_btn((short)(ED_MC_X0 + 6),   (short)(ED_MC_Y0 + 112), 68, 19, "IMPORT PIC", _ed_act_mc_import, font_idx, &cyan);
+			ed_add_btn((short)(ED_MC_X0 + 78),  (short)(ED_MC_Y0 + 112), 68, 19, "EXPORT PIC", _ed_act_mc_export, font_idx, &white);
+			ed_add_btn((short)(ED_MC_X0 + 150), (short)(ED_MC_Y0 + 112), 64, 19, "REVERT", _ed_act_mc_revert, font_idx, &gold);
+		}
+		else
+		{
+			s_mc_id[0] = 0;
+			s_mc_focus = 0;
+			s_mc_pic_widget = NULL;
+		}
+	}
 
 	/* Unsaved-Changes Close Confirmation Modal */
 	if (s_confirm_close)

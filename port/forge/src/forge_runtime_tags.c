@@ -50,6 +50,9 @@
 #include "forge_loose_tags.h"
 #include "forge_xbox_pack.h"
 #include "loading_hologram.h"
+#include "spv3_coop.h"
+#include "shared_forge_packs.h"
+#include "shared_forge_paths.h"
 
 #undef fopen
 #undef fclose
@@ -511,9 +514,22 @@ struct forge_cache_file_tag_instance
 struct forge_runtime_state g_forge;
 int g_forge_session_enabled = 0;
 
+int forge_network_version_is_isolated(void)
+{
+	if (g_forge_session_enabled)
+		return 1;
+	if (spv3_coop_is_spv3_map(NULL))
+		return 1;
+	return 0;
+}
+
 long forge_get_network_version(void)
 {
-	return g_forge_session_enabled ? FORGE_NETWORK_VERSION : HALO_PORT_NETWORK_VERSION;
+	if (g_forge_session_enabled)
+		return FORGE_NETWORK_VERSION;
+	if (spv3_coop_is_spv3_map(NULL))
+		return (long)SPV3_NET_VERSION;
+	return HALO_PORT_NETWORK_VERSION;
 }
 
 void forge_set_status(char const *fmt, ...)
@@ -783,7 +799,7 @@ int forge_catalog_entry_allowed(struct forge_catalog_entry const *entry)
 {
 	if (!entry)
 		return 0;
-	if (entry->source_cache_id == 2)
+	if (entry->source_cache_id == 2 || entry->source_cache_id == 3)
 		return 1;
 	/* Allow map-local tags (source_cache_id == 0) populated by forge_SyncScenarioTagsWithLoadedMap() */
 	if (entry->source_cache_id == 0)
@@ -826,7 +842,7 @@ int forge_catalog_entry_allowed(struct forge_catalog_entry const *entry)
 	}
 	if (entry->group_tag == 'mach' || entry->group_tag == 'lifi')
 	{
-		if (entry->source_cache_id == 2)
+		if (entry->source_cache_id == 2 || entry->source_cache_id == 3)
 			return 1;
 		return is_allowed_forge_light_or_device_tag(entry->group_tag, entry->tag_path);
 	}
@@ -1115,6 +1131,52 @@ static void scan_faber_tag_vault_into_catalog(void)
 	}
 }
 
+static void scan_shared_forge_packs_into_catalog(void)
+{
+	int count, i;
+
+	shared_forge_packs_scan(0);
+	count = shared_forge_packs_entry_count();
+	for (i = 0; i < count; i++)
+	{
+		struct shared_forge_pack_entry const *pe = shared_forge_packs_entry_get(i);
+		struct shared_forge_pack_info const *pi;
+		uint8_t cat_id;
+		char prefix_buf[140];
+
+		if (!pe || !pe->active || !(pe->flags & SF_PACK_ENTRY_FLAG_PLACEABLE) || !pe->tag_path[0])
+			continue;
+		pi = shared_forge_packs_get(pe->pack_index);
+		if (!pi || !pi->active || !pi->enabled)
+			continue;
+
+		if (pe->group_tag == 'weap')
+			cat_id = _forge_cat_weapons;
+		else if (pe->group_tag == 'eqip' || pe->group_tag == 'garb')
+			cat_id = _forge_cat_equipment;
+		else if (pe->group_tag == 'vehi')
+			cat_id = _forge_cat_vehicles;
+		else if (pe->group_tag == 'bipd')
+			cat_id = _forge_cat_bipeds;
+		else if (pe->group_tag == 'actv')
+			cat_id = _forge_cat_ai_squads;
+		else if (is_forge_door_tag(pe->group_tag, pe->tag_path) || pe->group_tag == 'ctrl')
+			cat_id = _forge_cat_barriers_devices;
+		else if (is_forge_light_beacon_emitter_tag(pe->group_tag, pe->tag_path) || pe->group_tag == 'lifi')
+			cat_id = _forge_cat_lights;
+		else if (pe->group_tag == 'scen' || pe->group_tag == 'mach')
+			cat_id = _forge_cat_scenery;
+		else
+			continue;
+
+		if (pe->display_name[0])
+			snprintf(prefix_buf, sizeof(prefix_buf), "[P] %s", pe->display_name);
+		else
+			snprintf(prefix_buf, sizeof(prefix_buf), "[P]");
+		add_catalog_entry(pe->group_tag, cat_id, 3, pe->tag_path, prefix_buf);
+	}
+}
+
 void forge_runtime_reload_catalogs(void)
 {
 	g_forge.catalog_count = 0;
@@ -1155,13 +1217,14 @@ void forge_runtime_reload_catalogs(void)
 	/* 1. Scan custom .ocetags packages in Faber_data/custom_tags/ (if not yet indexed) */
 	forge_scan_and_rip_ocetags_folders(0);
 
-	/* 2. Load Loose/Custom [C] catalogs first (so [c] items appear at the top of each category), then Xbox default catalog */
+	/* 2. Load SharedForge .ofpack packs + Loose/Custom [C] catalogs first, then Xbox default catalog */
+	scan_shared_forge_packs_into_catalog();
 	scan_faber_tag_vault_into_catalog();
 	scan_cached_tags_manifest("Faber_data/cached_tags/loose_manifest.txt");
 	scan_cached_tags_manifest("Faber_data/cached_tags/custom_catalog.txt");
 	scan_cached_tags_manifest("Faber_data/cached_tags/xbox_catalog.txt");
 
-	/* 3. Stable-sort custom .ocetags entries (source_cache_id == 2) to the front of g_forge.catalog */
+	/* 3. Stable-sort custom .ocetags / SharedForge .ofpack entries (source_cache_id == 2 || 3) to the front of g_forge.catalog */
 	if (g_forge.catalog_count > 10)
 	{
 		struct forge_catalog_entry *sorted =
@@ -1171,7 +1234,7 @@ void forge_runtime_reload_catalogs(void)
 			int i, out_n = 0;
 			for (i = 0; i < g_forge.catalog_count; i++)
 			{
-				if (g_forge.catalog[i].source_cache_id == 2)
+				if (g_forge.catalog[i].source_cache_id == 2 || g_forge.catalog[i].source_cache_id == 3)
 					sorted[out_n++] = g_forge.catalog[i];
 			}
 			for (i = 0; i < g_forge.catalog_count; i++)
@@ -1181,7 +1244,9 @@ void forge_runtime_reload_catalogs(void)
 			}
 			for (i = 0; i < g_forge.catalog_count; i++)
 			{
-				if (g_forge.catalog[i].source_cache_id != 2 && g_forge.catalog[i].source_cache_id != 1)
+				if (g_forge.catalog[i].source_cache_id != 2 &&
+					g_forge.catalog[i].source_cache_id != 3 &&
+					g_forge.catalog[i].source_cache_id != 1)
 					sorted[out_n++] = g_forge.catalog[i];
 			}
 			memcpy(g_forge.catalog, sorted, (size_t)out_n * sizeof(struct forge_catalog_entry));
@@ -1318,15 +1383,20 @@ static int ensure_xbox_map_decompressed_cache(
 		return 0;
 	}
 
-	/* 1. Check if persistent disk cache (Faber_data/cached_tags/xbox_cache/<map_internal_name>.map)
-	 * or OpenCE's Xbox hard-drive cache (z:\cache000.map .. z:\cache005.map or z:\cache_donor.map)
-	 * already holds this decompressed Xbox map; if so, use it directly without duplicating! */
-	for (slot = -1; slot <= 6; slot++)
+	/* 1. Check SharedForge cache (if present), persistent local cache,
+	 * or OpenCE's Xbox hard-drive cache (z:\cache000.map .. z:\cache005.map or z:\cache_donor.map). */
+	for (slot = -2; slot <= 6; slot++)
 	{
 		char z_xbox[64];
 		char z_path[512];
 		FILE *zf;
-		if (slot == -1)
+		z_path[0] = '\0';
+		if (slot == -2)
+		{
+			if (!shared_forge_xbox_cache_find(map_internal_name, z_path, sizeof(z_path)))
+				continue;
+		}
+		else if (slot == -1)
 		{
 			snprintf(z_path, sizeof(z_path), "Faber_data/cached_tags/xbox_cache/%s.map", map_internal_name);
 		}
@@ -2717,6 +2787,7 @@ struct tag_schema_group const *forge_runtime_schema_group_get(uint32_t group_tag
 }
 
 static long load_native_ocetags_package_runtime(uint32_t req_group, char const *req_path, uint32_t *out_actual_group);
+static long load_native_ofpack_entry_runtime(uint32_t req_group, char const *req_path, uint32_t *out_actual_group);
 
 struct xbox_runtime_closure
 {
@@ -4507,7 +4578,13 @@ static long load_native_xbox_tag_runtime(
 		char direct_cache[512];
 		long hdl;
 
-		/* 2a. Check already-decompressed xbox_cache/<stem>.map directly first! */
+		/* 2a. Check already-decompressed SharedForge / local xbox_cache/<stem>.map directly first! */
+		if (shared_forge_xbox_cache_find(candidate_stems[s], direct_cache, sizeof(direct_cache)))
+		{
+			hdl = load_native_xbox_tag_from_decompressed_map(direct_cache, req_group, req_path, out_actual_group);
+			if (hdl != NONE)
+				return hdl;
+		}
 		snprintf(direct_cache, sizeof(direct_cache), "Faber_data/cached_tags/xbox_cache/%s.map", candidate_stems[s]);
 		hdl = load_native_xbox_tag_from_decompressed_map(direct_cache, req_group, req_path, out_actual_group);
 		if (hdl != NONE)
@@ -4528,17 +4605,20 @@ static long load_native_xbox_tag_runtime(
 		}
 	}
 
-	/* 3. Fallback: scan pre-decompressed xbox_cache/*.map first, then Xbox maps in maps/ */
+	/* 3. Fallback: scan pre-decompressed SharedForge/xbox_cache/*.map + local xbox_cache/*.map, then Xbox maps in MAPS/ */
 	{
-		static char const *const s_cache_dirs[] = {
-			"Faber_data\\cached_tags\\xbox_cache"
-		};
-		for (d = 0; d < 1; d++)
+		char sf_cache_dir[512];
+		char const *cache_dirs[2];
+		int cache_dir_count = 0;
+		if (shared_forge_xbox_cache_dir(sf_cache_dir, sizeof(sf_cache_dir)))
+			cache_dirs[cache_dir_count++] = sf_cache_dir;
+		cache_dirs[cache_dir_count++] = "Faber_data\\cached_tags\\xbox_cache";
+		for (d = 0; d < cache_dir_count; d++)
 		{
 			char pattern[512];
 			WIN32_FIND_DATAA fd;
 			HANDLE h;
-			snprintf(pattern, sizeof(pattern), "%s\\*.map", s_cache_dirs[d]);
+			snprintf(pattern, sizeof(pattern), "%s\\*.map", cache_dirs[d]);
 			h = FindFirstFileA(pattern, &fd);
 			if (h != INVALID_HANDLE_VALUE)
 			{
@@ -4548,7 +4628,7 @@ static long load_native_xbox_tag_runtime(
 					long hdl;
 					if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
 						continue;
-					snprintf(cache_path, sizeof(cache_path), "%s/%s", s_cache_dirs[d], fd.cFileName);
+					snprintf(cache_path, sizeof(cache_path), "%s/%s", cache_dirs[d], fd.cFileName);
 					hdl = load_native_xbox_tag_from_decompressed_map(cache_path, req_group, req_path, out_actual_group);
 					if (hdl != NONE)
 					{
@@ -4630,12 +4710,17 @@ static long register_dynamic_cached_tag(uint32_t group_tag, char const *tag_path
 			return NONE;
 	}
 
-	/* 1. Check if an exact .ocetags package exists in custom_tags/ and load its complete tag tree natively! */
+	/* 1. Check if an exact SharedForge .ofpack entry matches first! */
+	native_idx = load_native_ofpack_entry_runtime(group_tag, tag_path, out_actual_group);
+	if (native_idx != NONE)
+		return native_idx;
+
+	/* 2. Check if an exact .ocetags package exists in custom_tags/ and load its complete tag tree natively! */
 	native_idx = load_native_ocetags_package_runtime(group_tag, tag_path, out_actual_group);
 	if (native_idx != NONE)
 		return native_idx;
 
-	/* 2. Load default Xbox tag natively from Xbox map cache using OpenCE's exact tag schema & hardware format! */
+	/* 3. Load default Xbox tag natively from deduplicated binary xbox_pack.bin (or Xbox map cache fallback)! */
 	native_idx = load_native_xbox_tag_runtime(group_tag, tag_path, out_actual_group);
 	if (native_idx != NONE)
 		return native_idx;
@@ -6595,6 +6680,52 @@ static long load_native_ocetags_package_runtime(
 	(void)req_path;
 	(void)out_actual_group;
 #endif
+	return NONE;
+}
+
+static long load_native_ofpack_entry_runtime(
+	uint32_t req_group,
+	char const *req_path,
+	uint32_t *out_actual_group)
+{
+	struct shared_forge_pack_entry const *pe = shared_forge_packs_find_entry(req_group, req_path);
+	uint8_t *buf = NULL;
+	size_t sz = 0;
+	char err[128];
+
+	if (!pe)
+		return NONE;
+	err[0] = '\0';
+	if (shared_forge_packs_read_entry_payload(pe, &buf, &sz, err, sizeof(err)) && buf)
+	{
+		if (sz > 32u && strstr((char const *)buf, "\"formatVersion\"") != NULL)
+		{
+			long hdl = load_native_ocetags_package_from_json(
+				(char const *)buf, sz, req_group, req_path, out_actual_group);
+			free(buf);
+			if (hdl != NONE)
+				return hdl;
+		}
+		else
+		{
+			free(buf);
+		}
+	}
+	if (pe->source_tag_path[0])
+	{
+		if (pe->source_map[0])
+		{
+			char cache_path[512];
+			if (shared_forge_xbox_cache_find(pe->source_map, cache_path, sizeof(cache_path)))
+			{
+				long hdl = load_native_xbox_tag_from_decompressed_map(
+					cache_path, pe->group_tag, pe->source_tag_path, out_actual_group);
+				if (hdl != NONE)
+					return hdl;
+			}
+		}
+		return load_native_xbox_tag_runtime(pe->group_tag, pe->source_tag_path, out_actual_group);
+	}
 	return NONE;
 }
 

@@ -35,12 +35,44 @@ int crash_reporter_process(void);
 /* mcc_memory.c retains failures from before the log was available. */
 void mcc_memory_log_startup(void);
 
+static void windows_parse_cmdline(void)
+{
+	const char *cmd = GetCommandLineA();
+
+	if (!cmd)
+		return;
+	while (*cmd)
+	{
+		char tok[256];
+		size_t n = 0;
+		BOOL quoted = FALSE;
+
+		while (*cmd == ' ' || *cmd == '\t')
+			cmd++;
+		if (!*cmd)
+			break;
+		while (*cmd && (quoted || (*cmd != ' ' && *cmd != '\t')))
+		{
+			if (*cmd == '"')
+				quoted = !quoted;
+			else if (n + 1 < sizeof(tok))
+				tok[n++] = *cmd;
+			cmd++;
+		}
+		tok[n] = '\0';
+		if (_stricmp(tok, "--forge-menu") == 0)
+			_putenv_s("HALO_FORGE_MENU", "1");
+	}
+}
+
 __attribute__((constructor))
 static void windows_startup(void)
 {
 	char path[MAX_PATH];
 	DWORD length = GetModuleFileNameA(NULL, path, sizeof(path));
 	char *slash = (length && length < sizeof(path)) ? strrchr(path, '\\') : NULL;
+
+	windows_parse_cmdline();
 
 	/* files are binary unless opened otherwise, as on the Xbox (the C
 	runtime's default text mode would translate line ends) */

@@ -2993,8 +2993,7 @@ void main_set_map_name(
 extern void mantle_bridge_initialize(void);
 extern void mantle_bridge_process(void);
 extern void mantle_bridge_dispose(void);
-extern void platform_webview_update(void);
-extern void platform_webview_close(void);
+#include "faber_lite_loader.h"
 
 static void main_exit(
 	void)
@@ -3015,7 +3014,7 @@ static void main_exit(
 	}
 
 	game_dispose_from_old_map();
-	platform_webview_close();
+	fl_loader_shutdown();
 	mantle_bridge_dispose();
 	game_dispose();
 	debug_keys_dispose();
@@ -3904,7 +3903,7 @@ void main_loop_of_death(
 		mantle_bridge_process();
 		overlay_menu_update();
 		link_page_update();
-		platform_webview_update();
+		fl_loader_poll();
 		/* port: the Theater's replay page (port/linux/game/network_replay_page.c) */
 		network_replay_page_update();
 		process_ui_widgets();
@@ -4248,7 +4247,7 @@ static boolean main_loop_iteration(
 		mantle_bridge_process();
 		overlay_menu_update();
 		link_page_update();
-		platform_webview_update();
+		fl_loader_poll();
 		/* port: the Theater's replay page (port/linux/game/network_replay_page.c) */
 		network_replay_page_update();
 		profile_scope_exit(main_platform_events_section)

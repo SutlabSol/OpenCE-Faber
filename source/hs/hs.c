@@ -11893,7 +11893,7 @@ static struct hs_function_definition const guide_definition=
 	"guide",
 	hs_macro_function_parse,
 	hs_guide_evaluate,
-	"toggles the in-game HaloStats WebView2 Guide blade.",
+	"toggles the in-game HaloStats Guide / FaberOnline overlay.",
 	NULL,
 	0,
 };

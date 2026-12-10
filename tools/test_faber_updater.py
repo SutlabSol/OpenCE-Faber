@@ -118,6 +118,7 @@ int main(void)
     /* 4. zip_name_allowed */
     ASSERT_EQ_INT(zip_name_allowed("FaberCE.exe"), 1);
     ASSERT_EQ_INT(zip_name_allowed("SDL3.dll"), 1);
+    ASSERT_EQ_INT(zip_name_allowed("FaberOnlineLite.dll"), 1);
     ASSERT_EQ_INT(zip_name_allowed("brokers.txt"), 1);
     ASSERT_EQ_INT(zip_name_allowed("masters.txt"), 1);
     ASSERT_EQ_INT(zip_name_allowed("init.txt.example"), 1);
@@ -171,6 +172,14 @@ def test_default_faber_build_number_semver():
     assert m is not None
     expected = str(int(m.group(1)) * 10000 + int(m.group(2)) * 100 + int(m.group(3)))
     assert linux_build._default_faber_build_number() == expected
+
+
+def test_updater_suppression_env_flag():
+    upd_c = (ROOT / "port/linux/src/updater.c").read_text(encoding="utf-8")
+    assert "HALO_DISABLE_SELF_UPDATE" in upd_c
+    assert "updater_disabled_by_env" in upd_c
+    assert "if (updater_disabled_by_env())" in upd_c
+    assert "update: not looked for: disabled by HALO_DISABLE_SELF_UPDATE" in upd_c
 
 
 def test_updater_c_logic(tmp_path):

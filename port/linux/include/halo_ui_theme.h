@@ -18,6 +18,7 @@ Themes live in <data_root>/Faber_data/themes/<id>/ alongside the built-in
 #define UI_THEME_MAX_HUD_TEXTURES 128
 #define UI_THEME_MAX_OVERLAY_OVERRIDES 48
 #define UI_THEME_MAX_MENU_OVERRIDES 512
+#define UI_THEME_MAX_MAP_CARDS 256
 
 enum ui_theme_color_slot
 {
@@ -126,6 +127,17 @@ struct ui_theme_menu_widget_edit
 	char align[16];
 };
 
+struct ui_theme_map_card_override
+{
+	char map_id[64];
+	char display_name[96];
+	char description[384];
+	char image_rel[160];
+	int has_name;
+	int has_description;
+	int has_image;
+};
+
 /* Lifecycle & discovery */
 void ui_theme_init(void);
 void ui_theme_scan(void);
@@ -188,5 +200,26 @@ struct ui_theme_menu_widget_edit const *ui_theme_menu_edit_find_const(char const
 struct ui_theme_menu_widget_edit *ui_theme_menu_edit_get_mut(char const *widget_name);
 void ui_theme_menu_edit_restore(char const *widget_name, int had_entry, struct ui_theme_menu_widget_edit const *snapshot);
 int ui_theme_menu_edits_save_xml(void);
+long ui_theme_menu_edit_count(void);
+struct ui_theme_menu_widget_edit const *ui_theme_menu_edit_at(long index);
+
+/* Per-map card overrides (map_cards.toml: name, description, preview image bound to canonical map_id) */
+void ui_theme_map_cards_reload(void);
+void ui_theme_map_cards_clear(void);
+struct ui_theme_map_card_override const *ui_theme_map_card_get(char const *map_id);
+struct ui_theme_map_card_override *ui_theme_map_card_get_mut(char const *map_id);
+void ui_theme_map_card_restore(char const *map_id, int had_entry, struct ui_theme_map_card_override const *snapshot);
+int ui_theme_map_card_remove(char const *map_id);
+int ui_theme_map_cards_save_toml(void);
+long ui_theme_map_card_count(void);
+struct ui_theme_map_card_override const *ui_theme_map_card_at(long index);
+
+/* Canonical map stem helpers */
+char const *ui_theme_campaign_map_id(short level_index);
+char const *ui_theme_stock_mp_map_id(short mp_index);
+void ui_theme_canonical_map_id(char const *raw_name_or_path, char *out_id, unsigned long out_size);
+
+/* 1-click rolling backup snapshot & restore */
+int ui_theme_restore_last_backup(char *status_out, unsigned long status_size);
 
 #endif /* HALO_UI_THEME_H */

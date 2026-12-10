@@ -38,6 +38,8 @@ from .windows_cross_build import cross_toolchain_prefix
 LINUX_DIR = Path("port/linux")
 PORT_DIR = Path("port/windows")
 FORGE_DIR = Path("port/forge")
+FABERLITE_DIR = Path("port/faberlite_sdk")
+SHARED_FORGE_DIR = Path("port/shared_forge")
 PORT_CONFIG = PORT_DIR / "port.json"
 BUILD = Path("build/windows")
 
@@ -160,13 +162,6 @@ SDL_URL = (
 SDL_SHA256 = "1a784cb2a5c64d56fe7a62090fe9d242d9865f235e4ea9678f1a6ba4e693e7de"
 THIRD_PARTY = BUILD / "third_party"
 SDL_DIR = THIRD_PARTY / f"SDL3-{SDL_VERSION}"
-WEBVIEW2_VERSION = "1.0.4370.26"
-WEBVIEW2_URL = (
-    f"https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/{WEBVIEW2_VERSION}/"
-    f"microsoft.web.webview2.{WEBVIEW2_VERSION}.nupkg"
-)
-WEBVIEW2_SHA256 = "1c0dacac84b70109b3fd42f90c53a0ba942abc3a87590d7a4e0ccd86e4a06cf4"
-WEBVIEW2_DIR = THIRD_PARTY / f"WebView2-{WEBVIEW2_VERSION}"
 
 # Expat adds rand_s entropy on Windows.
 EXPAT_SOURCES = (*LINUX_EXPAT_SOURCES, "random_rand_s.c")
@@ -266,34 +261,6 @@ def fetch_sdl() -> None:
         raise SystemExit(f"{SDL_URL}: SHA-256 {digest}, not the pinned {SDL_SHA256}")
     with zipfile.ZipFile(archive) as z:
         z.extractall(THIRD_PARTY)
-    archive.unlink()
-
-
-def fetch_webview2() -> None:
-    """Downloads Microsoft Edge WebView2 SDK (WebView2.h + x86 WebView2Loader.dll + LICENSE) once."""
-    needed = (
-        "LICENSE.txt",
-        "build/native/include/WebView2.h",
-        "build/native/x86/WebView2Loader.dll",
-    )
-    if all((WEBVIEW2_DIR / p).is_file() for p in needed):
-        return
-    THIRD_PARTY.mkdir(parents=True, exist_ok=True)
-    archive = THIRD_PARTY / f"Microsoft.Web.WebView2.{WEBVIEW2_VERSION}.nupkg"
-    print(f"Downloading {WEBVIEW2_URL}")
-    with urllib.request.urlopen(WEBVIEW2_URL) as response, open(archive, "wb") as f:
-        shutil.copyfileobj(response, f)
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    if digest != WEBVIEW2_SHA256:
-        archive.unlink()
-        raise SystemExit(f"{WEBVIEW2_URL}: SHA-256 {digest}, not the pinned {WEBVIEW2_SHA256}")
-    WEBVIEW2_DIR.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(archive) as z:
-        for member in needed:
-            target = WEBVIEW2_DIR / member
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with z.open(member) as src, open(target, "wb") as dst:
-                shutil.copyfileobj(src, dst)
     archive.unlink()
 
 
@@ -430,7 +397,6 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         return
     try:
         fetch_sdl()
-        fetch_webview2()
     except OSError as error:
         print(f"Windows build disabled: cannot fetch SDK dependencies ({error})", file=sys.stderr)
         return
@@ -441,8 +407,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
     obj_dir = BUILD / "obj"
     output = BUILD / "FaberCE.exe"
     sdl_dll = BUILD / "SDL3.dll"
-    webview2_dll = BUILD / "WebView2Loader.dll"
-    webview2_lic = BUILD / "WebView2-LICENSE.txt"
+    faberlite_dll = BUILD / "FaberOnlineLite.dll"
     cc = getattr(sln, "windows_cc", None) or "clang"
     prefix_header = PORT_DIR / "include" / "halo_windows_prefix.h"
     crt_include = PORT_DIR / "include" / "crt"
@@ -599,6 +564,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
             # the headers of the port's own game units (port/linux/game), for
             # the game sources that call them
             f"-iquote {Path(linux_config['game_sources'])}",
+            f"-I{FABERLITE_DIR}",
             game_defines_and_includes(linux_config),
             # the Xbox SDK declarations (port/include/xdk) come before the
             # Windows SDK, which has headers of the same names
@@ -627,7 +593,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
             if source.name == "menu_functions.c":
                 flags += f" -include {forge_net_override}"
             add_object(source, flags)
-        forge_cflags = f"{game_cflags} -I{FORGE_DIR / 'include'} -I{ZLIB_DIR} -DHALO_RELEASE"
+        forge_cflags = f"{game_cflags} -I{FORGE_DIR / 'include'} -I{SHARED_FORGE_DIR} -I{ZLIB_DIR} -DHALO_RELEASE"
         for source in sorted((FORGE_DIR / "src").glob("*.c")):
             add_object(source, forge_cflags)
 
@@ -648,21 +614,20 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
             f"-I{quote_path(sdl_include)}",
             f"-I{XDK_INCLUDE}",
         ])
-        webview2_include = WEBVIEW2_DIR / "build" / "native" / "include"
         win32_cflags = " ".join([
             abi,
             " ".join(WIN32_FLAGS),
             f"-I{posix_include}",
             f"-I{linux_platform}",
             f"-I{quote_path(sdl_include)}",
-            f"-I{quote_path(webview2_include)}",
+            f"-I{FABERLITE_DIR}",
         ])
         replaced = set(config.get("replaced_platform_sources", []))
         mbedtls_include = f"-I{MBEDTLS_DIR / 'include'}"
         for source in sorted(linux_platform.glob("*.c")):
             if source.name in replaced:
                 continue
-            if source.name in ("posix_mcc_preview.c", "posix_mcc_share.c"):
+            if source.name in ("posix_mcc_preview.c", "posix_mcc_share.c", "faber_migrator.c"):
                 add_object(source, win32_cflags)
             elif source.name == "posix_dtls.c":
                 # (Mbed TLS sees the Windows SDK, as the win32_*.c do)
@@ -696,6 +661,10 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
                                          "-D_CRT_SECURE_NO_WARNINGS", "-w"]))
         for source, cflags in common_third_party_objects(abi, EXPAT_SOURCES):
             add_object(source, cflags)
+        add_object(FABERLITE_DIR / "faber_lite_loader.c", win32_cflags)
+        shared_forge_cflags = f"{win32_cflags} -I{SHARED_FORGE_DIR} -I{ZLIB_DIR} -D_CRT_SECURE_NO_WARNINGS -w"
+        for source in sorted(SHARED_FORGE_DIR.glob("*.c")):
+            add_object(source, shared_forge_cflags)
 
         n.build(
             outputs=output,
@@ -758,8 +727,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
     emit(obj_dir, output, lto_cflags + profile_use_flags(profile),
          lto_cflags + [OPTIMISATION] if lto_cflags else [], [], [profile] if profile else [])
     n.build(outputs=sdl_dll, rule="windows_copy", inputs=SDL_DIR / "lib" / "x86" / "SDL3.dll")
-    n.build(outputs=webview2_dll, rule="windows_copy", inputs=WEBVIEW2_DIR / "build" / "native" / "x86" / "WebView2Loader.dll")
-    n.build(outputs=webview2_lic, rule="windows_copy", inputs=WEBVIEW2_DIR / "LICENSE.txt")
+    n.build(outputs=faberlite_dll, rule="windows_copy", inputs=FABERLITE_DIR / "bin" / "x86" / "FaberOnlineLite.dll")
     # internet play's MQTT brokers and Custom Edition master servers, files
     # beside the game (network.brokers_file, network.masters_file)
     brokers = BUILD / "brokers.txt"
@@ -767,7 +735,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
     masters = BUILD / "masters.txt"
     n.build(outputs=masters, rule="windows_copy", inputs=Path("port/assets/network/masters.txt"))
     timer = talking_timer_pack.build(n, "windows", BUILD)
-    # FaberCE standalone Windows package (FaberCE.exe + SDL3.dll + Faber_data/ +
+    # FaberCE standalone Windows package (FaberCE.exe + SDL3.dll + FaberOnlineLite.dll + Faber_data/ +
     # OpenCE companion configs/gametypes/licenses; never ships stock halo.exe).
     faber_data = BUILD / "Faber_data"
     faber_marker = faber_data / "credits.md"
@@ -776,8 +744,8 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         command="$python -m tools.windows_build --stage-package",
         description="WINDOWS FABER PACKAGE build/windows/FaberCE.exe + Faber_data/ + standalone files",
     )
-    n.build(outputs=faber_marker, rule="windows_faber_package", inputs=[output, sdl_dll, webview2_dll, webview2_lic, brokers, masters, timer])
-    n.build(outputs="windows", rule="phony", inputs=[output, sdl_dll, webview2_dll, webview2_lic, brokers, masters, timer, faber_marker])
+    n.build(outputs=faber_marker, rule="windows_faber_package", inputs=[output, sdl_dll, faberlite_dll, brokers, masters, timer])
+    n.build(outputs="windows", rule="phony", inputs=[output, sdl_dll, faberlite_dll, brokers, masters, timer, faber_marker])
     n.newline()
 
 
@@ -805,6 +773,7 @@ WINDOWS_COMPANION_FILES = (
     ("port/assets/menus/controllers/Gamepad-Asset-Pack-LICENSE.txt", "Gamepad-Asset-Pack-LICENSE.txt"),
     ("port/assets/sound/talking_timer/LICENSE", "talking-timer-voice-LICENSE.txt"),
     ("port/third_party/zlib/LICENSE", "zlib-LICENSE.txt"),
+    ("port/third_party/zstd/LICENSE", "zstd-LICENSE.txt"),
     ("port/third_party/gt7_tone_mapping/LICENSE", "gt7-tone-mapping-LICENSE.txt"),
     ("port/third_party/kcp/LICENSE", "kcp-LICENSE.txt"),
     ("port/third_party/musl-math/COPYRIGHT", "musl-math-COPYRIGHT.txt"),
@@ -831,9 +800,6 @@ def stage_windows_companion_files(target_dir: Path, root: Path = Path(".")) -> N
         if src.is_file():
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
-    wv_lic = root / WEBVIEW2_DIR / "LICENSE.txt"
-    if wv_lic.is_file():
-        shutil.copy2(wv_lic, target_dir / "WebView2-LICENSE.txt")
 
 
 def _stage_social_ui_pngs(faber_data: Path, root: Path) -> None:
@@ -874,16 +840,11 @@ def stage_windows_release_faber_data(target_dir: Path, root: Path = Path(".")) -
             shutil.copytree(src_sub, faber_data / sub, dirs_exist_ok=True)
     _stage_social_ui_pngs(faber_data, root)
     (faber_data / "custom_tags").mkdir(parents=True, exist_ok=True)
+    (faber_data / "packs").mkdir(parents=True, exist_ok=True)
     credits_src = root / "port/forge/assets/credits.md"
     if credits_src.is_file():
         shutil.copy2(credits_src, faber_data / "credits.md")
-    np_src = root / "Faber_data/cosmetics/nameplates"
-    if np_src.is_dir():
-        np_dst = faber_data / "cosmetics/nameplates"
-        np_dst.mkdir(parents=True, exist_ok=True)
-        for item in sorted(np_src.glob("np_*.fnp")):
-            if item.is_file():
-                shutil.copy2(item, np_dst / item.name)
+    # Online nameplates stream on demand via FaberOnlineLite.dll; never bundle the 101+ pack in releases.
     armor_readme = root / "Faber_data/cosmetics/armor_packs/README.txt"
     if armor_readme.is_file():
         armor_dst = faber_data / "cosmetics/armor_packs"
@@ -926,9 +887,12 @@ def stage_windows_package(root: Path = Path(".")) -> None:
         build / "OpenCE - Genesis.exe",
         build / "OpenCE - Genesis.exe.old",
         build / "FaberCE.exe.old",
+        build / "WebView2Loader.dll",
+        build / "WebView2-LICENSE.txt",
         build / "halo.exe",
         build / "halo.pdb",
         root / "OpenCE - Faber.exe",
+        root / "WebView2Loader.dll",
         root / "halo.exe",
     ):
         if stale.is_file():
@@ -936,15 +900,21 @@ def stage_windows_package(root: Path = Path(".")) -> None:
                 stale.unlink()
             except OSError:
                 pass
+    stale_np_dir = faber_data / "cosmetics" / "nameplates"
+    if stale_np_dir.is_dir():
+        shutil.rmtree(stale_np_dir, ignore_errors=True)
     for sub in ("ui", "cached_tags", "custom_tags"):
         src_sub = root / "port/forge/assets" / sub
         if src_sub.is_dir():
             shutil.copytree(src_sub, faber_data / sub, dirs_exist_ok=True)
     _stage_social_ui_pngs(faber_data, root)
     (faber_data / "custom_tags").mkdir(parents=True, exist_ok=True)
-    cosmetics_src = root / "Faber_data/cosmetics"
-    if cosmetics_src.is_dir():
-        shutil.copytree(cosmetics_src, faber_data / "cosmetics", dirs_exist_ok=True)
+    (faber_data / "packs").mkdir(parents=True, exist_ok=True)
+    armor_readme = root / "Faber_data/cosmetics/armor_packs/README.txt"
+    if armor_readme.is_file():
+        armor_dst = faber_data / "cosmetics/armor_packs"
+        armor_dst.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(armor_readme, armor_dst / "README.txt")
     credits_src = root / "port/forge/assets/credits.md"
     if credits_src.is_file():
         shutil.copy2(credits_src, faber_data / "credits.md")
@@ -964,13 +934,13 @@ def stage_windows_package(root: Path = Path(".")) -> None:
     stage_windows_companion_files(build, root)
     exe_src = build / "FaberCE.exe"
     sdl_src = build / "SDL3.dll"
-    wv_src = build / "WebView2Loader.dll"
+    fl_src = build / "FaberOnlineLite.dll"
     if exe_src.is_file():
         shutil.copyfile(exe_src, root / "FaberCE.exe")
     if sdl_src.is_file():
         shutil.copyfile(sdl_src, root / "SDL3.dll")
-    if wv_src.is_file():
-        shutil.copyfile(wv_src, root / "WebView2Loader.dll")
+    if fl_src.is_file():
+        shutil.copyfile(fl_src, root / "FaberOnlineLite.dll")
 
 
 if __name__ == "__main__" and "--stage-package" in sys.argv[1:]:

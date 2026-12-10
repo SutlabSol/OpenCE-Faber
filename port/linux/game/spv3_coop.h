@@ -13,6 +13,10 @@ SPV3 Campaign Co-op & Firefight Co-op runtime support:
 #ifndef __SPV3_COOP_H
 #define __SPV3_COOP_H
 
+#ifndef SPV3_NET_VERSION
+#define SPV3_NET_VERSION 14U
+#endif
+
 boolean spv3_coop_is_spv3_map(char const *map_name);
 boolean spv3_coop_is_firefight_map(char const *map_name);
 long spv3_coop_firefight_lives(void);

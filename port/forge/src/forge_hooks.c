@@ -270,6 +270,12 @@ static int is_forge_created_map_file(char const *map_path, char const *leaf_no_e
 			uint32_t state_off = *(uint32_t const *)(hdr + 0x1E4);
 			uint32_t state_sz = *(uint32_t const *)(hdr + 0x1E8);
 			char const * internal_name = (char const *)(hdr + 0x20);
+			/* FaberCE Forge is Multiplayer-only: exclude solo (scenario_type == 0) campaign maps */
+			if (*(uint32_t const *)(hdr + 0x00) == 0x68656164u && *(int16_t const *)(hdr + 0x60) == 0)
+			{
+				fclose(f);
+				return 0;
+			}
 			marker = *(uint32_t const *)(hdr + 0x1FC);
 			if (marker == 0x464C4731u) /* 'FLG1' */
 			{
@@ -371,7 +377,14 @@ static int is_custom_map_leaf_forge_made(char const *leaf_no_ext)
 		}
 	}
 
-	/* Also check if custom_maps/<name>.map has the 'FLG1' Forge header marker or levels\forge\ scenario */
+	/* Also check custom_maps/<name>.map inside data root (or local custom_maps/) for 'FLG1' Forge header marker */
+	{
+		char xbox_custom[300];
+		snprintf(xbox_custom, sizeof(xbox_custom), "d:\\custom_maps\\%s.map", leaf_no_ext);
+		platform_translate_path(xbox_custom, check_path, (unsigned long)sizeof(check_path));
+		if (is_forge_created_map_file(check_path, leaf_no_ext, NULL, NULL, 0))
+			return 1;
+	}
 	snprintf(check_path, sizeof(check_path), "custom_maps/%s.map", leaf_no_ext);
 	return is_forge_created_map_file(check_path, leaf_no_ext, NULL, NULL, 0);
 }

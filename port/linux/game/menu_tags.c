@@ -4745,15 +4745,10 @@ char const *pc_menus_root_name(
 	return menu_tags_main_menu_name();
 }
 
-/* the main menu's screen: Launchpad when active, else the PC version's, else the Xbox's */
+/* the main menu's screen: FaberCE's PC menus when loaded, else the Xbox's */
 char const *menu_tags_main_menu_name(
 	void)
 {
-	if (menu_tags.loaded && launchpad_is_at_screen() &&
-		tag_loaded(UI_WIDGET_DEFINITION_TAG, "pc\\main_menu\\launchpad\\screen") != NONE)
-	{
-		return "pc\\main_menu\\launchpad\\screen";
-	}
 	return menu_tags.loaded && menu_tags.root[0] ? menu_tags.root : "ui\\shell\\main_menu\\main_menu";
 }
 

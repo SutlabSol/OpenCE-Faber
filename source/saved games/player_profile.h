@@ -106,6 +106,11 @@ boolean player_profile_get(
 void player_profile_save(
 	long player_profile_index,
 	struct player_profile *profile);
+void player_profile_wait_for_pending_write(
+	void);
+void player_profile_save_synchronous(
+	long player_profile_index,
+	struct player_profile *profile);
 void player_profile_get_highest_completed_solo_level(
 	struct player_profile *profile,
 	short *level,

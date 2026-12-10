@@ -115,6 +115,8 @@ boolean player_ui_edit_profile_is_default_profile(
 	void);
 void player_ui_remember_player1_profile(
 	boolean save);
+void player_ui_sync_faberlive_profile(
+	void);
 void player_ui_begin_editing_profile(
 	long profile_index);
 void player_ui_set_active_player_profile(

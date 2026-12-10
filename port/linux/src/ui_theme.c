@@ -85,6 +85,9 @@ static long s_overlay_override_count = 0;
 static struct ui_theme_menu_widget_edit s_menu_edits[UI_THEME_MAX_MENU_OVERRIDES];
 static long s_menu_edit_count = 0;
 
+static struct ui_theme_map_card_override s_map_cards[UI_THEME_MAX_MAP_CARDS];
+static long s_map_card_count = 0;
+
 static unsigned long s_trigger_last_poll_ms = 0;
 static unsigned long s_trigger_last_mtime_sec = 0;
 static unsigned long s_trigger_last_mtime_nsec = 0;
@@ -482,6 +485,7 @@ void ui_theme_init(void)
 	ui_theme_hud_reload();
 	ui_theme_overlays_reload();
 	ui_theme_menu_edits_reload();
+	ui_theme_map_cards_reload();
 	trigger_snapshot_mtime();
 }
 
@@ -1286,6 +1290,37 @@ static long ui_theme_populate_full_pack(char const *theme_dir, char const *theme
 		"<overlays>\n"
 		"</overlays>\n");
 
+	snprintf(path, sizeof(path), "%s/map_cards.toml", theme_dir);
+	write_text_file(path,
+		"# FaberCE Per-Map Card Overrides (canonical map stem -> name, description, image)\n"
+		"# Example:\n"
+		"# [map.a10]\n"
+		"# name = \"Pillar of Autumn (Custom)\"\n"
+		"# description = \"Custom briefing line 1\\nLine 2\"\n"
+		"# image = \"03_menu_screens_and_maps/map_cards/a10.png\"\n");
+
+	snprintf(path, sizeof(path), "%s/THEMING_GUIDE.md", theme_dir);
+	write_text_file(path,
+		"# FaberCE UI & HUD Modder Guide\n\n"
+		"## Categorized Folders\n"
+		"- `01_logos_and_headers/` — Title headers & high-res title PNGs\n"
+		"- `02_buttons_and_panels/` — Menu backdrops, borders, highlight bars & arrows\n"
+		"- `03_menu_screens_and_maps/` — Screen backgrounds & `map_cards/<map_id>.png` custom map previews\n"
+		"- `04_medals_skulls_and_icons/` — Arena medals, skull icons & status badges\n"
+		"- `05_hud/` — Shield/health bars, reticles, scopes, radar & `hud_layout.xml`\n"
+		"- `06_social_drawer/` — Social drawer chrome & buttons\n"
+		"- `07_forge_ui/` — In-game Forge panels, modals & radial wheel\n"
+		"- `08_fonts_and_cursor/` — `.ttf` fonts, `fonts.json`, `menu_cursor.png`\n\n"
+		"## Bitmaps vs. Dynamic Text\n"
+		"- Main menu rows (`CAMPAIGN`, `MULTIPLAYER`, `SETTINGS`, `PROFILE`, `QUIT`) are **PNG bitmaps** (`02_buttons_and_panels/`). Edit their PNG files directly or re-map in `theme.toml`.\n"
+		"- Dynamic lists (map names, descriptions, scoreboard, settings labels, chat) render with your custom fonts in `08_fonts_and_cursor/`.\n"
+		"- Per-map card edits (`name`, `description`, `image`) are stored in `map_cards.toml` keyed permanently by canonical map filename stem (e.g. `[map.a10]`, `[map.bloodgulch]`), so reordering or custom maps never mismatch.\n\n"
+		"## Editing & 1-Click Recovery\n"
+		"- Press **`[F7]`** in any menu or in-game HUD to drag, resize, align, import/export PNGs, or edit the active Map Card live.\n"
+		"- Press **`[F8]`** anytime to hot-reload disk edits.\n"
+		"- Launch **`tools/ui_theme_studio/Launch_UI_Studio.bat`** for batch editing & the visual Maps & Cards studio.\n"
+		"- Before every Save, FaberCE snapshots previous layouts into `backup_last_good/`. Click **`REVERT`** in `[F7]` or **`DEFAULT UI`** anytime to recover in 1 click.\n");
+
 	snprintf(path, sizeof(path), "%s/README.txt", theme_dir);
 	write_text_file(path,
 		"FaberCE Categorized UI & HUD Theme Pack (Update-Proof)\n"
@@ -1443,6 +1478,7 @@ void ui_theme_reload_all_configs(void)
 	ui_theme_hud_reload();
 	ui_theme_overlays_reload();
 	ui_theme_menu_edits_reload();
+	ui_theme_map_cards_reload();
 	trigger_snapshot_mtime();
 }
 
@@ -2234,6 +2270,47 @@ void ui_theme_menu_edit_restore(char const *widget_name, int had_entry, struct u
 		s_menu_edits[s_menu_edit_count++] = *snapshot;
 }
 
+static void theme_snapshot_backup_file(char const *theme_dir, char const *rel_src, char const *backup_name)
+{
+	char src[1200], dst[1200];
+	unsigned long sz = 0;
+	unsigned char *raw;
+
+	if (!theme_dir || !*theme_dir || !rel_src || !backup_name)
+		return;
+	snprintf(src, sizeof(src), "%s/%s", theme_dir, rel_src);
+	raw = read_disk_file(src, &sz);
+	if (!raw)
+		return;
+	snprintf(dst, sizeof(dst), "%s/backup_last_good/%s", theme_dir, backup_name);
+	make_parent_dirs(dst);
+	{
+		FILE *f = fopen(dst, "wb");
+		if (f)
+		{
+			if (sz > 0)
+				fwrite(raw, 1, (size_t)sz, f);
+			fclose(f);
+		}
+	}
+	free(raw);
+}
+
+static void theme_backup_active_files(void)
+{
+	char const *id = ui_theme_active_id();
+	char root[1024], dir[1200];
+
+	if (!id || !UI_THEME_STRCASECMP(id, "default"))
+		return;
+	themes_root_dir(root, sizeof(root), 1);
+	snprintf(dir, sizeof(dir), "%s/%s", root, id);
+	theme_snapshot_backup_file(dir, "menus/overrides.xml", "menus_overrides.xml");
+	theme_snapshot_backup_file(dir, "05_hud/hud_layout.xml", "hud_layout.xml");
+	theme_snapshot_backup_file(dir, "overlays/overlays.xml", "overlays.xml");
+	theme_snapshot_backup_file(dir, "map_cards.toml", "map_cards.toml");
+}
+
 int ui_theme_menu_edits_save_xml(void)
 {
 	char *buf;
@@ -2242,6 +2319,7 @@ int ui_theme_menu_edits_save_xml(void)
 	long i;
 	int ok;
 
+	theme_backup_active_files();
 	buf = (char *)malloc(cap);
 	if (!buf)
 		return 0;
@@ -2290,4 +2368,376 @@ int ui_theme_menu_edits_save_xml(void)
 	ok = ui_theme_write_file("menus/overrides.xml", buf, (unsigned long)off);
 	free(buf);
 	return ok;
+}
+
+long ui_theme_menu_edit_count(void)
+{
+	return s_menu_edit_count;
+}
+
+struct ui_theme_menu_widget_edit const *ui_theme_menu_edit_at(long index)
+{
+	if (index < 0 || index >= s_menu_edit_count)
+		return NULL;
+	return &s_menu_edits[index];
+}
+
+/* ---------- Canonical Map Stem Resolvers & Per-Map Card Overrides (map_cards.toml) */
+
+char const *ui_theme_campaign_map_id(short level_index)
+{
+	static char const *const k_sp_ids[10] = {
+		"a10", "a30", "a50", "b30", "b40",
+		"c10", "c20", "c40", "d20", "d40"
+	};
+	if (level_index < 0 || level_index >= 10)
+		return NULL;
+	return k_sp_ids[level_index];
+}
+
+char const *ui_theme_stock_mp_map_id(short mp_index)
+{
+	static char const *const k_mp_ids[19] = {
+		"beavercreek", "sidewinder", "damnation", "ratrace", "prisoner", "hangemhigh",
+		"chillout", "carousel", "boardingaction", "bloodgulch", "wizard", "putput",
+		"longest", "icefields", "deathisland", "dangercanyon", "infinity", "timberland",
+		"gephyrophobia"
+	};
+	if (mp_index < 0 || mp_index >= 19)
+		return NULL;
+	return k_mp_ids[mp_index];
+}
+
+void ui_theme_canonical_map_id(char const *raw_name_or_path, char *out_id, unsigned long out_size)
+{
+	char const *leaf;
+	unsigned long i = 0;
+
+	if (!out_id || !out_size)
+		return;
+	out_id[0] = 0;
+	if (!raw_name_or_path || !*raw_name_or_path)
+		return;
+	leaf = strrchr(raw_name_or_path, '\\');
+	{
+		char const *fslash = strrchr(raw_name_or_path, '/');
+		if (fslash && (!leaf || fslash > leaf))
+			leaf = fslash;
+	}
+	leaf = leaf ? (leaf + 1) : raw_name_or_path;
+	while (*leaf && i + 1 < out_size)
+	{
+		unsigned char ch = (unsigned char)*leaf++;
+		if (ch == '.' && (!UI_THEME_STRCASECMP(leaf - 1, ".map") || !UI_THEME_STRCASECMP(leaf - 1, ".fmp")))
+			break;
+		if ((ch >= 'A' && ch <= 'Z'))
+			out_id[i++] = (char)(ch - 'A' + 'a');
+		else if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-')
+			out_id[i++] = (char)ch;
+		else
+			out_id[i++] = '_';
+	}
+	out_id[i] = 0;
+}
+
+void ui_theme_map_cards_clear(void)
+{
+	s_map_card_count = 0;
+}
+
+struct ui_theme_map_card_override const *ui_theme_map_card_get(char const *map_id)
+{
+	long i;
+
+	if (!map_id || !*map_id)
+		return NULL;
+	for (i = 0; i < s_map_card_count; i++)
+	{
+		if (!UI_THEME_STRCASECMP(s_map_cards[i].map_id, map_id))
+			return &s_map_cards[i];
+	}
+	return NULL;
+}
+
+struct ui_theme_map_card_override *ui_theme_map_card_get_mut(char const *map_id)
+{
+	long i;
+	struct ui_theme_map_card_override *slot;
+	char clean[64];
+
+	ui_theme_canonical_map_id(map_id, clean, sizeof(clean));
+	if (!clean[0])
+		return NULL;
+	for (i = 0; i < s_map_card_count; i++)
+	{
+		if (!UI_THEME_STRCASECMP(s_map_cards[i].map_id, clean))
+			return &s_map_cards[i];
+	}
+	if (s_map_card_count >= UI_THEME_MAX_MAP_CARDS)
+		return NULL;
+	slot = &s_map_cards[s_map_card_count++];
+	memset(slot, 0, sizeof(*slot));
+	copy_str(slot->map_id, sizeof(slot->map_id), clean);
+	return slot;
+}
+
+void ui_theme_map_card_restore(char const *map_id, int had_entry, struct ui_theme_map_card_override const *snapshot)
+{
+	long i, idx = -1;
+	char clean[64];
+
+	ui_theme_canonical_map_id(map_id, clean, sizeof(clean));
+	if (!clean[0])
+		return;
+	for (i = 0; i < s_map_card_count; i++)
+	{
+		if (!UI_THEME_STRCASECMP(s_map_cards[i].map_id, clean))
+		{
+			idx = i;
+			break;
+		}
+	}
+	if (!had_entry)
+	{
+		if (idx >= 0)
+		{
+			for (i = idx; i + 1 < s_map_card_count; i++)
+				s_map_cards[i] = s_map_cards[i + 1];
+			s_map_card_count--;
+		}
+		return;
+	}
+	if (!snapshot)
+		return;
+	if (idx >= 0)
+		s_map_cards[idx] = *snapshot;
+	else if (s_map_card_count < UI_THEME_MAX_MAP_CARDS)
+		s_map_cards[s_map_card_count++] = *snapshot;
+}
+
+int ui_theme_map_card_remove(char const *map_id)
+{
+	struct ui_theme_map_card_override const *existing = ui_theme_map_card_get(map_id);
+	if (!existing)
+		return 0;
+	ui_theme_map_card_restore(map_id, 0, NULL);
+	return 1;
+}
+
+long ui_theme_map_card_count(void)
+{
+	return s_map_card_count;
+}
+
+struct ui_theme_map_card_override const *ui_theme_map_card_at(long index)
+{
+	if (index < 0 || index >= s_map_card_count)
+		return NULL;
+	return &s_map_cards[index];
+}
+
+static void parse_map_cards_into_state(char const *theme_dir)
+{
+	char path[1200];
+	unsigned long sz = 0;
+	unsigned char *raw;
+	toml_result_t parsed;
+	toml_datum_t map_tbl;
+	int i;
+
+	if (!theme_dir || !*theme_dir)
+		return;
+	snprintf(path, sizeof(path), "%s/map_cards.toml", theme_dir);
+	raw = read_disk_file(path, &sz);
+	if (!raw)
+		return;
+	parsed = toml_parse((char const *)raw, (int)sz);
+	free(raw);
+	if (!parsed.ok)
+	{
+		platform_log("ui_theme: %s: %s", path, parsed.errmsg);
+		toml_free(parsed);
+		return;
+	}
+	map_tbl = toml_get(parsed.toptab, "map");
+	if (map_tbl.type == TOML_TABLE)
+	{
+		for (i = 0; i < map_tbl.u.tab.size; i++)
+		{
+			char const *k = map_tbl.u.tab.key[i];
+			toml_datum_t entry = map_tbl.u.tab.value[i];
+			toml_datum_t v;
+			struct ui_theme_map_card_override *card;
+
+			if (!k || entry.type != TOML_TABLE)
+				continue;
+			card = ui_theme_map_card_get_mut(k);
+			if (!card)
+				continue;
+			v = toml_get(entry, "name");
+			if (v.type == TOML_STRING && v.u.s)
+			{
+				card->has_name = v.u.s[0] ? 1 : 0;
+				copy_str(card->display_name, sizeof(card->display_name), v.u.s);
+			}
+			v = toml_get(entry, "description");
+			if (v.type == TOML_STRING && v.u.s)
+			{
+				card->has_description = v.u.s[0] ? 1 : 0;
+				copy_str(card->description, sizeof(card->description), v.u.s);
+			}
+			v = toml_get(entry, "image");
+			if (v.type == TOML_STRING && v.u.s && path_safe_relative(v.u.s))
+			{
+				card->has_image = v.u.s[0] ? 1 : 0;
+				copy_str(card->image_rel, sizeof(card->image_rel), v.u.s);
+			}
+		}
+	}
+	toml_free(parsed);
+}
+
+void ui_theme_map_cards_reload(void)
+{
+	char root[1024], dir[1200];
+	char const *chain[8];
+	int depth = 0, i;
+	struct ui_theme_info const *t;
+
+	s_map_card_count = 0;
+	if (!s_initialized)
+		return;
+	if (ui_theme_is_default_active())
+		return;
+	{
+		long idx = theme_find_by_id(ui_theme_active_id());
+		t = (idx >= 0 && idx < s_theme_count) ? &s_themes[idx] : NULL;
+	}
+	while (t && depth < 8)
+	{
+		chain[depth++] = t->id;
+		if (!t->inherits[0] || !UI_THEME_STRCASECMP(t->inherits, "default"))
+			break;
+		{
+			long pidx = theme_find_by_id(t->inherits);
+			struct ui_theme_info const *parent = (pidx >= 0 && pidx < s_theme_count) ? &s_themes[pidx] : NULL;
+			int k, loop = 0;
+			if (!parent)
+				break;
+			for (k = 0; k < depth; k++)
+			{
+				if (!UI_THEME_STRCASECMP(chain[k], parent->id))
+					loop = 1;
+			}
+			if (loop)
+				break;
+			t = parent;
+		}
+	}
+	themes_root_dir(root, sizeof(root), 0);
+	/* Apply inherited parent first, then active theme overrides */
+	for (i = depth - 1; i >= 0; i--)
+	{
+		snprintf(dir, sizeof(dir), "%s/%s", root, chain[i]);
+		parse_map_cards_into_state(dir);
+	}
+}
+
+static void sb_append_toml_escaped(struct ui_strbuf *sb, char const *s)
+{
+	sb_appendf(sb, "\"");
+	while (s && *s)
+	{
+		unsigned char ch = (unsigned char)*s++;
+		if (ch == '\\') sb_appendf(sb, "\\\\");
+		else if (ch == '"') sb_appendf(sb, "\\\"");
+		else if (ch == '\n') sb_appendf(sb, "\\n");
+		else if (ch == '\r') {}
+		else sb_appendf(sb, "%c", (char)ch);
+	}
+	sb_appendf(sb, "\"");
+}
+
+int ui_theme_map_cards_save_toml(void)
+{
+	struct ui_strbuf sb;
+	long i;
+	int ok;
+
+	memset(&sb, 0, sizeof(sb));
+	sb_appendf(&sb,
+		"# FaberCE Per-Map Card Overrides (bound by canonical map stem)\n"
+		"# Generated by FaberCE UI Forge Mode [F7] / Theme Studio\n\n");
+	for (i = 0; i < s_map_card_count; i++)
+	{
+		struct ui_theme_map_card_override const *c = &s_map_cards[i];
+		if (!c->has_name && !c->has_description && !c->has_image)
+			continue;
+		sb_appendf(&sb, "[map.\"%s\"]\n", c->map_id);
+		if (c->has_name)
+		{
+			sb_appendf(&sb, "name = ");
+			sb_append_toml_escaped(&sb, c->display_name);
+			sb_appendf(&sb, "\n");
+		}
+		if (c->has_description)
+		{
+			sb_appendf(&sb, "description = ");
+			sb_append_toml_escaped(&sb, c->description);
+			sb_appendf(&sb, "\n");
+		}
+		if (c->has_image && c->image_rel[0])
+		{
+			sb_appendf(&sb, "image = ");
+			sb_append_toml_escaped(&sb, c->image_rel);
+			sb_appendf(&sb, "\n");
+		}
+		sb_appendf(&sb, "\n");
+	}
+	ok = ui_theme_write_file("map_cards.toml", sb.data ? sb.data : "", (unsigned long)sb.len);
+	free(sb.data);
+	return ok;
+}
+
+int ui_theme_restore_last_backup(char *status_out, unsigned long status_size)
+{
+	char const *id = ui_theme_active_id();
+	char root[1024], dir[1200];
+	static char const *const pairs[4][2] = {
+		{ "menus_overrides.xml", "menus/overrides.xml" },
+		{ "hud_layout.xml", "05_hud/hud_layout.xml" },
+		{ "overlays.xml", "overlays/overlays.xml" },
+		{ "map_cards.toml", "map_cards.toml" },
+	};
+	int restored = 0, i;
+
+	if (!s_initialized)
+		ui_theme_init();
+	if (!id || !UI_THEME_STRCASECMP(id, "default"))
+	{
+		if (status_out && status_size)
+			copy_str(status_out, status_size, "DEFAULT UI IS ALREADY ACTIVE");
+		return 0;
+	}
+	themes_root_dir(root, sizeof(root), 0);
+	snprintf(dir, sizeof(dir), "%s/%s", root, id);
+	for (i = 0; i < 4; i++)
+	{
+		char src[1200], dst[1200];
+		snprintf(src, sizeof(src), "%s/backup_last_good/%s", dir, pairs[i][0]);
+		snprintf(dst, sizeof(dst), "%s/%s", dir, pairs[i][1]);
+		if (copy_disk_file_to(src, dst))
+			restored++;
+	}
+	if (!restored)
+	{
+		if (status_out && status_size)
+			copy_str(status_out, status_size, "NO BACKUP SNAPSHOT YET (USE DEFAULT UI TO RESET)");
+		return 0;
+	}
+	ui_theme_reload_all_configs();
+	ui_theme_request_reload();
+	if (status_out && status_size)
+		snprintf(status_out, (size_t)status_size, "RESTORED LAST GOOD SNAPSHOT (%d FILES)", restored);
+	return 1;
 }
