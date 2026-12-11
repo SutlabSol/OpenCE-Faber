@@ -84,8 +84,10 @@ void cache_files_set_tag_instances(void *instances, long count);
 char *tag_get_name(long tag_index);
 char const *ui_widget_event_handler_function_name(long function_index);
 struct ui_widget_definition;
+struct bitmap_data;
 extern void ui_widget_fit_bounds_clear(void);
 extern void ui_widget_fit_bounds_mark(struct ui_widget_definition const *def);
+extern void ui_widget_fit_bounds_bitmap_mark(struct bitmap_data const *bmp);
 extern void ui_widget_theme_hidden_mark(struct ui_widget_definition const *def);
 
 static struct
@@ -1328,6 +1330,8 @@ static void *bitmap_build(struct halo_menu_bitmap const *source, long tag_index)
 			}
 			menu_tags.bitmaps = bitmaps;
 		}
+		if (data->fit_bounds)
+			ui_widget_fit_bounds_bitmap_mark(bitmap);
 		menu_tags.bitmaps[menu_tags.bitmap_count++] = bitmap;
 		/* (none without a renderer: debug.null_renderer) */
 		if (bitmap->hardware_format)

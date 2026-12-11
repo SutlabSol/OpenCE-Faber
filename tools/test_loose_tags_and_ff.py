@@ -814,7 +814,7 @@ def test_windows_release_packaging_and_legacy_cleanup():
 
 def test_v2131_bug_sweep_guards():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.2.0"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.3.0"' in eng_h
 
     hud_c = (ROOT / "port/linux/game/firefight_hud.c").read_text(encoding="utf-8")
     for tok in ("console_is_active()", "network_chat_typing()", "ui_widgets_active()", "scroll_top"):
@@ -955,7 +955,7 @@ def test_v2160_profile_nameplate_skulls_and_spartan_guards():
 
 def test_v2170_social_events_armor_and_halostats_guards():
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.2.0"' in forge_h
+    assert '#define FORGE_VERSION_STRING "3.3.0"' in forge_h
 
     ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
     assert "#define FIREFIGHT_NAMEPLATE_COUNT 84" in ff_h
@@ -982,7 +982,7 @@ def test_v2170_social_events_armor_and_halostats_guards():
 
 def test_v2180_security_gametypes_and_challenges_guards():
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.2.0"' in forge_h
+    assert '#define FORGE_VERSION_STRING "3.3.0"' in forge_h
 
     ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
     for tok in ("FIREFIGHT_MP_GAMETYPE_COUNT", "firefight_gametype_stats", "firefight_stats_build_signed_headers"):
@@ -1089,7 +1089,7 @@ def test_v2200_ui_flags_emblems_3d_armor_and_preview_guards():
 
 def test_v2201_bug_sweep_polish_guards():
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.2.0"' in forge_h
+    assert '#define FORGE_VERSION_STRING "3.3.0"' in forge_h
 
     mc_c = (ROOT / "port/linux/game/menu_chief.c").read_text(encoding="utf-8")
     for tok in ("halo_screen_ui_offset_current", r"elite_special\\elite_special", "pose_valid"):
@@ -1116,7 +1116,7 @@ def test_v2202_chat_emblem_colors_and_gamemode_cleanup_guards():
     import re
 
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.2.0"' in forge_h
+    assert '#define FORGE_VERSION_STRING "3.3.0"' in forge_h
 
     soc_c = (ROOT / "port/linux/game/faber_social.c").read_text(encoding="utf-8")
     net_chat_c = (ROOT / "port/linux/game/network_chat.c").read_text(encoding="utf-8")
@@ -1174,7 +1174,7 @@ def test_v2210_halo3_halo4_164_emblems_and_grid_guards():
     assert "s_hw_icon_cache[128]" in hud_c
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
-    assert '"client_version": "3.2.0"' in stats_c or '\\"client_version\\": \\"3.2.0\\"' in stats_c
+    assert '"client_version": "3.3.0"' in stats_c or '\\"client_version\\": \\"3.3.0\\"' in stats_c
     assert '"HALO 3 CLASSIC"' in stats_c
     assert '"HALO 4 CLASSIC"' in stats_c
 
@@ -1300,7 +1300,7 @@ def test_v2220_custom_ui_3d_chat_headers_and_online_presence_guards():
 
 def test_v2240_hologram_elite_death_social_and_editor_guards():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.2.0"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.3.0"' in eng_h
 
     models_h = (ROOT / "source/models/models.h").read_text(encoding="utf-8")
     models_c = (ROOT / "source/models/models.c").read_text(encoding="utf-8")

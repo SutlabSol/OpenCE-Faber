@@ -65,9 +65,15 @@ extern short ui_widget_live_get_justification(struct widget_instance *w);
 extern void ui_widget_live_set_justification(struct widget_instance *w, short justification);
 extern boolean ui_widget_live_set_preview_png(struct widget_instance *w,
 	unsigned char const *png_data, unsigned long png_size, unsigned long width, unsigned long height);
+extern boolean ui_widget_live_set_preview_png_frame(struct widget_instance *w, short frame_index,
+	unsigned char const *png_data, unsigned long png_size, unsigned long width, unsigned long height);
 extern void ui_widget_live_clear_preview_png(struct widget_instance *w);
+extern void ui_widget_live_clear_preview_png_frame(struct widget_instance *w, short frame_index);
 extern void ui_widget_live_clear_all_previews(void);
 extern void const *ui_widget_live_get_bitmap_texture(struct widget_instance *w, short *out_w, short *out_h);
+extern boolean ui_widget_live_bitmap_info(struct widget_instance *w, char *out_bmp_name,
+	unsigned long out_bmp_cap, short *out_frame_index, short *out_frame_count);
+extern void ui_widget_live_parent_offset(struct widget_instance *w, short *out_px, short *out_py);
 extern void draw_quad(rectangle2d *rectangle, pixel32 color);
 extern long halo_screen_width(void);
 extern long halo_screen_ui_offset_current(void);
@@ -91,10 +97,14 @@ struct ed_widget_entry
 	int is_root_screen;
 	char widget_id[160];
 	short x_off, y_off;
+	short parent_x_off, parent_y_off;
 	boolean visible;
 	rectangle2d bounds;
 	real_argb_color text_color;
 	short screen_x0, screen_y0, screen_x1, screen_y1;
+	char bmp_name[128];
+	short bmp_frame_index;
+	short bmp_frame_count;
 };
 
 struct ed_hud_candidate
@@ -158,12 +168,14 @@ enum
 	_ed_act_modal_save,
 	_ed_act_modal_discard,
 	_ed_act_modal_cancel,
-	_ed_act_toggle_dock
+	_ed_act_toggle_dock,
+	_ed_act_mc_toggle
 };
 
 enum
 {
 	_ed_undo_menu_widget = 0,
+	_ed_undo_menu_bitmap_frame,
 	_ed_undo_menu_overlay,
 	_ed_undo_hud,
 	_ed_undo_overlay,
@@ -179,6 +191,7 @@ struct ed_undo_entry
 	rectangle2d bounds;
 	real_argb_color text_color;
 	short justification;
+	short frame_index;
 	int prev_blob_idx;
 	int had_override;
 	struct ui_theme_menu_widget_edit menu_snap;
@@ -203,11 +216,20 @@ static char s_mc_id[64];
 static char s_mc_def_name[96];
 static char s_mc_def_desc[384];
 static int s_mc_panel_visible = 0;
+static int s_mc_panel_open = 1;
 static int s_mc_focus = 0; /* 0 = none, 1 = name, 2 = description */
 static int s_mc_typing_undo_pushed = 0;
 static unsigned long s_mc_preview_gen = 1;
 static struct widget_instance *s_mc_pic_widget = NULL;
-enum { ED_MC_X0 = 416, ED_MC_Y0 = 50, ED_MC_X1 = 636, ED_MC_Y1 = 186 };
+
+static void ed_mc_panel_rect(short *x0, short *y0, short *x1, short *y1)
+{
+	short py0 = s_toolbar_bottom ? 266 : 310;
+	if (x0) *x0 = 12;
+	if (y0) *y0 = py0;
+	if (x1) *x1 = 232;
+	if (y1) *y1 = (short)(py0 + 136);
+}
 
 static unsigned char *s_export_buf = NULL;
 static unsigned long s_export_size = 0;
@@ -535,6 +557,40 @@ static void ed_undo_push_map_card(char const *map_id)
 		u->mc_snap = *ov;
 }
 
+static void ed_menu_bmp_blob_key(char const *bmp_name, short frame, char *out, size_t cap)
+{
+	snprintf(out, cap, "bmp:%s:%d", bmp_name ? bmp_name : "", (int)frame);
+}
+
+static int ed_is_multiframe_menu_widget(struct ed_widget_entry const *e)
+{
+	return (e && !e->is_menu_overlay && e->inst && e->bmp_name[0] && e->bmp_frame_count > 1 &&
+		!(s_mc_id[0] && e->inst == s_mc_pic_widget));
+}
+
+static void ed_undo_push_menu_bitmap(struct ed_widget_entry const *e)
+{
+	struct ed_undo_entry *u;
+	char bkey[160];
+	short f;
+	struct ui_theme_menu_widget_edit const *bm;
+
+	if (!e || !e->bmp_name[0])
+		return;
+	f = (e->bmp_frame_index >= 0) ? e->bmp_frame_index : 0;
+	ed_menu_bmp_blob_key(e->bmp_name, f, bkey, sizeof(bkey));
+	bm = ui_theme_menu_bitmap_edit_find_const(e->bmp_name, (long)f);
+	u = ed_undo_alloc_slot();
+	memset(u, 0, sizeof(*u));
+	u->kind = _ed_undo_menu_bitmap_frame;
+	snprintf(u->id, sizeof(u->id), "%s", e->bmp_name);
+	u->frame_index = f;
+	u->prev_blob_idx = ed_find_active_blob(bkey);
+	u->had_override = (bm != NULL);
+	if (bm)
+		u->menu_snap = *bm;
+}
+
 static void ed_undo_push_menu(struct ed_widget_entry const *e)
 {
 	struct ed_undo_entry *u;
@@ -617,6 +673,33 @@ static void ed_undo_pop(void)
 		ui_live_editor_note_map_cards_changed();
 		s_mc_typing_undo_pushed = 0;
 		snprintf(msg, sizeof(msg), "UNDID MAP CARD EDIT (%ld LEFT)", s_undo_count);
+		ed_set_status(msg);
+		return;
+	}
+	if (u.kind == _ed_undo_menu_bitmap_frame)
+	{
+		char bkey[160];
+		long i;
+		ed_menu_bmp_blob_key(u.id, u.frame_index, bkey, sizeof(bkey));
+		ed_set_active_blob(bkey, u.prev_blob_idx);
+		ui_theme_menu_bitmap_edit_restore(u.id, (long)u.frame_index, u.had_override, &u.menu_snap);
+		for (i = 0; i < s_widget_count; i++)
+		{
+			if (!s_widgets[i].is_menu_overlay && s_widgets[i].inst && !strcmp(s_widgets[i].bmp_name, u.id))
+			{
+				if (u.prev_blob_idx >= 0 && u.prev_blob_idx < s_png_blob_count && s_png_blobs[u.prev_blob_idx].bytes)
+				{
+					struct ed_png_blob const *b = &s_png_blobs[u.prev_blob_idx];
+					ui_widget_live_set_preview_png_frame(s_widgets[i].inst, u.frame_index,
+						b->bytes, b->size, b->width, b->height);
+				}
+				else
+				{
+					ui_widget_live_clear_preview_png_frame(s_widgets[i].inst, u.frame_index);
+				}
+			}
+		}
+		snprintf(msg, sizeof(msg), "UNDID FRAME %d EDIT (%ld LEFT)", (int)u.frame_index + 1, s_undo_count);
 		ed_set_status(msg);
 		return;
 	}
@@ -705,12 +788,14 @@ static void ed_collect_widgets_rec(struct widget_instance *w, struct widget_inst
 			if (name && name[0])
 			{
 				struct ed_widget_entry *e = &s_widgets[s_widget_count++];
+				memset(e, 0, sizeof(*e));
 				e->inst = w;
 				e->is_menu_overlay = 0;
 				e->is_root_screen = (w == root_screen) ? 1 : 0;
 				ed_normalize_widget_name(name, e->widget_id, sizeof(e->widget_id));
 				e->x_off = x_off;
 				e->y_off = y_off;
+				ui_widget_live_parent_offset(w, &e->parent_x_off, &e->parent_y_off);
 				e->visible = visible;
 				e->bounds = bounds;
 				e->text_color = tc;
@@ -718,10 +803,18 @@ static void ed_collect_widgets_rec(struct widget_instance *w, struct widget_inst
 				e->screen_y0 = sy0;
 				e->screen_x1 = sx1;
 				e->screen_y1 = sy1;
+				{
+					char raw_bmp[160];
+					if (ui_widget_live_bitmap_info(w, raw_bmp, sizeof(raw_bmp),
+						&e->bmp_frame_index, &e->bmp_frame_count))
+					{
+						ed_normalize_widget_name(raw_bmp, e->bmp_name, sizeof(e->bmp_name));
+					}
+				}
 			}
 			ext = ui_widget_live_extended_description(w);
 			if (ext)
-				ed_collect_widgets_rec(ext, root_screen, parent_x, parent_y);
+				ed_collect_widgets_rec(ext, root_screen, abs_x, abs_y);
 			if (child)
 				ed_collect_widgets_rec(child, root_screen, abs_x, abs_y);
 		}
@@ -845,6 +938,32 @@ static void ed_draw_text(long font_index, short x0, short y0, short x1, short y1
 	rasterizer_draw_string(&b, &b, NULL, 0, txt);
 }
 
+static void ed_apply_map_card_import_png(char const *base, unsigned char const *buf,
+	unsigned long sz, unsigned long pw, unsigned long ph, char const *status_msg)
+{
+	char bkey[160];
+	char rel[160];
+	int bidx;
+	struct ui_theme_map_card_override *mc;
+
+	ed_mc_blob_key(s_mc_id, bkey, sizeof(bkey));
+	snprintf(rel, sizeof(rel), "03_menu_screens_and_maps/map_cards/%s.png", s_mc_id);
+	bidx = ed_blob_add(bkey, rel, base, buf, sz, pw, ph, 0, 0);
+	if (bidx >= 0)
+	{
+		ed_undo_push_map_card(s_mc_id);
+		ed_set_active_blob(bkey, bidx);
+		mc = ui_theme_map_card_get_mut(s_mc_id);
+		if (mc)
+		{
+			mc->has_image = 1;
+			snprintf(mc->image_rel, sizeof(mc->image_rel), "%s", rel);
+		}
+		ui_live_editor_note_map_cards_changed();
+		ed_set_status(status_msg);
+	}
+}
+
 static void ed_handle_png_copy(char const *src_path, int is_hud)
 {
 	FILE *f;
@@ -896,26 +1015,8 @@ static void ed_handle_png_copy(char const *src_path, int is_hud)
 
 	if (s_mc_picking_png && s_mc_id[0])
 	{
-		char bkey[160];
-		int bidx;
-		struct ui_theme_map_card_override *mc;
-
-		ed_mc_blob_key(s_mc_id, bkey, sizeof(bkey));
-		snprintf(rel, sizeof(rel), "03_menu_screens_and_maps/map_cards/%s.png", s_mc_id);
-		bidx = ed_blob_add(bkey, rel, base, buf, (unsigned long)sz, pw, ph, 0, 0);
-		if (bidx >= 0)
-		{
-			ed_undo_push_map_card(s_mc_id);
-			ed_set_active_blob(bkey, bidx);
-			mc = ui_theme_map_card_get_mut(s_mc_id);
-			if (mc)
-			{
-				mc->has_image = 1;
-				snprintf(mc->image_rel, sizeof(mc->image_rel), "%s", rel);
-			}
-			ui_live_editor_note_map_cards_changed();
-			ed_set_status("PREVIEWING MAP CARD PIC (CLICK SAVE XML* TO KEEP)");
-		}
+		ed_apply_map_card_import_png(base, buf, (unsigned long)sz, pw, ph,
+			"PREVIEWING MAP CARD PIC (CLICK SAVE XML* TO KEEP)");
 		s_mc_picking_png = 0;
 	}
 	else if (is_hud && s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
@@ -974,6 +1075,39 @@ static void ed_handle_png_copy(char const *src_path, int is_hud)
 				ed_set_status("SELECT A MENU WIDGET, HEADER, OR FABER LOGO TO IMPORT PNG");
 			}
 		}
+		else if (s_mc_id[0] && e->inst == s_mc_pic_widget)
+		{
+			ed_apply_map_card_import_png(base, buf, (unsigned long)sz, pw, ph,
+				"UPDATED ACTIVE MAP CARD PIC (PER-MAP, NOT SHARED)");
+		}
+		else if (ed_is_multiframe_menu_widget(e))
+		{
+			short f = (e->bmp_frame_index >= 0) ? e->bmp_frame_index : 0;
+			char bkey[160];
+			char fbase[160];
+			int bidx;
+
+			ed_menu_bmp_blob_key(e->bmp_name, f, bkey, sizeof(bkey));
+			snprintf(fbase, sizeof(fbase), "f%d_%s", (int)f, base);
+			snprintf(rel, sizeof(rel), "menus/custom/%s", fbase);
+			bidx = ed_blob_add(bkey, rel, fbase, buf, (unsigned long)sz, pw, ph, 0, 0);
+			if (bidx >= 0)
+			{
+				struct ui_theme_menu_widget_edit *bm;
+				ed_undo_push_menu_bitmap(e);
+				ed_set_active_blob(bkey, bidx);
+				ui_widget_live_set_preview_png_frame(e->inst, f, buf, (unsigned long)sz, pw, ph);
+				bm = ui_theme_menu_bitmap_edit_get_mut(e->bmp_name, (long)f);
+				if (bm)
+				{
+					bm->has_png = 1;
+					snprintf(bm->png, sizeof(bm->png), "custom/%s", fbase);
+				}
+				snprintf(rel, sizeof(rel), "PREVIEWING FRAME %d/%d PNG (UNSAVED - SAVE TO KEEP)",
+					(int)f + 1, (int)e->bmp_frame_count);
+				ed_set_status(rel);
+			}
+		}
 		else
 		{
 			int bidx;
@@ -1029,7 +1163,7 @@ static void ed_handle_png_export_write(char const *raw_dst_path)
 	ed_clear_export_buf();
 }
 
-static void ed_record_menu_edit(struct ed_widget_entry const *e)
+static void ed_record_menu_edit_ex(struct ed_widget_entry const *e, int record_bounds)
 {
 	struct ui_theme_menu_widget_edit *me;
 
@@ -1038,23 +1172,31 @@ static void ed_record_menu_edit(struct ed_widget_entry const *e)
 	me = ui_theme_menu_edit_get_mut(e->widget_id);
 	if (!me)
 		return;
-	me->has_left = 1;
-	me->left = e->bounds.x0;
-	me->has_top = 1;
-	me->top = e->bounds.y0;
-	me->has_width = 1;
-	me->width = (long)(e->bounds.x1 - e->bounds.x0);
-	me->has_height = 1;
-	me->height = (long)(e->bounds.y1 - e->bounds.y0);
+	if (record_bounds)
+	{
+		me->has_left = 1;
+		me->left = e->bounds.x0;
+		me->has_top = 1;
+		me->top = e->bounds.y0;
+		me->has_width = 1;
+		me->width = (long)(e->bounds.x1 - e->bounds.x0);
+		me->has_height = 1;
+		me->height = (long)(e->bounds.y1 - e->bounds.y0);
+	}
 	if (!e->is_root_screen)
 	{
 		me->has_x = 1;
-		me->x = e->x_off;
+		me->x = (short)(e->x_off - e->parent_x_off);
 		me->has_y = 1;
-		me->y = e->y_off;
+		me->y = (short)(e->y_off - e->parent_y_off);
 	}
 	me->has_hidden = 1;
 	me->hidden = e->visible ? 0 : 1;
+}
+
+static void ed_record_menu_edit(struct ed_widget_entry const *e)
+{
+	ed_record_menu_edit_ex(e, 1);
 }
 
 static void ed_resize_menu_widget(struct ed_widget_entry *e, short dl, short dt, short dr, short db)
@@ -1187,7 +1329,7 @@ static void ed_nudge_selected(short dx, short dy, int resize_mode)
 				e->x_off = (short)(e->x_off + dx);
 				e->y_off = (short)(e->y_off + dy);
 				ui_widget_live_apply(e->inst, e->x_off, e->y_off, e->visible, NULL, NULL);
-				ed_record_menu_edit(e);
+				ed_record_menu_edit_ex(e, 0);
 			}
 		}
 	}
@@ -1621,6 +1763,11 @@ static void ed_execute_button(int act, int in_menu)
 		s_toolbar_bottom = !s_toolbar_bottom;
 		ed_set_status(s_toolbar_bottom ? "TOOLBAR DOCKED AT BOTTOM (HEADERS UNCOVERED)" : "TOOLBAR DOCKED AT TOP");
 	}
+	else if (act == _ed_act_mc_toggle)
+	{
+		s_mc_panel_open = !s_mc_panel_open;
+		ed_set_status(s_mc_panel_open ? "MAP CARD PANEL SHOWN" : "MAP CARD PANEL HIDDEN");
+	}
 	else if (act == _ed_act_undo)
 	{
 		ed_undo_pop();
@@ -1773,7 +1920,16 @@ static void ed_execute_button(int act, int in_menu)
 			}
 			else
 			{
-				int bidx = ed_find_active_blob(e->widget_id);
+				int bidx = -1;
+				if (ed_is_multiframe_menu_widget(e))
+				{
+					char bkey[160];
+					ed_menu_bmp_blob_key(e->bmp_name,
+						(e->bmp_frame_index >= 0) ? e->bmp_frame_index : 0, bkey, sizeof(bkey));
+					bidx = ed_find_active_blob(bkey);
+				}
+				if (bidx < 0)
+					bidx = ed_find_active_blob(e->widget_id);
 				if (bidx >= 0 && bidx < s_png_blob_count && s_png_blobs[bidx].bytes)
 				{
 					png_sz = s_png_blobs[bidx].size;
@@ -1956,7 +2112,7 @@ static void ed_execute_button(int act, int in_menu)
 			{
 				e->x_off = (short)(e->x_off + dx);
 				ui_widget_live_apply(e->inst, e->x_off, e->y_off, e->visible, NULL, NULL);
-				ed_record_menu_edit(e);
+				ed_record_menu_edit_ex(e, 0);
 			}
 			ed_set_status(msgs[pick]);
 		}
@@ -1985,7 +2141,7 @@ static void ed_execute_button(int act, int in_menu)
 			{
 				e->visible = !e->visible;
 				ui_widget_live_apply(e->inst, e->x_off, e->y_off, e->visible, NULL, NULL);
-				ed_record_menu_edit(e);
+				ed_record_menu_edit_ex(e, 0);
 				ed_set_status(e->visible ? "WIDGET SHOWN" : "WIDGET HIDDEN");
 			}
 		}
@@ -2242,10 +2398,12 @@ int ui_live_editor_pointer(struct halo_ui_pointer const *pointer)
 				return 1;
 		}
 
-		if (in_menu && s_mc_panel_visible &&
-			cx >= ED_MC_X0 && cx <= ED_MC_X1 && cy >= ED_MC_Y0 && cy <= ED_MC_Y1)
+		if (in_menu && s_mc_panel_visible)
 		{
-			return 1;
+			short mcx0, mcy0, mcx1, mcy1;
+			ed_mc_panel_rect(&mcx0, &mcy0, &mcx1, &mcy1);
+			if (cx >= mcx0 && cx <= mcx1 && cy >= mcy0 && cy <= mcy1)
+				return 1;
 		}
 		s_mc_focus = 0;
 		s_mc_typing_undo_pushed = 0;
@@ -2303,6 +2461,7 @@ int ui_live_editor_pointer(struct halo_ui_pointer const *pointer)
 				s_drag_undo_pushed = 0;
 				s_drag_last_x = cx;
 				s_drag_last_y = cy;
+				return 1;
 			}
 		}
 		else
@@ -2331,7 +2490,7 @@ int ui_live_editor_pointer(struct halo_ui_pointer const *pointer)
 					s_drag_undo_pushed = 0;
 					s_drag_last_x = cx;
 					s_drag_last_y = cy;
-					break;
+					return 1;
 				}
 			}
 		}
@@ -2585,6 +2744,8 @@ void ui_live_editor_draw(void)
 			ed_add_btn(290, r2_y, 86,  19, align_lbl, _ed_act_align, font_idx, &cyan);
 			ed_add_btn(380, r2_y, 76,  19, "SNAP H", _ed_act_snap, font_idx, &cyan);
 			ed_add_btn(460, r2_y, 98,  19, sel_hidden ? "SHOW ITEM" : "HIDE ITEM", _ed_act_hide, font_idx, sel_hidden ? &gold : &white);
+			if (s_mc_id[0])
+				ed_add_btn(562, r2_y, 76, 19, s_mc_panel_open ? "HIDE CARD" : "MAP CARD", _ed_act_mc_toggle, font_idx, &gold);
 		}
 		else
 		{
@@ -2652,8 +2813,14 @@ void ui_live_editor_draw(void)
 	if (in_menu && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
 	{
 		struct ed_widget_entry const *sel = &s_widgets[s_selected_widget];
-		snprintf(info, sizeof(info), "THEME:%s%s | %s%s [%d,%d] | %s",
-			ui_theme_active_id(), dirty ? "*" : "", sel->widget_id, sel->visible ? "" : " [HIDDEN]",
+		char frame_tag[28] = "";
+		if (sel->bmp_frame_count > 1)
+			snprintf(frame_tag, sizeof(frame_tag), " [F %d/%d]",
+				(int)(sel->bmp_frame_index >= 0 ? sel->bmp_frame_index : 0) + 1,
+				(int)sel->bmp_frame_count);
+		snprintf(info, sizeof(info), "THEME:%s%s | %s%s%s [%d,%d] | %s",
+			ui_theme_active_id(), dirty ? "*" : "", sel->widget_id,
+			sel->visible ? "" : " [HIDDEN]", frame_tag,
 			(int)sel->x_off, (int)sel->y_off,
 			(system_milliseconds() < s_status_until) ? s_status_msg : "DRAG=MOVE CORNERS=RESIZE");
 	}
@@ -2681,16 +2848,15 @@ void ui_live_editor_draw(void)
 		if (menu_functions_get_selected_map_card_context(ctx_id, sizeof(ctx_id),
 			ctx_dname, sizeof(ctx_dname), ctx_ddesc, sizeof(ctx_ddesc), &ctx_pic))
 		{
+			short mcx0, mcy0, mcx1, mcy1;
 			struct ui_theme_map_card_override const *mc;
 			char hdr[80];
 			char name_disp[104];
 			char desc_disp[120];
 			char const *cur_name;
 			char const *cur_desc;
-			rectangle2d panel = { ED_MC_X0, ED_MC_Y0, ED_MC_X1, ED_MC_Y1 };
-			rectangle2d name_bg = { ED_MC_X0 + 6, ED_MC_Y0 + 22, ED_MC_X1 - 6, ED_MC_Y0 + 42 };
-			rectangle2d desc_bg = { ED_MC_X0 + 6, ED_MC_Y0 + 46, ED_MC_X1 - 6, ED_MC_Y0 + 108 };
 
+			ed_mc_panel_rect(&mcx0, &mcy0, &mcx1, &mcy1);
 			if (strcmp(s_mc_id, ctx_id) != 0)
 			{
 				snprintf(s_mc_id, sizeof(s_mc_id), "%s", ctx_id);
@@ -2700,53 +2866,60 @@ void ui_live_editor_draw(void)
 			snprintf(s_mc_def_name, sizeof(s_mc_def_name), "%s", ctx_dname);
 			snprintf(s_mc_def_desc, sizeof(s_mc_def_desc), "%s", ctx_ddesc);
 			s_mc_pic_widget = ctx_pic;
-			s_mc_panel_visible = 1;
 
-			mc = ui_theme_map_card_get(s_mc_id);
-			cur_name = (mc && mc->has_name) ? mc->display_name : s_mc_def_name;
-			cur_desc = (mc && mc->has_description) ? mc->description : s_mc_def_desc;
-
-			draw_quad(&panel, 0xEC061124UL);
-			ed_draw_outline(ED_MC_X0, ED_MC_Y0, ED_MC_X1, ED_MC_Y1, 1, 0xCC2896FFUL);
-			snprintf(hdr, sizeof(hdr), "MAP CARD [%s]%s", s_mc_id, mc ? " *" : "");
-			ed_draw_text(font_idx, (short)(ED_MC_X0 + 8), (short)(ED_MC_Y0 + 4),
-				(short)(ED_MC_X1 - 8), (short)(ED_MC_Y0 + 20), 0, mc ? &gold : &cyan, hdr);
-
-			/* Clickable Map Name Field */
-			draw_quad(&name_bg, s_mc_focus == 1 ? 0xE8163A66UL : 0xD00B1C36UL);
-			ed_draw_outline(name_bg.x0, name_bg.y0, name_bg.x1, name_bg.y1, 1,
-				s_mc_focus == 1 ? 0xFFFFCC33UL : 0x802896FFUL);
-			snprintf(name_disp, sizeof(name_disp), "NAME: %s%s", cur_name,
-				(s_mc_focus == 1 && ((system_milliseconds() / 400) & 1)) ? "_" : "");
-			ed_draw_text(font_idx, (short)(name_bg.x0 + 4), (short)(name_bg.y0 + 3),
-				(short)(name_bg.x1 - 4), name_bg.y1, 0, s_mc_focus == 1 ? &gold : &white, name_disp);
+			if (s_mc_panel_open)
 			{
-				struct ed_toolbar_btn *nb = (s_btn_count < ED_MAX_BTNS) ? &s_btns[s_btn_count++] : NULL;
-				if (nb) { nb->x0 = name_bg.x0; nb->y0 = name_bg.y0; nb->x1 = name_bg.x1; nb->y1 = name_bg.y1; nb->action = _ed_act_mc_name; }
-			}
+				rectangle2d panel = { mcx0, mcy0, mcx1, mcy1 };
+				rectangle2d name_bg = { (short)(mcx0 + 6), (short)(mcy0 + 22), (short)(mcx1 - 6), (short)(mcy0 + 42) };
+				rectangle2d desc_bg = { (short)(mcx0 + 6), (short)(mcy0 + 46), (short)(mcx1 - 6), (short)(mcy0 + 108) };
+				s_mc_panel_visible = 1;
 
-			/* Clickable Map Description Field */
-			draw_quad(&desc_bg, s_mc_focus == 2 ? 0xE8163A66UL : 0xD00B1C36UL);
-			ed_draw_outline(desc_bg.x0, desc_bg.y0, desc_bg.x1, desc_bg.y1, 1,
-				s_mc_focus == 2 ? 0xFFFFCC33UL : 0x802896FFUL);
-			{
-				size_t dlen = strlen(cur_desc);
-				char const *caret = (s_mc_focus == 2 && ((system_milliseconds() / 400) & 1)) ? "_" : "";
-				if (s_mc_focus == 2 && dlen > 94)
-					snprintf(desc_disp, sizeof(desc_disp), "DESC: ...%s%s", cur_desc + (dlen - 94), caret);
-				else
-					snprintf(desc_disp, sizeof(desc_disp), "DESC: %.102s%s", cur_desc, caret);
-			}
-			ed_draw_text(font_idx, (short)(desc_bg.x0 + 4), (short)(desc_bg.y0 + 4),
-				(short)(desc_bg.x1 - 4), (short)(desc_bg.y1 - 2), 0, s_mc_focus == 2 ? &gold : &white, desc_disp);
-			{
-				struct ed_toolbar_btn *db = (s_btn_count < ED_MAX_BTNS) ? &s_btns[s_btn_count++] : NULL;
-				if (db) { db->x0 = desc_bg.x0; db->y0 = desc_bg.y0; db->x1 = desc_bg.x1; db->y1 = desc_bg.y1; db->action = _ed_act_mc_desc; }
-			}
+				mc = ui_theme_map_card_get(s_mc_id);
+				cur_name = (mc && mc->has_name) ? mc->display_name : s_mc_def_name;
+				cur_desc = (mc && mc->has_description) ? mc->description : s_mc_def_desc;
 
-			ed_add_btn((short)(ED_MC_X0 + 6),   (short)(ED_MC_Y0 + 112), 68, 19, "IMPORT PIC", _ed_act_mc_import, font_idx, &cyan);
-			ed_add_btn((short)(ED_MC_X0 + 78),  (short)(ED_MC_Y0 + 112), 68, 19, "EXPORT PIC", _ed_act_mc_export, font_idx, &white);
-			ed_add_btn((short)(ED_MC_X0 + 150), (short)(ED_MC_Y0 + 112), 64, 19, "REVERT", _ed_act_mc_revert, font_idx, &gold);
+				draw_quad(&panel, 0xEC061124UL);
+				ed_draw_outline(mcx0, mcy0, mcx1, mcy1, 1, 0xCC2896FFUL);
+				snprintf(hdr, sizeof(hdr), "MAP CARD [%s]%s", s_mc_id, mc ? " *" : "");
+				ed_draw_text(font_idx, (short)(mcx0 + 8), (short)(mcy0 + 4),
+					(short)(mcx1 - 8), (short)(mcy0 + 20), 0, mc ? &gold : &cyan, hdr);
+
+				/* Clickable Map Name Field */
+				draw_quad(&name_bg, s_mc_focus == 1 ? 0xE8163A66UL : 0xD00B1C36UL);
+				ed_draw_outline(name_bg.x0, name_bg.y0, name_bg.x1, name_bg.y1, 1,
+					s_mc_focus == 1 ? 0xFFFFCC33UL : 0x802896FFUL);
+				snprintf(name_disp, sizeof(name_disp), "NAME: %s%s", cur_name,
+					(s_mc_focus == 1 && ((system_milliseconds() / 400) & 1)) ? "_" : "");
+				ed_draw_text(font_idx, (short)(name_bg.x0 + 4), (short)(name_bg.y0 + 3),
+					(short)(name_bg.x1 - 4), name_bg.y1, 0, s_mc_focus == 1 ? &gold : &white, name_disp);
+				{
+					struct ed_toolbar_btn *nb = (s_btn_count < ED_MAX_BTNS) ? &s_btns[s_btn_count++] : NULL;
+					if (nb) { nb->x0 = name_bg.x0; nb->y0 = name_bg.y0; nb->x1 = name_bg.x1; nb->y1 = name_bg.y1; nb->action = _ed_act_mc_name; }
+				}
+
+				/* Clickable Map Description Field */
+				draw_quad(&desc_bg, s_mc_focus == 2 ? 0xE8163A66UL : 0xD00B1C36UL);
+				ed_draw_outline(desc_bg.x0, desc_bg.y0, desc_bg.x1, desc_bg.y1, 1,
+					s_mc_focus == 2 ? 0xFFFFCC33UL : 0x802896FFUL);
+				{
+					size_t dlen = strlen(cur_desc);
+					char const *caret = (s_mc_focus == 2 && ((system_milliseconds() / 400) & 1)) ? "_" : "";
+					if (s_mc_focus == 2 && dlen > 94)
+						snprintf(desc_disp, sizeof(desc_disp), "DESC: ...%s%s", cur_desc + (dlen - 94), caret);
+					else
+						snprintf(desc_disp, sizeof(desc_disp), "DESC: %.102s%s", cur_desc, caret);
+				}
+				ed_draw_text(font_idx, (short)(desc_bg.x0 + 4), (short)(desc_bg.y0 + 4),
+					(short)(desc_bg.x1 - 4), (short)(desc_bg.y1 - 2), 0, s_mc_focus == 2 ? &gold : &white, desc_disp);
+				{
+					struct ed_toolbar_btn *db = (s_btn_count < ED_MAX_BTNS) ? &s_btns[s_btn_count++] : NULL;
+					if (db) { db->x0 = desc_bg.x0; db->y0 = desc_bg.y0; db->x1 = desc_bg.x1; db->y1 = desc_bg.y1; db->action = _ed_act_mc_desc; }
+				}
+
+				ed_add_btn((short)(mcx0 + 6),   (short)(mcy0 + 112), 68, 19, "IMPORT PIC", _ed_act_mc_import, font_idx, &cyan);
+				ed_add_btn((short)(mcx0 + 78),  (short)(mcy0 + 112), 68, 19, "EXPORT PIC", _ed_act_mc_export, font_idx, &white);
+				ed_add_btn((short)(mcx0 + 150), (short)(mcy0 + 112), 64, 19, "REVERT", _ed_act_mc_revert, font_idx, &gold);
+			}
 		}
 		else
 		{

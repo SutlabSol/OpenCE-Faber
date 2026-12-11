@@ -71,11 +71,11 @@ def _http_request(url: str, method: str = "GET", payload: dict | None = None) ->
 
 def test_source_invariants_and_version_bump():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.2.0"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.3.0"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
-    assert '\\"client_version\\": \\"3.2.0\\"' in stats_c or '"client_version": "3.2.0"' in stats_c
+    assert '\\"client_version\\": \\"3.3.0\\"' in stats_c or '"client_version": "3.3.0"' in stats_c
 
     png_h = (ROOT / "port/linux/src/png_decode.h").read_text(encoding="utf-8")
     png_c = (ROOT / "port/linux/src/png_decode.c").read_text(encoding="utf-8")
@@ -696,3 +696,45 @@ def test_v314_edit_profile_header_dock_hit_test_and_chief_camera():
         "!e->visible && !e->is_root_screen",
     ):
         assert tok in live_c, f"Missing v3.1.4 token {tok} in ui_live_editor.c"
+
+
+def test_v330_menu_faber_logo_init_and_offline_nameplate_cache():
+    mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
+    assert "long faber_tag = NONE;" in mf_c
+    assert "struct bitmap_data *faber_bmp = NULL;" in mf_c
+    assert "if (on_root_main_menu && faber_bmp)" in mf_c
+
+    hud_c = (ROOT / "port/linux/game/firefight_hud.c").read_text(encoding="utf-8")
+    np_blk = hud_c.split("static boolean ff_resolve_cosmetic_nameplate_png(", 1)[1].split(
+        "\n}\n", 1)[0]
+    assert "if (!fl_loader_is_hub_managed() && fl_loader_is_ready())" in np_blk
+    assert "fl_loader_is_signed_in()" not in np_blk
+
+
+def test_v330_per_frame_sequence_bitmap_and_editor_snapping_fixes():
+    menus_h = (ROOT / "port/linux/include/halo_menus.h").read_text(encoding="utf-8")
+    menu_files_c = (ROOT / "port/linux/src/menu_files.c").read_text(encoding="utf-8")
+    menu_tags_c = (ROOT / "port/linux/game/menu_tags.c").read_text(encoding="utf-8")
+    ui_widget_c = (ROOT / "source/interface/ui_widget.c").read_text(encoding="utf-8")
+    ui_theme_c = (ROOT / "port/linux/src/ui_theme.c").read_text(encoding="utf-8")
+    live_c = (ROOT / "port/linux/game/ui_live_editor.c").read_text(encoding="utf-8")
+
+    assert "int fit_bounds;" in menus_h
+    assert "fr->fit_bounds = 1;" in menu_files_c
+    assert "ui_widget_fit_bounds_bitmap_mark" in menu_tags_c
+    for tok in (
+        "ui_widget_fit_bounds_bitmap_mark",
+        "ui_widget_live_set_preview_png_frame",
+        "ui_widget_live_bitmap_info",
+        "ui_widget_live_parent_offset",
+    ):
+        assert tok in ui_widget_c, f"Missing v3.3.0 symbol {tok} in ui_widget.c"
+    assert "ui_theme_menu_bitmap_edit_get_mut" in ui_theme_c
+    for tok in (
+        "ed_normalize_widget_name(raw_bmp, e->bmp_name",
+        "_ed_undo_menu_bitmap_frame",
+        "_ed_act_mc_toggle",
+        "ed_mc_panel_rect",
+        "e->x_off - e->parent_x_off",
+    ):
+        assert tok in live_c, f"Missing v3.3.0 token {tok} in ui_live_editor.c"

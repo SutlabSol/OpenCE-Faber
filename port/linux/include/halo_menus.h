@@ -35,6 +35,7 @@ struct halo_menu_frame
 	long index;
 	long width, height;
 	long x, y;
+	int fit_bounds;
 };
 
 struct halo_menu_bitmap

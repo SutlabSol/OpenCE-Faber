@@ -17457,8 +17457,8 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 		short default_card_y1 = 40;
 		struct ui_theme_overlay_override const *ov_np = ui_theme_overlay_get("menu_nameplate");
 		struct ui_theme_overlay_override const *ov_logo = ui_theme_overlay_get("faber_logo");
-		long faber_tag;
-		struct bitmap_data *faber_bmp;
+		long faber_tag = NONE;
+		struct bitmap_data *faber_bmp = NULL;
 
 		if (np_corner == _np_corner_top_left)
 		{
@@ -17615,7 +17615,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				faber_bmp = (faber_tag != NONE) ? bitmap_group_try_and_get_bitmap(faber_tag, 0) : NULL;
 			}
 		}
-		if (faber_bmp)
+		if (on_root_main_menu && faber_bmp)
 		{
 			short logo_w = (ov_logo && ov_logo->has_w && ov_logo->w >= 24) ? ov_logo->w : (short)104;
 			short logo_h = (ov_logo && ov_logo->has_h && ov_logo->h >= 8) ? ov_logo->h : (short)18;

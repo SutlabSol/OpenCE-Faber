@@ -51,7 +51,7 @@ def test_launcher_modules_and_version_isolation_present():
     eng_h = _read("port/forge/include/forge_engine.h")
     net_h = _read("port/linux/game/network_distributed.h")
 
-    assert '#define FORGE_VERSION_STRING "3.2.0"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.3.0"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     for rel in (

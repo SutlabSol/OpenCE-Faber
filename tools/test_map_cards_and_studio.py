@@ -181,3 +181,41 @@ def test_companion_studio_map_cards_backup_and_zip_endpoints(tmp_path: Path) -> 
     assert 'sb_appendf(sb, "\\\\u%04X"' in ui_theme_c
     assert 'theme_snapshot_active_file("map_cards.toml", "map_cards.toml");' in ui_theme_c
     assert "is_relative_to(" in (ROOT / "tools/ui_theme_studio/server.py").read_text(encoding="utf-8")
+
+
+def test_v330_studio_extended_desc_all_widgets_and_relative_overlays(tmp_path: Path) -> None:
+    svc = studio_server.ThemeStudioService(tmp_path, ROOT / "port/assets")
+    default_menus = svc.get_menus("default")
+    all_widgets = default_menus["all_widgets"]
+    assert "main_menu/solo_level_select/solo_level_extended_desc" in all_widgets
+    assert "main_menu/solo_level_select/replay_level_right_pic" in all_widgets
+    sel_list = all_widgets["main_menu/solo_level_select/solo_level_select_list"]
+    assert sel_list["description"] == "main_menu/solo_level_select/solo_level_extended_desc"
+
+    base_pic = dict(all_widgets["main_menu/solo_level_select/replay_level_right_pic"])
+    svc.create_theme("studio_v330", "Studio v330")
+    svc.save_menu_overrides("studio_v330", [
+        {
+            "widget": "main_menu/solo_level_select/replay_level_right_pic",
+            "x": 24,
+            "y": 16,
+            "width": 180,
+            "height": 140,
+        }
+    ])
+    custom_menus = svc.get_menus("studio_v330")
+    after_pic = custom_menus["all_widgets"]["main_menu/solo_level_select/replay_level_right_pic"]
+    assert (after_pic["left"], after_pic["top"], after_pic["width"], after_pic["height"]) == (
+        base_pic["left"], base_pic["top"], base_pic["width"], base_pic["height"]
+    )
+    ov_by_w = {o["widget"]: o for o in custom_menus["overrides"] if o.get("widget")}
+    assert ov_by_w["main_menu/solo_level_select/replay_level_right_pic"]["x"] == "24"
+    assert ov_by_w["main_menu/solo_level_select/replay_level_right_pic"]["width"] == "180"
+
+    overlays = svc.get_overlays("default")["elements"]
+    ov_by_id = {e["id"]: e for e in overlays}
+    for oid in ("menu_nameplate", "faber_logo", "profile_edit_header"):
+        assert oid in ov_by_id
+        assert ov_by_id[oid].get("relative_offset") is True
+        assert isinstance(ov_by_id[oid].get("default_rect"), list)
+        assert len(ov_by_id[oid]["default_rect"]) == 4

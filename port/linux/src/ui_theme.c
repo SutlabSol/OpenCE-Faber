@@ -2270,6 +2270,97 @@ void ui_theme_menu_edit_restore(char const *widget_name, int had_entry, struct u
 		s_menu_edits[s_menu_edit_count++] = *snapshot;
 }
 
+struct ui_theme_menu_widget_edit const *ui_theme_menu_bitmap_edit_find_const(char const *bitmap_name, long frame)
+{
+	long i;
+
+	if (!bitmap_name || !*bitmap_name)
+		return NULL;
+	for (i = 0; i < s_menu_edit_count; i++)
+	{
+		long f = s_menu_edits[i].has_frame ? s_menu_edits[i].frame : 0;
+
+		if (!s_menu_edits[i].widget[0] &&
+			!strcmp(s_menu_edits[i].bitmap, bitmap_name) &&
+			f == frame)
+		{
+			return &s_menu_edits[i];
+		}
+	}
+	return NULL;
+}
+
+struct ui_theme_menu_widget_edit *ui_theme_menu_bitmap_edit_get_mut(char const *bitmap_name, long frame)
+{
+	long i;
+	struct ui_theme_menu_widget_edit *slot;
+
+	if (!bitmap_name || !*bitmap_name)
+		return NULL;
+	for (i = 0; i < s_menu_edit_count; i++)
+	{
+		long f = s_menu_edits[i].has_frame ? s_menu_edits[i].frame : 0;
+
+		if (!s_menu_edits[i].widget[0] &&
+			!strcmp(s_menu_edits[i].bitmap, bitmap_name) &&
+			f == frame)
+		{
+			return &s_menu_edits[i];
+		}
+	}
+	if (s_menu_edit_count >= UI_THEME_MAX_MENU_OVERRIDES)
+		return NULL;
+	slot = &s_menu_edits[s_menu_edit_count++];
+	memset(slot, 0, sizeof(*slot));
+	slot->widget[0] = '\0';
+	slot->has_bitmap = 1;
+	copy_str(slot->bitmap, sizeof(slot->bitmap), bitmap_name);
+	slot->has_frame = 1;
+	slot->frame = frame;
+	return slot;
+}
+
+void ui_theme_menu_bitmap_edit_restore(
+	char const *bitmap_name,
+	long frame,
+	int had_entry,
+	struct ui_theme_menu_widget_edit const *snapshot)
+{
+	long i;
+	long idx = -1;
+
+	if (!bitmap_name || !*bitmap_name)
+		return;
+	for (i = 0; i < s_menu_edit_count; i++)
+	{
+		long f = s_menu_edits[i].has_frame ? s_menu_edits[i].frame : 0;
+
+		if (!s_menu_edits[i].widget[0] &&
+			!strcmp(s_menu_edits[i].bitmap, bitmap_name) &&
+			f == frame)
+		{
+			idx = i;
+			break;
+		}
+	}
+	if (!had_entry)
+	{
+		if (idx >= 0)
+		{
+			for (i = idx; i + 1 < s_menu_edit_count; i++)
+				s_menu_edits[i] = s_menu_edits[i + 1];
+			s_menu_edit_count--;
+		}
+		return;
+	}
+	if (!snapshot)
+		return;
+	if (idx >= 0)
+		s_menu_edits[idx] = *snapshot;
+	else if (s_menu_edit_count < UI_THEME_MAX_MENU_OVERRIDES)
+		s_menu_edits[s_menu_edit_count++] = *snapshot;
+}
+
 static void theme_snapshot_backup_file(char const *theme_dir, char const *rel_src, char const *backup_name)
 {
 	char src[1200], dst[1200];

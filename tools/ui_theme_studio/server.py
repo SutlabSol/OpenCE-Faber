@@ -122,6 +122,9 @@ DEFAULT_OVERLAY_ELEMENTS = [
     {"id": "theater_bar", "anchor": "center", "x": 160, "y": 16, "width": 320, "height": 28, "scale": 1.0, "side": "", "bg_color": "", "border_color": "", "text_color": "", "visible": True},
     {"id": "armor_showcase", "anchor": "center", "x": 360, "y": 80, "width": 220, "height": 340, "scale": 1.0, "side": "", "bg_color": "", "border_color": "", "text_color": "", "visible": True},
     {"id": "overlay_menu", "anchor": "top_left", "x": 0, "y": 0, "width": 200, "height": 480, "scale": 1.0, "side": "left", "bg_color": "", "border_color": "", "text_color": "", "visible": True},
+    {"id": "menu_nameplate", "anchor": "top_right", "x": 0, "y": 0, "width": 168, "height": 34, "scale": 1.0, "side": "", "bg_color": "", "border_color": "", "text_color": "", "visible": True, "relative_offset": True, "default_rect": [460, 6, 168, 34]},
+    {"id": "faber_logo", "anchor": "top_right", "x": 0, "y": 0, "width": 104, "height": 18, "scale": 1.0, "side": "", "bg_color": "", "border_color": "", "text_color": "", "visible": True, "relative_offset": True, "default_rect": [524, 12, 104, 18]},
+    {"id": "profile_edit_header", "anchor": "top_left", "x": 0, "y": 0, "width": 340, "height": 34, "scale": 1.0, "side": "", "bg_color": "", "border_color": "", "text_color": "", "visible": True, "relative_offset": True, "default_rect": [35, 11, 340, 34]},
 ]
 
 FORGE_AREAS = [
@@ -598,6 +601,7 @@ class ThemeStudioService:
                     "png": w.attrib.get("png", ""),
                     "color": w.attrib.get("color", "#FF2896FF"),
                     "text": w.attrib.get("text", ""),
+                    "description": w.attrib.get("description", ""),
                     "hidden": w.attrib.get("hidden", "false").lower() in ("true", "1"),
                     "children": [],
                 }
@@ -608,22 +612,10 @@ class ThemeStudioService:
                         "y": int(ch.attrib.get("y", 0) or 0),
                     })
                 if wname in widget_overrides:
-                    ov = widget_overrides[wname]
-                    for attr in ("left", "top", "width", "height"):
-                        if attr in ov:
-                            item[attr] = int(ov[attr])
-                    if "x" in ov:
-                        item["x_off"] = int(ov["x"])
-                    if "y" in ov:
-                        item["y_off"] = int(ov["y"])
-                    for s_attr in ("bitmap", "png", "color"):
-                        if s_attr in ov:
-                            item[s_attr] = ov[s_attr]
-                    if "hidden" in ov:
-                        item["hidden"] = ov["hidden"].lower() in ("true", "1")
                     item["overridden"] = True
 
-                preview_png = item["png"]
+                ov_png = widget_overrides.get(wname, {}).get("png", "")
+                preview_png = ov_png or item["png"]
                 if not preview_png and item["bitmap"] in bitmap_catalog:
                     frs = bitmap_catalog[item["bitmap"]]["frames"]
                     if frs and frs[0].get("png"):
@@ -645,6 +637,7 @@ class ThemeStudioService:
         ]
         return {
             "screens": screens,
+            "all_widgets": all_widgets_by_name,
             "overrides": list(widget_overrides.values()),
             "bitmap_overrides": list(bitmap_overrides.values()),
             "bitmaps": list(bitmap_catalog.values()),

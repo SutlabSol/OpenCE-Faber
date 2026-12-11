@@ -4871,12 +4871,15 @@ boolean ui_widget_live_info(
 struct ui_live_preview_slot
 {
 	long def_tag_index;
+	short frame_index;
 	struct bitmap_data bitmap;
 	boolean active;
 };
 static struct ui_live_preview_slot s_live_previews[MAXIMUM_UI_LIVE_PREVIEWS];
 static struct ui_widget_definition const *s_fit_bounds_defs[MAXIMUM_UI_FIT_BOUNDS_DEFS];
 static long s_fit_bounds_count = 0;
+static struct bitmap_data const *s_fit_bounds_bmps[MAXIMUM_UI_FIT_BOUNDS_DEFS];
+static long s_fit_bounds_bmp_count = 0;
 static struct ui_widget_definition const *s_theme_hidden_defs[MAXIMUM_UI_FIT_BOUNDS_DEFS];
 static long s_theme_hidden_count = 0;
 
@@ -4937,19 +4940,38 @@ void ui_widget_theme_hidden_set(
 	}
 }
 
-static struct bitmap_data *ui_widget_live_find_preview(
-	long def_tag_index)
+static struct bitmap_data *ui_widget_live_find_preview_frame(
+	long def_tag_index,
+	short frame_index)
 {
 	long i;
 
 	if (def_tag_index == NONE)
 		return NULL;
+	if (frame_index >= 0)
+	{
+		for (i = 0; i < MAXIMUM_UI_LIVE_PREVIEWS; i++)
+		{
+			if (s_live_previews[i].active &&
+				s_live_previews[i].def_tag_index == def_tag_index &&
+				s_live_previews[i].frame_index == frame_index)
+				return &s_live_previews[i].bitmap;
+		}
+	}
 	for (i = 0; i < MAXIMUM_UI_LIVE_PREVIEWS; i++)
 	{
-		if (s_live_previews[i].active && s_live_previews[i].def_tag_index == def_tag_index)
+		if (s_live_previews[i].active &&
+			s_live_previews[i].def_tag_index == def_tag_index &&
+			s_live_previews[i].frame_index < 0)
 			return &s_live_previews[i].bitmap;
 	}
 	return NULL;
+}
+
+static struct bitmap_data *ui_widget_live_find_preview(
+	long def_tag_index)
+{
+	return ui_widget_live_find_preview_frame(def_tag_index, -1);
 }
 
 void ui_widget_live_clear_all_previews(
@@ -4984,13 +5006,36 @@ void ui_widget_live_clear_preview_png(
 				halo_menus_art_unregister(s_live_previews[i].bitmap.hardware_format);
 			rasterizer_bitmap_delete(&s_live_previews[i].bitmap);
 			csmemset(&s_live_previews[i], 0, sizeof(s_live_previews[i]));
+		}
+	}
+}
+
+void ui_widget_live_clear_preview_png_frame(
+	struct widget_instance *w,
+	short frame_index)
+{
+	long i;
+
+	if (!w || w->definition_tag_index == NONE)
+		return;
+	for (i = 0; i < MAXIMUM_UI_LIVE_PREVIEWS; i++)
+	{
+		if (s_live_previews[i].active &&
+			s_live_previews[i].def_tag_index == w->definition_tag_index &&
+			s_live_previews[i].frame_index == frame_index)
+		{
+			if (s_live_previews[i].bitmap.hardware_format)
+				halo_menus_art_unregister(s_live_previews[i].bitmap.hardware_format);
+			rasterizer_bitmap_delete(&s_live_previews[i].bitmap);
+			csmemset(&s_live_previews[i], 0, sizeof(s_live_previews[i]));
 			break;
 		}
 	}
 }
 
-boolean ui_widget_live_set_preview_png(
+boolean ui_widget_live_set_preview_png_frame(
 	struct widget_instance *w,
+	short frame_index,
 	unsigned char const *png_data,
 	unsigned long png_size,
 	unsigned long width,
@@ -5005,7 +5050,9 @@ boolean ui_widget_live_set_preview_png(
 		return FALSE;
 	for (i = 0; i < MAXIMUM_UI_LIVE_PREVIEWS; i++)
 	{
-		if (s_live_previews[i].active && s_live_previews[i].def_tag_index == w->definition_tag_index)
+		if (s_live_previews[i].active &&
+			s_live_previews[i].def_tag_index == w->definition_tag_index &&
+			s_live_previews[i].frame_index == frame_index)
 		{
 			free_idx = i;
 			break;
@@ -5040,16 +5087,33 @@ boolean ui_widget_live_set_preview_png(
 			return FALSE;
 		}
 		slot->def_tag_index = w->definition_tag_index;
+		slot->frame_index = frame_index;
 		slot->active = TRUE;
 	}
 	slot->bitmap.width = (short)PIN((long)width, 1L, 4096L);
 	slot->bitmap.height = (short)PIN((long)height, 1L, 4096L);
-	snprintf(png_key, sizeof(png_key), "live_preview/w_%ld.png", slot->def_tag_index);
+	if (frame_index >= 0)
+		snprintf(png_key, sizeof(png_key), "live_preview/w_%ld_f_%d.png", slot->def_tag_index, (int)frame_index);
+	else
+		snprintf(png_key, sizeof(png_key), "live_preview/w_%ld.png", slot->def_tag_index);
 	halo_menus_art_register_bytes(slot->bitmap.hardware_format, png_key, png_data, png_size);
-	def = ui_widget_definition_get(w->definition_tag_index);
-	if (def)
-		ui_widget_fit_bounds_mark(def);
+	if (frame_index < 0)
+	{
+		def = ui_widget_definition_get(w->definition_tag_index);
+		if (def)
+			ui_widget_fit_bounds_mark(def);
+	}
 	return TRUE;
+}
+
+boolean ui_widget_live_set_preview_png(
+	struct widget_instance *w,
+	unsigned char const *png_data,
+	unsigned long png_size,
+	unsigned long width,
+	unsigned long height)
+{
+	return ui_widget_live_set_preview_png_frame(w, -1, png_data, png_size, width, height);
 }
 
 void const *ui_widget_live_get_bitmap_texture(
@@ -5065,7 +5129,7 @@ void const *ui_widget_live_get_bitmap_texture(
 	if (out_h) *out_h = 0;
 	if (!w || w->definition_tag_index == NONE)
 		return NULL;
-	live = ui_widget_live_find_preview(w->definition_tag_index);
+	live = ui_widget_live_find_preview_frame(w->definition_tag_index, w->animation.current_frame_index);
 	if (live && live->hardware_format)
 	{
 		if (out_w) *out_w = live->width;
@@ -5086,6 +5150,51 @@ void const *ui_widget_live_get_bitmap_texture(
 	return bmp->hardware_format;
 }
 
+boolean ui_widget_live_bitmap_info(
+	struct widget_instance *w,
+	char *out_bmp_name,
+	unsigned long out_bmp_cap,
+	short *out_frame_index,
+	short *out_frame_count)
+{
+	struct ui_widget_definition *def;
+	struct bitmap_group *bg;
+	char const *bname;
+
+	if (out_bmp_name && out_bmp_cap > 0)
+		out_bmp_name[0] = '\0';
+	if (out_frame_index)
+		*out_frame_index = 0;
+	if (out_frame_count)
+		*out_frame_count = 0;
+	if (!w || w->definition_tag_index == NONE)
+		return FALSE;
+	def = ui_widget_definition_get(w->definition_tag_index);
+	if (!def || def->background_bitmap.index == NONE)
+		return FALSE;
+	bname = tag_get_name(def->background_bitmap.index);
+	if (out_bmp_name && out_bmp_cap > 0 && bname)
+		snprintf(out_bmp_name, (size_t)out_bmp_cap, "%s", bname);
+	bg = bitmap_group_get(def->background_bitmap.index);
+	if (out_frame_count)
+		*out_frame_count = bg ? (short)bg->bitmaps.count : 0;
+	if (out_frame_index)
+		*out_frame_index = w->animation.current_frame_index;
+	return (bname != NULL);
+}
+
+void ui_widget_live_parent_offset(
+	struct widget_instance *w,
+	short *out_px,
+	short *out_py)
+{
+	/* Loader accumulates parent->horizontal_offset once into immediate child->horizontal_offset */
+	struct widget_instance *p = w ? w->parent : NULL;
+
+	if (out_px) *out_px = p ? p->horizontal_offset : 0;
+	if (out_py) *out_py = p ? p->vertical_offset : 0;
+}
+
 struct widget_instance *ui_widget_live_extended_description(
 	struct widget_instance *w)
 {
@@ -5101,6 +5210,7 @@ void ui_widget_fit_bounds_clear(
 {
 	ui_widget_live_clear_all_previews();
 	s_fit_bounds_count = 0;
+	s_fit_bounds_bmp_count = 0;
 	s_theme_hidden_count = 0;
 }
 
@@ -5120,6 +5230,22 @@ void ui_widget_fit_bounds_mark(
 		s_fit_bounds_defs[s_fit_bounds_count++] = def;
 }
 
+void ui_widget_fit_bounds_bitmap_mark(
+	struct bitmap_data const *bmp)
+{
+	long i;
+
+	if (!bmp)
+		return;
+	for (i = 0; i < s_fit_bounds_bmp_count; i++)
+	{
+		if (s_fit_bounds_bmps[i] == bmp)
+			return;
+	}
+	if (s_fit_bounds_bmp_count < MAXIMUM_UI_FIT_BOUNDS_DEFS)
+		s_fit_bounds_bmps[s_fit_bounds_bmp_count++] = bmp;
+}
+
 static boolean ui_widget_fit_bounds_enabled(
 	struct ui_widget_definition const *def)
 {
@@ -5130,6 +5256,21 @@ static boolean ui_widget_fit_bounds_enabled(
 	for (i = 0; i < s_fit_bounds_count; i++)
 	{
 		if (s_fit_bounds_defs[i] == def)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static boolean ui_widget_fit_bounds_bitmap_enabled(
+	struct bitmap_data const *bmp)
+{
+	long i;
+
+	if (!bmp)
+		return FALSE;
+	for (i = 0; i < s_fit_bounds_bmp_count; i++)
+	{
+		if (s_fit_bounds_bmps[i] == bmp)
 			return TRUE;
 	}
 	return FALSE;
@@ -8513,7 +8654,9 @@ static void widget_instance_render_recursive(
 	if (tag_preview_picture_shown)
 		custom_edition_picture = tag_preview_picture_shown;
 	{
-		struct bitmap_data *live_preview = ui_widget_live_find_preview(widget->definition_tag_index);
+		struct bitmap_data *live_preview = ui_widget_live_find_preview_frame(
+			widget->definition_tag_index,
+			frame_index);
 
 		if (live_preview)
 			bitmap = live_preview;
@@ -8546,10 +8689,12 @@ static void widget_instance_render_recursive(
 		/* (a split screen's too: the pause menu's dim of a half screen,
 		640x240, and of a quarter, 320x240, whose right edge is already the
 		quarter's: the 640 columns are centred in the screen) */
-		boolean has_live_preview = ui_widget_live_find_preview(widget->definition_tag_index) != NULL;
+		boolean has_live_preview =
+			ui_widget_live_find_preview_frame(widget->definition_tag_index, frame_index) != NULL;
 		boolean fit_bounds =
 			has_live_preview ||
 			ui_widget_fit_bounds_enabled(definition) ||
+			ui_widget_fit_bounds_bitmap_enabled(bitmap) ||
 			(bitmap_group && TEST_FLAG(bitmap_group->flags, _bitmap_group_ui_fit_bounds_bit));
 		boolean stock_fullscreen_rect =
 			bounds.x0 == 0 && bounds.y0 == 0 &&

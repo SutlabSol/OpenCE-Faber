@@ -1230,9 +1230,9 @@ static void apply_overrides(struct reader *reader)
 					{
 						struct halo_menu_frame *fr = &menus->frames[menus->bitmaps[i].first_frame + fidx];
 
-						if (ov->png) { fr->png = ov->png; fr->map = NULL; menus->bitmaps[i].fit_bounds = 1; }
-						if (ov->has_width && ov->width > 0) { fr->width = ov->width; menus->bitmaps[i].fit_bounds = 1; }
-						if (ov->has_height && ov->height > 0) { fr->height = ov->height; menus->bitmaps[i].fit_bounds = 1; }
+						if (ov->png) { fr->png = ov->png; fr->map = NULL; fr->fit_bounds = 1; }
+						if (ov->has_width && ov->width > 0) { fr->width = ov->width; fr->fit_bounds = 1; }
+						if (ov->has_height && ov->height > 0) { fr->height = ov->height; fr->fit_bounds = 1; }
 						if (ov->png) menu_frame_ensure_png_dims(fr, fr->png);
 					}
 					break;
@@ -1349,7 +1349,7 @@ static void apply_overrides(struct reader *reader)
 							struct halo_menu_frame *fr = &menus->frames[menus->bitmaps[bmatch].first_frame];
 							fr->png = ov->png;
 							fr->map = NULL;
-							menus->bitmaps[bmatch].fit_bounds = 1;
+							fr->fit_bounds = 1;
 							if (w->width > 0) fr->width = w->width;
 							if (w->height > 0) fr->height = w->height;
 							w->bitmap = menus->bitmaps[bmatch].name;
@@ -1421,7 +1421,7 @@ static void apply_overrides(struct reader *reader)
 						free(test_data);
 						fr->png = copy(bpath);
 						fr->map = NULL;
-						menus->bitmaps[i].fit_bounds = 1;
+						fr->fit_bounds = 1;
 						menu_frame_ensure_png_dims(fr, fr->png);
 					}
 					break;

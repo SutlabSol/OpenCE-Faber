@@ -3667,7 +3667,7 @@ static boolean ff_resolve_cosmetic_nameplate_png(short id, char *out_path, size_
 	}
 
 	/* 2. On-demand streamed cache via FaberOnlineLite.dll (%LOCALAPPDATA%\FaberOnline\cosmetics_cache\) */
-	if (!fl_loader_is_hub_managed() && fl_loader_is_ready() && fl_loader_is_signed_in())
+	if (!fl_loader_is_hub_managed() && fl_loader_is_ready())
 	{
 		if (fl_loader_get_cosmetic_png((int)id, out_path, cap) && out_path[0])
 		{

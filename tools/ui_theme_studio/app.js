@@ -7,6 +7,7 @@
     snapGrid: true,
     showOutlines: true,
     screens: [],
+    allWidgets: {},
     selectedScreenIdx: 0,
     menuOverrides: {}, // widgetName -> override dict
     bitmapOverrides: [], // [{bitmap, frame, png}]
@@ -103,6 +104,7 @@
     ]);
     state.manifest = manifest;
     state.screens = menus.screens || [];
+    state.allWidgets = menus.all_widgets || {};
     state.menuOverrides = {};
     for (const ov of menus.overrides || []) {
       if (ov.widget) state.menuOverrides[ov.widget] = ov;
@@ -402,23 +404,41 @@
   }
 
   function collectMenuPlacements(rootW, mapByName) {
-    const results = [{ w: rootW, baseX: 0, baseY: 0, isBackdrop: true }];
+    const results = [{ w: rootW, parentAccX: 0, parentAccY: 0, chX: 0, chY: 0, isBackdrop: true }];
     const visited = new Set([rootW.name]);
     function walk(parentW, accX, accY, depth) {
       if (depth > 4) return;
       for (const ch of parentW.children || []) {
         const cw = mapByName.get(ch.widget);
         if (!cw) continue;
-        const bx = accX + (ch.x || 0);
-        const by = accY + (ch.y || 0);
+        const cov = state.menuOverrides[cw.name] || {};
+        const chX = ch.x || 0;
+        const chY = ch.y || 0;
+        const effX = cov.x !== undefined ? Number(cov.x) : chX;
+        const effY = cov.y !== undefined ? Number(cov.y) : chY;
+        const bx = accX + effX;
+        const by = accY + effY;
         if (!visited.has(cw.name)) {
           visited.add(cw.name);
-          results.push({ w: cw, baseX: bx, baseY: by, isBackdrop: false });
+          results.push({ w: cw, parentAccX: accX, parentAccY: accY, chX, chY, isBackdrop: false });
         }
-        walk(cw, bx + (cw.left || 0), by + (cw.top || 0), depth + 1);
+        walk(cw, bx, by, depth + 1);
+      }
+      if (parentW.description) {
+        const dw = mapByName.get(parentW.description);
+        if (dw) {
+          const dov = state.menuOverrides[dw.name] || {};
+          const effX = dov.x !== undefined ? Number(dov.x) : 0;
+          const effY = dov.y !== undefined ? Number(dov.y) : 0;
+          if (!visited.has(dw.name)) {
+            visited.add(dw.name);
+            results.push({ w: dw, parentAccX: accX, parentAccY: accY, chX: 0, chY: 0, isBackdrop: false });
+          }
+          walk(dw, accX + effX, accY + effY, depth + 1);
+        }
       }
     }
-    walk(rootW, rootW.left || 0, rootW.top || 0, 0);
+    walk(rootW, 0, 0, 0);
     return results;
   }
 
@@ -431,7 +451,8 @@
       $("canvasModeLabel").textContent = "MENU CANVAS (640 x 480) - DRAG EDGES TO RESIZE";
       const sc = state.screens[state.selectedScreenIdx];
       if (!sc) return;
-      const mapByName = new Map(sc.widgets.map((w) => [w.name, w]));
+      const mapByName = new Map(Object.entries(state.allWidgets || {}));
+      for (const w of sc.widgets) mapByName.set(w.name, w);
       const rootW = mapByName.get(sc.screen) || sc.widgets[0];
       const placements = collectMenuPlacements(rootW, mapByName);
       for (const entry of placements) {
@@ -439,8 +460,10 @@
         const ov = state.menuOverrides[w.name] || {};
         const leftVal = ov.left !== undefined ? Number(ov.left) : (w.left || 0);
         const topVal = ov.top !== undefined ? Number(ov.top) : (w.top || 0);
-        const x = entry.baseX + leftVal;
-        const y = entry.baseY + topVal;
+        const ox = entry.isBackdrop ? 0 : (ov.x !== undefined ? Number(ov.x) : entry.chX);
+        const oy = entry.isBackdrop ? 0 : (ov.y !== undefined ? Number(ov.y) : entry.chY);
+        const x = entry.parentAccX + ox + leftVal;
+        const y = entry.parentAccY + oy + topVal;
         const width = ov.width !== undefined ? Number(ov.width) : w.width;
         const height = ov.height !== undefined ? Number(ov.height) : w.height;
         const png = ov.png || w.preview_png || w.png || "";
@@ -458,14 +481,24 @@
           onSelect: () => { state.selectedWidget = w.name; },
           onMove: (nx, ny) => {
             const cur = state.menuOverrides[w.name] || { widget: w.name };
-            cur.left = nx - entry.baseX;
-            cur.top = ny - entry.baseY;
+            if (entry.isBackdrop) {
+              cur.left = nx;
+              cur.top = ny;
+            } else {
+              cur.x = nx - entry.parentAccX - leftVal;
+              cur.y = ny - entry.parentAccY - topVal;
+            }
             state.menuOverrides[w.name] = cur;
           },
           onResize: (nx, ny, nw, nh) => {
             const cur = state.menuOverrides[w.name] || { widget: w.name };
-            cur.left = nx - entry.baseX;
-            cur.top = ny - entry.baseY;
+            if (entry.isBackdrop) {
+              cur.left = nx;
+              cur.top = ny;
+            } else {
+              cur.x = nx - entry.parentAccX - leftVal;
+              cur.y = ny - entry.parentAccY - topVal;
+            }
             cur.width = nw;
             cur.height = nh;
             state.menuOverrides[w.name] = cur;
@@ -587,16 +620,21 @@
     } else if (state.tab === "overlays") {
       $("canvasModeLabel").textContent = "OVERLAYS & SOCIAL CANVAS (640 x 480) - DRAG EDGES TO RESIZE";
       for (const el of state.overlayData.elements) {
+        const isRel = !!(el.relative_offset && Array.isArray(el.default_rect));
+        const dx0 = isRel ? el.default_rect[0] : 0;
+        const dy0 = isRel ? el.default_rect[1] : 0;
+        const dw = isRel ? el.default_rect[2] : 140;
+        const dh = isRel ? el.default_rect[3] : 50;
         stage.appendChild(makeBox({
           id: el.id,
-          x: el.x || 0, y: el.y || 0, w: el.width || 140, h: el.height || 50,
+          x: dx0 + (el.x || 0), y: dy0 + (el.y || 0), w: el.width || dw, h: el.height || dh,
           label: el.id,
           color: el.text_color,
           hidden: !el.visible,
           selected: state.selectedOverlayId === el.id,
           onSelect: () => { state.selectedOverlayId = el.id; },
-          onMove: (nx, ny) => { el.x = nx; el.y = ny; },
-          onResize: (nx, ny, nw, nh) => { el.x = nx; el.y = ny; el.width = nw; el.height = nh; },
+          onMove: (nx, ny) => { el.x = nx - dx0; el.y = ny - dy0; },
+          onResize: (nx, ny, nw, nh) => { el.x = nx - dx0; el.y = ny - dy0; el.width = nw; el.height = nh; },
         }));
       }
     } else if (state.tab === "forge") {
@@ -649,6 +687,10 @@
       body.innerHTML = `
         <div class="field"><label>Widget</label><input value="${ov.widget}" readonly /></div>
         <div class="field-row">
+          <div class="field"><label>Offset X</label><input id="inpX" type="number" value="${ov.x ?? ""}" /></div>
+          <div class="field"><label>Offset Y</label><input id="inpY" type="number" value="${ov.y ?? ""}" /></div>
+        </div>
+        <div class="field-row">
           <div class="field"><label>Left (X)</label><input id="inpLeft" type="number" value="${ov.left ?? ""}" /></div>
           <div class="field"><label>Top (Y)</label><input id="inpTop" type="number" value="${ov.top ?? ""}" /></div>
         </div>
@@ -663,6 +705,10 @@
       `;
       const sync = () => {
         const cur = state.menuOverrides[state.selectedWidget] || { widget: state.selectedWidget };
+        if ($("inpX").value !== "") cur.x = Number($("inpX").value);
+        else delete cur.x;
+        if ($("inpY").value !== "") cur.y = Number($("inpY").value);
+        else delete cur.y;
         if ($("inpLeft").value !== "") cur.left = Number($("inpLeft").value);
         if ($("inpTop").value !== "") cur.top = Number($("inpTop").value);
         if ($("inpW").value !== "") cur.width = Number($("inpW").value);
@@ -673,7 +719,7 @@
         state.menuOverrides[state.selectedWidget] = cur;
         renderCanvas();
       };
-      ["inpLeft", "inpTop", "inpW", "inpH", "inpCol", "inpPng", "inpHid"].forEach((id) => $(id).oninput = sync);
+      ["inpX", "inpY", "inpLeft", "inpTop", "inpW", "inpH", "inpCol", "inpPng", "inpHid"].forEach((id) => $(id).oninput = sync);
       $("btnResetWidget").onclick = () => { delete state.menuOverrides[state.selectedWidget]; renderAll(); };
       addUploadField(body, "menus/custom", (_, fname) => {
         const cur = state.menuOverrides[state.selectedWidget] || { widget: state.selectedWidget };

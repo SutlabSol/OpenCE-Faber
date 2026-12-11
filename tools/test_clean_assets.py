@@ -1,4 +1,4 @@
-"""Clean-room asset & provenance verification for FaberCE v3.2.0+."""
+"""Clean-room asset & provenance verification for FaberCE v3.3.0+."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ def _png_dims(path: Path) -> tuple[int, int]:
 
 def test_provenance_manifest_valid() -> None:
     prov = json.loads((ROOT / "ASSET_PROVENANCE.json").read_text(encoding="utf-8"))
-    assert prov["version"] == "3.2.0"
+    assert prov["version"] == "3.3.0"
     assert len(prov["assets"]) >= 7
 
 
