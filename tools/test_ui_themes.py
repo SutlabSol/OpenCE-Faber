@@ -71,11 +71,11 @@ def _http_request(url: str, method: str = "GET", payload: dict | None = None) ->
 
 def test_source_invariants_and_version_bump():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.1.0"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.2.0"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
-    assert '\\"client_version\\": \\"3.1.0\\"' in stats_c or '"client_version": "3.1.0"' in stats_c
+    assert '\\"client_version\\": \\"3.2.0\\"' in stats_c or '"client_version": "3.2.0"' in stats_c
 
     png_h = (ROOT / "port/linux/src/png_decode.h").read_text(encoding="utf-8")
     png_c = (ROOT / "port/linux/src/png_decode.c").read_text(encoding="utf-8")
@@ -672,3 +672,27 @@ def test_v2283_edit_profile_ok_commits_and_exits():
         "profile_list.step = PROFILE_STEP_SELECT;",
     ):
         assert expected in ok_blk
+
+
+def test_v314_edit_profile_header_dock_hit_test_and_chief_camera():
+    chief_c = (ROOT / "port/linux/game/menu_chief.c").read_text(encoding="utf-8")
+    assert "look_y = kit->centre.y;" in chief_c
+    assert "controlled ? 0.0f : kit->centre.y" not in chief_c
+
+    mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
+    assert 'ui_theme_overlay_get("profile_edit_header")' in mf_c
+    assert 'hud_theme_record_rect("profile_edit_header"' in mf_c
+    assert "ui_live_editor_profile_header_preview" in mf_c
+
+    live_c = (ROOT / "port/linux/game/ui_live_editor.c").read_text(encoding="utf-8")
+    for tok in (
+        '"profile_edit_header"',
+        "ui_live_editor_profile_header_preview",
+        "_ed_act_toggle_dock",
+        "s_toolbar_bottom",
+        '"BAR v"',
+        '"BAR ^"',
+        "e->visible && !e->is_root_screen",
+        "!e->visible && !e->is_root_screen",
+    ):
+        assert tok in live_c, f"Missing v3.1.4 token {tok} in ui_live_editor.c"

@@ -9003,6 +9003,10 @@ void render_ui_widgets(
 		faber_guide_draw(TRUE);
 		faber_credits_update();
 		faber_credits_draw();
+		{
+			extern void menu_functions_startup_join_draw(void);
+			menu_functions_startup_join_draw();
+		}
 	}
 
 	return;

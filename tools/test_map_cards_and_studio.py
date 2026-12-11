@@ -142,6 +142,42 @@ def test_companion_studio_map_cards_backup_and_zip_endpoints(tmp_path: Path) -> 
         _req(f"{base}/api/theme/studio_test/map-cards/a10", "DELETE")
         _, mc_del = _req(f"{base}/api/theme/studio_test/map-cards")
         assert {c["map_id"]: c for c in mc_del["cards"]}["a10"]["name"] == ""
+
+        # Reject corrupt ZIP cleanly with HTTP 400 and leave no partial directory
+        bad_b64 = base64.b64encode(b"not a real zip archive").decode("ascii")
+        try:
+            _req(f"{base}/api/themes/import-zip", "POST", {
+                "theme_id": "bad_corrupt_pack",
+                "data_base64": bad_b64,
+            })
+            assert False, "Expected HTTP 400 on corrupt ZIP"
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 400
+        assert not (svc.themes_root / "bad_corrupt_pack").exists()
+
+        # Reject path-traversal ZIP cleanly and roll back partial directory
+        trav_buf = io.BytesIO()
+        with zipfile.ZipFile(trav_buf, "w") as zf:
+            zf.writestr("theme.toml", 'name = "ok"\n')
+            zf.writestr("../escape.txt", "pwned")
+        try:
+            _req(f"{base}/api/themes/import-zip", "POST", {
+                "theme_id": "bad_trav_pack",
+                "data_base64": base64.b64encode(trav_buf.getvalue()).decode("ascii"),
+            })
+            assert False, "Expected HTTP 400 on path traversal ZIP"
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 400
+        assert not (svc.themes_root / "bad_trav_pack").exists()
+        assert not (svc.themes_root / "escape.txt").exists()
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+    # Check ui_theme.c safety & TOML control-char escaping hardening
+    ui_theme_c = (ROOT / "port/linux/src/ui_theme.c").read_text(encoding="utf-8")
+    assert "xml_buf_appendf(" in ui_theme_c
+    assert 'else if (ch == \'\\t\') sb_appendf(sb, "\\\\t");' in ui_theme_c
+    assert 'sb_appendf(sb, "\\\\u%04X"' in ui_theme_c
+    assert 'theme_snapshot_active_file("map_cards.toml", "map_cards.toml");' in ui_theme_c
+    assert "is_relative_to(" in (ROOT / "tools/ui_theme_studio/server.py").read_text(encoding="utf-8")

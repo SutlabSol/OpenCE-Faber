@@ -1,6 +1,7 @@
 """FaberCE v3.0.0 standalone decoupling, Lite SDK, SharedForge dual-path,
 and compiled C auto-migrator behavioral unit tests."""
 
+import hashlib
 import os
 import re
 import shutil
@@ -294,11 +295,155 @@ def test_v301_centralized_lite_cosmetics_and_dll_v320():
     np_dir = ROOT / "Faber_data/cosmetics/nameplates"
     assert not list(np_dir.rglob("*.fnp")) if np_dir.is_dir() else True
 
-    # 5. Bundled FaberOnlineLite.dll is v3.3.0 with faber_lite_query_api export
+    # 5. Bundled FaberOnlineLite.dll is v4.0.0 with faber_lite_query_api export
     dll_path = ROOT / "port/faberlite_sdk/bin/x86/FaberOnlineLite.dll"
     assert dll_path.is_file(), "Missing bundled FaberOnlineLite.dll"
     dll_bytes = dll_path.read_bytes()
     assert b"faber_lite_query_api" in dll_bytes
-    assert b"3.3.0" in dll_bytes
+    assert b"4.0.0" in dll_bytes
     if (FABER_SUITE / "build/windows/FaberOnlineLite.dll").is_file():
         assert dll_bytes == (FABER_SUITE / "build/windows/FaberOnlineLite.dll").read_bytes()
+
+
+def test_v311_startup_join_and_lite_dll_v400(tmp_path):
+    dll_path = ROOT / "port/faberlite_sdk/bin/x86/FaberOnlineLite.dll"
+    assert (
+        hashlib.sha256(dll_path.read_bytes()).hexdigest().upper()
+        == "C31D548437AF8BD33C21B2A9C910E6BB5ADB740E4BD2DE99806B770DB22F86C2"
+    )
+
+    p2p_h = _read("port/linux/src/p2p.h")
+    p2p_c = _read("port/linux/src/p2p.c")
+    assert "int p2p_join_invite_target_id(const char *text, unsigned char out_id[6]);" in p2p_h
+    assert "int p2p_join_invite_target_id(const char *text, unsigned char out_id[6])" in p2p_c
+
+    xnet_c = _read("port/linux/src/xnet.c")
+    for tok in (
+        "xnet_set_direct_join_target(",
+        "xnet_clear_direct_join_target(",
+        "xnet_get_direct_join_ip(",
+        "xnet_direct_join_target_responded(",
+        "posix_resolve_ipv4(",
+        "s_direct_join_ip != 0",
+        "s_direct_join_port",
+    ):
+        assert tok in xnet_c, f"Missing direct join token {tok} in xnet.c"
+
+    menu_c = _read("port/linux/game/menu_functions.c")
+    for tok in (
+        "menu_functions_startup_join_update(",
+        "menu_functions_startup_join_draw(",
+        'getenv("HALO_JOIN_INVITE")',
+        'getenv("HALO_JOIN_ADDR")',
+        'config_boolean("network.online")',
+        "input_key_is_down(_key_escape)",
+        "p2p_join_invite_target_id(",
+        "p2p_join_invite(",
+        "xnet_set_direct_join_target(",
+        "xnet_clear_direct_join_target(",
+        "xnet_direct_join_target_responded()",
+        "ui_widget_port_join(",
+        "PREVIEW_NAME",
+    ):
+        assert tok in menu_c, f"Missing startup join token {tok} in menu_functions.c"
+
+    ui_w_c = _read("source/interface/ui_widget.c")
+    assert "menu_functions_startup_join_draw();" in ui_w_c
+
+    main_c = _read("source/main/main.c")
+    assert "menu_functions_startup_join_update(main_globals.main_menu_scenario_loaded, main_globals.seconds_elapsed);" in main_c
+
+    net_c = _read("port/forge/src/forge_network.c")
+    assert '"!FP:%s"' in net_c
+    assert '"!FP:"' in net_c
+
+    # Compile and execute the direct-join IP/port/DNS parser extracted verbatim from xnet.c
+    clang = _find_clang()
+    assert clang is not None, "clang compiler not found for direct join parser unit test"
+
+    m_parse = re.search(
+        r"static int parse_ipv4\(const char \*text, const char \*end, unsigned long \*address\)\s*\{.*?\n\}",
+        xnet_c,
+        re.DOTALL,
+    )
+    m_set = re.search(
+        r"int xnet_set_direct_join_target\(const char \*addr_port\)\s*\{.*?\n\}\s*\n"
+        r"void xnet_clear_direct_join_target\(void\)\s*\{.*?\n\}\s*\n"
+        r"unsigned long xnet_get_direct_join_ip\(void\)\s*\{.*?\n\}\s*\n"
+        r"int xnet_direct_join_target_responded\(void\)\s*\{.*?\n\}",
+        xnet_c,
+        re.DOTALL,
+    )
+    assert m_parse and m_set, "Could not slice parse_ipv4 / xnet_set_direct_join_target from xnet.c"
+
+    harness_c = tmp_path / "test_xnet_direct.c"
+    exe_test = tmp_path / "test_xnet_direct.exe"
+    harness_c.write_text(
+        "#include <assert.h>\n"
+        "#include <stdio.h>\n"
+        "#include <string.h>\n"
+        "#ifndef INADDR_BROADCAST\n"
+        "#define INADDR_BROADCAST 0xFFFFFFFFUL\n"
+        "#endif\n"
+        "#define WSAAPI\n"
+        "typedef unsigned short u_short;\n"
+        "static unsigned long halo_ws_htonl(unsigned long v) {\n"
+        "    return ((v & 0xFFUL) << 24) | ((v & 0xFF00UL) << 8) |\n"
+        "           ((v & 0xFF0000UL) >> 8) | ((v & 0xFF000000UL) >> 24);\n"
+        "}\n"
+        "u_short WSAAPI halo_ws_htons(u_short v) {\n"
+        "    return (u_short)(((v & 0xFFU) << 8) | ((v & 0xFF00U) >> 8));\n"
+        "}\n"
+        "static unsigned long posix_resolve_ipv4(const char *host) {\n"
+        '    if (host && strcmp(host, "play.example.com") == 0)\n'
+        "        return halo_ws_htonl(0xCBD4002AUL); /* 203.212.0.42 */\n"
+        "    return 0;\n"
+        "}\n"
+        "static void platform_log(const char *fmt, ...) { (void)fmt; }\n"
+        "static unsigned long s_direct_join_ip = 0;\n"
+        "static unsigned short s_direct_join_port = 0;\n"
+        "static volatile int s_direct_join_responded = 0;\n"
+        + m_parse.group(0)
+        + "\n"
+        + m_set.group(0)
+        + "\n"
+        + """
+int main(void) {
+    assert(xnet_set_direct_join_target("127.0.0.1") == 1);
+    assert(xnet_get_direct_join_ip() == halo_ws_htonl(0x7F000001UL));
+    assert(s_direct_join_port == 0);
+    assert(xnet_direct_join_target_responded() == 0);
+
+    assert(xnet_set_direct_join_target("  192.168.1.50:2302  ") == 1);
+    assert(xnet_get_direct_join_ip() == halo_ws_htonl(0xC0A80132UL));
+    assert(s_direct_join_port == halo_ws_htons(2302));
+
+    assert(xnet_set_direct_join_target("[10.0.0.5]:3074") == 1);
+    assert(xnet_get_direct_join_ip() == halo_ws_htonl(0x0A000005UL));
+    assert(s_direct_join_port == halo_ws_htons(3074));
+
+    assert(xnet_set_direct_join_target("play.example.com:3074") == 1);
+    assert(xnet_get_direct_join_ip() == halo_ws_htonl(0xCBD4002AUL));
+    assert(s_direct_join_port == halo_ws_htons(3074));
+
+    assert(xnet_set_direct_join_target("bad host") == 0);
+    assert(xnet_set_direct_join_target("255.255.255.255:2302") == 0);
+    assert(xnet_set_direct_join_target("0.0.0.0") == 0);
+    assert(xnet_set_direct_join_target("192.168.1.50:0") == 0);
+    assert(xnet_set_direct_join_target("192.168.1.50:70000") == 0);
+    assert(xnet_set_direct_join_target("halo://join/abcdef") == 0);
+    assert(xnet_set_direct_join_target("") == 0);
+
+    xnet_clear_direct_join_target();
+    assert(xnet_get_direct_join_ip() == 0);
+    assert(xnet_direct_join_target_responded() == 0);
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    res = subprocess.run([clang, "-Wall", "-Wextra", str(harness_c), "-o", str(exe_test)], capture_output=True, text=True)
+    assert res.returncode == 0, f"clang failed: {res.stderr}"
+    run_res = subprocess.run([str(exe_test)], capture_output=True, text=True)
+    assert run_res.returncode == 0, f"direct join parser unit test failed rc={run_res.returncode}"
+

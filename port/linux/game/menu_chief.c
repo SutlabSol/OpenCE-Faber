@@ -1585,7 +1585,8 @@ boolean menu_chief_draw_loadout(
 	saved_rasterizer_frustum = global_window_parameters.frustum;
 
 	ui_off = (short)halo_screen_ui_offset_current();
-	look_y = controlled ? 0.0f : kit->centre.y;
+	/* Keep camera Y target consistent across Select Profile, Edit Profile, and Change Colour */
+	look_y = kit->centre.y;
 	{
 		struct ui_theme_overlay_override const *ov = ui_theme_overlay_get("armor_showcase");
 

@@ -3,7 +3,7 @@
  * Deduplicated Indexed Binary Xbox Tag Pack (FXBP v1)
  *
  * Replaces ~2.81 GB of uncompressed duplicate Xbox donor maps
- * (Faber_data/cached_tags/xbox_cache/*.map) with a compact, deduplicated,
+ * (Faber_data\cached_tags\xbox_cache\*.map) with a compact, deduplicated,
  * O(1)-indexed binary store (xbox_pack.idx + xbox_pack.bin) that speeds up
  * both Forge 3D Spawn Palette previews and runtime Xbox tag loading.
  */

@@ -1307,6 +1307,10 @@ static void pack_dedup_snd_blobs(
 	typedef char snd_pr_sz_chk[sizeof(struct sound_pitch_range) == 72u ? 1 : -1];
 	typedef char snd_pm_sz_chk[sizeof(struct sound_permutation) == 124u ? 1 : -1];
 	typedef char snd_pm_smp_off_chk[offsetof(struct sound_permutation, samples) == 0x40u ? 1 : -1];
+	(void)sizeof(snd_def_sz_chk);
+	(void)sizeof(snd_pr_sz_chk);
+	(void)sizeof(snd_pm_sz_chk);
+	(void)sizeof(snd_pm_smp_off_chk);
 #endif
 	int32_t pr_cnt, pr_i;
 	uint32_t pr_addr;

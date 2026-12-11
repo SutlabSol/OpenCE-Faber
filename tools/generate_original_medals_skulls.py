@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Clean-Room Original Arena Medals (38) & Modifier Skulls (45) Generator.
+Clean-Room Original Arena Medals (38) & Modifier Skulls (43) Generator.
 
 Renders crisp 96x96 RGBA icons via Edge Headless SVG->Canvas matching FaberCE's
 blue/bronze/silver/gold/crimson beveled palette (zero Halo 3/Reach/MCC assets)
@@ -44,8 +44,8 @@ SKULLS = [
     "catch", "confetti_party", "dropped", "efficient", "envy", "eye_patch",
     "famine", "floor_is_lava", "fog", "foreign", "ghost", "give_and_take",
     "grunt_birthday_party", "grunt_funeral", "iron", "johnny_ammo", "leadhead",
-    "lost", "m_rating", "malfunction", "mythic", "need_glasses", "option__0",
-    "option__1", "outbreak", "pinata", "protected", "recession", "rip_and_tear",
+    "lost", "m_rating", "malfunction", "mythic", "need_glasses",
+    "outbreak", "pinata", "protected", "recession", "rip_and_tear",
     "scarab", "sputnik", "streaking", "swarm", "thats_just_wrong", "thunderstorm",
     "tough_luck", "unlocked", "woe_is_me",
 ]
@@ -200,7 +200,7 @@ def skull_svg(name: str, idx: int) -> str:
     # Distinct faceted geometric cyber-skull (matches Board 2 Row 4)
     cranium_fill = "url(#s_steel)" if name in ("iron", "protected") else "url(#s_cyan)"
     rim_col = "#eab308" if name in ("mythic", "confetti_party", "grunt_birthday_party") else "#38bdf8"
-    if name == "locked" or name == "option__0":
+    if name == "locked":
         rim_col = "#64748b"
 
     base_medallion = (
@@ -253,7 +253,7 @@ def skull_svg(name: str, idx: int) -> str:
         prop = '<polygon points="18,28 32,36 24,42" fill="#f87171"/><polygon points="78,28 64,36 72,42" fill="#f87171"/>'
     elif name in ("floor_is_lava", "scarab"):
         prop = '<path d="M16,78 Q32,68 48,78 T80,78" fill="none" stroke="#fb923c" stroke-width="4" stroke-linecap="round"/>'
-    elif name == "unlocked" or name == "option__1":
+    elif name == "unlocked":
         prop = f'<polygon points="{_star(74, 22, 9, 4, 5)}" fill="#34d399"/>'
     else:
         # Distinct angular tactical collar/badge by deterministic index

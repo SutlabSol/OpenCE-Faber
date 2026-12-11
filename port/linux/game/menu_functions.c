@@ -6407,6 +6407,8 @@ boolean ui_widget_port_browse(struct widget_instance *widget, struct event_recor
 boolean ui_widget_port_open(struct widget_instance *widget, char const *name, boolean *widget_deleted);
 boolean network_game_client_advertised_game_in_progress(void *client, struct advertised_game *game);
 byte network_game_client_advertised_game_kind(void *client, struct advertised_game *game);
+boolean network_game_client_advertised_game_compatible(void *client, struct advertised_game const *game,
+	boolean tell);
 boolean network_game_client_advertised_game_dedicated(void *client, struct advertised_game *game);
 void network_game_client_tell_version(unsigned int theirs, boolean distributed);
 boolean ui_widget_port_join(struct widget_instance *widget, void *advertised_game, char const *lobby_name,
@@ -6420,6 +6422,15 @@ void network_game_server_port_set_cooperative_player_collisions(boolean player_c
 void network_game_server_port_set_cooperative_ally_friendly_fire(boolean ally_friendly_fire);
 void *global_network_game_client_get(void);
 void *global_network_game_server_get(void);
+boolean create_global_network_game_client(void);
+void dispose_global_network_game_client(void);
+void dispose_global_network_game_server(void);
+boolean bink_playback_in_progress(void);
+void bink_playback_stop(void);
+int xnet_set_direct_join_target(const char *addr_port);
+void xnet_clear_direct_join_target(void);
+unsigned long xnet_get_direct_join_ip(void);
+int xnet_direct_join_target_responded(void);
 boolean network_game_is_splitscreen_local(void);
 struct advertised_game *network_game_client_get_available_games(void *client);
 boolean network_game_client_advertised_game_is_valid(struct advertised_game *game);
@@ -17289,6 +17300,78 @@ static short menu_draw_wrapped_text(
 	return lines;
 }
 
+struct menu_custom_overlay_bmp_cache
+{
+	struct bitmap_data bmp;
+	int active;
+	unsigned long gen;
+	char path[128];
+};
+
+static struct bitmap_data *menu_resolve_custom_overlay_bitmap(
+	struct menu_custom_overlay_bmp_cache *cache,
+	char const *want_png,
+	char const *virtual_path)
+{
+	unsigned long cur_theme_gen = ui_theme_generation();
+
+	if (!cache)
+		return NULL;
+	if (!want_png)
+		want_png = "";
+	if (cache->active && (cache->gen != cur_theme_gen || strcmp(cache->path, want_png) != 0))
+	{
+		if (cache->bmp.hardware_format)
+			halo_menus_art_unregister(cache->bmp.hardware_format);
+		rasterizer_bitmap_delete(&cache->bmp);
+		memset(&cache->bmp, 0, sizeof(cache->bmp));
+		cache->active = 0;
+		cache->path[0] = 0;
+	}
+	if (!want_png[0])
+		return NULL;
+	if (!cache->active)
+	{
+		unsigned long psz = 0;
+		unsigned char *pdata = ui_theme_read_file(want_png, &psz);
+		if (!pdata && strncmp(want_png, "menus/", 6) != 0)
+		{
+			char alt[160];
+			snprintf(alt, sizeof(alt), "menus/%s", want_png);
+			pdata = ui_theme_read_file(alt, &psz);
+		}
+		if (pdata && psz >= 24 && memcmp(pdata, "\x89PNG\r\n\x1a\n", 8) == 0)
+		{
+			unsigned long pw = ((unsigned long)pdata[16] << 24) | ((unsigned long)pdata[17] << 16) |
+				((unsigned long)pdata[18] << 8) | (unsigned long)pdata[19];
+			unsigned long ph = ((unsigned long)pdata[20] << 24) | ((unsigned long)pdata[21] << 16) |
+				((unsigned long)pdata[22] << 8) | (unsigned long)pdata[23];
+			memset(&cache->bmp, 0, sizeof(cache->bmp));
+			cache->bmp.signature = BITMAP_GROUP_TAG;
+			cache->bmp.width = 4;
+			cache->bmp.height = 4;
+			cache->bmp.depth = 1;
+			cache->bmp.type = 0; /* _bitmap_type_2d */
+			cache->bmp.format = 11; /* _bitmap_format_a8r8g8b8 */
+			cache->bmp.flags = FLAG(0); /* _bitmap_has_power_of_two_dimensions_bit */
+			cache->bmp.tag_index = NONE;
+			cache->bmp.cache_block_index = NONE;
+			if (rasterizer_bitmap_new(&cache->bmp) && cache->bmp.hardware_format)
+			{
+				cache->bmp.width = (short)PIN((long)pw, 1L, 4096L);
+				cache->bmp.height = (short)PIN((long)ph, 1L, 4096L);
+				halo_menus_art_register_bytes(cache->bmp.hardware_format, virtual_path, pdata, psz);
+				cache->active = 1;
+				cache->gen = cur_theme_gen;
+				snprintf(cache->path, sizeof(cache->path), "%s", want_png);
+			}
+		}
+		if (pdata)
+			free(pdata);
+	}
+	return cache->active ? &cache->bmp : NULL;
+}
+
 void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 {
 	struct widget_instance *screen = (struct widget_instance *)active_widget;
@@ -17517,68 +17600,14 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			if (on_root_main_menu)
 		{
 			extern struct bitmap_data *ui_live_editor_faber_logo_preview(void);
-			static struct bitmap_data s_faber_logo_custom;
-			static int s_faber_logo_custom_active = 0;
-			static unsigned long s_faber_logo_custom_gen = 0;
-			static char s_faber_logo_custom_path[128];
-			unsigned long cur_theme_gen = ui_theme_generation();
+			static struct menu_custom_overlay_bmp_cache s_faber_logo_custom;
 			char const *want_png = (ov_logo && ov_logo->png[0]) ? ov_logo->png : "";
 
-			if (s_faber_logo_custom_active &&
-				(s_faber_logo_custom_gen != cur_theme_gen || strcmp(s_faber_logo_custom_path, want_png) != 0))
-			{
-				if (s_faber_logo_custom.hardware_format)
-					halo_menus_art_unregister(s_faber_logo_custom.hardware_format);
-				rasterizer_bitmap_delete(&s_faber_logo_custom);
-				memset(&s_faber_logo_custom, 0, sizeof(s_faber_logo_custom));
-				s_faber_logo_custom_active = 0;
-				s_faber_logo_custom_path[0] = 0;
-			}
 			faber_bmp = ui_live_editor_faber_logo_preview();
-			if (!faber_bmp && want_png[0])
+			if (!faber_bmp)
 			{
-				if (!s_faber_logo_custom_active)
-				{
-					unsigned long psz = 0;
-					unsigned char *pdata = ui_theme_read_file(want_png, &psz);
-					if (!pdata && strncmp(want_png, "menus/", 6) != 0)
-					{
-						char alt[160];
-						snprintf(alt, sizeof(alt), "menus/%s", want_png);
-						pdata = ui_theme_read_file(alt, &psz);
-					}
-					if (pdata && psz >= 24 && memcmp(pdata, "\x89PNG\r\n\x1a\n", 8) == 0)
-					{
-						unsigned long pw = ((unsigned long)pdata[16] << 24) | ((unsigned long)pdata[17] << 16) |
-							((unsigned long)pdata[18] << 8) | (unsigned long)pdata[19];
-						unsigned long ph = ((unsigned long)pdata[20] << 24) | ((unsigned long)pdata[21] << 16) |
-							((unsigned long)pdata[22] << 8) | (unsigned long)pdata[23];
-						memset(&s_faber_logo_custom, 0, sizeof(s_faber_logo_custom));
-						s_faber_logo_custom.signature = BITMAP_GROUP_TAG;
-						s_faber_logo_custom.width = 4;
-						s_faber_logo_custom.height = 4;
-						s_faber_logo_custom.depth = 1;
-						s_faber_logo_custom.type = 0; /* _bitmap_type_2d */
-						s_faber_logo_custom.format = 11; /* _bitmap_format_a8r8g8b8 */
-						s_faber_logo_custom.flags = FLAG(0); /* _bitmap_has_power_of_two_dimensions_bit */
-						s_faber_logo_custom.tag_index = NONE;
-						s_faber_logo_custom.cache_block_index = NONE;
-						if (rasterizer_bitmap_new(&s_faber_logo_custom) && s_faber_logo_custom.hardware_format)
-						{
-							s_faber_logo_custom.width = (short)PIN((long)pw, 1L, 4096L);
-							s_faber_logo_custom.height = (short)PIN((long)ph, 1L, 4096L);
-							halo_menus_art_register_bytes(s_faber_logo_custom.hardware_format,
-								"live_preview/faber_logo_saved.png", pdata, psz);
-							s_faber_logo_custom_active = 1;
-							s_faber_logo_custom_gen = cur_theme_gen;
-							snprintf(s_faber_logo_custom_path, sizeof(s_faber_logo_custom_path), "%s", want_png);
-						}
-					}
-					if (pdata)
-						free(pdata);
-				}
-				if (s_faber_logo_custom_active)
-					faber_bmp = &s_faber_logo_custom;
+				faber_bmp = menu_resolve_custom_overlay_bitmap(
+					&s_faber_logo_custom, want_png, "live_preview/faber_logo_saved.png");
 			}
 			if (!faber_bmp)
 			{
@@ -17739,7 +17768,12 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 
 		if (profile_list.step != PROFILE_STEP_SELECT)
 		{
-			real_argb_color hdr_col = { 1.0f, 0.16f, 0.59f, 1.0f };
+			extern struct bitmap_data *ui_live_editor_profile_header_preview(void);
+			static struct menu_custom_overlay_bmp_cache s_profile_hdr_custom;
+			struct ui_theme_overlay_override const *ov_hdr = ui_theme_overlay_get("profile_edit_header");
+			short hdr_w = (ov_hdr && ov_hdr->has_w && ov_hdr->w >= 24) ? ov_hdr->w : (short)340;
+			short hdr_h = (ov_hdr && ov_hdr->has_h && ov_hdr->h >= 12) ? ov_hdr->h : (short)34;
+			rectangle2d hdr_rect;
 			wchar_t const *hdr_text =
 				(profile_list.step == PROFILE_STEP_NAMEPLATE) ? L"SELECT NAMEPLATE" :
 				(profile_list.step == PROFILE_STEP_EMBLEM_GRID) ? L"SELECT EMBLEM" :
@@ -17748,8 +17782,45 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				(profile_list.step == PROFILE_STEP_COLOR) ? L"CHANGE COLOUR" :
 				L"EDIT PROFILE";
 
-			menu_draw_unicode_text(35, 14, 420, 48, large_font, 0, &hdr_col, hdr_text);
-			menu_draw_quad_rect(35, 38, 360, 40, 0xCC2896FF);
+			hdr_rect.x0 = (short)(35 + ((ov_hdr && ov_hdr->has_x) ? ov_hdr->x : 0));
+			hdr_rect.y0 = (short)(11 + ((ov_hdr && ov_hdr->has_y) ? ov_hdr->y : 0));
+			hdr_rect.x1 = (short)(hdr_rect.x0 + hdr_w);
+			hdr_rect.y1 = (short)(hdr_rect.y0 + hdr_h);
+			hud_theme_record_rect("profile_edit_header", 1, hdr_rect.x0, hdr_rect.y0, hdr_rect.x1, hdr_rect.y1);
+
+			if (!(ov_hdr && ov_hdr->hidden))
+			{
+				char const *want_png = (ov_hdr && ov_hdr->png[0]) ? ov_hdr->png : "";
+				struct bitmap_data *hdr_bmp = ui_live_editor_profile_header_preview();
+				if (!hdr_bmp)
+				{
+					hdr_bmp = menu_resolve_custom_overlay_bitmap(
+						&s_profile_hdr_custom, want_png, "live_preview/profile_edit_header_saved.png");
+				}
+				if (hdr_bmp)
+				{
+					pixel32 tint = (ov_hdr && ov_hdr->has_text) ? (pixel32)ov_hdr->text_argb : 0xFFFFFFFFUL;
+					draw_bitmap_in_rect(hdr_bmp, &hdr_rect, NULL, NULL, tint, NULL, TRUE);
+				}
+				else
+				{
+					real_argb_color hdr_col = { 1.0f, 0.16f, 0.59f, 1.0f };
+					pixel32 line_col = 0xCC2896FFUL;
+					if (ov_hdr && ov_hdr->has_text)
+					{
+						unsigned long c = (unsigned long)ov_hdr->text_argb;
+						hdr_col.alpha = (real)((c >> 24) & 0xFFu) / 255.0f;
+						hdr_col.red   = (real)((c >> 16) & 0xFFu) / 255.0f;
+						hdr_col.green = (real)((c >> 8)  & 0xFFu) / 255.0f;
+						hdr_col.blue  = (real)(c & 0xFFu) / 255.0f;
+						line_col = (pixel32)c;
+					}
+					menu_draw_unicode_text(hdr_rect.x0, (short)(hdr_rect.y0 + 3), hdr_rect.x1,
+						(short)(hdr_rect.y1 + 4), large_font, 0, &hdr_col, hdr_text);
+					menu_draw_quad_rect(hdr_rect.x0, (short)(hdr_rect.y1 - 7),
+						(short)(hdr_rect.x1 - 15), (short)(hdr_rect.y1 - 5), line_col);
+				}
+			}
 		}
 
 		if (profile_list.chosen >= 0 && profile_list.chosen < profile_list.count)
@@ -20386,6 +20457,317 @@ boolean menu_functions_handle_pointer(struct halo_ui_pointer const *pointer)
 	}
 
 	return FALSE;
+}
+
+static void startup_join_trim_copy(char *dst, size_t dst_size, char const *src)
+{
+	size_t len;
+
+	if (!dst || dst_size == 0)
+		return;
+	dst[0] = '\0';
+	if (!src)
+		return;
+	while (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n')
+		src++;
+	len = strlen(src);
+	while (len > 0 && (src[len - 1] == ' ' || src[len - 1] == '\t' || src[len - 1] == '\r' || src[len - 1] == '\n'))
+		len--;
+	if (len >= dst_size)
+		len = dst_size - 1;
+	if (len > 0)
+		memcpy(dst, src, len);
+	dst[len] = '\0';
+}
+
+enum
+{
+	STARTUP_JOIN_NONE = 0,
+	STARTUP_JOIN_INVITE = 1,
+	STARTUP_JOIN_DIRECT = 2
+};
+
+static struct
+{
+	boolean initialized;
+	boolean done;
+	boolean search_started;
+	boolean esc_prev;
+	int mode;
+	char payload[512];
+	unsigned char target_id[6];
+	unsigned long target_ip;
+	real menu_elapsed;
+	real search_elapsed;
+} s_startup_join;
+
+static void startup_join_cleanup(void)
+{
+	xnet_clear_direct_join_target();
+	dispose_global_network_game_client();
+	game_connection_set(0);
+	s_startup_join.done = TRUE;
+}
+
+/* 1-click startup join via HALO_JOIN_ADDR (ip/host[:port] or halo://join/...) or HALO_JOIN_INVITE */
+void menu_functions_startup_join_update(boolean main_menu_loaded, real seconds)
+{
+	extern struct widget_instance *ui_widget_port_active_screen(void);
+	struct widget_instance *screen;
+	void *client;
+	struct advertised_game *games;
+	struct advertised_game *found = NULL;
+	short i;
+
+	if (!s_startup_join.initialized)
+	{
+		char inv_buf[512];
+		char addr_buf[512];
+
+		s_startup_join.initialized = TRUE;
+		startup_join_trim_copy(inv_buf, sizeof(inv_buf), getenv("HALO_JOIN_INVITE"));
+		startup_join_trim_copy(addr_buf, sizeof(addr_buf), getenv("HALO_JOIN_ADDR"));
+		if (!inv_buf[0] && !addr_buf[0])
+		{
+			s_startup_join.done = TRUE;
+			return;
+		}
+		if (inv_buf[0] && p2p_join_invite_target_id(inv_buf, s_startup_join.target_id) > 0)
+		{
+			s_startup_join.mode = STARTUP_JOIN_INVITE;
+			snprintf(s_startup_join.payload, sizeof(s_startup_join.payload), "%s", inv_buf);
+		}
+		else if (addr_buf[0] && p2p_join_invite_target_id(addr_buf, s_startup_join.target_id) > 0)
+		{
+			/* FaberOnline v4.0.0 routes tokens containing ':' (including halo://join/...) to HALO_JOIN_ADDR */
+			s_startup_join.mode = STARTUP_JOIN_INVITE;
+			snprintf(s_startup_join.payload, sizeof(s_startup_join.payload), "%s", addr_buf);
+		}
+		else if (addr_buf[0])
+		{
+			s_startup_join.mode = STARTUP_JOIN_DIRECT;
+			snprintf(s_startup_join.payload, sizeof(s_startup_join.payload), "%s", addr_buf);
+		}
+		else
+		{
+			platform_log("startup_join: ignoring invalid HALO_JOIN_INVITE");
+			s_startup_join.done = TRUE;
+			return;
+		}
+		platform_log("startup_join: queued %s join", s_startup_join.mode == STARTUP_JOIN_INVITE ? "invite" : "direct");
+	}
+	if (s_startup_join.done)
+		return;
+	if (!main_menu_loaded)
+		return;
+	if (bink_playback_in_progress())
+	{
+		bink_playback_stop();
+		return;
+	}
+	screen = ui_widget_port_active_screen();
+	if (!screen)
+		return;
+	if (seconds > 0.0f)
+		s_startup_join.menu_elapsed += seconds;
+	if (s_startup_join.menu_elapsed < 0.75f)
+		return;
+
+	if (!s_startup_join.search_started)
+	{
+		if (s_startup_join.mode == STARTUP_JOIN_INVITE && !config_boolean("network.online"))
+		{
+			platform_log("startup_join: network.online is false; aborting invite join immediately");
+			display_error_text_deferred(L"\rEnable Internet Play in Network Settings to join invites.", 0);
+			ui_play_audio_feedback_sound(SOUND_ERROR);
+			s_startup_join.done = TRUE;
+			return;
+		}
+		if (!multiplayer_player(0))
+			platform_log("startup_join: no active local profile yet; continuing network discovery");
+		dispose_global_network_game_server();
+		dispose_global_network_game_client();
+		if (!create_global_network_game_client())
+		{
+			platform_log("startup_join: failed to create network game client");
+			game_connection_set(0);
+			display_error_text_deferred(L"\rCould not initialize network client.", 0);
+			ui_play_audio_feedback_sound(SOUND_ERROR);
+			s_startup_join.done = TRUE;
+			return;
+		}
+		game_connection_set(1); /* _game_connection_network_client */
+		if (s_startup_join.mode == STARTUP_JOIN_INVITE)
+		{
+			if (!p2p_join_invite(s_startup_join.payload))
+			{
+				platform_log("startup_join: failed to start P2P invite join");
+				startup_join_cleanup();
+				display_error_text_deferred(L"\rUnable to parse startup invite link.", 0);
+				ui_play_audio_feedback_sound(SOUND_ERROR);
+				return;
+			}
+		}
+		else if (s_startup_join.mode == STARTUP_JOIN_DIRECT)
+		{
+			if (!xnet_set_direct_join_target(s_startup_join.payload))
+			{
+				platform_log("startup_join: invalid HALO_JOIN_ADDR \"%s\"", s_startup_join.payload);
+				startup_join_cleanup();
+				display_error_text_deferred(L"\rInvalid startup server address.", 0);
+				ui_play_audio_feedback_sound(SOUND_ERROR);
+				return;
+			}
+			s_startup_join.target_ip = xnet_get_direct_join_ip();
+		}
+		s_startup_join.search_started = TRUE;
+		s_startup_join.search_elapsed = 0.0f;
+		s_startup_join.esc_prev = input_key_is_down(_key_escape);
+		return;
+	}
+
+	{
+		boolean esc_now = input_key_is_down(_key_escape);
+		if (esc_now && !s_startup_join.esc_prev)
+		{
+			platform_log("startup_join: cancelled by user");
+			startup_join_cleanup();
+			ui_play_audio_feedback_sound(SOUND_BACK);
+			s_startup_join.esc_prev = TRUE;
+			return;
+		}
+		s_startup_join.esc_prev = esc_now;
+	}
+
+	if (seconds > 0.0f)
+		s_startup_join.search_elapsed += seconds;
+	client = global_network_game_client_get();
+	if (!client)
+	{
+		xnet_clear_direct_join_target();
+		game_connection_set(0);
+		s_startup_join.done = TRUE;
+		return;
+	}
+
+	games = network_game_client_get_available_games(client);
+	if (games)
+	{
+		for (i = 0; i < MAXIMUM_ADVERTISED_GAMES; i++)
+		{
+			if (!network_game_client_advertised_game_is_valid(&games[i]))
+				continue;
+			if (s_startup_join.mode == STARTUP_JOIN_INVITE)
+			{
+				if (!memcmp(games[i].xnaddr + 2, s_startup_join.target_id, 6))
+				{
+					found = &games[i];
+					break;
+				}
+			}
+			else if (s_startup_join.mode == STARTUP_JOIN_DIRECT)
+			{
+				if (!memcmp(games[i].xnaddr + 8, &s_startup_join.target_ip, 4))
+				{
+					found = &games[i];
+					break;
+				}
+				if (!found && s_startup_join.search_elapsed >= 1.5f && xnet_direct_join_target_responded())
+					found = &games[i];
+			}
+		}
+	}
+
+	if (found)
+	{
+		boolean deleted = FALSE;
+
+		xnet_clear_direct_join_target();
+		if (!network_game_client_advertised_game_compatible(client, found, TRUE))
+		{
+			platform_log("startup_join: found server is incompatible");
+			startup_join_cleanup();
+			return;
+		}
+		multiplayer_player(0);
+		if (advertised_in_progress(found))
+		{
+			csmemcpy(multiplayer.preview_key_id, found->key_id, sizeof(multiplayer.preview_key_id));
+			csmemcpy(multiplayer.preview_xnaddr, found->xnaddr, sizeof(multiplayer.preview_xnaddr));
+			ui_widget_port_open(screen, PREVIEW_NAME, &deleted);
+			platform_log("startup_join: opened preview screen for in-progress game");
+			s_startup_join.done = TRUE;
+			return;
+		}
+		if (!found->open)
+		{
+			platform_log("startup_join: target server is closed");
+			startup_join_cleanup();
+			display_error_text_deferred(L"\rThat game is closed.", 0);
+			ui_play_audio_feedback_sound(SOUND_ERROR);
+			return;
+		}
+		if (!ui_widget_port_join(screen, found, LOBBY_NAME, &deleted))
+		{
+			platform_log("startup_join: ui_widget_port_join declined target game");
+			startup_join_cleanup();
+			ui_play_audio_feedback_sound(SOUND_ERROR);
+			return;
+		}
+		platform_log("startup_join: joined target lobby");
+		s_startup_join.done = TRUE;
+		return;
+	}
+
+	if (s_startup_join.mode == STARTUP_JOIN_INVITE)
+	{
+		int stage = P2P_JOIN_NONE;
+		char reason[16];
+
+		p2p_join_progress(&stage, reason, sizeof(reason));
+		if (stage == P2P_JOIN_FAILED)
+		{
+			platform_log("startup_join: P2P invite join failed (%s)", reason[0] ? reason : "unknown");
+			startup_join_cleanup();
+			display_error_text_deferred(L"\rCould not reach invited host.", 0);
+			ui_play_audio_feedback_sound(SOUND_ERROR);
+			return;
+		}
+	}
+
+	if (s_startup_join.search_elapsed > 25.0f)
+	{
+		platform_log("startup_join: timed out after 25s waiting for server");
+		startup_join_cleanup();
+		display_error_text_deferred(L"\rCould not reach startup server.", 0);
+		ui_play_audio_feedback_sound(SOUND_ERROR);
+	}
+}
+
+void menu_functions_startup_join_draw(void)
+{
+	long font_tag;
+	real_argb_color col = { 1.0f, 0.78f, 0.91f, 1.0f };
+	wchar_t msg[96];
+	int secs;
+
+	if (s_startup_join.done || !s_startup_join.search_started)
+		return;
+	font_tag = tag_loaded('font', "ui\\small_ui");
+	if (font_tag == NONE)
+		font_tag = tag_loaded('font', "ui\\large_ui");
+	if (font_tag == NONE)
+		return;
+	secs = (int)s_startup_join.search_elapsed;
+	usnprintf(msg, NUMBEROF(msg) - 1, L"%ls (%ds)  [ESC CANCEL]",
+		s_startup_join.mode == STARTUP_JOIN_INVITE ? L"CONNECTING TO INVITE..." : L"CONNECTING TO SERVER...",
+		secs);
+	menu_draw_quad_rect(140, 10, 500, 34, 0xD8061428UL);
+	menu_draw_quad_rect(140, 10, 500, 11, 0xCC2896FFUL);
+	menu_draw_quad_rect(140, 33, 500, 34, 0xCC2896FFUL);
+	menu_draw_quad_rect(140, 10, 141, 34, 0xCC2896FFUL);
+	menu_draw_quad_rect(499, 10, 500, 34, 0xCC2896FFUL);
+	menu_draw_unicode_text(146, 14, 494, 32, font_tag, 2, &col, msg);
 }
 
 #include "custom_edition_menu_events.inl"

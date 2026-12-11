@@ -25,6 +25,7 @@ import urllib.parse
 import webbrowser
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from pathlib import Path
 
 STUDIO_DIR = Path(__file__).resolve().parent
@@ -1062,29 +1063,48 @@ class ThemeStudioService:
             raise ValueError("Target theme directory already exists")
         final_id = dst_dir.name
         buf = io.BytesIO(raw)
-        with zipfile.ZipFile(buf, "r") as zf:
-            infos = zf.infolist()
-            # Detect optional single top-level wrapper folder
-            non_dir = [i.filename.replace("\\", "/") for i in infos if not i.is_dir()]
-            strip_prefix = ""
-            if non_dir and all("/" in n for n in non_dir):
-                first_segs = {n.split("/", 1)[0] for n in non_dir}
-                if len(first_segs) == 1 and f"{next(iter(first_segs))}/theme.toml" in non_dir:
-                    strip_prefix = next(iter(first_segs)) + "/"
-            for info in infos:
-                if info.is_dir():
-                    continue
-                name = info.filename.replace("\\", "/")
-                if strip_prefix and name.startswith(strip_prefix):
-                    name = name[len(strip_prefix):]
-                rel = safe_rel_path(name)
-                if rel.startswith("backup_last_good/"):
-                    continue
-                target = (dst_dir / rel).resolve()
-                if not str(target).startswith(str(dst_dir.resolve())):
-                    raise ValueError("Archive path escapes theme folder")
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(zf.read(info))
+        dst_resolved = dst_dir.resolve()
+        total_uncompressed = 0
+        max_total_bytes = 128 << 20
+        max_entries = 2000
+        try:
+            with zipfile.ZipFile(buf, "r") as zf:
+                infos = zf.infolist()
+                if len(infos) > max_entries:
+                    raise ValueError("ZIP archive exceeds maximum entry count (2000)")
+                # Detect optional single top-level wrapper folder
+                non_dir = [i.filename.replace("\\", "/") for i in infos if not i.is_dir()]
+                strip_prefix = ""
+                if non_dir and all("/" in n for n in non_dir):
+                    first_segs = {n.split("/", 1)[0] for n in non_dir}
+                    if len(first_segs) == 1 and f"{next(iter(first_segs))}/theme.toml" in non_dir:
+                        strip_prefix = next(iter(first_segs)) + "/"
+                for info in infos:
+                    if info.is_dir():
+                        continue
+                    name = info.filename.replace("\\", "/")
+                    if strip_prefix and name.startswith(strip_prefix):
+                        name = name[len(strip_prefix):]
+                    rel = safe_rel_path(name)
+                    if rel.startswith("backup_last_good/"):
+                        continue
+                    target = (dst_dir / rel).resolve()
+                    if not target.is_relative_to(dst_resolved):
+                        raise ValueError("Archive path escapes theme folder")
+                    if info.file_size > max_total_bytes or total_uncompressed + info.file_size > max_total_bytes:
+                        raise ValueError("ZIP archive uncompressed content exceeds 128MB limit")
+                    data = zf.read(info)
+                    total_uncompressed += len(data)
+                    if total_uncompressed > max_total_bytes:
+                        raise ValueError("ZIP archive uncompressed content exceeds 128MB limit")
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
+        except (zipfile.BadZipFile, zlib.error) as exc:
+            shutil.rmtree(dst_dir, ignore_errors=True)
+            raise ValueError("Invalid or corrupt ZIP archive") from exc
+        except Exception:
+            shutil.rmtree(dst_dir, ignore_errors=True)
+            raise
         if not (dst_dir / "theme.toml").is_file():
             self.save_manifest(final_id, {"name": final_id, "author": "Imported", "version": "1.0", "inherits": "default"})
         return self.get_manifest(final_id)

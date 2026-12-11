@@ -205,17 +205,44 @@ def _default_faber_build_number() -> str:
     return "0"
 
 
+def build_update_channel() -> str:
+    """Release channel compiled into the self-updater: 'testing' on testing
+    branches (or when HALO_UPDATE_CHANNEL/GITHUB_REF indicates testing), else 'stable'."""
+    override = os.environ.get("HALO_UPDATE_CHANNEL", "").strip().lower()
+    if override in ("testing", "stable"):
+        return override
+    ref_name = os.environ.get("GITHUB_REF_NAME", "") or os.environ.get("GITHUB_REF", "")
+    ref_name = re.sub(r"^refs/(?:heads|tags)/", "", ref_name.strip())
+    if "testing" in ref_name.lower():
+        return "testing"
+    try:
+        branch = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=Path(__file__).resolve().parent.parent,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        ).stdout.strip()
+        if "testing" in branch.lower():
+            return "testing"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "stable"
+
+
 def updater_defines(release: bool) -> str:
     """the self-updater's build (port/linux/src/updater.c): its number, from
     HALO_BUILD_NUMBER (tools/ci_build.py gives it for a release tag's builds; none
-    elsewhere, which never look for updates), its configuration, and the
-    repository it is made from (build_repository)"""
+    elsewhere, which never look for updates), its configuration, the
+    repository it is made from (build_repository), and its default release channel"""
     number = os.environ.get("HALO_BUILD_NUMBER", "") or _default_faber_build_number()
     if not number.isdigit():
         number = _default_faber_build_number()
     flavor = "release" if release else "debug"
     return (f'-DHALO_BUILD_NUMBER={number} -DHALO_BUILD_FLAVOR=\\"{flavor}\\" '
-            f'-DHALO_BUILD_REPOSITORY=\\"{build_repository()}\\"')
+            f'-DHALO_BUILD_REPOSITORY=\\"{build_repository()}\\" '
+            f'-DHALO_UPDATE_CHANNEL=\\"{build_update_channel()}\\"')
 
 def configuration_defines(sln: Any) -> List[str]:
     """what configure.py's options define for every unit of a native build:

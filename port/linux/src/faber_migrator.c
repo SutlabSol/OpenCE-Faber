@@ -112,8 +112,11 @@ static int mig_move_or_copy(const char *src, const char *dst)
 		long long sd = mig_file_size(dst);
 		if (ss >= 0 && ss == sd)
 		{
-			remove(src);
-			return 1;
+			if (remove(src) == 0)
+				return 1;
+			SetFileAttributesA(src, FILE_ATTRIBUTE_NORMAL);
+			if (DeleteFileA(src))
+				return 1;
 		}
 		remove(dst);
 	}
@@ -350,13 +353,6 @@ int faber_migrator_run(
 	cur_ver = mig_read_schema(cookie);
 	if (cur_ver >= FABER_LAYOUT_VERSION)
 		return 1;
-
-	{
-		char ext_lp[16];
-		DWORD en = GetEnvironmentVariableA("HALO_EXTERNAL_LAUNCHPAD", ext_lp, (DWORD)sizeof(ext_lp));
-		if (en > 0 && en < (DWORD)sizeof(ext_lp) && strcmp(ext_lp, "1") == 0 && cur_ver >= FABER_LAYOUT_VERSION)
-			return 1;
-	}
 
 	mig_ensure_dir(data_sub);
 	snprintf(log_path, sizeof(log_path), "%s\\migration_v%d.log", data_sub, FABER_LAYOUT_VERSION);

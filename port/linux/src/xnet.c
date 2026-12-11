@@ -115,6 +115,144 @@ static int parse_ipv4(const char *text, const char *end, unsigned long *address)
 	return 1;
 }
 
+static unsigned long s_direct_join_ip = 0;
+static unsigned short s_direct_join_port = 0; /* network byte order, 0 = use discovery port */
+static volatile int s_direct_join_responded = 0;
+
+u_short WSAAPI halo_ws_htons(u_short value);
+
+int xnet_set_direct_join_target(const char *addr_port)
+{
+	const char *start;
+	const char *end;
+	const char *ip_start;
+	const char *ip_end;
+	const char *colon = NULL;
+	unsigned long ip = 0;
+	unsigned short port_net = 0;
+
+	if (!addr_port)
+		return 0;
+	start = addr_port;
+	end = addr_port + strlen(addr_port);
+	while (start < end && (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n'))
+		start++;
+	while (end > start && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' || end[-1] == '\n'))
+		end--;
+	if (start >= end)
+		return 0;
+	if (*start == '[')
+	{
+		const char *close = start + 1;
+
+		while (close < end && *close != ']')
+			close++;
+		if (close >= end || close == start + 1)
+			return 0;
+		ip_start = start + 1;
+		ip_end = close;
+		if (close + 1 < end)
+		{
+			if (close[1] != ':')
+				return 0;
+			colon = close + 1;
+		}
+	}
+	else
+	{
+		const char *scan = start;
+
+		while (scan < end)
+		{
+			if (*scan == ':')
+			{
+				if (colon)
+					return 0;
+				colon = scan;
+			}
+			scan++;
+		}
+		ip_start = start;
+		ip_end = colon ? colon : end;
+	}
+	if (!parse_ipv4(ip_start, ip_end, &ip))
+	{
+		size_t host_len = (size_t)(ip_end - ip_start);
+		char host_buf[256];
+		size_t k;
+
+		if (host_len == 0 || host_len > 253 ||
+			ip_start[0] == '.' || ip_start[0] == '-' ||
+			ip_end[-1] == '.' || ip_end[-1] == '-')
+			return 0;
+		for (k = 0; k < host_len; k++)
+		{
+			unsigned char ch = (unsigned char)ip_start[k];
+			if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+				(ch >= '0' && ch <= '9') || ch == '.' || ch == '-'))
+				return 0;
+		}
+		memcpy(host_buf, ip_start, host_len);
+		host_buf[host_len] = '\0';
+		ip = (unsigned long)posix_resolve_ipv4(host_buf);
+	}
+	if (ip == 0 || ip == INADDR_BROADCAST)
+		return 0;
+	if (colon)
+	{
+		const char *p = colon + 1;
+		unsigned long port = 0;
+
+		if (p >= end)
+			return 0;
+		while (p < end)
+		{
+			if (*p < '0' || *p > '9')
+				return 0;
+			port = port * 10 + (unsigned long)(*p - '0');
+			if (port > 65535UL)
+				return 0;
+			p++;
+		}
+		if (port == 0)
+			return 0;
+		port_net = halo_ws_htons((unsigned short)port);
+	}
+	s_direct_join_ip = ip;
+	s_direct_join_port = port_net;
+	s_direct_join_responded = 0;
+	platform_log("xnet: direct startup join target set to %s", addr_port);
+	return 1;
+}
+
+void xnet_clear_direct_join_target(void)
+{
+	s_direct_join_ip = 0;
+	s_direct_join_port = 0;
+	s_direct_join_responded = 0;
+}
+
+unsigned long xnet_get_direct_join_ip(void)
+{
+	return s_direct_join_ip;
+}
+
+int xnet_direct_join_target_responded(void)
+{
+	return s_direct_join_responded ? 1 : 0;
+}
+
+static void note_direct_join_response(const struct sockaddr *address, const int *address_length)
+{
+	if (s_direct_join_ip != 0 && address && address_length &&
+		*address_length >= (int)sizeof(struct sockaddr_in) &&
+		address->sa_family == AF_INET &&
+		((const struct sockaddr_in *)address)->sin_addr.s_addr == s_direct_join_ip)
+	{
+		s_direct_join_responded = 1;
+	}
+}
+
 static void net_settings_read(void)
 {
 	const char *text;
@@ -542,6 +680,26 @@ int WSAAPI halo_ws_sendto(SOCKET socket, const char *buffer, int length, int fla
 		{
 			result = posix_socket_sendto((int)socket, buffer, length, flags, address, address_length);
 		}
+		if (s_direct_join_ip != 0)
+		{
+			struct sockaddr_in direct_target;
+			int sent;
+
+			memcpy(&direct_target, address, sizeof(direct_target));
+			direct_target.sin_addr.s_addr = s_direct_join_ip;
+			sent = posix_socket_sendto((int)socket, buffer, length, flags, &direct_target,
+				sizeof(direct_target));
+			if (result < 0 && sent >= 0)
+				result = sent;
+			if (s_direct_join_port != 0 && s_direct_join_port != direct_target.sin_port)
+			{
+				direct_target.sin_port = s_direct_join_port;
+				sent = posix_socket_sendto((int)socket, buffer, length, flags, &direct_target,
+					sizeof(direct_target));
+				if (result < 0 && sent >= 0)
+					result = sent;
+			}
+		}
 		/* (the broadcast's own error, which what follows would overwrite) */
 		send_error = result < 0 ? posix_socket_last_error() : 0;
 		/* and to every internet play peer (after the send above, which binds
@@ -907,6 +1065,7 @@ static int delayed_receive_locked(SOCKET socket, char *buffer, int length, int f
 			memcpy(address, &packet->address, (size_t)copied);
 			*address_length = copied;
 			peer_incoming_address(0, address, address_length);
+			note_direct_join_response(address, address_length);
 		}
 		packet->offset += size;
 		if (datagram || packet->offset >= packet->length)
@@ -955,7 +1114,10 @@ int WSAAPI halo_ws_recvfrom(SOCKET socket, char *buffer, int length, int flags,
 		return delayed_receive(socket, buffer, length, flags, address, address_length, 1);
 	result = posix_socket_recvfrom((int)socket, buffer, length, flags, address, address_length);
 	if (result >= 0)
+	{
 		peer_incoming_address(0, address, address_length);
+		note_direct_join_response(address, address_length);
+	}
 	return winsock_result(result);
 }
 

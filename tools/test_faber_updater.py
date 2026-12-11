@@ -32,9 +32,13 @@ HARNESS_C = r"""
 #define HALO_BUILD_FLAVOR "release"
 #define UPDATE_REPOSITORY "SutlabSol/OpenCE-Faber"
 #define UPDATE_ASSET "FaberCE-windows-release.zip"
+#ifndef HALO_UPDATE_CHANNEL
+#define HALO_UPDATE_CHANNEL "stable"
+#endif
 
 static const char *stub_faber_repo = "";
 static const char *stub_legacy_repo = "";
+static const char *stub_channel = "";
 
 static const char *config_string(const char *name)
 {
@@ -42,6 +46,8 @@ static const char *config_string(const char *name)
         return stub_faber_repo;
     if (!strcmp(name, "update.repository"))
         return stub_legacy_repo;
+    if (!strcmp(name, "update.channel"))
+        return stub_channel;
     return "";
 }
 
@@ -70,21 +76,29 @@ static void platform_log(const char *fmt, ...)
 int main(void)
 {
     char url[512];
+    char tag[64];
+    long net_ver = 0;
     char only_halo[2][256];
     char faber_zip[3][256];
 
-    /* 1. SemVer parsing */
+    /* 1. SemVer parsing (including -testing / pre-release / +build suffixes) */
     ASSERT_EQ_LONG(parse_release_version_number("v2.6.1"), 20601L);
     ASSERT_EQ_LONG(parse_release_version_number("2.6.10"), 20610L);
     ASSERT_EQ_LONG(parse_release_version_number("v2.7.0"), 20700L);
     ASSERT_EQ_INT(parse_release_version_number("v2.6.10") < parse_release_version_number("v2.7.0"), 1);
     ASSERT_EQ_LONG(parse_release_version_number("v2.10.0"), 21000L);
+    ASSERT_EQ_LONG(parse_release_version_number("v3.1.0-testing"), 30100L);
+    ASSERT_EQ_LONG(parse_release_version_number("v3.2.0-testing"), 30200L);
+    ASSERT_EQ_LONG(parse_release_version_number("v3.2.1-rc.1"), 30201L);
+    ASSERT_EQ_LONG(parse_release_version_number("v3.2.0+meta"), 30200L);
+    ASSERT_EQ_LONG(parse_release_version_number("v3.2.0-"), 0L);
+    ASSERT_EQ_LONG(parse_release_version_number("v3.2.0abc"), 0L);
     ASSERT_EQ_LONG(parse_release_version_number("build-435"), 0L);
     ASSERT_EQ_LONG(parse_release_version_number("build-99999"), 0L);
     ASSERT_EQ_LONG(parse_release_version_number("invalid"), 0L);
     ASSERT_EQ_LONG(parse_release_version_number("2.100.0"), 0L);
 
-    /* 2. Repository isolation */
+    /* 2. Repository & channel isolation */
     stub_legacy_repo = "OpenCommunityEdition/OpenCE";
     stub_faber_repo = "";
     ASSERT_STR_EQ(get_configured_update_repo(), "SutlabSol/OpenCE-Faber");
@@ -97,6 +111,65 @@ int main(void)
 
     stub_faber_repo = "MyFork/OpenCE-Faber";
     ASSERT_STR_EQ(get_configured_update_repo(), "MyFork/OpenCE-Faber");
+
+    stub_channel = "";
+    ASSERT_STR_EQ(get_configured_update_channel(), "stable");
+    stub_channel = "testing";
+    ASSERT_STR_EQ(get_configured_update_channel(), "testing");
+    stub_channel = "PRERELEASE";
+    ASSERT_STR_EQ(get_configured_update_channel(), "testing");
+    stub_channel = "stable";
+    ASSERT_STR_EQ(get_configured_update_channel(), "stable");
+    stub_channel = "bogus";
+    ASSERT_STR_EQ(get_configured_update_channel(), "stable");
+
+    /* 2b. Multi-release JSON parsing (/releases?per_page=15 vs /releases/latest) */
+    {
+        const char *releases_arr =
+            "["
+            "  {\"tag_name\":\"v9.9.9-testing\",\"draft\":true,\"prerelease\":true,"
+            "   \"assets\":[{\"browser_download_url\":\"https://example.com/FaberCE-windows-release.zip\"}],"
+            "   \"body\":\"draft release\"},"
+            "  {\"tag_name\":\"v3.9.0-testing\",\"draft\":false,\"prerelease\":true,"
+            "   \"assets\":[{\"browser_download_url\":\"https://example.com/halo-windows-release.zip\"}],"
+            "   \"body\":\"wrong asset\"},"
+            "  {\"tag_name\":\"v3.2.5-testing\",\"draft\":false,\"prerelease\":true,"
+            "   \"body\":\"Notes with {braces} and \\\"tag_name\\\":\\\"v8.8.8\\\" and \\\"draft\\\":true and Network version: 44\","
+            "   \"assets\":[{\"browser_download_url\":\"https://example.com/FaberCE-windows-release.zip\"}]},"
+            "  {\"tag_name\":\"v2.27.3\",\"draft\":false,\"prerelease\":false,"
+            "   \"body\":\"Stable release\\nNetwork version: 43\","
+            "   \"assets\":[{\"browser_download_url\":\"https://example.com/FaberCE-windows-release.zip\"}]}"
+            "]";
+
+        ASSERT_EQ_LONG(updater_parse_release_json(releases_arr, 1, tag, sizeof(tag), url, sizeof(url), &net_ver), 30205L);
+        ASSERT_STR_EQ(tag, "v3.2.5-testing");
+        ASSERT_STR_EQ(url, "https://example.com/FaberCE-windows-release.zip");
+        ASSERT_EQ_LONG(net_ver, 44L);
+
+        ASSERT_EQ_LONG(updater_parse_release_json(releases_arr, 0, tag, sizeof(tag), url, sizeof(url), &net_ver), 22703L);
+        ASSERT_STR_EQ(tag, "v2.27.3");
+        ASSERT_EQ_LONG(net_ver, 43L);
+    }
+    {
+        const char *tie_arr =
+            "["
+            "  {\"tag_name\":\"v3.3.0-testing\",\"draft\":false,\"prerelease\":true,"
+            "   \"assets\":[{\"browser_download_url\":\"https://example.com/pre/FaberCE-windows-release.zip\"}]},"
+            "  {\"tag_name\":\"v3.3.0\",\"draft\":false,\"prerelease\":false,"
+            "   \"assets\":[{\"browser_download_url\":\"https://example.com/stable/FaberCE-windows-release.zip\"}]}"
+            "]";
+        ASSERT_EQ_LONG(updater_parse_release_json(tie_arr, 1, tag, sizeof(tag), url, sizeof(url), &net_ver), 30300L);
+        ASSERT_STR_EQ(tag, "v3.3.0");
+        ASSERT_STR_EQ(url, "https://example.com/stable/FaberCE-windows-release.zip");
+    }
+    {
+        const char *single_pre =
+            "{\"tag_name\":\"v3.2.0-testing\",\"draft\":false,\"prerelease\":true,"
+            "\"assets\":[{\"browser_download_url\":\"https://example.com/FaberCE-windows-release.zip\"}]}";
+        ASSERT_EQ_LONG(updater_parse_release_json(single_pre, 0, tag, sizeof(tag), url, sizeof(url), &net_ver), 0L);
+        ASSERT_EQ_LONG(updater_parse_release_json(single_pre, 1, tag, sizeof(tag), url, sizeof(url), &net_ver), 30200L);
+        ASSERT_STR_EQ(tag, "v3.2.0-testing");
+    }
 
     /* 3. Asset URL selection */
     ASSERT_EQ_INT(updater_select_asset_url(
@@ -180,6 +253,27 @@ def test_updater_suppression_env_flag():
     assert "updater_disabled_by_env" in upd_c
     assert "if (updater_disabled_by_env())" in upd_c
     assert "update: not looked for: disabled by HALO_DISABLE_SELF_UPDATE" in upd_c
+    cfg_c = (ROOT / "port/linux/src/port_config.c").read_text(encoding="utf-8")
+    assert '"update.channel"' in cfg_c
+    assert '"HALO_UPDATE_CHANNEL"' in cfg_c
+
+
+def test_build_update_channel_detection(monkeypatch):
+    monkeypatch.delenv("HALO_UPDATE_CHANNEL", raising=False)
+    monkeypatch.delenv("GITHUB_REF_NAME", raising=False)
+    monkeypatch.delenv("GITHUB_REF", raising=False)
+    assert linux_build.build_update_channel() == "testing"
+    assert 'HALO_UPDATE_CHANNEL=\\"testing\\"' in linux_build.updater_defines(True)
+
+    monkeypatch.setenv("HALO_UPDATE_CHANNEL", "stable")
+    assert linux_build.build_update_channel() == "stable"
+
+    monkeypatch.delenv("HALO_UPDATE_CHANNEL", raising=False)
+    monkeypatch.setenv("GITHUB_REF_NAME", "main")
+    # Current checkout branch 'testing' still detected only if GITHUB_REF_NAME doesn't have testing
+    assert linux_build.build_update_channel() == "testing"  # git HEAD fallback when REF_NAME lacks testing
+    monkeypatch.setenv("GITHUB_REF_NAME", "v3.2.0-testing")
+    assert linux_build.build_update_channel() == "testing"
 
 
 def test_updater_c_logic(tmp_path):
@@ -187,12 +281,20 @@ def test_updater_c_logic(tmp_path):
     funcs = [
         "updater_repo_allowed",
         "get_configured_update_repo",
+        "get_configured_update_channel",
         "updater_str_has_prefix_ci",
         "updater_contains_ci",
         "zip_name_allowed",
         "updater_zip_has_faber_exe",
         "parse_release_version_number",
+        "updater_find_bounded",
+        "updater_select_asset_url_n",
         "updater_select_asset_url",
+        "json_skip_ws",
+        "json_skip_string",
+        "json_skip_value",
+        "updater_extract_release_fields",
+        "updater_parse_release_json",
     ]
     extracted = "\n".join(function(updater_src, name) for name in funcs) + "\n"
     (tmp_path / "updater_under_test.inc").write_text(extracted, encoding="utf-8")

@@ -3361,6 +3361,21 @@ int p2p_join_invite(const char *text)
 	return result > 0;
 }
 
+int p2p_join_invite_target_id(const char *text, unsigned char out_id[6])
+{
+	unsigned char hash[P2P_KEY_HASH_SIZE], token[P2P_TOKEN_SIZE];
+	int parsed;
+
+	if (!text || !*text)
+		return 0;
+	parsed = parse_invite(text, hash, token);
+	if (parsed <= 0)
+		return parsed;
+	if (out_id)
+		p2p_identifier_from_hash(hash, out_id);
+	return 1;
+}
+
 int p2p_join_listing(const struct p2p_listing *listing)
 {
 	unsigned char hash[P2P_KEY_HASH_SIZE], token[P2P_TOKEN_SIZE];

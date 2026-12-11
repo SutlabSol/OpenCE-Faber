@@ -53,6 +53,7 @@
 #include "spv3_coop.h"
 #include "shared_forge_packs.h"
 #include "shared_forge_paths.h"
+#include "shared_forge_xbox_cache.h"
 
 #undef fopen
 #undef fclose
@@ -3334,7 +3335,7 @@ static void xbox_init_runtime_mode_buffers(
 									vtx_count,
 									hw_verts,
 									(long)comp_sz,
-									src_buf + (vb_data_addr - src_base),
+									(void *)(src_buf + (vb_data_addr - src_base)),
 									(long)uncomp_sz);
 								memcpy(hw_tris, src_buf + (ib_data_addr - src_base), idx_sz);
 								rasterizer_vertex_buffer_new(
@@ -3724,7 +3725,6 @@ static long load_native_xbox_tag_from_decompressed_map(
 				long req_bytes;
 				uint32_t read_bytes, alloc_bytes;
 				uint8_t *pix_mem;
-				D3DBaseTexture *tex;
 
 				/* Clear _bitmap_cached_bit (bit 7 = 0x80) so _texture_cache_bitmap_get_hardware_format returns bmp->hardware_format directly! */
 				bmp->flags &= (uint16_t)~(1u << 7);
@@ -4605,7 +4605,7 @@ static long load_native_xbox_tag_runtime(
 		}
 	}
 
-	/* 3. Fallback: scan pre-decompressed SharedForge/xbox_cache/*.map + local xbox_cache/*.map, then Xbox maps in MAPS/ */
+	/* 3. Fallback: scan pre-decompressed SharedForge\xbox_cache\*.map + local xbox_cache\*.map, then Xbox maps in MAPS\ */
 	{
 		char sf_cache_dir[512];
 		char const *cache_dirs[2];

@@ -699,6 +699,7 @@ typedef char screenshot_and_framerate_globals_size_assert[
 	sizeof(struct _screenshot_and_framerate_globals) == 0x38B ? 1 : -1];
 
 void network_test_update(boolean main_menu_loaded, real seconds);
+void menu_functions_startup_join_update(boolean main_menu_loaded, real seconds);
 void benchmark_update(boolean main_menu_loaded);
 /* port: the Switch's link page (port/linux/src/link_page.c) */
 void link_page_update(void);
@@ -4258,6 +4259,8 @@ static boolean main_loop_iteration(
 
 			/* automated system link tests (port/linux/game/network_test.c) */
 			network_test_update(main_globals.main_menu_scenario_loaded, main_globals.seconds_elapsed);
+			/* 1-click startup join via HALO_JOIN_ADDR / HALO_JOIN_INVITE (port/linux/game/menu_functions.c) */
+			menu_functions_startup_join_update(main_globals.main_menu_scenario_loaded, main_globals.seconds_elapsed);
 			/* port: the benchmark run (port/linux/game/benchmark.c) */
 			benchmark_update(main_globals.main_menu_scenario_loaded);
 			/* port: a dedicated server's hosting, rotation and commands

@@ -67,6 +67,9 @@ worker) */
 #ifndef HALO_BUILD_FLAVOR
 #define HALO_BUILD_FLAVOR "release"
 #endif
+#ifndef HALO_UPDATE_CHANNEL
+#define HALO_UPDATE_CHANNEL "stable"
+#endif
 
 #define UPDATE_REPOSITORY "SutlabSol/OpenCE-Faber"
 #define UPDATE_FALLBACK_REPOSITORY "SutlabSol/OpenCE-Faber"
@@ -138,6 +141,29 @@ static const char *get_configured_update_repo(void)
 		platform_log("update: ignoring disallowed update.faber_repository (%s); using " UPDATE_REPOSITORY, cfg);
 	}
 	return UPDATE_REPOSITORY;
+}
+
+static const char *get_configured_update_channel(void)
+{
+	const char *cfg = config_string("update.channel");
+	const char *fallback = SDL_strcasecmp(HALO_UPDATE_CHANNEL, "testing") == 0 ? "testing" : "stable";
+
+	if (cfg && cfg[0])
+	{
+		if (SDL_strcasecmp(cfg, "testing") == 0 ||
+			SDL_strcasecmp(cfg, "prerelease") == 0 ||
+			SDL_strcasecmp(cfg, "pre-release") == 0)
+		{
+			return "testing";
+		}
+		if (SDL_strcasecmp(cfg, "stable") == 0 ||
+			SDL_strcasecmp(cfg, "main") == 0)
+		{
+			return "stable";
+		}
+		platform_log("update: ignoring unknown update.channel (%s); using %s", cfg, fallback);
+	}
+	return fallback;
 }
 
 static void ensure_parent_directories(const char *file_path)
@@ -527,32 +553,59 @@ static long parse_release_version_number(const char *tag_str)
 		if (*p < '0' || *p > '9')
 			return 0;
 		patch = strtol(p, &endptr, 10);
-		if (endptr == p || patch < 0 || patch > 99 || *endptr != '\0')
+		if (endptr == p || patch < 0 || patch > 99)
 			return 0;
 	}
-	else if (*endptr != '\0')
+	if (*endptr != '\0')
 	{
-		return 0;
+		if (!((*endptr == '-' || *endptr == '+') && endptr[1] != '\0'))
+			return 0;
 	}
 	return major * 10000L + minor * 100L + patch;
 }
 
-static int updater_select_asset_url(const char *json, char *out_url, size_t out_size)
+static const char *updater_find_bounded(const char *start, const char *end, const char *needle)
 {
-	const char *dl = json;
+	size_t nlen;
+	const char *p;
+
+	if (!start || !end || !needle || end < start)
+		return NULL;
+	nlen = strlen(needle);
+	if (nlen == 0)
+		return start;
+	if ((size_t)(end - start) < nlen)
+		return NULL;
+	for (p = start; p <= end - nlen; p++)
+	{
+		if (*p == *needle && memcmp(p, needle, nlen) == 0)
+			return p;
+	}
+	return NULL;
+}
+
+static int updater_select_asset_url_n(const char *json, size_t json_len, char *out_url, size_t out_size)
+{
+	const char *dl;
+	const char *end;
 	int best_score = 0;
 
 	if (!json || !out_url || !out_size)
 		return 0;
 	out_url[0] = '\0';
-	while ((dl = strstr(dl, "\"browser_download_url\"")) != NULL)
+	dl = json;
+	end = json + json_len;
+	while ((dl = updater_find_bounded(dl, end, "\"browser_download_url\"")) != NULL)
 	{
-		const char *q1 = strchr(dl + 22, '"');
-		const char *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
+		const char *search = dl + 22;
+		const char *q1 = search < end ? memchr(search, '"', (size_t)(end - search)) : NULL;
+		const char *q2 = (q1 && q1 + 1 < end) ? memchr(q1 + 1, '"', (size_t)(end - (q1 + 1))) : NULL;
+
 		if (!q1 || !q2)
 			break;
 		{
 			size_t ulen = (size_t)(q2 - (q1 + 1));
+
 			if (ulen > 4 && ulen < out_size && SDL_strncasecmp(q2 - 4, ".zip", 4) == 0)
 			{
 				char cand[512];
@@ -589,6 +642,303 @@ static int updater_select_asset_url(const char *json, char *out_url, size_t out_
 	return best_score > 0;
 }
 
+static int updater_select_asset_url(const char *json, char *out_url, size_t out_size)
+{
+	if (!json)
+		return 0;
+	return updater_select_asset_url_n(json, strlen(json), out_url, out_size);
+}
+
+static const char *json_skip_ws(const char *p, const char *end)
+{
+	while (p && p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
+		p++;
+	return p;
+}
+
+static const char *json_skip_string(const char *p, const char *end)
+{
+	if (!p || p >= end || *p != '"')
+		return NULL;
+	p++;
+	while (p < end)
+	{
+		if (*p == '\\')
+		{
+			p += 2;
+			continue;
+		}
+		if (*p == '"')
+			return p + 1;
+		p++;
+	}
+	return NULL;
+}
+
+static const char *json_skip_value(const char *p, const char *end)
+{
+	int depth = 0;
+
+	p = json_skip_ws(p, end);
+	if (!p || p >= end)
+		return NULL;
+	if (*p == '"')
+		return json_skip_string(p, end);
+	if (*p == '{' || *p == '[')
+	{
+		while (p < end)
+		{
+			if (*p == '"')
+			{
+				p = json_skip_string(p, end);
+				if (!p)
+					return NULL;
+				continue;
+			}
+			if (*p == '{' || *p == '[')
+				depth++;
+			else if (*p == '}' || *p == ']')
+			{
+				depth--;
+				if (depth == 0)
+					return p + 1;
+			}
+			p++;
+		}
+		return NULL;
+	}
+	while (p < end && *p != ',' && *p != '}' && *p != ']' &&
+		*p != ' ' && *p != '\t' && *p != '\r' && *p != '\n')
+	{
+		p++;
+	}
+	return p;
+}
+
+static int updater_extract_release_fields(const char *obj_start, const char *obj_end,
+	char *out_tag, size_t tag_size, int *out_draft, int *out_prerelease,
+	char *out_asset_url, size_t asset_url_size, long *out_net_ver)
+{
+	const char *p;
+
+	if (out_tag && tag_size)
+		out_tag[0] = '\0';
+	if (out_draft)
+		*out_draft = 0;
+	if (out_prerelease)
+		*out_prerelease = 0;
+	if (out_asset_url && asset_url_size)
+		out_asset_url[0] = '\0';
+	if (out_net_ver)
+		*out_net_ver = 0;
+	if (!obj_start || !obj_end || obj_start >= obj_end)
+		return 0;
+
+	p = json_skip_ws(obj_start, obj_end);
+	if (!p || p >= obj_end || *p != '{')
+		return 0;
+	p++;
+	while (p < obj_end)
+	{
+		const char *key_start;
+		const char *key_end;
+		size_t key_len;
+		const char *val_start;
+		const char *val_end;
+
+		p = json_skip_ws(p, obj_end);
+		if (!p || p >= obj_end)
+			break;
+		if (*p == '}')
+			return 1;
+		if (*p == ',')
+		{
+			p++;
+			continue;
+		}
+		if (*p != '"')
+			return 0;
+		key_start = p + 1;
+		p = json_skip_string(p, obj_end);
+		if (!p)
+			return 0;
+		key_end = p - 1;
+		key_len = (size_t)(key_end - key_start);
+
+		p = json_skip_ws(p, obj_end);
+		if (!p || p >= obj_end || *p != ':')
+			return 0;
+		p++;
+		val_start = json_skip_ws(p, obj_end);
+		val_end = json_skip_value(val_start, obj_end);
+		if (!val_start || !val_end)
+			return 0;
+
+		if (key_len == 8 && memcmp(key_start, "tag_name", 8) == 0 &&
+			val_end - val_start >= 2 && *val_start == '"' && out_tag && tag_size)
+		{
+			size_t tlen = (size_t)((val_end - 1) - (val_start + 1));
+
+			if (tlen >= tag_size)
+				tlen = tag_size - 1;
+			memcpy(out_tag, val_start + 1, tlen);
+			out_tag[tlen] = '\0';
+		}
+		else if (key_len == 5 && memcmp(key_start, "draft", 5) == 0 && out_draft)
+		{
+			if ((size_t)(val_end - val_start) == 4 && memcmp(val_start, "true", 4) == 0)
+				*out_draft = 1;
+		}
+		else if (key_len == 10 && memcmp(key_start, "prerelease", 10) == 0 && out_prerelease)
+		{
+			if ((size_t)(val_end - val_start) == 4 && memcmp(val_start, "true", 4) == 0)
+				*out_prerelease = 1;
+		}
+		else if (key_len == 6 && memcmp(key_start, "assets", 6) == 0 &&
+			val_start < val_end && *val_start == '[' && out_asset_url && asset_url_size)
+		{
+			updater_select_asset_url_n(val_start, (size_t)(val_end - val_start), out_asset_url, asset_url_size);
+		}
+		else if (key_len == 4 && memcmp(key_start, "body", 4) == 0 && out_net_ver)
+		{
+			const char *network = updater_find_bounded(val_start, val_end, "Network version: ");
+
+			if (network)
+			{
+				const char *np = network + 17;
+				long nv = 0;
+
+				while (np < val_end && *np >= '0' && *np <= '9')
+				{
+					nv = nv * 10L + (long)(*np - '0');
+					np++;
+				}
+				*out_net_ver = nv;
+			}
+		}
+
+		p = val_end;
+	}
+	return 0;
+}
+
+static long updater_parse_release_json(const char *json, int allow_prerelease,
+	char *out_tag, size_t tag_size, char *out_asset_url, size_t asset_url_size, long *out_net_ver)
+{
+	/* Match ASCII open curly brace by hex code so naive brace-matching tools never drift. */
+	const char lbrace = 0x7B;
+	const char *p;
+	const char *end;
+	long best_build = 0;
+	int best_prerelease = 1;
+
+	if (out_tag && tag_size)
+		out_tag[0] = '\0';
+	if (out_asset_url && asset_url_size)
+		out_asset_url[0] = '\0';
+	if (out_net_ver)
+		*out_net_ver = 0;
+	if (!json)
+		return 0;
+
+	end = json + strlen(json);
+	p = json_skip_ws(json, end);
+	if (!p || p >= end)
+		return 0;
+
+	if (*p == lbrace)
+	{
+		const char *obj_end = json_skip_value(p, end);
+		char tag[64];
+		char asset[512];
+		int draft = 0;
+		int prerelease = 0;
+		long net_ver = 0;
+		long build;
+
+		if (!obj_end)
+			return 0;
+		if (!updater_extract_release_fields(p, obj_end, tag, sizeof(tag), &draft, &prerelease,
+			asset, sizeof(asset), &net_ver))
+		{
+			return 0;
+		}
+		if (draft || (prerelease && !allow_prerelease))
+			return 0;
+		build = parse_release_version_number(tag);
+		if (build <= 0 || !asset[0])
+		{
+			if (build > 0 && !asset[0])
+				platform_log("update: release %s has no matching FaberCE asset; ignoring", tag);
+			return 0;
+		}
+		if (out_tag && tag_size)
+			snprintf(out_tag, tag_size, "%s", tag);
+		if (out_asset_url && asset_url_size)
+			snprintf(out_asset_url, asset_url_size, "%s", asset);
+		if (out_net_ver)
+			*out_net_ver = net_ver;
+		return build;
+	}
+
+	if (*p != '[')
+		return 0;
+	p++;
+	while (p < end)
+	{
+		p = json_skip_ws(p, end);
+		if (!p || p >= end || *p == ']')
+			break;
+		if (*p == ',')
+		{
+			p++;
+			continue;
+		}
+		if (*p == lbrace)
+		{
+			const char *obj_end = json_skip_value(p, end);
+			char tag[64];
+			char asset[512];
+			int draft = 0;
+			int prerelease = 0;
+			long net_ver = 0;
+			long build;
+
+			if (!obj_end)
+				break;
+			if (updater_extract_release_fields(p, obj_end, tag, sizeof(tag), &draft, &prerelease,
+				asset, sizeof(asset), &net_ver))
+			{
+				build = (!draft && (!prerelease || allow_prerelease)) ? parse_release_version_number(tag) : 0;
+				if (build > 0 && !asset[0])
+				{
+					platform_log("update: release %s has no matching FaberCE asset; ignoring", tag);
+					build = 0;
+				}
+				if (build > 0 && (build > best_build || (build == best_build && best_prerelease && !prerelease)))
+				{
+					best_build = build;
+					best_prerelease = prerelease;
+					if (out_tag && tag_size)
+						snprintf(out_tag, tag_size, "%s", tag);
+					if (out_asset_url && asset_url_size)
+						snprintf(out_asset_url, asset_url_size, "%s", asset);
+					if (out_net_ver)
+						*out_net_ver = net_ver;
+				}
+			}
+			p = obj_end;
+		}
+		else
+		{
+			p = json_skip_value(p, end);
+			if (!p)
+				break;
+		}
+	}
+	return best_build;
+}
+
 static int updater_local_build_number(void)
 {
 #ifdef FORGE_VERSION_STRING
@@ -607,19 +957,22 @@ static long updater_latest_release(void)
 	char error[512] = "";
 	size_t size = 0;
 	char *text;
-	const char *tag;
 	const char *repo = get_configured_update_repo();
+	const char *channel = get_configured_update_channel();
+	int allow_prerelease = SDL_strcasecmp(channel, "testing") == 0;
+	const char *endpoint = allow_prerelease ? "releases?per_page=15" : "releases/latest";
 	long build = 0;
 
 	updater_path(path, sizeof(path), UPDATE_CHECK_FILE);
-	snprintf(api_url, sizeof(api_url), "https://api.github.com/repos/%s/releases/latest", repo);
+	snprintf(api_url, sizeof(api_url), "https://api.github.com/repos/%s/%s", repo, endpoint);
 	snprintf(updater_active_repo, sizeof(updater_active_repo), "%s", repo);
+	platform_log("update: checking %s (channel: %s)", repo, channel);
 	if (!update_download(api_url, path, MAXIMUM_CHECK_SIZE, NULL, NULL, error, sizeof(error)))
 	{
 		if (strcmp(repo, UPDATE_FALLBACK_REPOSITORY) != 0)
 		{
 			error[0] = '\0';
-			snprintf(api_url, sizeof(api_url), "https://api.github.com/repos/%s/releases/latest", UPDATE_FALLBACK_REPOSITORY);
+			snprintf(api_url, sizeof(api_url), "https://api.github.com/repos/%s/%s", UPDATE_FALLBACK_REPOSITORY, endpoint);
 			snprintf(updater_active_repo, sizeof(updater_active_repo), "%s", UPDATE_FALLBACK_REPOSITORY);
 			if (!update_download(api_url, path, MAXIMUM_CHECK_SIZE, NULL, NULL, error, sizeof(error)))
 			{
@@ -637,39 +990,10 @@ static long updater_latest_release(void)
 	update_delete_file(path);
 	if (!text)
 		return 0;
-	/* "tag_name": "v2.6.1" */
-	updater_latest_tag[0] = '\0';
-	tag = strstr(text, "\"tag_name\"");
-	if (tag)
-	{
-		tag = strchr(tag + 10, '"');
-		if (tag)
-		{
-			const char *end_quote = strchr(tag + 1, '"');
-			if (end_quote)
-			{
-				size_t tlen = (size_t)(end_quote - (tag + 1));
-				if (tlen >= sizeof(updater_latest_tag))
-					tlen = sizeof(updater_latest_tag) - 1;
-				memcpy(updater_latest_tag, tag + 1, tlen);
-				updater_latest_tag[tlen] = '\0';
-				build = parse_release_version_number(updater_latest_tag);
-			}
-		}
-	}
-	updater_asset_url[0] = '\0';
-	if (!updater_select_asset_url(text, updater_asset_url, sizeof(updater_asset_url)))
-	{
-		if (build > 0)
-			platform_log("update: release %s has no matching FaberCE asset; ignoring", updater_latest_tag);
-		build = 0;
-	}
-	/* (and the network version its notes give, "Network version: <n>") */
-	{
-		const char *network = strstr(text, "Network version: ");
-
-		updater_release_network_version = network ? strtol(network + 17, NULL, 10) : 0;
-	}
+	build = updater_parse_release_json(text, allow_prerelease,
+		updater_latest_tag, sizeof(updater_latest_tag),
+		updater_asset_url, sizeof(updater_asset_url),
+		&updater_release_network_version);
 	SDL_free(text);
 	return build;
 }
@@ -1009,7 +1333,7 @@ static void updater_clean_up(void)
 	static const char *const names[] =
 	{
 		"FaberCE.exe.old", "OpenCE - Faber.exe.old", "OpenCE - Genesis.exe.old",
-		"halo.old", "halo.exe.old", "SDL3.dll.old", "libSDL3.so.0.old",
+		"halo.old", "halo.exe.old", "SDL3.dll.old", "FaberOnlineLite.dll.old", "libSDL3.so.0.old",
 		"SDL3-LICENSE.txt.old", "extract-xiso-LICENSE.txt.old", "mbedtls-LICENSE.txt.old",
 		"LICENSE.txt.old", "extract-xiso-LICENSE.txt",
 	};

@@ -1600,6 +1600,11 @@ static const struct config_setting config_settings[] =
 		_environment_value, _platform_all,
 		"GitHub repository (<owner>/<repo>) checked for FaberCE releases\n"
 		"at startup when update.auto is true; never follows OpenCE's repo." },
+	{ "update.channel", _config_string, "\"\"", "HALO_UPDATE_CHANNEL", _environment_value, _platform_all,
+		"Release channel checked at startup when update.auto is true: empty uses\n"
+		"the build's default (\"stable\" on main, \"testing\" on testing builds);\n"
+		"\"stable\" follows official releases only, \"testing\" also includes\n"
+		"pre-releases." },
 	/* (a dedicated server's: halo --server, port/linux/src/server_mode.c;
 	written into the file only by one) */
 	{ "server.enabled", _config_boolean, "false", "HALO_SERVER", _environment_set_is_true, _platform_server,

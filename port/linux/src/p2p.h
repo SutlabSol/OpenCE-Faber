@@ -26,6 +26,10 @@ int p2p_hand_off_invite(void);
 words around it. Returns nonzero if it held an invite */
 int p2p_join_invite(const char *text);
 
+/* extracts the 6-byte host identifier from an invite link or code without
+starting a join; returns > 0 if valid, 0 if text has no invite, < 0 if older */
+int p2p_join_invite_target_id(const char *text, unsigned char out_id[6]);
+
 /* this machine's identifier, which its XNADDR carries (6 bytes) */
 const unsigned char *p2p_identifier(void);
 /* the address the game reaches the machine with this identifier at, if it
