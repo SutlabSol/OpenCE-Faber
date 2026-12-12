@@ -238,6 +238,8 @@ static byte host_event_number;
 
 static struct client_actor client_actors[MAXIMUM_NETWORK_ACTORS];
 static short client_actor_count;
+static long host_actor_noted_tick[MAXIMUM_TRACKED_OBJECTS];
+static long host_actor_noted_unit[MAXIMUM_TRACKED_OBJECTS];
 
 /* ---------- private code */
 
@@ -572,8 +574,15 @@ static void speech_play(
 void network_actors_new_game(
 	void)
 {
+	long i;
+
 	host_actor_count = 0;
 	client_actor_count = 0;
+	for (i = 0; i < MAXIMUM_TRACKED_OBJECTS; i++)
+	{
+		host_actor_noted_tick[i] = NONE;
+		host_actor_noted_unit[i] = NONE;
+	}
 }
 
 /* host: unit_control calls this when an actor drives its unit */
@@ -590,6 +599,39 @@ void network_actors_note_control(
 		return;
 	actor->noted = TRUE;
 	actor->control = *control_data;
+	{
+		long abs_idx = DATUM_INDEX_TO_ABSOLUTE_INDEX(unit_index);
+		if (abs_idx >= 0 && abs_idx < MAXIMUM_TRACKED_OBJECTS)
+		{
+			host_actor_noted_tick[abs_idx] = game_time_get();
+			host_actor_noted_unit[abs_idx] = unit_index;
+		}
+	}
+}
+
+boolean network_actors_host_drives_biped(
+	long unit_index)
+{
+	long abs_idx;
+	struct unit_datum *unit;
+
+	if (game_connection() != _game_connection_network_server || !distributed_object_index_valid(unit_index))
+		return FALSE;
+	abs_idx = DATUM_INDEX_TO_ABSOLUTE_INDEX(unit_index);
+	if (abs_idx < 0 || abs_idx >= MAXIMUM_TRACKED_OBJECTS)
+		return FALSE;
+	if (!actor_unit_valid(unit_index))
+		return FALSE;
+	unit = unit_get(unit_index);
+	if (unit->object.type != _object_type_biped || unit->object.parent_object_index != NONE)
+		return FALSE;
+	{
+		long now = game_time_get();
+		long noted_tick = host_actor_noted_tick[abs_idx];
+		return (host_actor_noted_unit[abs_idx] == unit_index &&
+			noted_tick != NONE && noted_tick >= now - 1) ||
+			TEST_FLAG(unit->unit.flags, _unit_running_blindly_bit);
+	}
 }
 
 /* host: an impulse or action for an AI unit, sent in the next few entries */

@@ -482,6 +482,7 @@ void network_actors_new_game(void);
 /* (the host, after each tick) the units its actors drove this tick, to
 each client */
 void network_actors_host_tick(void);
+boolean network_actors_host_drives_biped(long unit_index);
 /* (a client) the host's word on its actors' units */
 void network_actors_handle_states(void const *entries, short count);
 word network_actors_entry_size(void);

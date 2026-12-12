@@ -890,6 +890,7 @@ static struct
 	long combat_counts[NUMBER_OF_BOTS_COMBAT_COUNTS];
 	/* the path searches (allocated once a game has bots) */
 	struct bots_search *search_slots;
+	long last_sync_search_tick;
 
 	/* the statistics of halo.log's line */
 	unsigned long long tick_us;
@@ -2753,6 +2754,7 @@ static void bots_prepare_map(void)
 	bots_globals.map_ready = TRUE;
 	bots_globals.prepared_bsp_index = global_structure_bsp_index_get();
 	bots_globals.roam_point_count = 0;
+	bots_globals.last_sync_search_tick = NONE;
 	bots_prepare_paths();
 	/* port: the map's weapons known at once (halo.log names its precision
 	weapons: bots_weapon_precision), half the table at most (a vehicle's gun
@@ -3024,6 +3026,7 @@ void bots_initialize_for_new_map(void)
 	bots_globals.map_ready = FALSE;
 	bots_globals.prepared_bsp_index = NONE;
 	bots_globals.roam_point_count = 0;
+	bots_globals.last_sync_search_tick = NONE;
 	bots_globals.tick_us = 0;
 	bots_globals.search_us = 0;
 	bots_globals.ticks = 0;
@@ -3236,6 +3239,8 @@ static void bots_search_ask(struct bots_bot *bot, long unit_index)
 	/* (one at a time a bot; a free slot, else again next tick) */
 	if (bot->search_slot != NONE || !bots_globals.search_slots)
 		return;
+	if (bots_helper.synchronous && bots_globals.last_sync_search_tick == game_time_get())
+		return;
 	for (slot = 0; slot < BOTS_SEARCH_SLOTS && !search; slot++)
 	{
 		if (bots_search_state(&bots_globals.search_slots[slot]) == _bots_search_idle)
@@ -3306,6 +3311,7 @@ static void bots_search_ask(struct bots_bot *bot, long unit_index)
 	{
 		unsigned long long started = bots_time_us();
 
+		bots_globals.last_sync_search_tick = game_time_get();
 		bots_search_run(search);
 		bots_globals.search_us += bots_time_us() - started;
 		search->state = _bots_search_done;
@@ -4470,39 +4476,50 @@ static long bots_find_target(struct bots_bot *bot, struct player_datum *player, 
 		if (bots_is_pve())
 		{
 			struct object_iterator unit_iterator;
+			long los_checks = 0;
 
 			object_iterator_new(&unit_iterator, _object_mask_unit, 0);
-			while (object_iterator_next(&unit_iterator) != NULL)
+			while (object_iterator_next(&unit_iterator) != NULL && los_checks < 10)
 			{
 				if (!bots_ai_unit_is_enemy(player, player->unit_index, unit_iterator.index) ||
 					!bots_target_unit_score(bot, player, NONE, unit_iterator.index, eye, skill, hurt, sight_scale, &candidate) ||
-					candidate.score >= best_score ||
-					!bots_line_of_sight(player->unit_index, eye, &candidate.point, candidate.unit_index))
+					candidate.score >= best_score)
 				{
 					continue;
 				}
+				los_checks++;
+				if (!bots_line_of_sight(player->unit_index, eye, &candidate.point, candidate.unit_index))
+					continue;
 				best_score = candidate.score;
 				best_index = candidate.unit_index;
 			}
 		}
 		return best_index;
 	}
-	while (candidate_count > 0)
 	{
-		long least = 0;
+		boolean is_pve = bots_is_pve();
+		long los_checks = 0;
 
-		/* (the least score, the first of it in the players' order) */
-		for (index = 1; index < candidate_count; index++)
+		while (candidate_count > 0)
 		{
-			if (candidates[index].score < candidates[least].score)
-				least = index;
+			long least = 0;
+
+			/* (the least score, the first of it in the players' order) */
+			for (index = 1; index < candidate_count; index++)
+			{
+				if (candidates[index].score < candidates[least].score)
+					least = index;
+			}
+			if (is_pve && los_checks >= 10)
+				break;
+			los_checks++;
+			if (bots_line_of_sight(player->unit_index, eye, &candidates[least].point, candidates[least].unit_index))
+				return candidates[least].unit_index;
+			/* (out, the others kept in their order) */
+			candidate_count--;
+			for (index = least; index < candidate_count; index++)
+				candidates[index] = candidates[index + 1];
 		}
-		if (bots_line_of_sight(player->unit_index, eye, &candidates[least].point, candidates[least].unit_index))
-			return candidates[least].unit_index;
-		/* (out, the others kept in their order) */
-		candidate_count--;
-		for (index = least; index < candidate_count; index++)
-			candidates[index] = candidates[index + 1];
 	}
 	return NONE;
 }
@@ -4580,15 +4597,18 @@ static void bots_pick_roam_goal(struct bots_bot *bot, real_point3d const *positi
 		data_iterator_new(&player_iterator, player_data);
 		while ((other = (struct player_datum *)data_iterator_next(&player_iterator)) != NULL)
 		{
+			struct object_datum *other_obj;
 			real dist;
 
-			if (other == player || other->unit_index == NONE ||
-				bots_machine_is_bot(other->network_player_data.machine_index) ||
-				TEST_FLAG(object_get(other->unit_index)->object.damage_flags, _object_dead_bit))
+			if (other == player || other->quit_out_of_game || other->unit_index == NONE ||
+				bots_machine_is_bot(other->network_player_data.machine_index))
 			{
 				continue;
 			}
-			dist = bots_distance3d(position, &object_get(other->unit_index)->object.position);
+			other_obj = object_try_and_get(other->unit_index);
+			if (!other_obj || TEST_FLAG(other_obj->object.damage_flags, _object_dead_bit))
+				continue;
+			dist = bots_distance3d(position, &other_obj->object.position);
 			if (dist < human_distance)
 			{
 				human_distance = dist;
@@ -4603,9 +4623,10 @@ static void bots_pick_roam_goal(struct bots_bot *bot, real_point3d const *positi
 		{
 			real_point3d human_ground;
 			long human_surface = bots_unit_surface(human_unit_index, &human_ground);
+			struct object_datum *human_obj = object_try_and_get(human_unit_index);
 
-			if (human_surface != NONE &&
-				object_get(human_unit_index)->object.location.cluster_index != NONE &&
+			if (human_obj && human_surface != NONE &&
+				human_obj->object.location.cluster_index != NONE &&
 				player_teleport(bot->player_index, human_unit_index, &human_ground))
 			{
 				bot->via_tick = game_time_get();
@@ -4616,6 +4637,8 @@ static void bots_pick_roam_goal(struct bots_bot *bot, real_point3d const *positi
 		}
 		if (firefight_active() || human_unit_index == NONE || human_distance < 32.0f)
 		{
+			struct object_datum *human_obj = (human_unit_index != NONE) ? object_try_and_get(human_unit_index) : NULL;
+
 			object_iterator_new(&unit_iterator, _object_mask_unit, 0);
 			while (object_iterator_next(&unit_iterator) != NULL)
 			{
@@ -4624,10 +4647,12 @@ static void bots_pick_roam_goal(struct bots_bot *bot, real_point3d const *positi
 
 				if (!bots_ai_unit_is_enemy(player, player->unit_index, unit_iterator.index))
 					continue;
-				enemy_obj = object_get(unit_iterator.index);
+				enemy_obj = object_try_and_get(unit_iterator.index);
+				if (!enemy_obj)
+					continue;
 				dist_bot = bots_distance3d(position, &enemy_obj->object.position);
-				dist_human = human_unit_index != NONE ?
-					bots_distance3d(&object_get(human_unit_index)->object.position, &enemy_obj->object.position) :
+				dist_human = human_obj ?
+					bots_distance3d(&human_obj->object.position, &enemy_obj->object.position) :
 					dist_bot;
 				if (!firefight_active() && dist_bot > 42.0f && dist_human > 42.0f)
 					continue;
@@ -4641,42 +4666,53 @@ static void bots_pick_roam_goal(struct bots_bot *bot, real_point3d const *positi
 		}
 		if (best_enemy_unit != NONE)
 		{
-			struct object_datum *enemy = object_get(best_enemy_unit);
-			real_point3d ground;
-			long surface_index = bots_unit_surface(best_enemy_unit, &ground);
-
-			if (surface_index == NONE)
-				surface_index = bots_surface_below(&enemy->object.position, &ground);
-			if (surface_index != NONE)
+			struct object_datum *enemy = object_try_and_get(best_enemy_unit);
+			if (enemy)
 			{
-				bot->hunting = TRUE;
-				bots_set_goal(bot, _bots_goal_roam, &ground, surface_index);
-				return;
-			}
-			if (bots_globals.roam_point_count > 0)
-			{
-				long index, nearest = NONE;
-				real nearest_distance = REAL_MAX;
+				real_point3d ground;
+				long surface_index = bots_unit_surface(best_enemy_unit, &ground);
 
-				for (index = 0; index < bots_globals.roam_point_count; index++)
+				if (surface_index == NONE)
+					surface_index = bots_surface_below(&enemy->object.position, &ground);
+				if (surface_index != NONE)
 				{
-					real distance = bots_distance2d(&bots_globals.roam_points[index], &enemy->object.position) +
-						bots_random_real(bot) * 4.0f;
-
-					if (distance < nearest_distance &&
-						bots_distance2d(&bots_globals.roam_points[index], position) > 3.0f)
+					if (bot->goal_kind == _bots_goal_roam && bot->path.valid &&
+						bots_distance3d(position, &ground) > 10.0f &&
+						bots_distance3d(&bot->goal_point, &ground) < 6.0f)
 					{
-						nearest_distance = distance;
-						nearest = index;
+						bot->goal_tick = game_time_get();
+						bot->hunting = TRUE;
+						return;
 					}
-				}
-				if (nearest != NONE)
-				{
-					bot->roam_index = (short)nearest;
 					bot->hunting = TRUE;
-					bots_set_goal(bot, _bots_goal_roam, &bots_globals.roam_points[nearest],
-						bots_globals.roam_surfaces[nearest]);
+					bots_set_goal(bot, _bots_goal_roam, &ground, surface_index);
 					return;
+				}
+				if (bots_globals.roam_point_count > 0)
+				{
+					long index, nearest = NONE;
+					real nearest_distance = REAL_MAX;
+
+					for (index = 0; index < bots_globals.roam_point_count; index++)
+					{
+						real distance = bots_distance2d(&bots_globals.roam_points[index], &enemy->object.position) +
+							bots_random_real(bot) * 4.0f;
+
+						if (distance < nearest_distance &&
+							bots_distance2d(&bots_globals.roam_points[index], position) > 3.0f)
+						{
+							nearest_distance = distance;
+							nearest = index;
+						}
+					}
+					if (nearest != NONE)
+					{
+						bot->roam_index = (short)nearest;
+						bot->hunting = TRUE;
+						bots_set_goal(bot, _bots_goal_roam, &bots_globals.roam_points[nearest],
+							bots_globals.roam_surfaces[nearest]);
+						return;
+					}
 				}
 			}
 		}
@@ -4689,6 +4725,14 @@ static void bots_pick_roam_goal(struct bots_bot *bot, real_point3d const *positi
 
 				if (surface_index != NONE)
 				{
+					if (bot->goal_kind == _bots_goal_roam && bot->path.valid &&
+						bots_distance3d(position, &ground) > 10.0f &&
+						bots_distance3d(&bot->goal_point, &ground) < 6.0f)
+					{
+						bot->goal_tick = game_time_get();
+						bot->hunting = TRUE;
+						return;
+					}
 					bot->hunting = TRUE;
 					bots_set_goal(bot, _bots_goal_roam, &ground, surface_index);
 					return;
@@ -5322,7 +5366,12 @@ static boolean bots_vehicle_friendly_driver(long vehicle_index, struct player_da
 	if (!bots_is_pve() && !game_engine_has_teams())
 		return FALSE;
 	if (vehicle->unit.driver_object_index != NONE)
-		player_index = unit_get(vehicle->unit.driver_object_index)->unit.player_index;
+	{
+		struct unit_datum *driver = (struct unit_datum *)object_try_and_get_and_verify_type(
+			vehicle->unit.driver_object_index, _object_mask_unit);
+		if (driver)
+			player_index = driver->unit.player_index;
+	}
 	else
 	{
 		short seat_index;
@@ -5694,7 +5743,7 @@ static void bots_choose_goal(struct bots_bot *bot, long player_index, real_point
 			return;
 	}
 	if (bot->goal_kind != _bots_goal_roam || bots_distance2d(&bot->goal_point, position) < 1.5f ||
-		now - bot->goal_tick > TICKS_PER_SECOND * (bots_is_pve() ? 2 : (bot->hunting ? 12 : 40)))
+		now - bot->goal_tick > TICKS_PER_SECOND * (bots_is_pve() ? 4 : (bot->hunting ? 12 : 40)))
 	{
 		bots_pick_roam_goal(bot, position);
 	}
@@ -6397,7 +6446,7 @@ static void bots_bot_look(struct bots_bot *bot, struct bots_tick *tick)
 	{
 		long target = bots_find_target(bot, tick->player, tick->unit, bots_tick_eye(tick));
 
-		bot->next_look_tick = tick->now + 3;
+		bot->next_look_tick = tick->now + (bots_is_pve() && target == NONE ? 5 : 3);
 		/* (3 to 5 ticks apart: never a metronome) */
 		bot->next_look_tick += bots_combat_look_jitter(bots_combat_hash01((unsigned long)bot->player_index ^ 0x5BD1E995UL,
 			(unsigned long)tick->now));
@@ -6875,10 +6924,15 @@ static boolean bots_seat_take_over(struct bots_bot const *bot, struct bots_bot c
 	real distance)
 {
 	struct object_datum *unit = object_try_and_get(other->unit_index);
+	struct object_datum *veh_obj = object_try_and_get(vehicle_index);
+	struct player_datum *other_pl = player_try_and_get(other->player_index);
+	struct player_datum *bot_pl = player_try_and_get(bot->player_index);
 
-	return unit && (bots_is_pve() || (game_engine_has_teams() &&
-		player_get(other->player_index)->team_index == player_get(bot->player_index)->team_index)) &&
-		bots_distance2d(&unit->object.position, &object_get(vehicle_index)->object.position) >
+	if (!unit || !veh_obj || !other_pl || !bot_pl)
+		return FALSE;
+	return (bots_is_pve() || (game_engine_has_teams() &&
+		other_pl->team_index == bot_pl->team_index)) &&
+		bots_distance2d(&unit->object.position, &veh_obj->object.position) >
 			distance + BOTS_VEHICLE_TAKE_OVER;
 }
 
@@ -8023,9 +8077,11 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 	action->desired_facing.yaw = bot->yaw;
 	action->desired_facing.pitch = bot->pitch;
 
-	if (tick.player->unit_index == NONE)
+	tick.object = (tick.player->unit_index != NONE) ?
+		object_try_and_get_and_verify_type(tick.player->unit_index, _object_mask_unit) : NULL;
+	if (!tick.object)
 	{
-		/* (dead: it forgets its fight, its path and its search; the game
+		/* (dead or evicted: it forgets its fight, its path and its search; the game
 		respawns it) */
 		bots_search_take(bot, FALSE);
 		bot->unit_index = NONE;
@@ -8044,7 +8100,6 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 		return;
 	}
 	tick.unit = unit_get(tick.player->unit_index);
-	tick.object = object_get(tick.player->unit_index);
 	if (bot->unit_index != tick.player->unit_index)
 	{
 		/* (spawned: it looks the way its unit faces) */
@@ -8481,8 +8536,11 @@ void bots_update_actions(struct player_action *actions)
 		long absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index);
 		struct bots_bot *bot;
 
-		if (player->local_player_index != NONE || !bots_machine_is_bot(player->network_player_data.machine_index))
+		if (player->quit_out_of_game || player->local_player_index != NONE ||
+			!bots_machine_is_bot(player->network_player_data.machine_index))
+		{
 			continue;
+		}
 		/* (the helper thread and the roaming places once a game has bots) */
 		if (!bots_helper.started)
 			bots_helper_start();

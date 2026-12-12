@@ -218,3 +218,47 @@ def test_all_menu_xml_event_and_input_functions_registered() -> None:
 
     assert not missing_runs, f"Unregistered menu XML run= handlers: {missing_runs}"
     assert not missing_inputs, f"Unregistered menu XML input= functions: {missing_inputs}"
+
+
+def test_firefight_coop_bot_crash_and_lag_fixes() -> None:
+    units_c = _read("source/units/units.c")
+    cam_fn = units_c.split("void unit_get_camera_position(", 1)[1][:700]
+    assert "object_try_and_get_and_verify_type(unit_index, _object_mask_unit)" in cam_fn
+    assert "*global_origin3d" in cam_fn
+
+    nav_c = _read("source/interface/hud_nav_points.c")
+    assert "player_try_and_get(" in nav_c
+    assert "object_try_and_get_and_verify_type(u_idx, _object_mask_unit)" in nav_c
+    assert "render.camera.position" in nav_c
+
+    nsm_c = _read("source/networking/network_server_manager.c")
+    evict_fn = nsm_c.split("network_game_server_evict_one_bot(", 1)[1][:1800]
+    assert "object_try_and_get" in evict_fn
+
+    ff_hud_c = _read("port/linux/game/firefight_hud.c")
+    assert "ff_find_cached_ce_bitmap_tag" in ff_hud_c
+    assert "s_straggler_los_cache" in ff_hud_c
+
+    ff_net_c = _read("port/linux/game/firefight_network.c")
+    for tok in ("FIREFIGHT_NET_V2_MAGIC", "ff_quantize_down_ticks", "ff_sync_countdown_ticks"):
+        assert tok in ff_net_c
+
+    dist_h = _read("port/linux/game/network_distributed.h")
+    act_c = _read("port/linux/game/network_actors.c")
+    obj_c = _read("port/linux/game/network_objects.c")
+    for txt in (dist_h, act_c, obj_c):
+        assert "network_actors_host_drives_biped" in txt
+    assert "host_actor_noted_unit" in act_c
+
+    players_c = _read("source/game/players.c")
+    attach_fn = players_c.split("network_player_attach_unit(", 1)[1][:700]
+    assert "!firefight_active()" in attach_fn
+
+    ff_c = _read("port/linux/game/firefight.c")
+    upd_fn = ff_c.split("void firefight_update(", 1)[1][:700]
+    assert upd_fn.index("firefight_apply_tick_player_traits()") < upd_fn.index("network_game_distributed_client()")
+
+    bots_c = _read("port/linux/game/bots.c")
+    for tok in ("last_sync_search_tick", "quit_out_of_game", "los_checks"):
+        assert tok in bots_c
+

@@ -1,5 +1,17 @@
 # Changelog
 
+## FaberCE v3.4.3
+
+### Bug Fixes & Stability
+- **Firefight Co-op Dead/Spectating Navpoint Crash Fix:** Guarded `unit_get_camera_position()` against `NONE`/invalid units and updated `hud_get_nav_point_render_type()` and `custom_render_nav_point()` to use `player_try_and_get()` / `object_try_and_get_and_verify_type(..., _object_mask_unit)` with a safe fallback to `render.camera.position` when a player is dead or spectating.
+- **Defensive NULL Hardening:** Added `try_and_get` guards before dereferencing or deleting units/actors/objects in `network_game_server_evict_one_bot()`, Firefight spawner helpers (`spawn_single_actor_at`, `spawn_boss_vehicle_at`, `spawn_specific_enemy_vehicle_at`, `spawn_protected_resupply_item`), and bot update/roam/vehicle routines (`quit_out_of_game` and unit type checks).
+- **Client Team & Trait Sync:** Preserved Firefight team assignment inside `network_player_attach_unit()` when `firefight_active()` and applied Firefight client trait/timer progression cleanly before the distributed-client early return.
+
+### Performance & Network Improvements
+- **Firefight HUD Optimization:** Cached scenario-scoped bitmap tag lookups (`ff_find_cached_ce_bitmap_tag`), navpoint arrow tag indices, and 10 Hz straggler LOS raycast checks (`s_straggler_los_cache`) in `firefight_hud.c`.
+- **Compact Firefight Network State (`FFV2`) & AI Deduplication:** Switched `firefight_network.c` to variable-length `FIREFIGHT_NET_V2_MAGIC` packets with quantized elapsed/countdown timers so `distributed_checksum()` stays quiet, and eliminated redundant UDP biped sync for host-driven AI actors (`network_actors_host_drives_biped`).
+- **PvE Bot & Firefight AI CPU Reduction:** Serialized synchronous bot navmesh queries (`last_sync_search_tick`), widened roam goal / aggro / vehicle cleanup cadences, capped PvE `bots_find_target()` LOS checks per tick, avoided duplicate path updates via `refreshed_this_tick`, and scoped distant non-player Firefight perception refreshes.
+
 ## FaberCE v3.4.2
 - **Fixed Booting into Xbox UI (`port/linux/game/menu_tags.c`):** Registered `"port ui theme sync"` inside `port_function_names[]` so `ce/main_menu.settings_select.player_setup.player_profile_edit.ui.xml` validates cleanly and standalone FaberCE always loads PC menus instead of falling back to stock Xbox UI.
 - **Permanent Menu XML Function Registration Audit (`tools/test_v340_polish.py`):** Added automated validation verifying every `run=` and `input=` handler across all `port/assets/menus/ce/*.xml` screens is registered in `menu_tags.c` or stock engine tables.

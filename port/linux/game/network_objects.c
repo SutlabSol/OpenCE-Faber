@@ -1477,6 +1477,12 @@ static long distributed_host_placed_object(
 	{
 		return NONE;
 	}
+	if (object->object.type == _object_type_biped &&
+		!TEST_FLAG(object->object.damage_flags, _object_dead_bit) &&
+		network_actors_host_drives_biped(object_index))
+	{
+		return NONE;
+	}
 	return object_index;
 }
 

@@ -1161,7 +1161,7 @@ boolean actor_perception_desire_prop(
 	{
 		desire = TRUE;
 	}
-	else if (firefight_active() && enemy && !dead)
+	else if (firefight_active() && enemy && !dead && (player || distance_squared <= 4225.0f))
 	{
 		desire = TRUE;
 		too_far = FALSE;
@@ -5764,7 +5764,7 @@ static void actor_perception_refresh(
 					prop->required_ticks,
 					&optional);
 
-			if (desired && pvs != NULL && !(firefight_active() && prop->enemy && !prop->dead))
+			if (desired && pvs != NULL && !(firefight_active() && prop->enemy && !prop->dead && (prop->player || distance_squared <= 4225.0f)))
 			{
 				struct object_cluster_iterator cluster_iterator;
 				short cluster_index;

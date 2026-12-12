@@ -120,6 +120,7 @@ symbols in this file:
 #include "bitmaps/bitmap_color_conversion.h"
 #include "interface/hud_draw.h"
 #include "objects/object_types.h"
+#include "objects/objects.h"
 #include "render/render.h"
 #include "render/render_cameras_internal.h"
 #include "scenario/scenario.h"
@@ -654,9 +655,11 @@ short hud_get_nav_point_render_type(
 	match_assert("c:\\halo\\SOURCE\\interface\\hud_nav_points.c", 510, global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH);
 	global_current_collision_users[global_current_collision_user_depth++] = 20;
 
-	player_unit_index = local_player_get_player_index(local_player_index)==NONE ?
-		NONE :
-		player_get(local_player_get_player_index(local_player_index))->unit_index;
+	{
+		long p_idx = local_player_get_player_index(local_player_index);
+		struct player_datum *p = (p_idx != NONE) ? player_try_and_get(p_idx) : NULL;
+		player_unit_index = p ? p->unit_index : NONE;
+	}
 
 	vector.i = position->x-head->x;
 	vector.j = position->y-head->y;
@@ -701,8 +704,14 @@ void custom_render_nav_point(
 
 	{
 		real_point3d cam_pos;
+		long p_idx = local_player_get_player_index(local_player_index);
+		struct player_datum *p = (p_idx != NONE) ? player_try_and_get(p_idx) : NULL;
+		long u_idx = p ? p->unit_index : NONE;
 
-		unit_get_camera_position(local_player_get_player_index(local_player_index) == NONE ? NONE : player_get(local_player_get_player_index(local_player_index))->unit_index, &cam_pos);
+		if (u_idx != NONE && object_try_and_get_and_verify_type(u_idx, _object_mask_unit) != NULL)
+			unit_get_camera_position(u_idx, &cam_pos);
+		else
+			cam_pos = render.camera.position;
 		distance = distance3d(&cam_pos, position_pointer);
 	}
 

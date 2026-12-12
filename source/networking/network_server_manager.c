@@ -483,6 +483,7 @@ symbols in this file:
 #include "memory/data.h"
 #include "objects/objects.h"
 #include "tag_files/tag_files.h"
+#include "units/units.h"
 #include "map_share.h" /* port: port/linux/game/map_share.c */
 #include "server_director.h" /* port: port/linux/game/server_director.c */
 #include "bots.h" /* port: port/linux/game/bots.c */
@@ -1787,7 +1788,12 @@ static boolean network_game_server_evict_one_bot(
 						{
 							if (bot_datum->unit_index != NONE)
 							{
-								object_delete(bot_datum->unit_index);
+								struct unit_datum *bot_unit = (struct unit_datum *)object_try_and_get_and_verify_type(
+									bot_datum->unit_index, _object_mask_unit);
+								if (bot_unit)
+									bot_unit->unit.player_index = NONE;
+								if (object_try_and_get(bot_datum->unit_index))
+									object_delete(bot_datum->unit_index);
 								bot_datum->unit_index = NONE;
 							}
 							bot_datum->quit_out_of_game = TRUE;

@@ -190,6 +190,47 @@ static void ff_draw_bitmap_uv(
 	rasterizer_psuedo_dynamic_screen_quad_draw(&parameters, vertices);
 }
 
+struct ff_ce_bitmap_tag_cache_entry
+{
+	char const *name;
+	long tag_index;
+};
+
+static struct ff_ce_bitmap_tag_cache_entry s_ce_bmp_cache[16];
+static short s_ce_bmp_cache_count = 0;
+static long s_ce_bmp_cache_scenario = NONE;
+
+static long ff_find_cached_ce_bitmap_tag(
+	char const *tag_name)
+{
+	short i;
+	long tag_idx;
+
+	if (!tag_name || !tag_name[0])
+		return NONE;
+
+	if (s_ce_bmp_cache_scenario != global_scenario_index)
+	{
+		s_ce_bmp_cache_scenario = global_scenario_index;
+		s_ce_bmp_cache_count = 0;
+	}
+
+	for (i = 0; i < s_ce_bmp_cache_count; i++)
+	{
+		if (s_ce_bmp_cache[i].name == tag_name || strcmp(s_ce_bmp_cache[i].name, tag_name) == 0)
+			return s_ce_bmp_cache[i].tag_index;
+	}
+
+	tag_idx = tag_loaded(BITMAP_GROUP_TAG, tag_name);
+	if (s_ce_bmp_cache_count < (short)NUMBEROF(s_ce_bmp_cache))
+	{
+		s_ce_bmp_cache[s_ce_bmp_cache_count].name = tag_name;
+		s_ce_bmp_cache[s_ce_bmp_cache_count].tag_index = tag_idx;
+		s_ce_bmp_cache_count++;
+	}
+	return tag_idx;
+}
+
 static boolean ff_draw_ce_menu_bitmap_uv(
 	char const *tag_name,
 	short frame_idx,
@@ -209,7 +250,7 @@ static boolean ff_draw_ce_menu_bitmap_uv(
 	if (!tag_name || !tag_name[0] || x1 <= x0 || y1 <= y0)
 		return FALSE;
 
-	tag_idx = tag_loaded(BITMAP_GROUP_TAG, tag_name);
+	tag_idx = ff_find_cached_ce_bitmap_tag(tag_name);
 	if (tag_idx == NONE)
 		return FALSE;
 
@@ -560,7 +601,16 @@ static void draw_world_navpoint(
 		/* When ordnance is off-screen, render a green off-screen directional arrow */
 		if (is_friendly_marker && render.local_player_index != NONE && hud_globals && hud_globals->waypoint.arrows.count > 0)
 		{
-			short arrow_index = find_nav_point("default");
+			static long s_default_arrow_scenario = NONE;
+			static short s_default_arrow_index = NONE;
+			short arrow_index;
+
+			if (s_default_arrow_scenario != global_scenario_index)
+			{
+				s_default_arrow_scenario = global_scenario_index;
+				s_default_arrow_index = find_nav_point("default");
+			}
+			arrow_index = s_default_arrow_index;
 			if (arrow_index == NONE)
 				arrow_index = 0;
 			if (arrow_index >= 0 && arrow_index < hud_globals->waypoint.arrows.count)
@@ -1329,12 +1379,32 @@ void firefight_hud_draw(void)
 	/* 5. 3D->2D World-to-Screen Navpoints for Stragglers (<= 3 enemies left) & Resupply Drops */
 	if (ff_state.straggler_navpoints_active && ff_state.enemies_alive > 0 && ff_state.enemies_alive <= FIREFIGHT_STRAGGLER_THRESHOLD)
 	{
+		static long s_red_arrow_scenario = NONE;
+		static short s_red_arrow_cached = NONE;
+		static struct
+		{
+			long scenario_index;
+			long unit_index;
+			long tick_bucket;
+			short local_player_index;
+			short waypoint_type;
+		} s_straggler_los_cache[FIREFIGHT_MAX_TRACKED_ENEMIES];
 		short local_player_index = render.local_player_index;
-		short red_arrow_index = find_nav_point("target_red");
+		short red_arrow_index;
+		long tick_bucket = game_time_get() / 3L;
 		short i;
 
-		if (red_arrow_index == NONE)
-			red_arrow_index = find_nav_point("default_red");
+		if (s_red_arrow_scenario != global_scenario_index)
+		{
+			s_red_arrow_scenario = global_scenario_index;
+			s_red_arrow_cached = find_nav_point("target_red");
+			if (s_red_arrow_cached == NONE)
+				s_red_arrow_cached = find_nav_point("default_red");
+			csmemset(s_straggler_los_cache, 0, sizeof(s_straggler_los_cache));
+			for (i = 0; i < FIREFIGHT_MAX_TRACKED_ENEMIES; i++)
+				s_straggler_los_cache[i].unit_index = NONE;
+		}
+		red_arrow_index = s_red_arrow_cached;
 		if (red_arrow_index == NONE && hud_globals && hud_globals->waypoint.arrows.count > 0)
 			red_arrow_index = (hud_globals->waypoint.arrows.count > 1) ? 1 : 0;
 
@@ -1356,11 +1426,27 @@ void firefight_hud_draw(void)
 
 			if (local_player_index != NONE && red_arrow_index != NONE)
 			{
-				short waypoint_type = hud_get_nav_point_render_type(
-					local_player_index,
-					&render.camera.position,
-					&nav_pos,
-					unit_index);
+				short waypoint_type;
+				if (s_straggler_los_cache[i].scenario_index == global_scenario_index &&
+					s_straggler_los_cache[i].unit_index == unit_index &&
+					s_straggler_los_cache[i].local_player_index == local_player_index &&
+					s_straggler_los_cache[i].tick_bucket == tick_bucket)
+				{
+					waypoint_type = s_straggler_los_cache[i].waypoint_type;
+				}
+				else
+				{
+					waypoint_type = hud_get_nav_point_render_type(
+						local_player_index,
+						&render.camera.position,
+						&nav_pos,
+						unit_index);
+					s_straggler_los_cache[i].scenario_index = global_scenario_index;
+					s_straggler_los_cache[i].unit_index = unit_index;
+					s_straggler_los_cache[i].local_player_index = local_player_index;
+					s_straggler_los_cache[i].tick_bucket = tick_bucket;
+					s_straggler_los_cache[i].waypoint_type = waypoint_type;
+				}
 				custom_render_nav_point(
 					local_player_index,
 					&nav_pos,

@@ -240,6 +240,7 @@ symbols in this file:
 #include "devices/devices.h"
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
 #include "bots.h" /* port: port/linux/game/bots.c */
+#include "halo_firefight.h" /* port: port/linux/game/firefight.c */
 #include "server_team_switch.h" /* port: port/linux/game/server_team_switch.c */
 #include "cutscene/cinematics.h" /* port: network co-op's first spawns */
 #include "editor/editor_stubs.h"
@@ -1621,11 +1622,13 @@ void network_player_attach_unit(
 	struct unit_datum *unit = unit_get(unit_index);
 
 	/* port: the host's team for the player (auto team balance moves a
-	player to the other team at his death: game_engine_player_killed) */
-	if (game_engine_has_teams() && unit->object.owner_team_index >= 0 && unit->object.owner_team_index < 2)
+	player to the other team at his death: game_engine_player_killed).
+	In Firefight, player units share _game_team_player (1) while team_index stays 0. */
+	if (!firefight_active() && game_engine_has_teams() && unit->object.owner_team_index >= 0 && unit->object.owner_team_index < 2)
 		player->team_index = unit->object.owner_team_index;
 	unit->object.owner_player_index = player_index;
-	unit->object.owner_team_index = (short)player->team_index;
+	if (!firefight_active())
+		unit->object.owner_team_index = (short)player->team_index;
 	unit->unit.player_index = player_index;
 	player->unit_index = unit_index;
 	/* port: Infection's role, which may have come before the unit */

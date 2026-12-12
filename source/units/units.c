@@ -7630,8 +7630,17 @@ void unit_get_camera_position(
 {
 	struct object_marker marker;
 
-	struct unit_datum *unit = unit_get(unit_index);
-	struct unit_definition *unit_definition = unit_definition_get(unit->definition_index);
+	struct unit_datum *unit = (unit_index != NONE) ?
+		(struct unit_datum *)object_try_and_get_and_verify_type(unit_index, _object_mask_unit) : NULL;
+	struct unit_definition *unit_definition;
+
+	if (!unit)
+	{
+		if (camera_position)
+			*camera_position = *global_origin3d;
+		return;
+	}
+	unit_definition = unit_definition_get(unit->definition_index);
 
 	if (unit->object.parent_object_index!=NONE || TEST_FLAG(unit->object.damage_flags, _object_dead_bit) || unit->object.type!=_object_type_biped)
 	{

@@ -1986,7 +1986,7 @@ static void firefight_apply_tick_player_traits(
 			player->speed_multiplier = base_speed;
 		}
 
-		if (ammo_mode != _firefight_ammo_normal && (game_time_get() % 15) == 0)
+		if (!network_game_distributed_client() && ammo_mode != _firefight_ammo_normal && (game_time_get() % 15) == 0)
 		{
 			short slot;
 
@@ -2051,10 +2051,26 @@ static void firefight_update(
 	if (ff_state.ordnance_navpoint_ticks > 0)
 		ff_state.ordnance_navpoint_ticks--;
 
-	if (network_game_distributed_client())
-		return;
-
 	firefight_apply_tick_player_traits();
+
+	if (network_game_distributed_client())
+	{
+		short g;
+		if (ff_state.phase_timer_ticks > 0)
+			ff_state.phase_timer_ticks--;
+		if (ff_state.next_wave_timer_ticks > 0)
+			ff_state.next_wave_timer_ticks--;
+		if (ff_state.combo_timer_ticks > 0)
+			ff_state.combo_timer_ticks--;
+		if (ff_state.director_skull_trap_ticks > 0)
+			ff_state.director_skull_trap_ticks--;
+		for (g = 0; g < ff_state.generator_count && g < FIREFIGHT_MAX_GENERATORS; g++)
+		{
+			if (ff_state.generators[g].lockdown_ticks > 0)
+				ff_state.generators[g].lockdown_ticks--;
+		}
+		return;
+	}
 	if (ff_state.session_elapsed_ticks <= 2)
 	{
 		firefight_cleanup_natural_multiplayer_sandbox(ff_state.session_elapsed_ticks == 1);

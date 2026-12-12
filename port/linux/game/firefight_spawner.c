@@ -1772,7 +1772,7 @@ static void direct_actor_toward_unit(long actor_index, long target_unit_index)
 			object_get_origin(target_unit_index, &t_pos);
 			dist = distance3d(&u_pos, &t_pos);
 
-			if (!actor->control.path.path.valid && dist > 3.5f)
+			if (!actor->control.path.path.valid && !actor->control.path.refreshed_this_tick && dist > 3.5f)
 			{
 				if (prop_index != NONE)
 					actor_move_to_prop(actor_index, prop_index, is_generator_target ? 3.5f : 5.0f);
@@ -1857,9 +1857,12 @@ static long spawn_single_actor_at(
 	if (unit_index == NONE)
 		return NONE;
 
-	if (unit_get(unit_index)->object.type == _object_type_biped)
 	{
-		biped_fix_position(unit_index, NONE, &placement.position, NULL, 1.0f, TRUE, FALSE, FALSE);
+		struct unit_datum *spawned_u = unit_try_and_get(unit_index);
+		if (spawned_u && spawned_u->object.type == _object_type_biped)
+		{
+			biped_fix_position(unit_index, NONE, &placement.position, NULL, 1.0f, TRUE, FALSE, FALSE);
+		}
 	}
 
 	actor_customize_unit(variant_tag_index, unit_index);
@@ -1893,20 +1896,26 @@ static long spawn_single_actor_at(
 
 	if (forced_team_index != NONE)
 	{
-		struct actor_datum *actor = actor_get(actor_index);
-		actor->meta.team_index = forced_team_index;
-		actor_set_team(actor_index, forced_team_index);
+		struct actor_datum *actor = actor_try_and_get(actor_index);
+		if (actor)
+		{
+			actor->meta.team_index = forced_team_index;
+			actor_set_team(actor_index, forced_team_index);
+		}
 	}
 
 	/* Properly activate and wake the actor so object header and actor dormancy stay in sync */
 	{
-		struct actor_datum *actor = actor_get(actor_index);
-		actor->meta.force_active = TRUE;
-		actor->meta.dormant_desire = FALSE;
-		if (!actor->meta.active)
-			actor_set_active(actor_index, TRUE);
-		if (actor->meta.active && actor->meta.dormant)
-			actor_set_dormant(actor_index, FALSE);
+		struct actor_datum *actor = actor_try_and_get(actor_index);
+		if (actor)
+		{
+			actor->meta.force_active = TRUE;
+			actor->meta.dormant_desire = FALSE;
+			if (!actor->meta.active)
+				actor_set_active(actor_index, TRUE);
+			if (actor->meta.active && actor->meta.dormant)
+				actor_set_dormant(actor_index, FALSE);
+		}
 	}
 	object_set_automatic_deactivation(unit_index, FALSE);
 	actor_verify_activation(actor_index);
@@ -2682,7 +2691,7 @@ static long spawn_boss_vehicle_at(
 		TRUE);
 	if (driver_unit != NONE)
 	{
-		struct unit_datum *v_unit = unit_get(vehicle_index);
+		struct unit_datum *v_unit = unit_try_and_get(vehicle_index);
 		struct unit_datum *d_unit = unit_try_and_get(driver_unit);
 		struct unit_definition *v_def = v_unit ? unit_definition_get(v_unit->definition_index) : NULL;
 
@@ -2723,7 +2732,7 @@ static long spawn_boss_vehicle_at(
 
 		if (d_unit && d_unit->unit.actor_index != NONE)
 		{
-			struct actor_datum *d_actor = actor_get(d_unit->unit.actor_index);
+			struct actor_datum *d_actor = actor_try_and_get(d_unit->unit.actor_index);
 			long player_units[16];
 			short player_count = get_living_player_positions(NULL, player_units, 16);
 
@@ -2830,7 +2839,7 @@ static long spawn_specific_enemy_vehicle_at(
 			TRUE);
 		if (driver_unit != NONE)
 		{
-			struct unit_datum *v_unit = unit_get(vehicle_index);
+			struct unit_datum *v_unit = unit_try_and_get(vehicle_index);
 			struct unit_datum *d_unit = unit_try_and_get(driver_unit);
 			struct unit_definition *v_def = v_unit ? unit_definition_get(v_unit->definition_index) : NULL;
 
@@ -2870,7 +2879,7 @@ static long spawn_specific_enemy_vehicle_at(
 
 			if (d_unit && d_unit->unit.actor_index != NONE)
 			{
-				struct actor_datum *d_actor = actor_get(d_unit->unit.actor_index);
+				struct actor_datum *d_actor = actor_try_and_get(d_unit->unit.actor_index);
 				long player_units[16];
 				short player_count = get_living_player_positions(NULL, player_units, 16);
 
@@ -3476,7 +3485,7 @@ static long spawn_protected_resupply_item(long tag_index, real_point3d const *ce
 	obj_index = object_new(&placement);
 	if (obj_index != NONE)
 	{
-		struct object_datum *obj = object_get(obj_index);
+		struct object_datum *obj = object_try_and_get(obj_index);
 		if (obj)
 			SET_FLAG(obj->object.flags, _object_cannot_be_garbage_bit, TRUE);
 	}
@@ -4241,7 +4250,8 @@ void firefight_update_dropships_and_vehicles(void)
 	}
 
 	/* Clean up any enemy vehicles (Ghosts, Wraiths, Banshees, etc.) whose driver died or fell off
-	   so driverless Ghosts never keep driving or firing on their own, and despawn them immediately. */
+	   so driverless Ghosts never keep driving or firing on their own, and despawn them cleanly (at 6 Hz). */
+	if ((now % 5) == 0)
 	{
 		struct object_iterator v_iter;
 		struct unit_datum *v_unit;
@@ -4359,7 +4369,7 @@ void firefight_update_dropships_and_vehicles(void)
 						}
 						if (s_slot != NONE)
 						{
-							g_salvage_vehicles[s_slot].empty_ticks++;
+							g_salvage_vehicles[s_slot].empty_ticks += 5;
 							if (g_salvage_vehicles[s_slot].empty_ticks >= FF_SALVAGE_DESPAWN_TICKS)
 							{
 								g_salvage_vehicles[s_slot].vehicle_index = NONE;
@@ -4534,7 +4544,7 @@ void firefight_update_dropships_and_vehicles(void)
 	}
 
 	/* Refresh enemy perception and full-map pursuit of nearest living player or generator,
-	   staggered across 15 ticks (~2 actors per tick) to eliminate per-second AI pathfinding spikes */
+	   staggered across 30 ticks (~1 actor per tick) to eliminate per-second AI pathfinding spikes */
 	if (now != g_last_aggro_refresh_tick)
 	{
 		real_point3d player_positions[16];
@@ -4544,7 +4554,7 @@ void firefight_update_dropships_and_vehicles(void)
 		real_point3d open_gen_positions[FIREFIGHT_MAX_GENERATORS];
 		short open_gen_count = 0;
 		short g;
-		short tick_mod = (short)((now >= 0 ? now : -now) % 15);
+		short tick_mod = (short)((now >= 0 ? now : -now) % 30);
 
 		for (g = 0; g < ff_state.generator_count && g < FIREFIGHT_MAX_GENERATORS; g++)
 		{
@@ -4564,7 +4574,7 @@ void firefight_update_dropships_and_vehicles(void)
 			for (i = 0; i < FIREFIGHT_MAX_TRACKED_ENEMIES; i++)
 			{
 				long u_idx;
-				if (((i + tick_mod) % 15) != 0)
+				if (((i + tick_mod) % 30) != 0)
 					continue;
 				u_idx = ff_state.tracked_enemy_units[i];
 				if (u_idx != NONE)
