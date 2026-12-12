@@ -1,5 +1,12 @@
 # Changelog
 
+## FaberCE v3.4.5
+
+### Bug Fixes & Polish
+- **Datum Safety in Forge (`forge_3d_mode.c`, `forge_network.c`):** Replaced `short p_idx` + unchecked `player_get()` in raycast placement with `long p_idx` + `player_try_and_get()`, guarded `forge_format_host_spawn_packet()` with `object_try_and_get()`, and validated `object_try_and_get(obj_idx)` before `object_set_automatic_deactivation()` / `object_activate()` in `forge_client_configure_linked_object()`.
+- **Embedded Build Number & Community News SemVer (`embed_assets.py`, `community.c`):** Derived `_default_faber_build_number()` automatically from `FORGE_VERSION_STRING` inside `tools/embed_assets.py` (fixing `this is build 0` and populating `Build 30405` in the About/News screens when `HALO_BUILD_NUMBER` is unset), and added SemVer `vX.Y.Z` tag parsing (`news_parse_release_build`) in `community.c`.
+- **Clean Static Compiler Sweep (`bots.c`, `updater.c`):** Added explicit `extern boolean main_menu_is_active(void);` declaration in `bots.c` and marked `updater_select_asset_url()` `__attribute__((unused))` for test-only callers, leaving 0 warnings across all 26 audited FaberCE C modules under `-Wall -Wextra`.
+
 ## FaberCE v3.4.4
 
 ### Bug Fixes & Stability

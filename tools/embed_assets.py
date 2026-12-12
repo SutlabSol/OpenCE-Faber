@@ -32,6 +32,7 @@ operands (it keeps .ascii strings as they are, but once garbled them).
 
 import json
 import os
+import re
 import struct
 import sys
 from pathlib import Path
@@ -178,14 +179,26 @@ def hud_configure_inputs() -> List[Path]:
         inputs.append(SOUND_ASSETS)
     if (ROOT / BUTTON_PLATFORMS).is_dir():
         inputs += [BUTTON_PLATFORMS, *(listing.relative_to(ROOT) for listing in sorted((ROOT / BUTTON_PLATFORMS).glob("*/buttons.json")))]
+    if (ROOT / "port/forge/include/forge_engine.h").is_file():
+        inputs.append(Path("port/forge/include/forge_engine.h"))
     return inputs
+
+
+def _default_faber_build_number() -> str:
+    """Derive build number (M*10000 + m*100 + p) from FORGE_VERSION_STRING."""
+    hdr = ROOT / "port/forge/include/forge_engine.h"
+    if hdr.is_file():
+        m = re.search(r'#define\s+FORGE_VERSION_STRING\s+"(\d+)\.(\d+)\.(\d+)"', hdr.read_text(encoding="utf-8"))
+        if m:
+            return str(int(m.group(1)) * 10000 + int(m.group(2)) * 100 + int(m.group(3)))
+    return ""
 
 
 def build_number_argument() -> str:
     """the build number for the command line of the rule that embeds it
     (HALO_BUILD_NUMBER, which configure.py is run with for a release's build:
     tools/release.py; its regeneration keeps it), "" for none"""
-    number = os.environ.get("HALO_BUILD_NUMBER", "")
+    number = os.environ.get("HALO_BUILD_NUMBER", "") or _default_faber_build_number()
     return f"--build-number {number} " if number.isdigit() else ""
 
 
@@ -210,7 +223,8 @@ def hud_assets_build(n: Any, prefix: str, output: Path) -> List[Path]:
         description=f"{prefix.upper()} EMBED $out",
     )
     n.build(outputs=output, rule=f"{prefix}_embed_assets",
-            implicit=[Path("tools/embed_assets.py"), *inputs])
+            implicit=[Path("tools/embed_assets.py"), *inputs,
+                      *([Path("port/forge/include/forge_engine.h")] if (ROOT / "port/forge/include/forge_engine.h").is_file() else [])])
     return [output]
 
 

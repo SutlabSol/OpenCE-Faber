@@ -642,6 +642,9 @@ static int updater_select_asset_url_n(const char *json, size_t json_len, char *o
 	return best_score > 0;
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((unused))
+#endif
 static int updater_select_asset_url(const char *json, char *out_url, size_t out_size)
 {
 	if (!json)

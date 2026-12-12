@@ -287,3 +287,29 @@ def test_v344_forge_controls_init_and_session_scoping() -> None:
     assert "if (!forge_dev_commands_allowed())" in hooks_c.split('_stricmp(s, "forge")', 1)[1][:150]
 
 
+def test_v345_bug_sweep_and_build_number_fixes() -> None:
+    import sys
+
+    mode_c = _read("port/forge/src/forge_3d_mode.c")
+    assert "short p_idx = local_player_get_player_index" not in mode_c
+    assert "long p_idx = local_player_get_player_index(0);" in mode_c
+    assert "player_try_and_get(p_idx)" in mode_c
+
+    net_c = _read("port/forge/src/forge_network.c")
+    assert "object_get(" not in net_c
+    cfg_fn = net_c.split("static void forge_client_configure_linked_object(", 1)[1].split("\n}", 1)[0]
+    assert cfg_fn.index("object_try_and_get(obj_idx)") < cfg_fn.index("object_set_automatic_deactivation(")
+
+    sys.path.insert(0, str(ROOT / "tools"))
+    import embed_assets  # noqa: E402
+    assert embed_assets._default_faber_build_number() == "30405"
+    assert any(p.name == "forge_engine.h" for p in embed_assets.hud_configure_inputs())
+
+    comm_c = _read("port/linux/game/community.c")
+    assert "news_parse_release_build(" in comm_c
+
+    bots_c = _read("port/linux/game/bots.c")
+    assert "extern boolean main_menu_is_active(void);" in bots_c
+
+
+

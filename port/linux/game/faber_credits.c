@@ -29,7 +29,7 @@
 #include "ui_live_editor.h"
 #include "../src/platform.h"
 
-#define FABER_CREDITS_VERSION "3.4.4"
+#define FABER_CREDITS_VERSION "3.4.5"
 
 unsigned long system_milliseconds(void);
 long hud_get_font_index(void);

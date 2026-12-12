@@ -226,7 +226,7 @@ static void forge_format_host_spawn_packet(
 	{
 		unsigned int base_enc = (unsigned int)((DATUM_INDEX_TO_ABSOLUTE_INDEX(obj_idx) + 1) & 0xFFFu);
 		unsigned int weap0_enc = 0u;
-		struct object_datum *obj = object_get(obj_idx);
+		struct object_datum *obj = object_try_and_get(obj_idx);
 		if (obj && TEST_FLAG(_object_mask_unit, obj->object.type))
 		{
 			struct unit_datum *unit = (struct unit_datum *)obj;
@@ -664,26 +664,26 @@ static void forge_client_configure_linked_object(int32_t live_idx, long obj_idx,
 	if (obj_idx == NONE)
 		return;
 
+	obj = object_try_and_get(obj_idx);
+	if (!obj)
+		return;
+
 	object_set_automatic_deactivation(obj_idx, FALSE);
 	object_activate(obj_idx);
 
-	obj = object_get(obj_idx);
-	if (obj)
+	SET_FLAG(obj->object.flags, _object_no_collisions_bit, is_held ? TRUE : FALSE);
+	if (TEST_FLAG(_object_mask_unit, obj->object.type))
 	{
-		SET_FLAG(obj->object.flags, _object_no_collisions_bit, is_held ? TRUE : FALSE);
-		if (TEST_FLAG(_object_mask_unit, obj->object.type))
-		{
-			if (is_held)
-				SET_FLAG(obj->object.flags, _object_at_rest_bit, TRUE);
-			else
-				SET_FLAG(obj->object.flags, _object_at_rest_bit, FALSE);
-			unit_set_enterable_by_player(obj_idx, TRUE);
-			unit_set_controllable(obj_idx, TRUE);
-		}
-		else if (!is_held)
-		{
+		if (is_held)
+			SET_FLAG(obj->object.flags, _object_at_rest_bit, TRUE);
+		else
 			SET_FLAG(obj->object.flags, _object_at_rest_bit, FALSE);
-		}
+		unit_set_enterable_by_player(obj_idx, TRUE);
+		unit_set_controllable(obj_idx, TRUE);
+	}
+	else if (!is_held)
+	{
+		SET_FLAG(obj->object.flags, _object_at_rest_bit, FALSE);
 	}
 
 	if (live_idx >= 0 && live_idx < g_forge.live_instance_count && g_forge.live_instances[live_idx].active)

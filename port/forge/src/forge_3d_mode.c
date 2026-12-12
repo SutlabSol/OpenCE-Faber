@@ -6707,8 +6707,9 @@ void forge_3d_update(float dt)
 			unsigned long cflags = FLAG(_collision_test_structure_bit) |
 								   FLAG(_collision_test_objects_bit) |
 								   FLAG(_collision_test_front_facing_surfaces_bit);
-			short p_idx = local_player_get_player_index(0);
-			long local_unit = (p_idx != NONE && player_get(p_idx)) ? player_get(p_idx)->unit_index : NONE;
+			long p_idx = local_player_get_player_index(0);
+			struct player_datum *pl = (p_idx != NONE) ? player_try_and_get(p_idx) : NULL;
+			long local_unit = pl ? pl->unit_index : NONE;
 			float spawn_dist = 4.5f;
 			float sx, sy, sz;
 			int32_t spawned_idx = -1;

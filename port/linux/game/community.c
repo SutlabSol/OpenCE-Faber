@@ -2225,6 +2225,42 @@ static void news_forget(void)
 	community_news.latest_build = NONE;
 }
 
+static long news_parse_release_build(char const *tag)
+{
+	char const *p;
+	char *endptr = NULL;
+	long major = 0, minor = 0, patch = 0;
+
+	if (!tag || !tag[0])
+		return NONE;
+	if (!strncmp(tag, "build-", 6) && tag[6] >= '0' && tag[6] <= '9')
+		return strtol(tag + 6, NULL, 10);
+	p = (tag[0] == 'v' || tag[0] == 'V') ? tag + 1 : tag;
+	if (*p < '0' || *p > '9')
+		return NONE;
+	major = strtol(p, &endptr, 10);
+	if (endptr == p || major < 0 || major > 9999 || *endptr != '.')
+		return NONE;
+	p = endptr + 1;
+	if (*p < '0' || *p > '9')
+		return NONE;
+	minor = strtol(p, &endptr, 10);
+	if (endptr == p || minor < 0 || minor > 99)
+		return NONE;
+	if (*endptr == '.')
+	{
+		p = endptr + 1;
+		if (*p < '0' || *p > '9')
+			return NONE;
+		patch = strtol(p, &endptr, 10);
+		if (endptr == p || patch < 0 || patch > 99)
+			return NONE;
+	}
+	if (*endptr != '\0' && *endptr != '-' && *endptr != '+')
+		return NONE;
+	return major * 10000L + minor * 100L + patch;
+}
+
 /* the releases of an answer (a JSON array), newest first; drafts left out */
 static void news_read(char const *answer)
 {
@@ -2248,8 +2284,7 @@ static void news_read(char const *answer)
 		snprintf(release->date, sizeof(release->date), "%.10s", published);
 		if (!release->name[0])
 			snprintf(release->name, sizeof(release->name), "%s", release->tag);
-		release->build = !strncmp(release->tag, "build-", 6) && release->tag[6] >= '0' && release->tag[6] <= '9' ?
-			strtol(release->tag + 6, NULL, 10) : NONE;
+		release->build = news_parse_release_build(release->tag);
 		release->text = NULL;
 		if (body_end)
 		{

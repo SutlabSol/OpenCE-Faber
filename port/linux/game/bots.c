@@ -1135,6 +1135,7 @@ static char const *bots_setting_string(char const *variable, char const *name)
 static long bots_count_override = -1;
 
 extern int g_forge_session_enabled;
+extern boolean main_menu_is_active(void);
 
 void bots_set_count_override(long count)
 {
