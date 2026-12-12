@@ -4968,12 +4968,6 @@ static struct bitmap_data *ui_widget_live_find_preview_frame(
 	return NULL;
 }
 
-static struct bitmap_data *ui_widget_live_find_preview(
-	long def_tag_index)
-{
-	return ui_widget_live_find_preview_frame(def_tag_index, -1);
-}
-
 void ui_widget_live_clear_all_previews(
 	void)
 {

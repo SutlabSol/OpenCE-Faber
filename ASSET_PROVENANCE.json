@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "product": "FaberCE (OpenCE : Faber)",
-  "version": "3.4.0",
+  "version": "3.4.1",
   "clean_room_policy": "Zero Bungie/343i/Stubbs game textures or ripped Forge meshes shipped, except the kept high-res OpenCE main menu halo_logo__0.png per owner sign-off and documented OpenCE HUD template bitmaps.",
   "assets": [
     {

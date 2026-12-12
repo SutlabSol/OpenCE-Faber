@@ -102,8 +102,8 @@ def test_credits_menu_wiring_and_version_sync():
     xin_c = _read("port/linux/src/xinput_sdl.c")
     wb_py = _read("tools/windows_build.py")
 
-    assert '#define FORGE_VERSION_STRING "3.4.0"' in eng_h
-    assert '#define FABER_CREDITS_VERSION "3.4.0"' in credits_c
+    assert '#define FORGE_VERSION_STRING "3.4.1"' in eng_h
+    assert '#define FABER_CREDITS_VERSION "3.4.1"' in credits_c
 
     for sym in (
         "faber_credits_open",

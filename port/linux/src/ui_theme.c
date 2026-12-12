@@ -3105,6 +3105,50 @@ static int is_shared_list_item_widget(char const *name)
 	return 0;
 }
 
+static char *find_toml_section_header(char *text, char const *header)
+{
+	char *line = text;
+	size_t hlen;
+
+	if (!text || !header)
+		return NULL;
+	hlen = strlen(header);
+	while (line && *line)
+	{
+		char *p = line;
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (strncmp(p, header, hlen) == 0)
+		{
+			char next = p[hlen];
+			if (next == '\0' || next == '\r' || next == '\n' ||
+				next == ' ' || next == '\t' || next == '#')
+				return p;
+		}
+		line = strchr(line, '\n');
+		if (!line)
+			break;
+		line++;
+	}
+	return NULL;
+}
+
+static int menu_widget_edit_has_payload(struct ui_theme_menu_widget_edit const *e)
+{
+	if (!e)
+		return 0;
+	if (e->has_x || e->has_y || e->has_left || e->has_top || e->has_width || e->has_height ||
+		e->has_color || e->has_png || e->has_hidden)
+		return 1;
+	if (e->has_align && e->align[0])
+		return 1;
+	if (e->has_bitmap && e->widget[0] && e->bitmap[0])
+		return 1;
+	if (!e->widget[0] && e->bitmap[0] && (e->has_frame || e->has_png || e->has_hidden))
+		return 1;
+	return 0;
+}
+
 int ui_theme_sync_repair_active(char *status_out, unsigned long status_size)
 {
 	char const *id;
@@ -3187,7 +3231,7 @@ int ui_theme_sync_repair_active(char *status_out, unsigned long status_size)
 
 				memcpy(tstr, traw, (size_t)tsz);
 				tstr[tsz] = '\0';
-				bsec = strstr(tstr, "[bitmaps]");
+				bsec = find_toml_section_header(tstr, "[bitmaps]");
 				if (bsec)
 				{
 					char *eol = strchr(bsec, '\n');
@@ -3229,6 +3273,7 @@ int ui_theme_sync_repair_active(char *status_out, unsigned long status_size)
 	free(missing_toml.data);
 
 	/* 2. Repair malformed bounds/coords and shared list-item accidental hiding in menus/overrides.xml. */
+	ui_theme_menu_edits_reload();
 	for (i = 0; i < (unsigned int)s_menu_edit_count; i++)
 	{
 		struct ui_theme_menu_widget_edit *e = &s_menu_edits[i];
@@ -3268,6 +3313,19 @@ int ui_theme_sync_repair_active(char *status_out, unsigned long status_size)
 			e->hidden = 0;
 			repaired_edits++;
 		}
+	}
+	{
+		long write_idx = 0;
+		for (i = 0; i < (unsigned int)s_menu_edit_count; i++)
+		{
+			if (menu_widget_edit_has_payload(&s_menu_edits[i]))
+			{
+				if (write_idx != (long)i)
+					s_menu_edits[write_idx] = s_menu_edits[i];
+				write_idx++;
+			}
+		}
+		s_menu_edit_count = write_idx;
 	}
 	ui_theme_menu_edits_save_xml();
 	ui_theme_scan();

@@ -44,6 +44,7 @@
 #include <string.h>
 
 void cache_files_set_tag_instances(void *instances, long count);
+extern void *cache_files_tag_instances(long *count);
 
 /* Use the C library allocator directly: the donor reader runs on a worker thread
 while cleanup runs on the main thread. */

@@ -721,6 +721,8 @@ static void ed_undo_pop(void)
 			if (!s_widgets[i].is_menu_overlay && !strcmp(s_widgets[i].widget_id, u.id) && s_widgets[i].inst)
 			{
 				boolean was_hidden = (u.had_override && u.menu_snap.has_hidden && u.menu_snap.hidden) ? TRUE : FALSE;
+				short prev_x = s_widgets[i].x_off;
+				short prev_y = s_widgets[i].y_off;
 				long j;
 
 				s_widgets[i].x_off = u.x_off;
@@ -729,6 +731,12 @@ static void ed_undo_pop(void)
 				s_widgets[i].bounds = u.bounds;
 				s_widgets[i].text_color = u.text_color;
 				ui_widget_live_apply(s_widgets[i].inst, u.x_off, u.y_off, u.visible, &u.bounds, &u.text_color);
+				if (!s_widgets[i].is_root_screen && s_widgets[i].has_parent &&
+					(u.x_off != prev_x || u.y_off != prev_y))
+				{
+					ui_widget_live_shift_children(s_widgets[i].inst,
+						(short)(u.x_off - prev_x), (short)(u.y_off - prev_y));
+				}
 				ui_widget_live_set_theme_hidden(s_widgets[i].inst, was_hidden);
 				s_widgets[i].visible = u.visible && !was_hidden;
 				for (j = 0; j < s_widget_count; j++)
@@ -1030,8 +1038,23 @@ static void ed_draw_text_scaled(long font_index, short x0, short y0, short x1, s
 	if (raw_w * scale > avail_w && raw_w > 1.0f)
 	{
 		scale = avail_w / raw_w;
-		if (scale < 0.45f)
-			scale = 0.45f;
+		if (scale < 0.54f)
+			scale = 0.54f;
+	}
+	if (raw_w * scale > avail_w)
+	{
+		long len = (long)wcslen(wide);
+		while (len > 4 && raw_w * scale > avail_w)
+		{
+			len--;
+			wide[len - 3] = L'.';
+			wide[len - 2] = L'.';
+			wide[len - 1] = L'.';
+			wide[len] = 0;
+			draw_string_set_draw_mode(font_index, NONE, 0, 0, col);
+			draw_unicode_string_compute_bounds(&measure_bounds, wide, &text_bounds, &cursor_bounds);
+			raw_w = (real)(text_bounds.x1 - text_bounds.x0);
+		}
 	}
 	if (just == 2)
 		origin_x = (real)x0 + (avail_w - raw_w * scale) * 0.5f;
@@ -1049,7 +1072,7 @@ static void ed_draw_text_scaled(long font_index, short x0, short y0, short x1, s
 
 	draw_bounds.x0 = (short)origin_x;
 	draw_bounds.y0 = (short)draw_y;
-	draw_bounds.x1 = (short)(draw_bounds.x0 + (short)(avail_w / scale) + 24);
+	draw_bounds.x1 = (short)(draw_bounds.x0 + (short)(avail_w / scale) + 2);
 	draw_bounds.y1 = (short)(draw_bounds.y0 + 48);
 
 	rasterizer_text_set_scale(scale, (real)draw_bounds.x0, (real)draw_bounds.y0);
@@ -2967,10 +2990,10 @@ void ui_live_editor_draw(void)
 		short bx = (short)(bar_right - 4);
 		short by = (short)(scr_h - 21);
 
-		bx = (short)(bx - 80); ed_add_btn(bx, by, 80, 19, "DEFAULT UI", _ed_act_reset_default, font_idx, &gold);
-		bx = (short)(bx - 4 - 78); ed_add_btn(bx, by, 78, 19, "NEW THEME", _ed_act_new_theme, font_idx, &cyan);
-		bx = (short)(bx - 4 - 52); ed_add_btn(bx, by, 52, 19, "SYNC", _ed_act_sync_theme, font_idx, &cyan);
-		bx = (short)(bx - 4 - 58); ed_add_btn(bx, by, 58, 19, "REVERT", _ed_act_revert_backup, font_idx, &gold);
+		bx = (short)(bx - 72); ed_add_btn(bx, by, 72, 19, "DEFAULT UI", _ed_act_reset_default, font_idx, &gold);
+		bx = (short)(bx - 4 - 72); ed_add_btn(bx, by, 72, 19, "NEW THEME", _ed_act_new_theme, font_idx, &cyan);
+		bx = (short)(bx - 4 - 46); ed_add_btn(bx, by, 46, 19, "SYNC", _ed_act_sync_theme, font_idx, &cyan);
+		bx = (short)(bx - 4 - 52); ed_add_btn(bx, by, 52, 19, "REVERT", _ed_act_revert_backup, font_idx, &gold);
 		if (in_menu)
 		{
 			int hidden_cnt = 0;
@@ -2982,16 +3005,16 @@ void ui_live_editor_draw(void)
 			if (hidden_cnt > 0)
 			{
 				char hid_lbl[20];
-				bx = (short)(bx - 4 - 58); ed_add_btn(bx, by, 58, 19, "UNHIDE", _ed_act_unhide_all, font_idx, &coral);
+				bx = (short)(bx - 4 - 52); ed_add_btn(bx, by, 52, 19, "UNHIDE", _ed_act_unhide_all, font_idx, &coral);
 				snprintf(hid_lbl, sizeof(hid_lbl), "HIDDEN (%d)", hidden_cnt);
-				bx = (short)(bx - 4 - 78); ed_add_btn(bx, by, 78, 19, hid_lbl, _ed_act_hidden_next, font_idx, &gold);
+				bx = (short)(bx - 4 - 72); ed_add_btn(bx, by, 72, 19, hid_lbl, _ed_act_hidden_next, font_idx, &gold);
 			}
 			else
 			{
-				bx = (short)(bx - 4 - 78); ed_add_btn(bx, by, 78, 19, "HIDDEN (0)", _ed_act_hidden_next, font_idx, &cyan);
+				bx = (short)(bx - 4 - 72); ed_add_btn(bx, by, 72, 19, "HIDDEN (0)", _ed_act_hidden_next, font_idx, &cyan);
 			}
 		}
-		info_max_x = (short)(bx - 8);
+		info_max_x = (short)(bx - 6);
 
 		if (in_menu && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
 		{

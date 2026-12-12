@@ -136,3 +136,40 @@ def test_hologram_v4_smooth_morph_and_sequential_bsp() -> None:
     assert "loading_hologram_gl_set_bsp_count" in holo_gl
     assert "morphDim" in holo_gl
     assert "wWidth" in holo_gl
+
+
+def test_v341_hologram_morph_completion_lock() -> None:
+    holo_gl = _read("port/linux/src/loading_hologram_gl.c")
+    assert "int morph_completed;" in holo_gl
+    assert "s_holo.morph_completed = 0;" in holo_gl
+    assert "s_holo.morph_completed = 1;" in holo_gl
+    assert "else if (s_holo.morph_completed)" in holo_gl
+
+
+def test_v341_live_editor_undo_child_shift_and_status_ellipsis() -> None:
+    live_c = _read("port/linux/game/ui_live_editor.c")
+    undo_body = live_c.split("if (u.kind == _ed_undo_menu_widget)", 1)[1].split("snprintf(msg, sizeof(msg), \"UNDID", 1)[0]
+    assert "short prev_x = s_widgets[i].x_off;" in undo_body
+    assert "ui_widget_live_shift_children(s_widgets[i].inst," in undo_body
+
+    scaled_body = live_c.split("static void ed_draw_text_scaled(", 1)[1].split("static void ed_draw_text(", 1)[0]
+    assert "0.54f" in scaled_body
+    assert "wide[len - 3] = L'.';" in scaled_body
+    assert "+ 24" not in scaled_body
+
+
+def test_v341_theme_sync_toml_header_and_compaction() -> None:
+    ui_theme_c = _read("port/linux/src/ui_theme.c")
+    assert "find_toml_section_header" in ui_theme_c
+    assert "menu_widget_edit_has_payload" in ui_theme_c
+    sync_body = ui_theme_c.split("int ui_theme_sync_repair_active(", 1)[1]
+    assert 'find_toml_section_header(tstr, "[bitmaps]")' in sync_body
+    assert 'strstr(tstr, "[bitmaps]")' not in sync_body
+    assert "ui_theme_menu_edits_reload();" in sync_body
+    assert "menu_widget_edit_has_payload(&s_menu_edits[i])" in sync_body
+
+
+def test_v341_skulls_showcase_scaled_centered_title() -> None:
+    menu_fn_c = _read("port/linux/game/menu_functions.c")
+    assert "static void menu_draw_unicode_text_scaled_centered(" in menu_fn_c
+    assert "menu_draw_unicode_text_scaled_centered(378, 596, 194.5f, large_font, 0.80f, &white_col, hero_name);" in menu_fn_c

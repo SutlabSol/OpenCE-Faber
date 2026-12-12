@@ -62,6 +62,7 @@ static struct
 	float last_window_width;
 
 	int morph_active;
+	int morph_completed;
 	float morph_start_sec;
 	float morph_dur_sec;
 	float last_assemble;
@@ -578,6 +579,8 @@ int loading_hologram_gl_begin(
 	s_holo.last_window_width = 0.32f;
 	s_holo.bsp_spin_base_sec = 0.0f;
 	s_holo.last_assemble = 0.0f;
+	s_holo.morph_active = 0;
+	s_holo.morph_completed = 0;
 	s_holo.ready = 1;
 
 	loading_hologram_gl_set_labels(bottom_label, top_status);
@@ -721,6 +724,7 @@ void loading_hologram_gl_morph_to(
 	s_holo.cloud_radius = next_radius > 0.2f ? next_radius : 2.35f;
 	s_holo.camera_mode = next_camera_mode;
 	s_holo.morph_active = 1;
+	s_holo.morph_completed = 0;
 	s_holo.last_assemble = 0.0f;
 
 	glBindBuffer(GL_ARRAY_BUFFER, s_holo.pt_vbo);
@@ -848,7 +852,14 @@ void loading_hologram_gl_render(
 	{
 		assemble = (elapsed_sec - s_holo.morph_start_sec) / s_holo.morph_dur_sec;
 		if (assemble >= 1.0f && !s_holo.ring_dive_active)
+		{
 			s_holo.morph_active = 0;
+			s_holo.morph_completed = 1;
+		}
+	}
+	else if (s_holo.morph_completed)
+	{
+		assemble = 1.0f;
 	}
 	else if (continuous_mode)
 	{

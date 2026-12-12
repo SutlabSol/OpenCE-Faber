@@ -1043,6 +1043,14 @@ static void mc_fetch_default_text(char const *pc_tag, char const *xbox_tag, shor
 		mc_wide_to_utf8(s, out, out_len);
 }
 
+extern boolean ui_widget_live_set_preview_png(
+	struct widget_instance *w,
+	unsigned char const *png_data,
+	unsigned long png_size,
+	unsigned long width,
+	unsigned long height);
+extern void ui_widget_live_clear_preview_png(struct widget_instance *w);
+
 static void mc_apply_picture(struct widget_instance *pic_w, char const *map_id)
 {
 	unsigned char const *preview_bytes = NULL;
@@ -17214,6 +17222,59 @@ static void menu_draw_unicode_text_scaled_vcentered(
 	rasterizer_text_set_scale(1.0f, 0.0f, 0.0f);
 }
 
+static void menu_draw_unicode_text_scaled_centered(
+	short x0,
+	short x1,
+	real mid_y,
+	long font_tag,
+	real base_scale,
+	real_argb_color const *color,
+	wchar_t const *text)
+{
+	rectangle2d measure_bounds, text_bounds, cursor_bounds, draw_bounds;
+	short cap_mid;
+	real scale = base_scale;
+	real avail_w = (real)(x1 - x0);
+	real raw_w, origin_x;
+	short draw_y;
+
+	if (font_tag == NONE || !text || !text[0] || x1 <= x0)
+		return;
+
+	measure_bounds.x0 = 0;
+	measure_bounds.y0 = 0;
+	measure_bounds.x1 = 2000;
+	measure_bounds.y1 = 200;
+	draw_string_set_draw_mode(font_tag, NONE, 0, 0, color);
+	draw_unicode_string_compute_bounds(&measure_bounds, text, &text_bounds, &cursor_bounds);
+	raw_w = (real)(text_bounds.x1 - text_bounds.x0);
+	if (raw_w * scale > avail_w && raw_w > 1.0f)
+	{
+		scale = avail_w / raw_w;
+		if (scale < 0.50f)
+			scale = 0.50f;
+	}
+
+	origin_x = (real)x0 + (avail_w - raw_w * scale) * 0.5f;
+	if (origin_x < (real)x0)
+		origin_x = (real)x0;
+
+	cap_mid = draw_unicode_string_capital_middle(&measure_bounds, text);
+	if (cap_mid <= 0)
+		cap_mid = 9;
+	draw_y = (short)(mid_y - (real)cap_mid * scale + 0.5f);
+
+	draw_bounds.x0 = (short)origin_x;
+	draw_bounds.y0 = draw_y;
+	draw_bounds.x1 = (short)(draw_bounds.x0 + (short)(avail_w / scale) + 16);
+	draw_bounds.y1 = (short)(draw_y + 64);
+
+	rasterizer_text_set_scale(scale, (real)draw_bounds.x0, (real)draw_bounds.y0);
+	draw_string_set_draw_mode(font_tag, NONE, 0, 0, color);
+	rasterizer_draw_unicode_string(&draw_bounds, &draw_bounds, NULL, 0, text);
+	rasterizer_text_set_scale(1.0f, 0.0f, 0.0f);
+}
+
 static short menu_draw_wrapped_text(
 	short x0,
 	short y0,
@@ -18919,7 +18980,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 		{
 			wchar_t hero_name[48];
 			text_widen(hero_name, NUMBEROF(hero_name), skull_descriptions[sel_skull].label);
-			menu_draw_unicode_text(378, 184, 596, 205, large_font, 2, &white_col, hero_name);
+			menu_draw_unicode_text_scaled_centered(378, 596, 194.5f, large_font, 0.80f, &white_col, hero_name);
 		}
 		menu_draw_quad_rect(536, 90, 596, 104,
 			sel_active ? 0xD80A3018UL : (sel_unlocked ? 0xD8102840UL : 0xD8301008UL));

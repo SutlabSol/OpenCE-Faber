@@ -1285,7 +1285,7 @@ static struct loading_hologram_particle *holo_extract_xbox_map_file_bsp(
 {
 	FILE *fp;
 	uint8_t hdr[2048];
-	uint32_t head_magic, map_ver, tag_off, tag_sz, tag_idx_ptr, scnr_id, tag_count, magic, tags_off;
+	uint32_t head_magic, map_ver, tag_off, tag_sz, tag_idx_ptr, scnr_id, tag_count, tags_off;
 	uint32_t scnr_off = 0;
 	uint32_t i;
 	uint8_t *tag_buf = NULL;
@@ -1333,7 +1333,6 @@ static struct loading_hologram_particle *holo_extract_xbox_map_file_bsp(
 	tag_idx_ptr = holo_u32(tag_buf + 0x00);
 	scnr_id = holo_u32(tag_buf + 0x04);
 	tag_count = holo_u32(tag_buf + 0x0C);
-	magic = tag_idx_ptr - (tag_off + 0x24u);
 	tags_off = 0x24u;
 	if (tag_idx_ptr < (tag_off + 0x24u) || tag_count == 0 || tag_count > 16384u || tags_off + tag_count * 32u > tag_sz)
 	{
