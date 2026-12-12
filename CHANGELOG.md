@@ -1,5 +1,11 @@
 # Changelog
 
+## FaberCE v3.4.4
+
+### Bug Fixes & Stability
+- **Fixed Missing Forge Controls (`[-]`) After Visiting Other Modes/Settings:** Moved `controls_loaded` inside `struct forge_runtime_state` (removing the separate `s_controls_loaded` static), added an all-unbound corruption fallback in `forge_controls_load()`, and called `forge_controls_load()` inside `forge_runtime_init()` so `memset(&g_forge, 0, sizeof(g_forge))` can no longer wipe bindings to `[-]` after Settings or non-Forge matches.
+- **Fixed Stale Forge Session Leak Into Standard Matches:** Replaced one-way `forge_detect_forge_variant()` with bidirectional `forge_sync_session_from_variant()`, reading `game_variant_global` during map load and clearing `g_forge_session_enabled` when joining or switching to non-Forge variants (plus clearing on `gamemode select theater` and `gamemode_select_list` init). Also guarded the `forge` / `forge_mode` console command with `forge_dev_commands_allowed()`.
+
 ## FaberCE v3.4.3
 
 ### Bug Fixes & Stability

@@ -301,8 +301,9 @@ def test_v301_centralized_lite_cosmetics_and_dll_v320():
     dll_bytes = dll_path.read_bytes()
     assert b"faber_lite_query_api" in dll_bytes
     assert b"4.0.0" in dll_bytes
-    if (FABER_SUITE / "build/windows/FaberOnlineLite.dll").is_file():
-        assert dll_bytes == (FABER_SUITE / "build/windows/FaberOnlineLite.dll").read_bytes()
+    staged_dll = ROOT / "build/windows/FaberOnlineLite.dll"
+    if staged_dll.is_file():
+        assert dll_bytes == staged_dll.read_bytes()
 
 
 def test_v311_startup_join_and_lite_dll_v400(tmp_path):

@@ -103,7 +103,6 @@ struct forge_font_char_metric
 	long pixels_offset;
 };
 
-static int s_controls_loaded = 0;
 static int s_gp_btn_down[17];
 static float s_gp_lx = 0.0f, s_gp_ly = 0.0f, s_gp_rx = 0.0f, s_gp_ry = 0.0f, s_gp_lt = 0.0f, s_gp_rt = 0.0f;
 
@@ -149,7 +148,7 @@ void forge_controls_load(void)
 	int migrated_options_vk = 0;
 
 	forge_controls_init_defaults();
-	s_controls_loaded = 1;
+	g_forge.controls_loaded = 1;
 
 	fp = fopen("Faber_data/forge_controls.ini", "r");
 	if (!fp)
@@ -187,6 +186,23 @@ void forge_controls_load(void)
 		}
 	}
 	fclose(fp);
+
+	{
+		int i, any_bound = 0;
+		for (i = 0; i < FORGE_BIND_COUNT; i++)
+		{
+			if (g_forge.bind_vk[i] > 0 || g_forge.bind_gp[i] > 0)
+			{
+				any_bound = 1;
+				break;
+			}
+		}
+		if (!any_bound)
+		{
+			forge_controls_init_defaults();
+			migrated_options_vk = 1;
+		}
+	}
 
 	/* Migrate pre-v2.1.2 controller default binds when loading an older 10-bind INI */
 	if (!saw_copy_bind &&
@@ -317,7 +333,7 @@ char const *forge_action_prompt(int action)
 	static int s_pidx = 0;
 	char *dst;
 
-	if (!s_controls_loaded)
+	if (!g_forge.controls_loaded)
 		forge_controls_load();
 	if (action < 0 || action >= FORGE_BIND_COUNT)
 		return "";
@@ -337,7 +353,7 @@ void forge_poll_controller_state(float *out_lx, float *out_ly, float *out_rx, fl
 	int any_gp_activity = 0;
 	int i;
 
-	if (!s_controls_loaded)
+	if (!g_forge.controls_loaded)
 		forge_controls_load();
 
 	memset(s_gp_btn_down, 0, sizeof(s_gp_btn_down));
@@ -445,7 +461,7 @@ int forge_gp_button_down(int gp)
 int forge_action_down(int action)
 {
 	int vk, gp;
-	if (!s_controls_loaded)
+	if (!g_forge.controls_loaded)
 		forge_controls_load();
 	if (action < 0 || action >= FORGE_BIND_COUNT)
 		return 0;

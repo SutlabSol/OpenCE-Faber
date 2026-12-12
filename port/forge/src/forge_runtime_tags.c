@@ -2040,6 +2040,7 @@ void forge_runtime_init(void)
 	g_forge.grab_distance = 5.0f;
 	snprintf(g_forge.save_map_name, sizeof(g_forge.save_map_name), "forge_custom_arena");
 	g_forge.save_map_name_len = (int)strlen(g_forge.save_map_name);
+	forge_controls_load();
 
 #ifdef _WIN32
 	forge_migrate_legacy_opence_forge_dir();

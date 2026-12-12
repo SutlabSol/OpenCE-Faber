@@ -262,3 +262,28 @@ def test_firefight_coop_bot_crash_and_lag_fixes() -> None:
     for tok in ("last_sync_search_tick", "quit_out_of_game", "los_checks"):
         assert tok in bots_c
 
+
+def test_v344_forge_controls_init_and_session_scoping() -> None:
+    eng_h = _read("port/forge/include/forge_engine.h")
+    state_struct = eng_h.split("struct forge_runtime_state", 1)[1].split("};", 1)[0]
+    assert "int controls_loaded;" in state_struct
+
+    mode_c = _read("port/forge/src/forge_3d_mode.c")
+    assert "s_controls_loaded" not in mode_c
+    assert "g_forge.controls_loaded" in mode_c
+    assert "if (!any_bound)" in mode_c
+
+    rt_c = _read("port/forge/src/forge_runtime_tags.c")
+    rt_init = rt_c.split("void forge_runtime_init(", 1)[1].split("\n}", 1)[0]
+    assert "forge_controls_load();" in rt_init
+
+    hooks_c = _read("port/forge/src/forge_hooks.c")
+    sync_fn = hooks_c.split("static void forge_sync_session_from_variant(", 1)[1].split("\n}", 1)[0]
+    assert "game_variant_global" in sync_fn
+    assert "game_engine_running()" in sync_fn
+    assert "g_forge_session_enabled = 0;" in sync_fn
+    assert 'strcmp(fn_name, "gamemode select theater") == 0' in hooks_c
+    assert 'strcmp(w_name, "gamemode_select_list") == 0' in hooks_c
+    assert "if (!forge_dev_commands_allowed())" in hooks_c.split('_stricmp(s, "forge")', 1)[1][:150]
+
+

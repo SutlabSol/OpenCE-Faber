@@ -75,6 +75,7 @@ extern boolean ui_widget_port_game_variant_set(struct game_variant *variant, str
 extern struct game_variant *build_game_variant_slayer(struct game_variant *variant);
 extern void game_variant_options_default(struct game_variant const *variant, struct game_variant_options *options);
 extern int firefight_network_intercept_chat_packet(long machine_index, char const *text, int is_from_client_to_host);
+extern struct game_variant game_variant_global;
 
 #define FORGE_MAP_KIND_INDEX 6 /* 0=SP, 1=MP, 2=CUSTOM SP, 3=CUSTOM MP, 4=MCC SP, 5=MCC MP, 6=FORGE MAPS */
 static short s_forge_last_map_kind = 1;
@@ -86,6 +87,7 @@ static short s_forge_only_ce_indices[4096];
 static short s_forge_only_ce_count = 0;
 static long s_save_forge_btn_tag = NONE;
 static long s_dev_commands_btn_tag = NONE;
+static int s_forge_console_override = 0;
 
 /* Original engine symbols redefined via llvm-objcopy in FORGE CODE/build/wrapped_obj/ */
 extern void orig_network_chat_update(void);
@@ -2432,6 +2434,8 @@ boolean pc_menu_event_function_invoke(
 		 strcmp(fn_name, "gamemode select standard") == 0 ||
 		 strcmp(fn_name, "gamemode select ranked") == 0 ||
 		 strcmp(fn_name, "gamemode select firefight") == 0 ||
+		 strcmp(fn_name, "gamemode select theater") == 0 ||
+		 (strcmp(fn_name, "gamemode menu init") == 0 && strcmp(w_name, "gamemode_select_list") == 0) ||
 		 strcmp(fn_name, "new campaign decision") == 0 ||
 		 strcmp(fn_name, "campaign menu init") == 0 ||
 		 strcmp(fn_name, "campaign menu continue") == 0 ||
@@ -3027,7 +3031,7 @@ static int fw_controls_group(struct forge_widget_instance *w)
 static void forge_controls_ui_ensure_loaded(void)
 {
 	int i;
-	if (g_forge.bind_vk[0] == 0 && g_forge.bind_gp[0] == 0)
+	if (!g_forge.controls_loaded || (g_forge.bind_vk[0] == 0 && g_forge.bind_gp[0] == 0))
 	{
 		forge_controls_init_defaults();
 		forge_controls_load();
@@ -3673,21 +3677,46 @@ static int forge_variant_named_forge(wchar_t const *name)
 	return name[i] == 0;
 }
 
-/* A game started or joined through the standard menus rather than Forge's own entry point still
- * runs Forge's variant ("Forge", endless score_to_win, forge_hooks.c's variant builder), which the
- * host's game settings carry to every client: such a game is a Forge session on this machine too. */
-static void forge_detect_forge_variant(void)
+static int forge_variant_is_forge(struct game_variant const *v)
+{
+	if (!v || v->game_engine_index == 0)
+		return 0;
+	return (v->universal_variant.score_to_win == 0x3FFFFFFF ||
+		forge_variant_named_forge(v->human_readable_game_description)) ? 1 : 0;
+}
+
+static void forge_sync_session_from_variant(int during_map_load)
 {
 	struct game_variant const *v;
-	if (g_forge_session_enabled)
+	if (during_map_load)
+	{
+		/* Inside scenario_tags_load / menu_tags_loaded, game_engine_initialize() has not run yet:
+		 * game_engine_get_variant() still holds the PREVIOUS match's stale variant, whereas
+		 * game_variant_global already holds the incoming match's variant (or zeroed for Campaign/Solo). */
+		v = &game_variant_global;
+		if (v->game_engine_index != 0)
+			g_forge_session_enabled = forge_variant_is_forge(v);
+		return;
+	}
+	/* In-game: only inspect global_variant when a multiplayer/Firefight game engine is actually running
+	 * so stale global_variant from a prior Forge match never hijacks Campaign or Solo sessions. */
+	if (!game_engine_running())
 		return;
 	v = game_engine_get_variant();
-	if (!v)
+	if (!v || v->game_engine_index == 0)
 		return;
-	if (v->universal_variant.score_to_win == 0x3FFFFFFF ||
-		forge_variant_named_forge(v->human_readable_game_description))
+	if (forge_variant_is_forge(v))
 	{
 		g_forge_session_enabled = 1;
+	}
+	else if (!s_forge_console_override || network_game_is_active())
+	{
+		if (g_forge_session_enabled)
+		{
+			g_forge_session_enabled = 0;
+			g_forge.mode = _forge_mode_play;
+			g_forge.active_modal = _forge_modal_none;
+		}
 	}
 }
 
@@ -3738,7 +3767,7 @@ void network_chat_update(void)
 		return;
 	}
 
-	forge_detect_forge_variant();
+	forge_sync_session_from_variant(0);
 
 	/* Reset per-map Forge state only when a running game moves to another map. A freshly loaded
 	 * map's first tick has no previous name (menu_tags_loaded/unloaded clear it, and the unload
@@ -4282,6 +4311,9 @@ boolean hs_compile_and_evaluate(char const *source)
 		}
 		if (_stricmp(s, "forge") == 0 || _stricmp(s, "forge_mode") == 0)
 		{
+			if (!forge_dev_commands_allowed())
+				return FALSE;
+			s_forge_console_override = 1;
 			g_forge_session_enabled = 1;
 			forge_runtime_init();
 			if (!forge_is_main_menu_active() && global_scenario_try_and_get() != NULL)
@@ -4362,6 +4394,7 @@ static void *s_pause_alloc_instances = NULL;
 void menu_tags_unloaded(void)
 {
 	forge_runtime_on_map_unload();
+	s_forge_console_override = 0;
 	s_save_forge_btn_tag = NONE;
 	s_dev_commands_btn_tag = NONE;
 	g_last_forge_map_name[0] = 0;
@@ -4388,6 +4421,7 @@ void menu_tags_loaded(char const *map_name)
 
 	orig_menu_tags_loaded(map_name);
 
+	s_forge_console_override = 0;
 	s_save_forge_btn_tag = NONE;
 	s_dev_commands_btn_tag = NONE;
 	g_last_forge_map_name[0] = 0;
@@ -4413,7 +4447,7 @@ void menu_tags_loaded(char const *map_name)
 	/* (g_last_forge_map_name stays empty: global_scenario is still NULL here, inside
 	 * scenario_tags_load, so forge_get_active_map_name() could only name the UI map) */
 	if (!is_main_menu && map_name)
-		forge_detect_forge_variant();
+		forge_sync_session_from_variant(1);
 
 	/* Patch "SAVE MAP.." and/or "DEV COMMANDS" buttons into the in-game Escape Pause Menu */
 	if (!is_main_menu && (g_forge_session_enabled || forge_dev_commands_session_allowed()))

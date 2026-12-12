@@ -18,7 +18,7 @@ def _png_dims(path: Path) -> tuple[int, int]:
 
 def test_provenance_manifest_valid() -> None:
     prov = json.loads((ROOT / "ASSET_PROVENANCE.json").read_text(encoding="utf-8"))
-    assert prov["version"] == "3.4.3"
+    assert prov["version"] == "3.4.4"
     assert len(prov["assets"]) >= 7
 
 

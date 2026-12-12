@@ -14,9 +14,9 @@
 extern "C" {
 #endif
 
-/* ---------- Forge Release Version & Network Protocol Isolation (v3.4.3, 0x4631) */
+/* ---------- Forge Release Version & Network Protocol Isolation (v3.4.4, 0x4631) */
 
-#define FORGE_VERSION_STRING "3.4.3"
+#define FORGE_VERSION_STRING "3.4.4"
 #define FORGE_NETWORK_VERSION 0x4631
 /* Standard (non-Forge) sessions use OpenCE's own HALO_PORT_NETWORK_VERSION
  * (port/linux/include/halo_port_limits.h), read in forge_get_network_version(),
@@ -327,6 +327,7 @@ struct forge_runtime_state
 	int live_instance_count;
 
 	/* Forge Controls & Controller State */
+	int controls_loaded;
 	int using_controller;
 	int bind_vk[16];
 	int bind_gp[16];
