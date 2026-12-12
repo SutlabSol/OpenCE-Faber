@@ -1663,8 +1663,11 @@ boolean menu_chief_draw_loadout(
 			!chief.readying && !chief.blending);
 		rasterizer_transparent_geometry_begin();
 		rasterizer_models_begin(TRUE);
+		if (sp == 0 && loadout && loadout->visor_style > 0)
+			faber_armor_visor_render_begin((short)loadout->visor_style, body->tag_index);
 		render_model(body->tag_index, 1000.0f, body_nodes, region_perms, colors, NULL, &lighting, &kit->centre,
 			kit->height, NULL, NONE, 0, RENDER_MODEL_MENU_FLAG);
+		faber_armor_visor_render_end();
 		render_model(weapon->tag_index, 1000.0f, weapon_nodes, NULL, white, NULL, &lighting, &kit->centre,
 			kit->height, NULL, NONE, 0, RENDER_MODEL_MENU_FLAG);
 		rasterizer_models_end();

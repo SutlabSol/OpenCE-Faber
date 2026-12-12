@@ -1738,6 +1738,7 @@ void firefight_stats_on_cosmetics_updated(void)
 static void sync_lite_profile_cosmetics(void)
 {
 	struct fl_profile_view fv;
+	char vs_buf[32];
 
 	if (fl_loader_is_hub_managed() || !fl_loader_is_ready() || !fl_loader_is_signed_in())
 		return;
@@ -1753,6 +1754,11 @@ static void sync_lite_profile_cosmetics(void)
 	g_profile_emblem.nameplate = (short)PIN(fv.nameplate, 0, FIREFIGHT_NAMEPLATE_MAX_ID);
 	if (fv.country_idx >= 0)
 		g_country_code_idx = (short)PIN(fv.country_idx, 0, FIREFIGHT_NAMEPLATE_FLAG_COUNT - 1);
+	vs_buf[0] = '\0';
+	if (fl_loader_get_extra_cosmetic("visor_style", vs_buf, sizeof(vs_buf)) && vs_buf[0])
+		faber_armor_set_visor_style_silent((short)atoi(vs_buf));
+	else
+		faber_armor_set_visor_style_silent(0);
 	if (fv.clan_tag[0])
 	{
 		char clean[8];
@@ -1952,6 +1958,10 @@ static void load_profile_records(long profile_index)
 			else if (strncmp(line, "ARMOR:", 6) == 0)
 			{
 				faber_armor_load_profile_line(line);
+			}
+			else if (strncmp(line, "VISOR_STYLE:", 12) == 0)
+			{
+				faber_armor_set_visor_style_silent((short)atoi(line + 12));
 			}
 			else if (tampered_save)
 			{
@@ -2354,6 +2364,15 @@ static void resolve_suite_cosmetics_path(char *out_path, size_t out_sz)
 		snprintf(out_path, out_sz, "%s", env_cos);
 		return;
 	}
+	if (fl_loader_is_hub_managed())
+	{
+		char const *local_app = getenv("LOCALAPPDATA");
+		if (local_app && local_app[0])
+		{
+			snprintf(out_path, out_sz, "%s/FaberOnline/cosmetics.txt", local_app);
+			return;
+		}
+	}
 	{
 		struct posix_file_information info;
 		if (posix_stat("../FaberLive_data", &info) == 0 ||
@@ -2383,12 +2402,75 @@ static void record_cosmetics_file_stamp(char const *cpath)
 	}
 }
 
+static boolean write_suite_cosmetics_preserving_visor(char const *cpath)
+{
+	FILE *fp;
+	struct faber_armor_loadout lo;
+	int preserved_visor = -1;
+	char cline[256];
+	char const *corner_str;
+	int seed_corner = 0;
+
+	if (!cpath || !cpath[0])
+		return FALSE;
+
+	faber_armor_get_loadout(NONE, &lo);
+	preserved_visor = (int)PIN(lo.visor_style, 0, FABER_VISOR_STYLE_COUNT - 1);
+
+	/* Preserve any existing VISOR_STYLE line on disk so in-game ARMOR edits never wipe FaberOnline visor styles */
+	fp = platform_fopen_host(cpath, "r");
+	if (fp)
+	{
+		while (fgets(cline, sizeof(cline), fp))
+		{
+			int vs = 0;
+			if (strncmp(cline, "VISOR_STYLE:", 12) == 0 && sscanf(cline + 12, "%d", &vs) == 1)
+				preserved_visor = PIN(vs, 0, FABER_VISOR_STYLE_COUNT - 1);
+		}
+		fclose(fp);
+	}
+
+	fp = platform_fopen_host(cpath, "w");
+	if (!fp)
+		return FALSE;
+
+	fprintf(fp, "EMBLEM:%d:%d:%d:%d:%d:%d:%d\n",
+		(int)g_profile_emblem.foreground,
+		(int)g_profile_emblem.background,
+		g_profile_emblem.secondary_layer ? 1 : 0,
+		(int)g_profile_emblem.primary_color,
+		(int)g_profile_emblem.secondary_color,
+		(int)g_profile_emblem.background_color,
+		(int)g_profile_emblem.nameplate);
+	fprintf(fp, "ARMOR:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d\n",
+		(int)lo.species, (int)lo.elite_preset, (int)lo.spartan_preset,
+		(int)lo.primary_color, (int)lo.secondary_color, (int)lo.visor_color,
+		(int)lo.region_perms[0], (int)lo.region_perms[1],
+		(int)lo.region_perms[2], (int)lo.region_perms[3],
+		(int)lo.region_perms[4], (int)lo.region_perms[5],
+		(int)lo.region_perms[6], (int)lo.region_perms[7]);
+	fprintf(fp, "COUNTRY:%d\n", (int)PIN(g_country_code_idx, 0, FIREFIGHT_NAMEPLATE_FLAG_COUNT - 1));
+	fprintf(fp, "CLAN:%s\n", g_clan_tag);
+	corner_str = config_string("display.nameplate_corner");
+	if (corner_str)
+	{
+		if (strcmp(corner_str, "top_left") == 0) seed_corner = 1;
+		else if (strcmp(corner_str, "bottom_left") == 0) seed_corner = 2;
+		else if (strcmp(corner_str, "bottom_right") == 0) seed_corner = 3;
+	}
+	fprintf(fp, "NAMEPLATE_DISPLAY:%d\n", config_boolean("display.nameplate_enabled") ? 1 : 0);
+	fprintf(fp, "NAMEPLATE_CORNER:%d\n", seed_corner);
+	fprintf(fp, "VISOR_STYLE:%d\n", preserved_visor);
+	fclose(fp);
+	record_cosmetics_file_stamp(cpath);
+	return TRUE;
+}
+
 static boolean sync_suite_cosmetics_file(void)
 {
 	char cpath[512];
 	FILE *fp;
 	char cline[256];
-	struct faber_armor_loadout lo;
 	int corner = 0, np_disp = 1;
 	static char const *const k_corners[4] = { "top_right", "top_left", "bottom_left", "bottom_right" };
 
@@ -2405,41 +2487,7 @@ static boolean sync_suite_cosmetics_file(void)
 			if (posix_stat(cpath, &existing_info) == 0)
 				return FALSE;
 		}
-		fp = platform_fopen_host(cpath, "w");
-		if (!fp)
-			return FALSE;
-		faber_armor_get_loadout(NONE, &lo);
-		fprintf(fp, "EMBLEM:%d:%d:%d:%d:%d:%d:%d\n",
-			(int)g_profile_emblem.foreground,
-			(int)g_profile_emblem.background,
-			g_profile_emblem.secondary_layer ? 1 : 0,
-			(int)g_profile_emblem.primary_color,
-			(int)g_profile_emblem.secondary_color,
-			(int)g_profile_emblem.background_color,
-			(int)g_profile_emblem.nameplate);
-		fprintf(fp, "ARMOR:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d\n",
-			(int)lo.species, (int)lo.elite_preset, (int)lo.spartan_preset,
-			(int)lo.primary_color, (int)lo.secondary_color, (int)lo.visor_color,
-			(int)lo.region_perms[0], (int)lo.region_perms[1],
-			(int)lo.region_perms[2], (int)lo.region_perms[3],
-			(int)lo.region_perms[4], (int)lo.region_perms[5],
-			(int)lo.region_perms[6], (int)lo.region_perms[7]);
-		fprintf(fp, "COUNTRY:%d\n", (int)PIN(g_country_code_idx, 0, FIREFIGHT_NAMEPLATE_FLAG_COUNT - 1));
-		fprintf(fp, "CLAN:%s\n", g_clan_tag);
-		{
-			char const *corner_str = config_string("display.nameplate_corner");
-			int seed_corner = 0;
-			if (corner_str)
-			{
-				if (strcmp(corner_str, "top_left") == 0) seed_corner = 1;
-				else if (strcmp(corner_str, "bottom_left") == 0) seed_corner = 2;
-				else if (strcmp(corner_str, "bottom_right") == 0) seed_corner = 3;
-			}
-			fprintf(fp, "NAMEPLATE_DISPLAY:%d\n", config_boolean("display.nameplate_enabled") ? 1 : 0);
-			fprintf(fp, "NAMEPLATE_CORNER:%d\n", seed_corner);
-		}
-		fclose(fp);
-		record_cosmetics_file_stamp(cpath);
+		write_suite_cosmetics_preserving_visor(cpath);
 		return FALSE;
 	}
 
@@ -2464,6 +2512,12 @@ static boolean sync_suite_cosmetics_file(void)
 		else if (strncmp(cline, "ARMOR:", 6) == 0)
 		{
 			faber_armor_load_profile_line(cline);
+		}
+		else if (strncmp(cline, "VISOR_STYLE:", 12) == 0)
+		{
+			int vs = 0;
+			if (sscanf(cline + 12, "%d", &vs) == 1)
+				faber_armor_set_visor_style_silent((short)vs);
 		}
 		else if (strncmp(cline, "COUNTRY:", 8) == 0)
 		{
@@ -2986,7 +3040,7 @@ static char *serialize_telemetry_json_payload(
 			"{\n"
 			"  \"game\": \"FaberCE\",\n"
 			"  \"schema_version\": 4,\n"
-			"  \"client_version\": \"3.4.5\",\n"
+			"  \"client_version\": \"3.5.0\",\n"
 			"  \"category\": \"%s\",\n"
 			"  \"player_id\": \"%s\",\n"
 			"  \"device_id\": \"%s\",\n"
@@ -3864,10 +3918,15 @@ boolean firefight_stats_emblem_fg_unlocked(
 		ok = TRUE;
 		snprintf(req, sizeof(req), "HALO 3 CLASSIC");
 	}
-	else
+	else if (fg_id < FIREFIGHT_EMBLEM_S2_START)
 	{
 		ok = TRUE;
 		snprintf(req, sizeof(req), "HALO 4 CLASSIC");
+	}
+	else
+	{
+		ok = TRUE;
+		snprintf(req, sizeof(req), "SEASON 2");
 	}
 
 	if (out_req && req_sz > 0) snprintf(out_req, req_sz, "%s", req);
@@ -6046,8 +6105,13 @@ void firefight_stats_set_clan_tag(long profile_index, char const *tag)
 void firefight_stats_force_save(long profile_index)
 {
 	struct firefight_telemetry_session sync_session;
+	char cpath[512];
+	struct posix_file_information existing_info;
 	load_profile_records(profile_index);
 	save_profile_records(profile_index);
+	resolve_suite_cosmetics_path(cpath, sizeof(cpath));
+	if (cpath[0] && posix_stat(cpath, &existing_info) == 0)
+		write_suite_cosmetics_preserving_visor(cpath);
 	fill_sync_telemetry_session(profile_index, "auto_sync", &sync_session);
 	dispatch_telemetry_post_async(profile_index, &sync_session);
 }

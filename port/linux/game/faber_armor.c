@@ -24,6 +24,7 @@
 #include "objects/objects.h"
 #include "saved games/player_profile.h"
 #include "scenario/scenario.h"
+#include "shaders/shader_definitions.h"
 #include "tag_files/tag_groups.h"
 #include "units/biped_definitions.h"
 #include "units/units.h"
@@ -67,6 +68,40 @@ static boolean s_elite_bad_logged[2] = { FALSE, FALSE };
 static short s_elite_to_cyborg_bone[MAXIMUM_NODES_PER_MODEL];
 static short s_specops_to_cyborg_bone[MAXIMUM_NODES_PER_MODEL];
 static boolean s_bone_map_built[2] = { FALSE, FALSE };
+
+/* Active visor shader override state (purely visual, frame-local during a Spartan render_model call) */
+static short s_active_visor_style = 0;
+static void const *s_active_visor_shader = NULL;
+static long s_cached_visor_model = NONE;
+static void const *s_cached_visor_shader = NULL;
+static boolean s_visor_shader_probed = FALSE;
+
+struct faber_model_shader_ref
+{
+	struct tag_reference shader;
+	byte reserved[16];
+};
+typedef char verify_faber_model_shader_ref_size[sizeof(struct faber_model_shader_ref) == 0x20 ? 1 : -1];
+
+static struct faber_visor_style_desc const k_visor_styles[FABER_VISOR_STYLE_COUNT] =
+{
+	{  0, "Standard Gold",        250, 204,  21, 133,  77,  14,  5 },
+	{  1, "UNSC Chrome",          226, 232, 240,  71,  85, 105,  0 },
+	{  2, "Field Olive",          132, 169, 108,  54,  77,  41, 13 },
+	{  3, "Cobalt MK-V",           59, 130, 246,  30,  58, 138, 10 },
+	{  4, "Midnight Obsidian",     71,  85, 105,   9,  13,  22,  1 },
+	{  5, "Crimson Stalker",      239,  68,  68, 127,  29,  29,  2 },
+	{  6, "Emerald Cartographer",  34, 197,  94,  20,  83,  45,  6 },
+	{  7, "Slipspace Cyan",        34, 211, 238,  14, 116, 144,  9 },
+	{  8, "Covenant Violet",      168,  85, 247,  76,  29, 149,  8 },
+	{  9, "Blood Gulch Copper",   251, 146,  60, 124,  45,  18, 14 },
+	{ 10, "Arctic Platinum",      248, 250, 252, 100, 116, 139,  0 },
+	{ 11, "Flood Necrotic",       163, 230,  53,  54,  83,  20, 13 },
+	{ 12, "Cortana Hologram",      96, 165, 250,  29,  78, 216,  3 },
+	{ 13, "Solar Flare",          253, 224,  71, 234,  88,  12,  5 },
+	{ 14, "Forerunner Hardlight", 103, 232, 249,  99, 102, 241,  9 },
+	{ 15, "Mythic Prism",         244, 114, 182,  56, 189, 248,  7 }
+};
 
 /* ---------- presets & metadata tables */
 
@@ -181,6 +216,7 @@ static void reset_loadout_defaults(struct faber_armor_loadout *lo)
 	lo->primary_color = 10;
 	lo->secondary_color = 5;
 	lo->visor_color = 5;
+	lo->visor_style = 0;
 }
 
 static boolean file_exists(char const *p)
@@ -361,6 +397,11 @@ void faber_armor_on_map_load(void)
 	s_elite_bad_logged[1] = FALSE;
 	s_bone_map_built[0] = FALSE;
 	s_bone_map_built[1] = FALSE;
+	s_active_visor_style = 0;
+	s_active_visor_shader = NULL;
+	s_cached_visor_model = NONE;
+	s_cached_visor_shader = NULL;
+	s_visor_shader_probed = FALSE;
 
 	if (game_time_menu_scene())
 		return;
@@ -410,6 +451,7 @@ void faber_armor_set_loadout(long profile_index, struct faber_armor_loadout cons
 	s_profile_loadout.primary_color = (byte)PIN(s_profile_loadout.primary_color, 0, 17);
 	s_profile_loadout.secondary_color = (byte)PIN(s_profile_loadout.secondary_color, 0, 17);
 	s_profile_loadout.visor_color = (byte)PIN(s_profile_loadout.visor_color, 0, 17);
+	s_profile_loadout.visor_style = (byte)PIN(s_profile_loadout.visor_style, 0, FABER_VISOR_STYLE_COUNT - 1);
 	if (s_profile_loadout.species == _faber_species_elite)
 	{
 		faber_armor_ensure_xbox_elites_extracted(FALSE);
@@ -417,6 +459,30 @@ void faber_armor_set_loadout(long profile_index, struct faber_armor_loadout cons
 			resolve_elite_model_outside_render(s_profile_loadout.elite_preset == _elite_preset_specops);
 	}
 	firefight_stats_force_save(profile_index);
+}
+
+struct faber_visor_style_desc const *faber_armor_visor_style_get(short style_id)
+{
+	return &k_visor_styles[PIN(style_id, 0, FABER_VISOR_STYLE_COUNT - 1)];
+}
+
+short faber_armor_get_visor_style(long profile_index)
+{
+	struct faber_armor_loadout lo;
+	faber_armor_get_loadout(profile_index, &lo);
+	return (short)PIN(lo.visor_style, 0, FABER_VISOR_STYLE_COUNT - 1);
+}
+
+void faber_armor_set_visor_style_silent(short style_id)
+{
+	faber_armor_initialize();
+	s_profile_loadout.visor_style = (byte)PIN(style_id, 0, FABER_VISOR_STYLE_COUNT - 1);
+}
+
+void faber_armor_set_visor_style(short style_id)
+{
+	faber_armor_set_visor_style_silent(style_id);
+	firefight_stats_force_save(NONE);
 }
 
 boolean faber_armor_spartan_slot_unlocked(long profile_index, short slot_idx, short perm_idx, char *out_req, size_t req_sz)
@@ -522,7 +588,7 @@ void faber_armor_load_profile_line(char const *line)
 
 size_t faber_armor_append_profile_line(char *buf, size_t pos, size_t cap)
 {
-	return pos + (size_t)snprintf(
+	pos += (size_t)snprintf(
 		buf + pos,
 		cap - pos,
 		"ARMOR:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d\n",
@@ -540,6 +606,15 @@ size_t faber_armor_append_profile_line(char *buf, size_t pos, size_t cap)
 		(int)s_profile_loadout.region_perms[5],
 		(int)s_profile_loadout.region_perms[6],
 		(int)s_profile_loadout.region_perms[7]);
+	if (pos + 24 < cap)
+	{
+		pos += (size_t)snprintf(
+			buf + pos,
+			cap - pos,
+			"VISOR_STYLE:%d\n",
+			(int)PIN(s_profile_loadout.visor_style, 0, FABER_VISOR_STYLE_COUNT - 1));
+	}
+	return pos;
 }
 
 size_t faber_armor_append_json(struct faber_armor_loadout const *lo, char *buf, size_t pos, size_t cap)
@@ -555,10 +630,12 @@ size_t faber_armor_append_json(struct faber_armor_loadout const *lo, char *buf, 
 		"    \"primary_color\": %d,\n"
 		"    \"secondary_color\": %d,\n"
 		"    \"visor_color\": %d,\n"
+		"    \"visor_style\": %d,\n"
 		"    \"regions\": [%d,%d,%d,%d,%d,%d,%d,%d]\n"
 		"  },\n",
 		(int)a->species, (int)a->elite_preset, (int)a->spartan_preset,
 		(int)a->primary_color, (int)a->secondary_color, (int)a->visor_color,
+		(int)PIN(a->visor_style, 0, FABER_VISOR_STYLE_COUNT - 1),
 		(int)a->region_perms[0], (int)a->region_perms[1],
 		(int)a->region_perms[2], (int)a->region_perms[3],
 		(int)a->region_perms[4], (int)a->region_perms[5],
@@ -848,6 +925,161 @@ void faber_armor_render_override(
 		}
 	}
 	*in_out_region_perms = out_region_scratch;
+}
+
+/* ---------- Custom Spartan Visor Shader Tinting (Purely Visual Renderer Hook) */
+
+static boolean ci_contains(char const *haystack, char const *needle)
+{
+	size_t nlen;
+	if (!haystack || !needle || !needle[0])
+		return FALSE;
+	nlen = strlen(needle);
+	for (; *haystack; haystack++)
+	{
+		size_t k = 0;
+		while (k < nlen && haystack[k] &&
+			tolower((unsigned char)haystack[k]) == tolower((unsigned char)needle[k]))
+		{
+			k++;
+		}
+		if (k == nlen)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static void const *find_visor_shader_for_model(long model_tag_index)
+{
+	struct model const *m;
+	long i;
+
+	if (model_tag_index == NONE)
+		return NULL;
+	if (s_visor_shader_probed && s_cached_visor_model == model_tag_index)
+		return s_cached_visor_shader;
+
+	s_cached_visor_model = model_tag_index;
+	s_cached_visor_shader = NULL;
+	s_visor_shader_probed = TRUE;
+
+	m = (struct model const *)tag_get(MODELS_GROUP_TAG, model_tag_index);
+	if (!m || m->shaders.count <= 0 || !TAG_BLOCK_ADDRESS_AT(&m->shaders))
+		return NULL;
+
+	for (i = 0; i < m->shaders.count; i++)
+	{
+		struct faber_model_shader_ref const *sr = TAG_BLOCK_GET_ELEMENT(
+			&m->shaders, i, struct faber_model_shader_ref);
+		char const *sname;
+		if (!sr || sr->shader.index == NONE)
+			continue;
+		sname = tag_get_name(sr->shader.index);
+		if (sname && ci_contains(sname, "visor"))
+		{
+			s_cached_visor_shader = (void const *)shader_definition_get(sr->shader.index);
+			break;
+		}
+	}
+	return s_cached_visor_shader;
+}
+
+void faber_armor_visor_render_begin(short visor_style, long model_tag_index)
+{
+	s_active_visor_style = 0;
+	s_active_visor_shader = NULL;
+	if (visor_style <= 0 || visor_style >= FABER_VISOR_STYLE_COUNT || model_tag_index == NONE)
+		return;
+	s_active_visor_shader = find_visor_shader_for_model(model_tag_index);
+	if (s_active_visor_shader)
+		s_active_visor_style = visor_style;
+}
+
+void faber_armor_visor_render_begin_object(long object_index, long model_tag_index)
+{
+	struct faber_armor_loadout lo;
+
+	s_active_visor_style = 0;
+	s_active_visor_shader = NULL;
+	if (model_tag_index == NONE)
+		return;
+	faber_armor_initialize();
+	if (!resolve_unit_loadout(object_index, &lo))
+		return;
+	if (lo.species != _faber_species_spartan || lo.visor_style <= 0)
+		return;
+	faber_armor_visor_render_begin((short)lo.visor_style, model_tag_index);
+}
+
+void faber_armor_visor_render_end(void)
+{
+	s_active_visor_style = 0;
+	s_active_visor_shader = NULL;
+}
+
+boolean faber_armor_visor_shader_is_active(void const *shader_ptr)
+{
+	return (s_active_visor_style > 0 &&
+		s_active_visor_shader != NULL &&
+		shader_ptr != NULL &&
+		shader_ptr == s_active_visor_shader);
+}
+
+void faber_armor_visor_shader_tint(
+	void const *shader_ptr,
+	boolean has_cubemap,
+	real reflection_fraction,
+	real_rgb_color *in_out_diffuse_change_color,
+	real_argb_color *in_out_perpendicular,
+	real_argb_color *in_out_parallel)
+{
+	struct faber_visor_style_desc const *vs;
+	real hi_r, hi_g, hi_b;
+	real lo_r, lo_g, lo_b;
+
+	if (!faber_armor_visor_shader_is_active(shader_ptr))
+		return;
+
+	vs = faber_armor_visor_style_get(s_active_visor_style);
+	hi_r = (real)vs->hi_r / 255.0f;
+	hi_g = (real)vs->hi_g / 255.0f;
+	hi_b = (real)vs->hi_b / 255.0f;
+	lo_r = (real)vs->lo_r / 255.0f;
+	lo_g = (real)vs->lo_g / 255.0f;
+	lo_b = (real)vs->lo_b / 255.0f;
+
+	if (has_cubemap)
+	{
+		if (in_out_diffuse_change_color)
+		{
+			in_out_diffuse_change_color->red = lo_r * 0.65f;
+			in_out_diffuse_change_color->green = lo_g * 0.65f;
+			in_out_diffuse_change_color->blue = lo_b * 0.65f;
+		}
+		if (in_out_perpendicular && in_out_parallel)
+		{
+			real max_in = MAX(in_out_perpendicular->red,
+				MAX(in_out_perpendicular->green, in_out_perpendicular->blue));
+			real ref_scale = PIN(MAX(max_in, 0.85f), 0.35f, 1.0f);
+
+			in_out_perpendicular->alpha = PIN(reflection_fraction, 0.0f, 1.0f);
+			in_out_perpendicular->red = PIN(hi_r * ref_scale, 0.0f, 1.0f);
+			in_out_perpendicular->green = PIN(hi_g * ref_scale, 0.0f, 1.0f);
+			in_out_perpendicular->blue = PIN(hi_b * ref_scale, 0.0f, 1.0f);
+
+			in_out_parallel->alpha = PIN(reflection_fraction * 0.95f, 0.0f, 1.0f);
+			in_out_parallel->red = PIN(lo_r * ref_scale, 0.0f, 1.0f);
+			in_out_parallel->green = PIN(lo_g * ref_scale, 0.0f, 1.0f);
+			in_out_parallel->blue = PIN(lo_b * ref_scale, 0.0f, 1.0f);
+		}
+	}
+	else if (in_out_diffuse_change_color)
+	{
+		real_rgb_color stock_c = player_profile_get_rgb_color((long)vs->stock_fallback);
+		in_out_diffuse_change_color->red = PIN(stock_c.red * 0.5f + hi_r * 0.5f, 0.0f, 1.0f);
+		in_out_diffuse_change_color->green = PIN(stock_c.green * 0.5f + hi_g * 0.5f, 0.0f, 1.0f);
+		in_out_diffuse_change_color->blue = PIN(stock_c.blue * 0.5f + hi_b * 0.5f, 0.0f, 1.0f);
+	}
 }
 
 /* ---------- UI metadata helpers */

@@ -127,6 +127,15 @@ symbols in this file:
 #include "modern_shadows.h" /* port: receiver-specific shadow maps */
 #include "view_fov.h" /* port: port/linux/game/view_fov.c */
 
+extern boolean faber_armor_visor_shader_is_active(void const *shader_ptr);
+extern void faber_armor_visor_shader_tint(
+	void const *shader_ptr,
+	boolean has_cubemap,
+	real reflection_fraction,
+	real_rgb_color *in_out_diffuse_change_color,
+	real_argb_color *in_out_perpendicular,
+	real_argb_color *in_out_parallel);
+
 /* ---------- constants */
 
 enum
@@ -1618,6 +1627,7 @@ void _rasterizer_model_draw(
 	struct transparent_geometry_group *group;
 	struct shader_model_definition *shader_model;
 	boolean alpha_blended_decal;
+	boolean visor_tinted = FALSE;
 	real_vector3d camera_to_model;
 	real camera_distance;
 	real reflection_fraction;
@@ -2117,6 +2127,18 @@ void _rasterizer_model_draw(
 					shader_model->model.parallel_tint_color.blue*
 					local_parameters->lighting.reflection_tint_color.blue;
 
+				visor_tinted = faber_armor_visor_shader_is_active(shader);
+				if (visor_tinted)
+				{
+					faber_armor_visor_shader_tint(
+						shader,
+						shader_model->model.reflection_cube_map.index != NONE,
+						reflection_fraction,
+						&diffuse_change_color,
+						&perpendicular,
+						&parallel);
+				}
+
 				vertex_constants[0].n[0] = shader_model->model.detail_map_scale;
 				vertex_constants[0].n[1] = shader_model->model.detail_map_scale*
 					shader_model->model.detail_map_v_scale;
@@ -2346,6 +2368,17 @@ void _rasterizer_model_draw(
 
 				/* port: boost only the optional AR display material draw. */
 				ammo_counter_lighting_draw_begin(shader, pixel_shader.rgb_outputs[7]);
+				if (visor_tinted)
+				{
+					IDirect3DDevice8_SetRenderState(
+						global_d3d_device,
+						D3DRS_PSRGBINPUTS2,
+						PS_COMBINERINPUTS(
+							PS_REGISTER_ZERO,
+							PS_REGISTER_ZERO,
+							PS_REGISTER_ONE,
+							PS_REGISTER_C0));
+				}
 
 				IDirect3DDevice8_SetRenderState(
 					global_d3d_device,
@@ -2436,6 +2469,13 @@ void _rasterizer_model_draw(
 					}
 				}
 				/* port: restore the display output before fog or another material. */
+				if (visor_tinted)
+				{
+					IDirect3DDevice8_SetRenderState(
+						global_d3d_device,
+						D3DRS_PSRGBINPUTS2,
+						pixel_shader.rgb_inputs[2]);
+				}
 				ammo_counter_lighting_draw_end();
 			}
 

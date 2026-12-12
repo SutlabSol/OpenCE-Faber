@@ -179,6 +179,8 @@ extern void faber_armor_render_override(
 	byte *out_region_scratch,
 	real_rgb_color *out_color_scratch,
 	void *out_node_scratch);
+extern void faber_armor_visor_render_begin_object(long object_index, long model_tag_index);
+extern void faber_armor_visor_render_end(void);
 
 static struct
 {
@@ -1000,6 +1002,9 @@ static void render_object_list(
 						}
 					}
 
+					if (!legs && object->object.type == _object_type_biped && draw_model != NONE)
+						faber_armor_visor_render_begin_object(object_index, draw_model);
+
 					render_model(
 						draw_model,
 						level_of_detail_pixels,
@@ -1014,6 +1019,8 @@ static void render_object_list(
 						object_index,
 						object->object.forced_shader_permutation_index,
 						data->no_planar_fog ? FLAG(_render_model_no_planar_fog_bit) : 0);
+
+					faber_armor_visor_render_end();
 
 					if (debug_objects)
 					{

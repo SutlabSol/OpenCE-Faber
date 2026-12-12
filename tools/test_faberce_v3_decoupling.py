@@ -295,12 +295,13 @@ def test_v301_centralized_lite_cosmetics_and_dll_v320():
     np_dir = ROOT / "Faber_data/cosmetics/nameplates"
     assert not list(np_dir.rglob("*.fnp")) if np_dir.is_dir() else True
 
-    # 5. Bundled FaberOnlineLite.dll is v4.0.0 with faber_lite_query_api export
+    # 5. Bundled FaberOnlineLite.dll is v4.2.0 with faber_lite_query_api & faber_lite_get_extra_cosmetic exports
     dll_path = ROOT / "port/faberlite_sdk/bin/x86/FaberOnlineLite.dll"
     assert dll_path.is_file(), "Missing bundled FaberOnlineLite.dll"
     dll_bytes = dll_path.read_bytes()
     assert b"faber_lite_query_api" in dll_bytes
-    assert b"4.0.0" in dll_bytes
+    assert b"faber_lite_get_extra_cosmetic" in dll_bytes
+    assert b"4.2.0" in dll_bytes
     staged_dll = ROOT / "build/windows/FaberOnlineLite.dll"
     if staged_dll.is_file():
         assert dll_bytes == staged_dll.read_bytes()
@@ -310,7 +311,7 @@ def test_v311_startup_join_and_lite_dll_v400(tmp_path):
     dll_path = ROOT / "port/faberlite_sdk/bin/x86/FaberOnlineLite.dll"
     assert (
         hashlib.sha256(dll_path.read_bytes()).hexdigest().upper()
-        == "C31D548437AF8BD33C21B2A9C910E6BB5ADB740E4BD2DE99806B770DB22F86C2"
+        == "90C6C100849FC02A6432ACB7E048B54A196868116119CA08F4354320DA235FF3"
     )
 
     p2p_h = _read("port/linux/src/p2p.h")

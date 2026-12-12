@@ -3939,7 +3939,39 @@ static wchar_t const *const g_emblem_fg_names[FIREFIGHT_EMBLEM_FOREGROUND_COUNT]
 	L"Eagle",
 	L"Rhino",
 	L"Tyrannosaur",
-	L"Viper"
+	L"Viper",
+	L"Spartan Visor",
+	L"Energy Blade",
+	L"Orbital Ring",
+	L"Drop Pod",
+	L"Warthog Wheel",
+	L"Plasma Core",
+	L"Biohazard",
+	L"Radiation",
+	L"Crosshairs",
+	L"Flaming Skull",
+	L"Valkyrie Helm",
+	L"Twin Axes",
+	L"Phoenix Rising",
+	L"Cobra Strike",
+	L"Bear Claw",
+	L"Hornet",
+	L"Spartan Spear",
+	L"Killstreak Star",
+	L"Flag Runner",
+	L"Crown Skull",
+	L"Forerunner Glyph",
+	L"Sentinel Beam",
+	L"Flood Spore",
+	L"Aegis Gate",
+	L"Slipspace Portal",
+	L"Supernova",
+	L"Tactical Compass",
+	L"Winged Chevron",
+	L"Iron Fist",
+	L"Manta",
+	L"Juggernaut",
+	L"Reclaimer Crest"
 };
 
 static wchar_t const *const g_emblem_bg_names[FIREFIGHT_EMBLEM_BACKGROUND_COUNT] =
@@ -4214,7 +4246,12 @@ static short em_grid_collect(short tab, short out_ids[FIREFIGHT_EMBLEM_FOREGROUN
 	}
 	else if (tab == 2)
 	{
-		for (id = FIREFIGHT_EMBLEM_HALO4_START; id < FIREFIGHT_EMBLEM_FOREGROUND_COUNT; id++)
+		for (id = FIREFIGHT_EMBLEM_HALO4_START; id < FIREFIGHT_EMBLEM_S2_START; id++)
+			out_ids[n++] = id;
+	}
+	else if (tab == 3)
+	{
+		for (id = FIREFIGHT_EMBLEM_S2_START; id < FIREFIGHT_EMBLEM_FOREGROUND_COUNT; id++)
 			out_ids[n++] = id;
 	}
 	else
@@ -4868,14 +4905,14 @@ static void profile_list_update(struct widget_instance *list)
 
 			if (q_down && !profile_list.em_prev_q)
 			{
-				profile_list.em_tab = (short)((profile_list.em_tab + 2) % 3);
+				profile_list.em_tab = (short)((profile_list.em_tab + 3) % 4);
 				cnt = em_grid_collect(profile_list.em_tab, ids);
 				profile_list.em_cursor = 0;
 				profile_list.em_scroll = 0;
 			}
 			else if (e_down && !profile_list.em_prev_e)
 			{
-				profile_list.em_tab = (short)((profile_list.em_tab + 1) % 3);
+				profile_list.em_tab = (short)((profile_list.em_tab + 1) % 4);
 				cnt = em_grid_collect(profile_list.em_tab, ids);
 				profile_list.em_cursor = 0;
 				profile_list.em_scroll = 0;
@@ -17653,6 +17690,8 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 
 				/* MCC Nameplate Card frame & armor color stripe */
 				firefight_draw_mcc_nameplate(card_x0, card_y0, card_x1, card_y1, emblem.nameplate, accent_col, 1.0f);
+				firefight_draw_visor_accent_strip(card_x0, card_y0, card_x1, card_y1,
+					faber_armor_get_visor_style(cached_index), 1.0f);
 
 				/* Custom Emblem (left) + MCC Shield & Level Icon (middle) + Halo 3 Ranked Emblem (right of shield) */
 				firefight_draw_player_emblem((short)(card_x0 + 8), icon_y, icon_sz, &emblem, 1.0f);
@@ -18040,7 +18079,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 					if (erow == 0)
 					{
 						menu_draw_unicode_text_scaled_vcentered(438, 580, 336.0f, small_font, 0.78f, &lbl_col,
-							L"ENTER / CLICK TO BROWSE 164 EMBLEMS");
+							L"ENTER / CLICK TO BROWSE 196 EMBLEMS");
 					}
 					else if (erow == 7)
 					{
@@ -18298,12 +18337,12 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			}
 			else if (profile_list.step == PROFILE_STEP_EMBLEM_GRID)
 			{
-				static wchar_t const *const s_em_tabs[3] =
+				static wchar_t const *const s_em_tabs[4] =
 				{
-					L"ALL (164)", L"HALO 3 (47)", L"HALO 4 (117)"
+					L"ALL (196)", L"HALO 3 (47)", L"HALO 4 (117)", L"SEASON 2 (32)"
 				};
-				static short const s_tab_x0[3] = { 36, 128, 228 };
-				static short const s_tab_x1[3] = { 122, 222, 334 };
+				static short const s_tab_x0[4] = { 36, 130, 232, 344 };
+				static short const s_tab_x1[4] = { 124, 226, 338, 466 };
 				static short const s_col_x[4] = { 46, 122, 198, 274 };
 				short ids[FIREFIGHT_EMBLEM_FOREGROUND_COUNT];
 				short cnt = em_grid_collect(profile_list.em_tab, ids);
@@ -18327,6 +18366,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				wchar_t cnt_w[40];
 				boolean sel_equipped = (sel_fg == profile_list.emblem_saved.foreground);
 				boolean sel_h3 = (sel_fg < FIREFIGHT_EMBLEM_HALO4_START);
+				boolean sel_s2 = (sel_fg >= FIREFIGHT_EMBLEM_S2_START);
 
 				/* Full clean Forge glass panel backdrop */
 				menu_draw_quad_rect(32, 50, 608, 412, 0xEB050C18UL);
@@ -18335,15 +18375,15 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				menu_draw_quad_rect(32, 50, 33, 412, 0xCC2896FFUL);
 				menu_draw_quad_rect(607, 50, 608, 412, 0xCC2896FFUL);
 
-				/* 3 Collection Filter Tabs */
-				for (i = 0; i < 3; i++)
+				/* 4 Collection Filter Tabs */
+				for (i = 0; i < 4; i++)
 				{
 					boolean active = (profile_list.em_tab == i);
 					menu_draw_quad_rect(s_tab_x0[i], 56, s_tab_x1[i], 76, active ? 0xD814426EUL : 0xB0091828UL);
 					menu_draw_quad_rect(s_tab_x0[i], 56, s_tab_x1[i], 57, active ? 0xFF56D4FFUL : 0x882896FFUL);
 					menu_draw_quad_rect(s_tab_x0[i], 75, s_tab_x1[i], 76, active ? 0xFF56D4FFUL : 0x882896FFUL);
 					menu_draw_unicode_text_scaled_vcentered((short)(s_tab_x0[i] + 4), (short)(s_tab_x1[i] - 4),
-						66.0f, small_font, 0.68f, active ? &white_col : &lbl_col, s_em_tabs[i]);
+						66.0f, small_font, 0.64f, active ? &white_col : &lbl_col, s_em_tabs[i]);
 				}
 				usnprintf(cnt_w, NUMBEROF(cnt_w) - 1, L"%d / %d",
 					(int)(sel_fg + 1), (int)FIREFIGHT_EMBLEM_FOREGROUND_COUNT);
@@ -18434,9 +18474,9 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				menu_draw_quad_rect(412, 208, 428, 220, g_emblem_swatch_colors[c3]);
 
 				/* Collection Pill + Title + Status */
-				menu_draw_quad_rect(384, 258, 502, 274, sel_h3 ? 0xCC12304C : 0xCC1C2648);
+				menu_draw_quad_rect(384, 258, 502, 274, sel_s2 ? 0xCC222E4E : (sel_h3 ? 0xCC12304C : 0xCC1C2648));
 				menu_draw_unicode_text_scaled_vcentered(388, 498, 266.0f, small_font, 0.66f, &lbl_col,
-					sel_h3 ? L"HALO 3 CLASSIC" : L"HALO 4 CLASSIC");
+					sel_s2 ? L"SEASON 2" : (sel_h3 ? L"HALO 3 CLASSIC" : L"HALO 4 CLASSIC"));
 				menu_draw_quad_rect(508, 258, 590, 274, 0xCC0D281CUL);
 				menu_draw_unicode_text_scaled_vcentered(512, 586, 266.0f, small_font, 0.64f, &gold_col, L"MULTI-LAYER");
 
@@ -20243,8 +20283,8 @@ boolean menu_functions_handle_pointer(struct halo_ui_pointer const *pointer)
 	if (named(screen, "profile_manager_select_list_2", 0) &&
 		profile_list.step == PROFILE_STEP_EMBLEM_GRID)
 	{
-		static short const s_tab_x0[3] = { 36, 128, 228 };
-		static short const s_tab_x1[3] = { 122, 222, 334 };
+		static short const s_tab_x0[4] = { 36, 130, 232, 344 };
+		static short const s_tab_x1[4] = { 124, 226, 338, 466 };
 		static short const s_col_x[4] = { 46, 122, 198, 274 };
 		short ids[FIREFIGHT_EMBLEM_FOREGROUND_COUNT];
 		short cnt = em_grid_collect(profile_list.em_tab, ids);
@@ -20306,7 +20346,7 @@ boolean menu_functions_handle_pointer(struct halo_ui_pointer const *pointer)
 
 			if (cy >= 54 && cy <= 78)
 			{
-				for (i = 0; i < 3; i++)
+				for (i = 0; i < 4; i++)
 				{
 					if (cx >= s_tab_x0[i] && cx <= s_tab_x1[i])
 					{

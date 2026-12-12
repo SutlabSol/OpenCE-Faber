@@ -18,6 +18,16 @@ extern "C" {
 #endif
 
 #define FABER_ARMOR_REGION_SLOTS 8
+#define FABER_VISOR_STYLE_COUNT 16
+
+struct faber_visor_style_desc
+{
+	byte id;
+	char const *name;
+	byte hi_r, hi_g, hi_b;
+	byte lo_r, lo_g, lo_b;
+	byte stock_fallback;
+};
 
 enum faber_armor_species
 {
@@ -55,8 +65,25 @@ struct faber_armor_loadout
 	byte primary_color;                     /* 0..17 */
 	byte secondary_color;                   /* 0..17 */
 	byte visor_color;                       /* 0..17 */
+	byte visor_style;                       /* 0..15 FaberOnline Season 2 metallic visor style */
 	char custom_pack_id[32];                /* Optional community .ocetags pack ID */
 };
+
+struct faber_visor_style_desc const *faber_armor_visor_style_get(short style_id);
+short faber_armor_get_visor_style(long profile_index);
+void faber_armor_set_visor_style(short style_id);
+void faber_armor_set_visor_style_silent(short style_id);
+void faber_armor_visor_render_begin(short visor_style, long model_tag_index);
+void faber_armor_visor_render_begin_object(long object_index, long model_tag_index);
+void faber_armor_visor_render_end(void);
+boolean faber_armor_visor_shader_is_active(void const *shader_ptr);
+void faber_armor_visor_shader_tint(
+	void const *shader_ptr,
+	boolean has_cubemap,
+	real reflection_fraction,
+	real_rgb_color *in_out_diffuse_change_color,
+	real_argb_color *in_out_perpendicular,
+	real_argb_color *in_out_parallel);
 
 void faber_armor_initialize(void);
 void faber_armor_on_map_load(void);

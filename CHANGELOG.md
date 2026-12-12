@@ -1,5 +1,12 @@
 # Changelog
 
+## FaberCE v3.5.0
+
+### Milestone 2 — Season 2 Cosmetics, 196 Emblems & 16 Custom Visor Styles
+- **`FaberOnlineLite.dll` v4.2.0 & SDK Shim (`port/faberlite_sdk/`):** Synced verbatim `faber_lite_loader.{h,c}` and 32-bit `FaberOnlineLite.dll` (`v4.2.0`, ABI v1 frozen, `faber_lite_get_extra_cosmetic` dynamic resolver).
+- **196 Emblems & Season 2 Nameplates (`np_157..np_180`):** Raised `FIREFIGHT_EMBLEM_FOREGROUND_COUNT` from `164` to `196` (`FIREFIGHT_EMBLEM_S2_START 164`), appended all 32 Season 2 emblem names (`Spartan Visor` .. `Reclaimer Crest`) in `menu_functions.c` with a new `SEASON 2 (32)` filter tab, guarded `mcc_emblem_fg[]` with a clean neutral silhouette offline fallback in `firefight_hud.c`, and raised remote peer nameplate parsing in `faber_social.c` to `FIREFIGHT_NAMEPLATE_MAX_ID` (`511`) with zero bundled PNG or `.fnp` files.
+- **16 Custom Metallic Visor Styles (`VISOR_STYLE:0..15`):** Added `k_visor_styles[16]` in `faber_armor.{h,c}`, synced via `HALO_FABER_COSMETICS_FILE` / `%LOCALAPPDATA%\FaberOnline\cosmetics.txt` fallback and `fl_loader_get_extra_cosmetic("visor_style", ...)` (preserving `VISOR_STYLE:` on every in-game save in `firefight_stats.c`), plus multiplayer `lobby_cosmetics` `visor_style` sync in `faber_social.c`, Spartan helmet visor shader tinting across `render_objects.c`, `menu_chief.c`, and `rasterizer_xbox_models.c` (`stock_fallback` graceful degradation on unmodified map shaders), and scoreboard/HUD nameplate visor accent strips (`firefight_draw_visor_accent_strip`).
+
 ## FaberCE v3.4.5
 
 ### Bug Fixes & Polish

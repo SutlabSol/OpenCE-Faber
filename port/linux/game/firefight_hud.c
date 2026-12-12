@@ -3519,8 +3519,31 @@ void firefight_draw_player_emblem(
 			have_fg = TRUE;
 		}
 	}
-	if (!have_fg)
+	if (!have_fg && fg_id >= 0 && fg_id < (short)NUMBEROF(mcc_emblem_fg))
 		have_fg = ff_zlib_decompress(&mcc_emblem_fg[fg_id], s_fg_mask, sizeof(s_fg_mask));
+	if (!have_fg)
+	{
+		/* Clean neutral crest silhouette when Season 2+ emblem is rendered offline without emblems_fg_atlas.png */
+		short py, px;
+		memset(s_fg_mask, 0, sizeof(s_fg_mask));
+		for (py = 0; py < FF_ICON_HI_DIM; py++)
+		{
+			int dy = abs((int)py - (FF_ICON_HI_DIM / 2));
+			for (px = 0; px < FF_ICON_HI_DIM; px++)
+			{
+				int dx = abs((int)px - (FF_ICON_HI_DIM / 2));
+				int manh = dx + dy;
+				if (manh <= 44)
+				{
+					int idx = py * FF_ICON_HI_DIM + px;
+					unsigned char cls = (manh >= 37) ? 3 : 1;
+					s_fg_mask[idx * 2] = (unsigned char)((cls << 6) | 63);
+					s_fg_mask[idx * 2 + 1] = (cls == 3) ? 40 : (unsigned char)(235 - manh * 2);
+				}
+			}
+		}
+		have_fg = TRUE;
+	}
 
 	if (bg_id > 0)
 	{
@@ -3999,6 +4022,52 @@ void firefight_draw_mcc_nameplate(
 	}
 }
 
+void firefight_draw_visor_accent_strip(
+	short x0,
+	short y0,
+	short x1,
+	short y1,
+	short visor_style,
+	real alpha)
+{
+	struct faber_visor_style_desc const *vs;
+	short w = (short)(x1 - x0);
+	short h = (short)(y1 - y0);
+	short sx0, sx1, sy0, sy1, band;
+	pixel32 hi_c, lo_c;
+
+	if (w < 24 || h < 8 || alpha <= 0.01f)
+		return;
+	vs = faber_armor_visor_style_get(visor_style);
+	if (!vs)
+		return;
+
+	hi_c = 0xFF000000UL |
+		((unsigned long)vs->hi_r << 16) |
+		((unsigned long)vs->hi_g << 8) |
+		(unsigned long)vs->hi_b;
+	lo_c = 0xFF000000UL |
+		((unsigned long)vs->lo_r << 16) |
+		((unsigned long)vs->lo_g << 8) |
+		(unsigned long)vs->lo_b;
+
+	sx0 = (short)(x1 - 4);
+	sx1 = (short)(x1 - 1);
+	sy0 = (short)(y0 + 1);
+	sy1 = (short)(y1 - 1);
+	if (sx0 <= x0 + 6 || sy1 <= sy0)
+		return;
+
+	draw_screen_quad((short)(sx0 - 1), sy0, sx0, sy1, ff_apply_alpha(0xA0040810UL, alpha));
+	for (band = 0; band < 4; band++)
+	{
+		short by0 = (short)(sy0 + ((sy1 - sy0) * band) / 4);
+		short by1 = (band == 3) ? sy1 : (short)(sy0 + ((sy1 - sy0) * (band + 1)) / 4);
+		pixel32 col = ff_lerp_argb(hi_c, lo_c, (real)band / 3.0f);
+		draw_screen_quad(sx0, by0, sx1, by1, ff_apply_alpha(col, alpha));
+	}
+}
+
 void firefight_hud_draw_pgcr_extras(
 	long mvp_player_index,
 	short mvp_row)
@@ -4067,6 +4136,13 @@ void firefight_hud_draw_pgcr_extras(
 			(short)(vy0 + ly0 + 19.0f),
 			emb.nameplate,
 			0,
+			0.85f);
+		firefight_draw_visor_accent_strip(
+			(short)(vx0 + lx0 + 2.0f),
+			(short)(vy0 + ly0 + 2.0f),
+			(short)(vx0 + lx1 - 2.0f),
+			(short)(vy0 + ly0 + 19.0f),
+			faber_armor_get_visor_style(NONE),
 			0.85f);
 		ff_draw_text(font_index, line_height, vx0, vy0, scale,
 			"TOP MEDALS & MVP SHOWCASE", lx0 + 8.0f, lx1 - 8.0f, ly0 + 3.0f,

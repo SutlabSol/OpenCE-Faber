@@ -606,6 +606,7 @@ struct network_game *network_game_server_get_game(struct network_game_server *se
 #include "latency_meter.h" /* port: port/linux/game/latency_meter.c */
 #include "campaign_score.h" /* port: port/linux/game/campaign_score.c */
 #include "halo_firefight.h" /* port: port/linux/game/firefight.c */
+#include "faber_armor.h" /* port: port/linux/game/faber_armor.c */
 #include "network_replay.h" /* port: port/linux/game/network_replay_playback.c */
 #include "spv3_coop.h" /* port: port/linux/game/spv3_coop.h */
 #include "touch_postgame.h" /* port: port/linux/game/touch_postgame.c */
@@ -2920,6 +2921,8 @@ static void game_engine_rasterize_scoreboard(
 				scoreboard_rectangle(&row_rect, bounds.x0, top, line_height, row_left, col_width, head_rows + row, 1);
 				firefight_draw_mcc_nameplate(row_rect.x0, row_rect.y0, row_rect.x1, row_rect.y1,
 					emb.nameplate, accent_col, alpha * 0.55f);
+				firefight_draw_visor_accent_strip(row_rect.x0, row_rect.y0, row_rect.x1, row_rect.y1,
+					faber_armor_get_visor_style(prof_idx), alpha * 0.85f);
 				draw_quad(&row_rect, ((pixel32)(long)(92.0f * PIN(alpha, 0.0f, 1.0f)) << 24) | 0x00060E1A);
 				ic_sz = (short)PIN((long)((row_rect.y1 - row_rect.y0) - 3), 10L, 14L);
 				ic_y = (short)(row_rect.y0 + ((row_rect.y1 - row_rect.y0) - ic_sz) / 2);
@@ -3036,6 +3039,8 @@ static void game_engine_rasterize_scoreboard(
 				firefight_stats_get_emblem(prof_idx, &emb);
 				firefight_draw_mcc_nameplate(row_rect.x0, row_rect.y0, row_rect.x1, row_rect.y1,
 					emb.nameplate, accent_col, alpha * 0.55f);
+				firefight_draw_visor_accent_strip(row_rect.x0, row_rect.y0, row_rect.x1, row_rect.y1,
+					faber_armor_get_visor_style(prof_idx), alpha * 0.85f);
 				draw_quad(&row_rect, ((pixel32)(long)(92.0f * PIN(alpha, 0.0f, 1.0f)) << 24) | 0x00060E18);
 			}
 
