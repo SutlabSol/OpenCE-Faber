@@ -1660,12 +1660,17 @@ boolean menu_chief_draw_loadout(
 
 		weapon_attach(body, &kit->stances[held], weapon, body_nodes, weapon_nodes,
 			!chief.readying && !chief.blending);
+		rasterizer_transparent_geometry_begin();
 		rasterizer_models_begin(TRUE);
 		render_model(body->tag_index, 1000.0f, body_nodes, region_perms, colors, NULL, &lighting, &kit->centre,
 			kit->height, NULL, NONE, 0, RENDER_MODEL_MENU_FLAG);
 		render_model(weapon->tag_index, 1000.0f, weapon_nodes, NULL, white, NULL, &lighting, &kit->centre,
 			kit->height, NULL, NONE, 0, RENDER_MODEL_MENU_FLAG);
 		rasterizer_models_end();
+		/* Flush queued schi/scex transparent geometry (Elite Energy Sword plasma blades, AR display, etc.). */
+		rasterizer_transparent_geometry_draw(TRUE);
+		rasterizer_transparent_geometry_draw(FALSE);
+		rasterizer_transparent_geometry_stop();
 	}
 
 	halo_screen_ui_offset(ui_off != 0 ? 1 : 0);

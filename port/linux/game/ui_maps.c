@@ -309,11 +309,11 @@ static boolean ui_file_exists(char const *path)
 	return TRUE;
 }
 
-static int ui_stdio_read(void *context, uint32_t offset, uint32_t size, void *buffer)
+static int ui_stdio_read(void *context, uint64_t offset, uint32_t size, void *buffer)
 {
 	FILE *f = (FILE *)context;
 
-	if (!f || fseek(f, (long)offset, SEEK_SET) != 0)
+	if (!f || offset > 0x7FFFFFFFUL || fseek(f, (long)offset, SEEK_SET) != 0)
 		return 0;
 	return fread(buffer, 1, size, f) == size;
 }

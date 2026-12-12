@@ -311,6 +311,9 @@
 		<frame png="ce/shell/main_menu/settings_select/player_setup/player_profile_edit/profile_options__6.png" width="512" height="256"/>
 		<frame map="ui\shell\main_menu\settings_select\player_setup\player_profile_edit\profile_options" index="3"/>
 		<frame png="ce/shell/main_menu/settings_select/player_setup/player_profile_edit/profile_options__8.png" width="512" height="256"/>
+		<frame png="ce/shell/main_menu/settings_select/player_setup/player_profile_edit/profile_options__9.png" width="512" height="256"/>
+		<frame png="ce/shell/main_menu/settings_select/player_setup/player_profile_edit/profile_options__10.png" width="512" height="256"/>
+		<frame png="ce/shell/main_menu/settings_select/player_setup/player_profile_edit/profile_options__11.png" width="512" height="256"/>
 	</bitmap>
 	<bitmap name="main_menu/settings_select/player_setup/player_profile_edit/video_settings/header_profile_video_settings">
 		<frame png="ce/shell/main_menu/settings_select/player_setup/player_profile_edit/video_settings/header_profile_video_settings__0.png" width="512" height="64"/>
@@ -498,6 +501,132 @@
 		<frame png="ce/port/skulls/icons__40.png" width="24" height="24"/>
 		<frame png="ce/port/skulls/icons__41.png" width="24" height="24"/>
 		<frame png="ce/port/skulls/icons__42.png" width="24" height="24"/>
+	</bitmap>
+	<bitmap name="skulls/icons_on">
+		<frame png="ce/port/skulls/icons_on__0.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__1.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__2.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__3.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__4.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__5.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__6.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__7.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__8.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__9.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__10.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__11.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__12.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__13.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__14.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__15.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__16.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__17.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__18.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__19.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__20.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__21.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__22.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__23.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__24.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__25.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__26.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__27.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__28.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__29.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__30.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__31.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__32.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__33.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__34.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__35.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__36.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__37.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__38.png" width="24" height="24"/>
+		<frame png="ce/port/skulls/icons_on__39.png" width="24" height="24"/>
+	</bitmap>
+	<bitmap name="skulls/large">
+		<frame png="ce/port/skulls/large__0.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__1.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__2.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__3.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__4.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__5.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__6.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__7.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__8.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__9.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__10.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__11.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__12.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__13.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__14.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__15.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__16.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__17.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__18.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__19.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__20.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__21.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__22.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__23.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__24.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__25.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__26.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__27.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__28.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__29.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__30.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__31.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__32.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__33.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__34.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__35.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__36.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__37.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__38.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large__39.png" width="128" height="128"/>
+	</bitmap>
+	<bitmap name="skulls/large_on">
+		<frame png="ce/port/skulls/large_on__0.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__1.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__2.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__3.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__4.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__5.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__6.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__7.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__8.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__9.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__10.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__11.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__12.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__13.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__14.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__15.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__16.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__17.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__18.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__19.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__20.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__21.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__22.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__23.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__24.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__25.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__26.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__27.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__28.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__29.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__30.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__31.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__32.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__33.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__34.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__35.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__36.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__37.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__38.png" width="128" height="128"/>
+		<frame png="ce/port/skulls/large_on__39.png" width="128" height="128"/>
 	</bitmap>
 	<bitmap name="medals/icons">
 		<frame png="ce/port/medals/icons__0.png" width="32" height="32"/>

@@ -883,12 +883,161 @@ static int contains_ci(char const *haystack, char const *needle)
 	return 0;
 }
 
+struct ui_skull_export_meta
+{
+	char const *key;
+	char const *title;
+	char const *category;
+};
+
+static struct ui_skull_export_meta const k_skull_export_meta[40] = {
+	{ "anger",                "ANGER",                "Gold / Difficulty" },
+	{ "armistice",            "ARMISTICE",            "Silver / Mechanics" },
+	{ "assassins",            "ASSASSINS",            "Gold / Difficulty" },
+	{ "bandanna",             "BANDANNA",             "Silver / Fun" },
+	{ "black_eye",            "BLACK EYE",            "Gold / Difficulty" },
+	{ "blind",                "BLIND",                "Gold / Difficulty" },
+	{ "boom",                 "BOOM",                 "Silver / Fun" },
+	{ "catch",                "CATCH",                "Gold / Difficulty" },
+	{ "confetti_party",       "CONFETTI PARTY",       "Silver / Fun" },
+	{ "efficient",            "EFFICIENT",            "Silver / Mechanics" },
+	{ "envy",                 "ENVY",                 "Silver / Mechanics" },
+	{ "eye_patch",            "EYE PATCH",            "Gold / Difficulty" },
+	{ "famine",               "FAMINE",               "Gold / Difficulty" },
+	{ "floor_is_lava",        "FLOOR IS LAVA",        "Silver / Fun" },
+	{ "fog",                  "FOG",                  "Gold / Difficulty" },
+	{ "foreign",              "FOREIGN",              "Gold / Difficulty" },
+	{ "ghost",                "GHOST",                "Gold / Difficulty" },
+	{ "give_and_take",        "GIVE AND TAKE",        "Silver / Mechanics" },
+	{ "grunt_birthday_party", "GRUNT BIRTHDAY PARTY", "Silver / Fun" },
+	{ "grunt_funeral",        "GRUNT FUNERAL",        "Silver / Fun" },
+	{ "iron",                 "IRON",                 "Gold / Difficulty" },
+	{ "johnny_ammo",          "JOHNNY AMMO",          "Silver / Mechanics" },
+	{ "leadhead",             "LEADHEAD",             "Silver / Fun" },
+	{ "m_rating",             "M RATING",             "Silver / Fun" },
+	{ "malfunction",          "MALFUNCTION",          "Gold / Difficulty" },
+	{ "mythic",               "MYTHIC",               "Gold / Difficulty" },
+	{ "need_glasses",         "NEED GLASSES",         "Gold / Difficulty" },
+	{ "outbreak",             "OUTBREAK",             "Gold / Flood" },
+	{ "pinata",               "PINATA",               "Silver / Fun" },
+	{ "protected",            "PROTECTED",            "Gold / Difficulty" },
+	{ "recession",            "RECESSION",            "Gold / Difficulty" },
+	{ "rip_and_tear",         "RIP AND TEAR",         "Silver / Mechanics" },
+	{ "scarab",               "SCARAB",               "Silver / Fun" },
+	{ "sputnik",              "SPUTNIK",              "Silver / Fun" },
+	{ "streaking",            "STREAKING",            "Silver / Mechanics" },
+	{ "swarm",                "SWARM",                "Silver / Mechanics" },
+	{ "thats_just_wrong",     "THATS JUST WRONG",     "Gold / Difficulty" },
+	{ "thunderstorm",         "THUNDERSTORM",         "Gold / Difficulty" },
+	{ "tough_luck",           "TOUGH LUCK",           "Gold / Difficulty" },
+	{ "woe_is_me",            "WOE IS ME",            "Gold / Difficulty" },
+};
+
+static int parse_skull_variant_path(char const *emb_path, char *out_rel, size_t out_cap)
+{
+	char const *prefix = "ce/port/skulls/";
+	char const *rest;
+	char const *sub = NULL;
+	char const *suffix = "";
+	long idx = -1;
+
+	if (!emb_path || strncmp(emb_path, prefix, strlen(prefix)) != 0)
+		return 0;
+	rest = emb_path + strlen(prefix);
+	if (sscanf(rest, "icons_on__%ld.png", &idx) == 1 && idx >= 0 && idx < 40)
+	{
+		sub = "icons_on";
+		suffix = "_on";
+	}
+	else if (sscanf(rest, "large_on__%ld.png", &idx) == 1 && idx >= 0 && idx < 40)
+	{
+		sub = "large_on";
+		suffix = "_large_on";
+	}
+	else if (sscanf(rest, "large__%ld.png", &idx) == 1 && idx >= 0 && idx < 40)
+	{
+		sub = "large_off";
+		suffix = "_large";
+	}
+	else if (sscanf(rest, "icons__%ld.png", &idx) == 1)
+	{
+		if (idx >= 0 && idx < 40)
+		{
+			sub = "icons_off";
+			suffix = "";
+		}
+		else if (idx >= 40 && idx <= 42)
+		{
+			static char const *const k_hud_ov[3] = {
+				"40_hud_frame_unlocked.png",
+				"41_hud_frame_locked.png",
+				"42_hud_active_ring.png"
+			};
+			snprintf(out_rel, out_cap, "04_medals_skulls_and_icons/skulls/hud_overlays/%s", k_hud_ov[idx - 40]);
+			return 1;
+		}
+	}
+	if (!sub || idx < 0 || idx >= 40)
+		return 0;
+	snprintf(out_rel, out_cap, "04_medals_skulls_and_icons/skulls/%s/%02ld_%s%s.png",
+		sub, idx, k_skull_export_meta[idx].key, suffix);
+	return 1;
+}
+
+static void ui_theme_ensure_skull_dirs_and_guide(char const *theme_dir, int overwrite_guide)
+{
+	static char const *const k_skull_dirs[6] = {
+		"04_medals_skulls_and_icons/skulls",
+		"04_medals_skulls_and_icons/skulls/icons_off",
+		"04_medals_skulls_and_icons/skulls/icons_on",
+		"04_medals_skulls_and_icons/skulls/large_off",
+		"04_medals_skulls_and_icons/skulls/large_on",
+		"04_medals_skulls_and_icons/skulls/hud_overlays"
+	};
+	char path[1200];
+	struct posix_file_information st;
+	struct ui_strbuf sb = { NULL, 0, 0 };
+	int i;
+
+	for (i = 0; i < 6; i++)
+	{
+		snprintf(path, sizeof(path), "%s/%s", theme_dir, k_skull_dirs[i]);
+		posix_make_directory(path);
+	}
+	snprintf(path, sizeof(path), "%s/04_medals_skulls_and_icons/skulls/SKULL_LIST.txt", theme_dir);
+	if (!overwrite_guide && posix_stat(path, &st) == 0)
+		return;
+
+	sb_appendf(&sb,
+		"FaberCE Skull Reference List (40 Skulls + 3 HUD Overlays)\n"
+		"==========================================================\n"
+		"Folders inside 04_medals_skulls_and_icons/skulls/:\n"
+		"  icons_off/     96x96 RGBA grid & HUD base icons (unlit/OFF)\n"
+		"  icons_on/      96x96 RGBA active skull icons (lit eyes/ON)\n"
+		"  large_off/     256x256 RGBA showcase art (OFF)\n"
+		"  large_on/      256x256 RGBA showcase art (ON)\n"
+		"  hud_overlays/  96x96 HUD frame & active-ring badges (40..42)\n\n"
+		"Index | Key                   | Title                 | Category\n"
+		"------+-----------------------+-----------------------+--------------------\n");
+	for (i = 0; i < 40; i++)
+	{
+		sb_appendf(&sb, "%02d    | %-21s | %-21s | %s\n",
+			i, k_skull_export_meta[i].key, k_skull_export_meta[i].title, k_skull_export_meta[i].category);
+	}
+	if (sb.data)
+		write_text_file(path, sb.data);
+	free(sb.data);
+}
+
 static void menu_png_category_rel(char const *emb_path, char *out_rel, size_t out_cap)
 {
 	char const *cat = "03_menu_screens_and_maps";
 	char const *trimmed = emb_path;
 	char flat[220];
 	size_t i = 0;
+
+	if (parse_skull_variant_path(emb_path, out_rel, out_cap))
+		return;
 
 	if (contains_ci(emb_path, "halo_logo") || contains_ci(emb_path, "header_") ||
 		contains_ci(emb_path, "title") || contains_ci(emb_path, "faber"))
@@ -1021,6 +1170,7 @@ static long ui_theme_populate_full_pack(char const *theme_dir, char const *theme
 		snprintf(path, sizeof(path), "%s/%s", theme_dir, dirs[i]);
 		posix_make_directory(path);
 	}
+	ui_theme_ensure_skull_dirs_and_guide(theme_dir, 1);
 
 	sb_appendf(&toml,
 		"# FaberCE Theme Pack Manifest (Update-Proof Asset Map)\n"
@@ -2432,6 +2582,37 @@ static void xml_buf_appendf(char *buf, size_t cap, size_t *off, char const *fmt,
 		*off = cap - 1;
 }
 
+static void xml_buf_append_escaped(char *buf, size_t cap, size_t *off, char const *s)
+{
+	if (!buf || !off || !s)
+		return;
+	while (*s && *off + 8 < cap)
+	{
+		unsigned char ch = (unsigned char)*s++;
+		if (ch == '&')
+			xml_buf_appendf(buf, cap, off, "&amp;");
+		else if (ch == '"')
+			xml_buf_appendf(buf, cap, off, "&quot;");
+		else if (ch == '<')
+			xml_buf_appendf(buf, cap, off, "&lt;");
+		else if (ch == '>')
+			xml_buf_appendf(buf, cap, off, "&gt;");
+		else if (ch >= 0x20 || ch == '\t' || ch == '\n')
+			buf[(*off)++] = (char)ch;
+	}
+	if (*off < cap)
+		buf[*off] = '\0';
+}
+
+static void xml_buf_append_attr_escaped(char *buf, size_t cap, size_t *off, char const *name, char const *val)
+{
+	if (!name || !val)
+		return;
+	xml_buf_appendf(buf, cap, off, " %s=\"", name);
+	xml_buf_append_escaped(buf, cap, off, val);
+	xml_buf_appendf(buf, cap, off, "\"");
+}
+
 int ui_theme_menu_edits_save_xml(void)
 {
 	char *buf;
@@ -2452,11 +2633,21 @@ int ui_theme_menu_edits_save_xml(void)
 		struct ui_theme_menu_widget_edit const *e = &s_menu_edits[i];
 
 		if (e->widget[0])
-			xml_buf_appendf(buf, cap, &off, "  <override widget=\"%s\"", e->widget);
+		{
+			xml_buf_appendf(buf, cap, &off, "  <override");
+			xml_buf_append_attr_escaped(buf, cap, &off, "widget", e->widget);
+		}
 		else if (e->parent[0] && e->child[0])
-			xml_buf_appendf(buf, cap, &off, "  <override parent=\"%s\" child=\"%s\"", e->parent, e->child);
+		{
+			xml_buf_appendf(buf, cap, &off, "  <override");
+			xml_buf_append_attr_escaped(buf, cap, &off, "parent", e->parent);
+			xml_buf_append_attr_escaped(buf, cap, &off, "child", e->child);
+		}
 		else if (e->bitmap[0])
-			xml_buf_appendf(buf, cap, &off, "  <override bitmap=\"%s\"", e->bitmap);
+		{
+			xml_buf_appendf(buf, cap, &off, "  <override");
+			xml_buf_append_attr_escaped(buf, cap, &off, "bitmap", e->bitmap);
+		}
 		else
 			continue;
 		if (e->has_frame)
@@ -2474,13 +2665,13 @@ int ui_theme_menu_edits_save_xml(void)
 		if (e->has_height)
 			xml_buf_appendf(buf, cap, &off, " height=\"%ld\"", e->height);
 		if (e->has_color)
-			xml_buf_appendf(buf, cap, &off, " color=\"%s\"", e->color);
+			xml_buf_append_attr_escaped(buf, cap, &off, "color", e->color);
 		if (e->has_align && e->align[0])
-			xml_buf_appendf(buf, cap, &off, " align=\"%s\"", e->align);
+			xml_buf_append_attr_escaped(buf, cap, &off, "align", e->align);
 		if (e->has_bitmap && e->widget[0])
-			xml_buf_appendf(buf, cap, &off, " bitmap=\"%s\"", e->bitmap);
+			xml_buf_append_attr_escaped(buf, cap, &off, "bitmap", e->bitmap);
 		if (e->has_png)
-			xml_buf_appendf(buf, cap, &off, " png=\"%s\"", e->png);
+			xml_buf_append_attr_escaped(buf, cap, &off, "png", e->png);
 		if (e->has_hidden)
 			xml_buf_appendf(buf, cap, &off, " hidden=\"%s\"", e->hidden ? "true" : "false");
 		xml_buf_appendf(buf, cap, &off, "/>\n");
@@ -2489,6 +2680,33 @@ int ui_theme_menu_edits_save_xml(void)
 	ok = ui_theme_write_file("menus/overrides.xml", buf, (unsigned long)off);
 	free(buf);
 	return ok;
+}
+
+int ui_theme_menu_edits_clear_hidden(void)
+{
+	long i;
+	int cleared = 0;
+
+	for (i = 0; i < s_menu_edit_count; i++)
+	{
+		if (s_menu_edits[i].has_hidden || s_menu_edits[i].hidden)
+		{
+			s_menu_edits[i].has_hidden = 0;
+			s_menu_edits[i].hidden = 0;
+			cleared++;
+		}
+	}
+	for (i = 0; i < s_overlay_override_count; i++)
+	{
+		if (s_overlay_overrides[i].hidden)
+		{
+			s_overlay_overrides[i].hidden = 0;
+			cleared++;
+		}
+	}
+	ui_theme_menu_edits_save_xml();
+	ui_theme_overlays_save_xml();
+	return cleared;
 }
 
 long ui_theme_menu_edit_count(void)
@@ -2863,5 +3081,205 @@ int ui_theme_restore_last_backup(char *status_out, unsigned long status_size)
 	ui_theme_request_reload();
 	if (status_out && status_size)
 		snprintf(status_out, (size_t)status_size, "RESTORED LAST GOOD SNAPSHOT (%d FILES)", restored);
+	return 1;
+}
+
+static long clamp_theme_coord_val(long v)
+{
+	if (v < -1200) return -1200;
+	if (v > 1800) return 1800;
+	return v;
+}
+
+static int is_shared_list_item_widget(char const *name)
+{
+	if (!name || !name[0])
+		return 0;
+	if (contains_ci(name, "list_item") || contains_ci(name, "common_button"))
+		return 1;
+	{
+		size_t n = strlen(name);
+		if (n >= 5 && !UI_THEME_STRCASECMP(name + n - 5, "/item"))
+			return 1;
+	}
+	return 0;
+}
+
+int ui_theme_sync_repair_active(char *status_out, unsigned long status_size)
+{
+	char const *id;
+	char root[1024], theme_dir[1200], toml_path[1200];
+	unsigned int i;
+	long added_assets = 0;
+	long repaired_edits = 0;
+	struct ui_strbuf missing_toml = { NULL, 0, 0 };
+	static char const *const base_dirs[9] = {
+		"01_logos_and_headers", "02_buttons_and_panels", "03_menu_screens_and_maps",
+		"04_medals_skulls_and_icons", "05_hud", "06_social_drawer",
+		"07_forge_ui", "07_forge_ui/radial", "08_fonts_and_cursor"
+	};
+
+	if (!s_initialized)
+		ui_theme_init();
+	id = ui_theme_active_id();
+	if (!id || !UI_THEME_STRCASECMP(id, "default"))
+	{
+		if (status_out && status_size)
+			copy_str(status_out, status_size, "DEFAULT THEME IS ALREADY UP TO DATE");
+		return 1;
+	}
+
+	themes_root_dir(root, sizeof(root), 1);
+	snprintf(theme_dir, sizeof(theme_dir), "%s/%s", root, id);
+	posix_make_directory(theme_dir);
+	for (i = 0; i < 9; i++)
+	{
+		char dpath[1200];
+		snprintf(dpath, sizeof(dpath), "%s/%s", theme_dir, base_dirs[i]);
+		posix_make_directory(dpath);
+	}
+	ui_theme_ensure_skull_dirs_and_guide(theme_dir, 0);
+	theme_backup_active_files();
+
+	/* 1. Copy missing built-in PNGs (without overwriting user edits) & queue missing [bitmaps] mappings. */
+	for (i = 0; i < menu_files_embedded_count; i++)
+	{
+		const struct menu_file_embedded *emb = &menu_files_embedded[i];
+		size_t plen;
+		char rel_cat[256];
+		char dst_path[1200];
+		char existing_rel[256];
+		struct posix_file_information st;
+
+		if (!emb->path || !emb->data || !emb->size)
+			continue;
+		plen = strlen(emb->path);
+		if (plen <= 4 || UI_THEME_STRCASECMP(emb->path + plen - 4, ".png") != 0)
+			continue;
+		menu_png_category_rel(emb->path, rel_cat, sizeof(rel_cat));
+		snprintf(dst_path, sizeof(dst_path), "%s/%s", theme_dir, rel_cat);
+		if (posix_stat(dst_path, &st) != 0)
+		{
+			make_parent_dirs(dst_path);
+			if (write_binary_file(dst_path, emb->data, (unsigned long)emb->size))
+				added_assets++;
+		}
+		if (!ui_theme_asset_map_lookup(UI_THEME_SECTION_BITMAPS, emb->path, existing_rel, sizeof(existing_rel)))
+		{
+			sb_appendf(&missing_toml, "\"%s\" = \"%s\"\n", emb->path, rel_cat);
+		}
+	}
+
+	if (missing_toml.data && missing_toml.len > 0)
+	{
+		unsigned long tsz = 0;
+		unsigned char *traw;
+
+		snprintf(toml_path, sizeof(toml_path), "%s/theme.toml", theme_dir);
+		traw = read_disk_file(toml_path, &tsz);
+		if (traw)
+		{
+			char *tstr = (char *)malloc((size_t)tsz + 1);
+			if (tstr)
+			{
+				char *bsec;
+				struct ui_strbuf merged = { NULL, 0, 0 };
+
+				memcpy(tstr, traw, (size_t)tsz);
+				tstr[tsz] = '\0';
+				bsec = strstr(tstr, "[bitmaps]");
+				if (bsec)
+				{
+					char *eol = strchr(bsec, '\n');
+					size_t split = eol ? (size_t)((eol - tstr) + 1) : (size_t)tsz;
+					sb_append_raw(&merged, tstr, split);
+					if (!eol)
+						sb_append_raw(&merged, "\n", 1);
+					sb_append_raw(&merged, missing_toml.data, missing_toml.len);
+					if (split < (size_t)tsz)
+						sb_append_raw(&merged, tstr + split, (size_t)tsz - split);
+				}
+				else
+				{
+					sb_append_raw(&merged, tstr, (size_t)tsz);
+					sb_appendf(&merged, "\n[bitmaps]\n");
+					sb_append_raw(&merged, missing_toml.data, missing_toml.len);
+				}
+				if (merged.data)
+					write_text_file(toml_path, merged.data);
+				free(merged.data);
+				free(tstr);
+			}
+			free(traw);
+		}
+		else
+		{
+			struct ui_strbuf fresh = { NULL, 0, 0 };
+			sb_appendf(&fresh,
+				"name = \"%s\"\n"
+				"id = \"%s\"\n"
+				"inherits = \"default\"\n\n"
+				"[bitmaps]\n", id, id);
+			sb_append_raw(&fresh, missing_toml.data, missing_toml.len);
+			if (fresh.data)
+				write_text_file(toml_path, fresh.data);
+			free(fresh.data);
+		}
+	}
+	free(missing_toml.data);
+
+	/* 2. Repair malformed bounds/coords and shared list-item accidental hiding in menus/overrides.xml. */
+	for (i = 0; i < (unsigned int)s_menu_edit_count; i++)
+	{
+		struct ui_theme_menu_widget_edit *e = &s_menu_edits[i];
+		if (e->has_x)
+		{
+			long cx = clamp_theme_coord_val(e->x);
+			if (cx != e->x) { e->x = cx; repaired_edits++; }
+		}
+		if (e->has_y)
+		{
+			long cy = clamp_theme_coord_val(e->y);
+			if (cy != e->y) { e->y = cy; repaired_edits++; }
+		}
+		if (e->has_left)
+		{
+			long cl = clamp_theme_coord_val(e->left);
+			if (cl != e->left) { e->left = cl; repaired_edits++; }
+		}
+		if (e->has_top)
+		{
+			long ct = clamp_theme_coord_val(e->top);
+			if (ct != e->top) { e->top = ct; repaired_edits++; }
+		}
+		if (e->has_width && (e->width <= 0 || e->width > 2048))
+		{
+			e->has_width = 0;
+			repaired_edits++;
+		}
+		if (e->has_height && (e->height <= 0 || e->height > 2048))
+		{
+			e->has_height = 0;
+			repaired_edits++;
+		}
+		if (e->has_hidden && e->hidden && is_shared_list_item_widget(e->widget))
+		{
+			e->has_hidden = 0;
+			e->hidden = 0;
+			repaired_edits++;
+		}
+	}
+	ui_theme_menu_edits_save_xml();
+	ui_theme_scan();
+	ui_theme_reload_all_configs();
+	ui_theme_request_reload();
+
+	platform_log("ui_theme: synced active theme '%s' (+%ld assets, %ld overrides repaired)",
+		id, added_assets, repaired_edits);
+	if (status_out && status_size)
+	{
+		snprintf(status_out, (size_t)status_size,
+			"SYNCED THEME: +%ld ASSETS, %ld REPAIRED", added_assets, repaired_edits);
+	}
 	return 1;
 }

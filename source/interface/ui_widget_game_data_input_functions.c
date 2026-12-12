@@ -2403,14 +2403,12 @@ static void player_profile_edit_select_menu_update_extended_description(
 		if (string_count > 0 && clamped >= string_count)
 			clamped = (short)(string_count - 1);
 		description_child->parameters.text_box.string_list_index = clamped;
-		/* port: Gameplay, UI, and Social are before About (tools/port_settings.py's
-		PROFILE_ROWS). The picture's frames are one for each of the nine
-		rows the PC version had, then the controller layouts, so Gameplay
-		shows About's picture, UI shows Video's monitor picture, Social shows
-		Network's globe picture, and About shows About's picture */
-		picture_index = child && child->name && !strcmp(child->name, "gameplay_profile_item") ? 8 :
-			child && child->name && !strcmp(child->name, "ui_profile_item") ? 5 :
-			child && child->name && !strcmp(child->name, "social_profile_item") ? 6 :
+		/* port: Gameplay, UI, and Social have dedicated frames (9, 10, 11) in
+		profile_options (older 9-frame custom themes clamp safely to the last frame). */
+		picture_index = child && child->name && !strcmp(child->name, "gameplay_profile_item") ? 9 :
+			child && child->name && !strcmp(child->name, "ui_profile_item") ? 10 :
+			child && child->name && !strcmp(child->name, "social_profile_item") ? 11 :
+			child && child->name && !strcmp(child->name, "about_item") ? 8 :
 			index > 10 ? index - 3 : index;
 		if (description_child->next)
 		{

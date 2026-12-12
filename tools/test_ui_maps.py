@@ -157,7 +157,7 @@ int main(int argc, char **argv) {
     char help[256];
     char reason[256];
     int idx_default = -1, idx_beta = -1, idx_long_xb = -1;
-    int idx_ce_ui = -1, idx_uui = -1, idx_sub = -1, idx_inst = -1, idx_long_ce = -1;
+    int idx_ce_ui = -1, idx_uui = -1, idx_sub = -1, idx_inst = -1, idx_long_ce = -1, idx_opensauce = -1;
 
     if (argc < 4) {
         fprintf(stderr, "usage: test_driver <maps_dir> <ce_dir> <ce_inst_dir>\n");
@@ -184,12 +184,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(values[i], "custom_maps/cool_ui")) idx_sub = (int)i;
         else if (!strcmp(values[i], "custom_maps/ce_install_ui")) idx_inst = (int)i;
         else if (!strcmp(values[i], "custom_maps/super_long_ce_menu_pack")) idx_long_ce = (int)i;
+        else if (!strcmp(values[i], "custom_maps/opensauce_ui")) idx_opensauce = (int)i;
         /* Ensure rejected files never appear */
         assert_true(strstr(values[i], "ce_in_maps") == NULL, "CE in maps/ ignored");
         assert_true(strstr(values[i], "xbox_in_ce") == NULL, "Xbox in custom_maps/ ignored");
         assert_true(strstr(values[i], "pc_retail_ui") == NULL, "PC v7 ignored");
         assert_true(strstr(values[i], "mcc_ui") == NULL, "MCC v13 ignored");
-        assert_true(strstr(values[i], "opensauce_ui") == NULL, "OpenSauce refused");
         assert_true(strstr(values[i], "sp_level") == NULL, "SP scenario ignored");
         assert_true(strstr(values[i], "mp_level") == NULL, "MP scenario ignored");
         assert_true(strstr(values[i], "deep_ui") == NULL, "2-level deep subfolder ignored");
@@ -204,6 +204,7 @@ int main(int argc, char **argv) {
     assert_true(idx_sub > 0 && !strcmp(labels[idx_sub], "COOL UI (CE)"), "1-level subfolder CE UI map");
     assert_true(idx_inst > 0 && !strcmp(labels[idx_inst], "CE INSTALL UI (CE)"), "ce install dir UI map");
     assert_true(idx_long_ce > 0 && strstr(labels[idx_long_ce], "(CE)") && strstr(labels[idx_long_ce], "..."), "long CE label truncated keeping (CE)");
+    assert_true(idx_opensauce > 0, "OpenSauce UI map supported in FaberCE");
 
     /* Help text: missing resource maps warning vs ready */
     help_ascii("custom_maps/ui", help, sizeof(help));

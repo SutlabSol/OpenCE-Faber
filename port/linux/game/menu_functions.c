@@ -2936,6 +2936,10 @@ static void settings_help(struct widget_instance *list)
 		{
 			msg = "Create a fresh clean theme folder (Faber_data/themes/custom_theme_N/)\nand switch to it so your other themes stay untouched.";
 		}
+		else if (row && !strcmp(row->name, "op_ui_theme_sync"))
+		{
+			msg = "Add new FaberCE assets (icons, skulls) into your active theme without\noverwriting edits, and repair broken/hidden menu overrides.";
+		}
 		else if (row && !strcmp(row->name, "op_ui_theme_reset"))
 		{
 			msg = "Revert UI THEME back to DEFAULT (FaberCE) immediately.\nYour custom theme folders remain saved in Faber_data/themes/.";
@@ -16511,6 +16515,25 @@ boolean pc_menu_event_function_invoke(
 			}
 			return TRUE;
 		}
+		else if (!strcmp(name, "port ui theme sync"))
+		{
+			char status[256];
+			struct widget_instance *screen = screen_of(widget);
+			struct widget_instance *help = named(screen, "help", 0);
+
+			ui_theme_sync_repair_active(status, sizeof(status));
+			if (help)
+			{
+				wchar_t wide[256];
+				long i;
+
+				for (i = 0; i + 1 < (long)NUMBEROF(wide) && status[i]; i++)
+					wide[i] = (wchar_t)(unsigned char)status[i];
+				wide[i] = 0;
+				text_set_length(help, wide, (short)NUMBEROF(wide));
+			}
+			return TRUE;
+		}
 		else if (!strcmp(name, "port ui theme reset"))
 		{
 			char status[256];
@@ -18704,6 +18727,9 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 		short total_rows = (short)((cnt + 3) / 4);
 		struct skull_set unlocked = skulls_unlocked_set();
 		long skulls_bmp_tag = tag_loaded(BITMAP_GROUP_TAG, "pc\\skulls\\icons");
+		long skulls_on_tag = tag_loaded(BITMAP_GROUP_TAG, "pc\\skulls\\icons_on");
+		long skulls_lg_tag = tag_loaded(BITMAP_GROUP_TAG, "pc\\skulls\\large");
+		long skulls_lg_on_tag = tag_loaded(BITMAP_GROUP_TAG, "pc\\skulls\\large_on");
 		short unlocked_cnt = 0;
 		short active_cnt = 0;
 		int s_i;
@@ -18809,16 +18835,19 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 					menu_draw_quad_rect((short)(tx1 - bw), ty0, tx1, ty1, brd);
 				}
 
-				if (skulls_bmp_tag != NONE)
+				if (skulls_bmp_tag != NONE || skulls_on_tag != NONE)
 				{
-					struct bitmap_data *sk_bmp = bitmap_group_try_and_get_bitmap(skulls_bmp_tag, sk_id);
+					long tile_tag = (sk_act && sk_unl && skulls_on_tag != NONE) ? skulls_on_tag : skulls_bmp_tag;
+					struct bitmap_data *sk_bmp = (tile_tag != NONE) ? bitmap_group_try_and_get_bitmap(tile_tag, sk_id) : NULL;
+					if (!sk_bmp && skulls_bmp_tag != NONE)
+						sk_bmp = bitmap_group_try_and_get_bitmap(skulls_bmp_tag, sk_id);
 					if (sk_bmp)
 					{
 						rectangle2d ir;
-						ir.x0 = (short)(tx0 + 16);
-						ir.y0 = (short)(ty0 + 8);
-						ir.x1 = (short)(tx0 + 56);
-						ir.y1 = (short)(ty0 + 48);
+						ir.x0 = (short)(tx0 + 14);
+						ir.y0 = (short)(ty0 + 6);
+						ir.x1 = (short)(tx0 + 58);
+						ir.y1 = (short)(ty0 + 50);
 						draw_bitmap_in_rect(sk_bmp, &ir, NULL, NULL,
 							sk_unl ? 0xFFFFFFFFUL : 0x58708090UL, NULL, TRUE);
 					}
@@ -18829,12 +18858,6 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 					menu_draw_quad_rect((short)(tx1 - 30), (short)(ty0 + 3), (short)(tx1 - 3), (short)(ty0 + 13), 0xCC280E08UL);
 					menu_draw_unicode_text_scaled_vcentered((short)(tx1 - 29), (short)(tx1 - 4),
 						(real)ty0 + 8.0f, small_font, 0.50f, &lock_col, L"LOCK");
-				}
-				else if (sk_act)
-				{
-					menu_draw_quad_rect((short)(tx1 - 24), (short)(ty0 + 3), (short)(tx1 - 3), (short)(ty0 + 13), 0xD80A3018UL);
-					menu_draw_unicode_text_scaled_vcentered((short)(tx1 - 23), (short)(tx1 - 4),
-						(real)ty0 + 8.0f, small_font, 0.52f, &green_col, L"ON");
 				}
 
 				text_widen(sk_name, NUMBEROF(sk_name), skull_descriptions[sk_id].label);
@@ -18865,16 +18888,30 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 		menu_draw_quad_rect(368, 80, 369, 402, 0xCC2896FFUL);
 		menu_draw_quad_rect(605, 80, 606, 402, 0xCC2896FFUL);
 
-		/* Pedestal Box */
-		menu_draw_quad_rect(374, 86, 600, 178, 0xC8091B30UL);
-		menu_draw_quad_rect(448, 90, 526, 158, sel_active ? 0x662896FFUL : (sel_unlocked ? 0x442868A8UL : 0x33303844UL));
-		if (skulls_bmp_tag != NONE)
+		/* Large HD Showcase Pedestal (Map-preview proportions, lit eyes when ON) */
+		menu_draw_quad_rect(374, 86, 600, 206, 0xC8091B30UL);
 		{
-			struct bitmap_data *hero_bmp = bitmap_group_try_and_get_bitmap(skulls_bmp_tag, sel_skull);
+			long hero_tag = sel_active
+				? (skulls_lg_on_tag != NONE ? skulls_lg_on_tag : (skulls_on_tag != NONE ? skulls_on_tag : skulls_bmp_tag))
+				: (skulls_lg_tag != NONE ? skulls_lg_tag : skulls_bmp_tag);
+			struct bitmap_data *hero_bmp = (hero_tag != NONE) ? bitmap_group_try_and_get_bitmap(hero_tag, sel_skull) : NULL;
+			if (!hero_bmp && skulls_bmp_tag != NONE)
+				hero_bmp = bitmap_group_try_and_get_bitmap(skulls_bmp_tag, sel_skull);
 			if (hero_bmp)
 			{
+				short max_h = 94;
+				short draw_h = max_h;
+				short draw_w = (hero_bmp->height > 0 && hero_bmp->width > 0)
+					? (short)PIN(((long)hero_bmp->width * draw_h) / hero_bmp->height, 64L, 212L)
+					: draw_h;
+				short cx = 487;
 				rectangle2d hr;
-				hr.x0 = 456; hr.y0 = 94; hr.x1 = 518; hr.y1 = 156;
+				hr.x0 = (short)(cx - draw_w / 2);
+				hr.y0 = 89;
+				hr.x1 = (short)(hr.x0 + draw_w);
+				hr.y1 = (short)(hr.y0 + draw_h);
+				menu_draw_quad_rect((short)(hr.x0 - 4), (short)(hr.y0 - 2), (short)(hr.x1 + 4), (short)(hr.y1 + 2),
+					sel_active ? 0x552896FFUL : (sel_unlocked ? 0x382868A8UL : 0x28303844UL));
 				draw_bitmap_in_rect(hero_bmp, &hr, NULL, NULL,
 					sel_unlocked ? 0xFFFFFFFFUL : 0x788090A0UL, NULL, TRUE);
 			}
@@ -18882,7 +18919,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 		{
 			wchar_t hero_name[48];
 			text_widen(hero_name, NUMBEROF(hero_name), skull_descriptions[sel_skull].label);
-			menu_draw_unicode_text(378, 158, 596, 178, large_font, 2, &white_col, hero_name);
+			menu_draw_unicode_text(378, 184, 596, 205, large_font, 2, &white_col, hero_name);
 		}
 		menu_draw_quad_rect(536, 90, 596, 104,
 			sel_active ? 0xD80A3018UL : (sel_unlocked ? 0xD8102840UL : 0xD8301008UL));
@@ -18894,31 +18931,31 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 		{
 			wchar_t cat_w[32];
 			text_widen(cat_w, NUMBEROF(cat_w), sel_info.category_label ? sel_info.category_label : "SKULL");
-			menu_draw_quad_rect(374, 182, 466, 198, 0xCC12304CUL);
-			menu_draw_unicode_text_scaled_vcentered(378, 462, 190.0f, small_font, 0.62f, &lbl_col, cat_w);
+			menu_draw_quad_rect(374, 210, 466, 226, 0xCC12304CUL);
+			menu_draw_unicode_text_scaled_vcentered(378, 462, 218.0f, small_font, 0.62f, &lbl_col, cat_w);
 			if (sel_info.has_achievement)
 			{
-				menu_draw_quad_rect(472, 182, 540, 198, 0xCC332208UL);
-				menu_draw_unicode_text_scaled_vcentered(475, 537, 190.0f, small_font, 0.60f, &gold_col, L"+ACHIEVEMENT");
+				menu_draw_quad_rect(472, 210, 540, 226, 0xCC332208UL);
+				menu_draw_unicode_text_scaled_vcentered(475, 537, 218.0f, small_font, 0.60f, &gold_col, L"+ACHIEVEMENT");
 			}
 			if (sel_info.disables_achievements)
 			{
-				menu_draw_quad_rect(544, 182, 600, 198, 0xCC3A1010UL);
-				menu_draw_unicode_text_scaled_vcentered(546, 598, 190.0f, small_font, 0.58f, &lock_col, L"NO ACHS");
+				menu_draw_quad_rect(544, 210, 600, 226, 0xCC3A1010UL);
+				menu_draw_unicode_text_scaled_vcentered(546, 598, 218.0f, small_font, 0.58f, &lock_col, L"NO ACHS");
 			}
 		}
 
 		/* Effect Box */
-		menu_draw_quad_rect(374, 204, 600, 268, 0xB8040B16UL);
-		menu_draw_quad_rect(374, 204, 600, 206, 0xFF2896FFUL);
-		menu_draw_unicode_text_scaled_vcentered(382, 592, 216.0f, small_font, 0.68f, &lbl_col, L"EFFECT");
-		menu_draw_wrapped_text(382, 226, 592, 3, 13, small_font, 0.72f, &white_col,
+		menu_draw_quad_rect(374, 230, 600, 288, 0xB8040B16UL);
+		menu_draw_quad_rect(374, 230, 600, 232, 0xFF2896FFUL);
+		menu_draw_unicode_text_scaled_vcentered(382, 592, 240.0f, small_font, 0.66f, &lbl_col, L"EFFECT");
+		menu_draw_wrapped_text(382, 250, 592, 3, 12, small_font, 0.70f, &white_col,
 			skull_descriptions[sel_skull].description);
 
 		/* HOW TO UNLOCK Card + Progress Bar */
-		menu_draw_quad_rect(374, 274, 600, 396, 0xB8040B16UL);
-		menu_draw_quad_rect(374, 274, 600, 276, sel_unlocked ? 0xFF3CE07AUL : 0xFFFF6838UL);
-		menu_draw_unicode_text_scaled_vcentered(382, 496, 286.0f, small_font, 0.68f, &lbl_col, L"HOW TO UNLOCK");
+		menu_draw_quad_rect(374, 292, 600, 398, 0xB8040B16UL);
+		menu_draw_quad_rect(374, 292, 600, 294, sel_unlocked ? 0xFF3CE07AUL : 0xFFFF6838UL);
+		menu_draw_unicode_text_scaled_vcentered(382, 496, 302.0f, small_font, 0.66f, &lbl_col, L"HOW TO UNLOCK");
 		{
 			long safe_tgt = MAX(1L, sel_info.progress_target);
 			long cl_cur = PIN(sel_info.progress_cur, 0L, safe_tgt);
@@ -18926,13 +18963,13 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			wchar_t prog_w[40];
 
 			usnprintf(prog_w, NUMBEROF(prog_w) - 1, L"%ld / %ld", cl_cur, safe_tgt);
-			menu_draw_unicode_text(500, 279, 592, 294, small_font, 1,
+			menu_draw_unicode_text(500, 295, 592, 310, small_font, 1,
 				sel_unlocked ? &green_col : &white_col, prog_w);
-			menu_draw_wrapped_text(382, 297, 592, 5, 14, small_font, 0.72f, &white_col,
+			menu_draw_wrapped_text(382, 314, 592, 4, 13, small_font, 0.70f, &white_col,
 				sel_info.how_to_unlock ? sel_info.how_to_unlock : "");
-			menu_draw_quad_rect(382, 378, 592, 388, 0xFF142436UL);
+			menu_draw_quad_rect(382, 381, 592, 391, 0xFF142436UL);
 			if (bar_w > 0)
-				menu_draw_quad_rect(382, 378, (short)(382 + bar_w), 388, sel_unlocked ? 0xFF3CE07AUL : 0xFF3CB4FFUL);
+				menu_draw_quad_rect(382, 381, (short)(382 + bar_w), 391, sel_unlocked ? 0xFF3CE07AUL : 0xFF3CB4FFUL);
 		}
 
 		/* Bottom Action Bar */

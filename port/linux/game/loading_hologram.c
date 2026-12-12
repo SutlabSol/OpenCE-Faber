@@ -48,7 +48,7 @@
 #define HOLO_RING_RADIUS           10.50f
 #define HOLO_MAX_TRIANGLES_PER_BSP 180000L
 #define HOLO_FILE_MAGIC            0x4F4C4F48u /* 'HOLO' */
-#define HOLO_FILE_VERSION          3u
+#define HOLO_FILE_VERSION          4u
 
 /* Host platform & renderer declarations (resolved at link time). */
 int config_boolean(char const *name);
@@ -89,7 +89,7 @@ struct holo_bsp_slice
 
 struct holo_disk_point
 {
-	float x, y, z, meta;
+	float x, y, z, meta, wait;
 };
 
 struct holo_disk_header
@@ -97,6 +97,7 @@ struct holo_disk_header
 	unsigned int magic;
 	unsigned int version;
 	unsigned int count;
+	unsigned int bsp_count;
 	float radius;
 };
 
@@ -105,13 +106,16 @@ static struct
 	int mode;
 	int skip_active;
 	int dl_cancelled_by_esc;
-	DWORD start_ms;
+	DWORD render_start_ms;
+	DWORD phase_start_ms;
 	DWORD last_swap_ms;
 	DWORD dl_grace_until_ms;
 	float real_progress;
 	float shown_progress;
 	float dl_progress;
 	int started_on_ring;
+	int did_morph_from_ring;
+	int bsp_count;
 	char map_name[256];
 	char bottom_label[160];
 	char top_status[256];
@@ -476,6 +480,8 @@ static void holo_populate_scatter_and_dust(
 	long map_dots_written,
 	float radius,
 	int is_ring,
+	long active_slices,
+	int has_saved_wait,
 	long *out_total)
 {
 	unsigned int rng = 0x517CC1B7u;
@@ -491,6 +497,7 @@ static void holo_populate_scatter_and_dust(
 		float sw_ang = theta + (holo_rng_01(&rng) - 0.5f) * 2.2f;
 		float sw_rad = radius * (is_ring ? (0.30f + holo_rng_01(&rng) * 0.55f) : (0.45f + holo_rng_01(&rng) * 0.9f));
 		float wave;
+		long bsp_ord = has_saved_wait ? 0L : (long)(pt->wait + 0.5f);
 
 		pt->start_x = sinf(phi) * cosf(theta) * s_rad;
 		pt->start_y = cosf(phi) * s_rad * 0.72f;
@@ -500,7 +507,11 @@ static void holo_populate_scatter_and_dust(
 		pt->swerve_y = (holo_rng_01(&rng) - 0.5f) * radius * 0.85f;
 		pt->swerve_z = sinf(sw_ang) * sw_rad;
 
-		if (is_ring)
+		if (has_saved_wait)
+		{
+			wave = pt->wait;
+		}
+		else if (is_ring)
 		{
 			float az = (atan2f(pt->target_z, pt->target_x) + 3.1415926f) / 6.2831853f;
 			if (az < 0.0f) az = 0.0f;
@@ -511,8 +522,22 @@ static void holo_populate_scatter_and_dust(
 		{
 			float inv_r = (radius > 0.1f) ? (1.0f / radius) : 1.0f;
 			float norm_r = sqrtf(pt->target_x * pt->target_x + pt->target_z * pt->target_z) * inv_r;
+			float local_wave;
 			if (norm_r > 1.0f) norm_r = 1.0f;
-			wave = 0.45f * pt->meta + 0.32f * norm_r + 0.23f * holo_rng_01(&rng);
+			local_wave = 0.45f * pt->meta + 0.32f * norm_r + 0.23f * holo_rng_01(&rng);
+			if (local_wave < 0.0f) local_wave = 0.0f;
+			if (local_wave > 1.0f) local_wave = 1.0f;
+			if (active_slices > 1)
+			{
+				float band_step = 1.0f / (float)active_slices;
+				if (bsp_ord < 0) bsp_ord = 0;
+				if (bsp_ord >= active_slices) bsp_ord = active_slices - 1;
+				wave = (float)bsp_ord * band_step + local_wave * (band_step * 1.15f);
+			}
+			else
+			{
+				wave = local_wave;
+			}
 		}
 		if (wave < 0.0f) wave = 0.0f;
 		if (wave > 1.0f) wave = 1.0f;
@@ -552,10 +577,12 @@ static struct loading_hologram_particle *holo_finalize_slices_to_cloud(
 	long slice_count,
 	float target_radius,
 	int is_ring,
-	long *out_count)
+	long *out_count,
+	int *out_bsp_count)
 {
 	struct loading_hologram_particle *particles = NULL;
 	long active_slices = 0;
+	long bsp_ord = 0;
 	double total_area_all = 0.0;
 	long budget_remaining = HOLO_MAP_PARTICLE_BUDGET;
 	long map_dots_written = 0;
@@ -567,6 +594,7 @@ static struct loading_hologram_particle *holo_finalize_slices_to_cloud(
 	float cx, cy, cz, span_x, span_y, span_z, max_half_span, scale, norm_height, max_clip;
 
 	*out_count = 0;
+	if (out_bsp_count) *out_bsp_count = 1;
 	for (i = 0; i < slice_count; ++i)
 	{
 		if (slices[i].tri_count > 0 && slices[i].total_area > 0.0)
@@ -623,6 +651,8 @@ static struct loading_hologram_particle *holo_finalize_slices_to_cloud(
 			struct holo_triangle const *tri = &tris[slices[i].start_tri + tri_local];
 			struct loading_hologram_particle *pt = &particles[map_dots_written++];
 
+			pt->wait = (float)bsp_ord;
+
 			/* 70% surface-area fill + 30% structural edge/ridge emphasis so bases & cliffs read clearly. */
 			if (!is_ring && (k % 10) >= 7)
 			{
@@ -661,6 +691,7 @@ static struct loading_hologram_particle *holo_finalize_slices_to_cloud(
 		}
 
 		budget_remaining -= quota;
+		bsp_ord++;
 		free(cdf);
 	}
 
@@ -761,7 +792,10 @@ static struct loading_hologram_particle *holo_finalize_slices_to_cloud(
 		pt->meta = elev;
 	}
 
-	holo_populate_scatter_and_dust(particles, map_dots_written, target_radius, is_ring, out_count);
+	if (out_bsp_count)
+		*out_bsp_count = (bsp_ord > 1) ? (int)bsp_ord : 1;
+	holo_populate_scatter_and_dust(particles, map_dots_written, target_radius, is_ring,
+		bsp_ord > 0 ? bsp_ord : 1, 0, out_count);
 	return particles;
 }
 
@@ -982,7 +1016,8 @@ static void holo_extract_single_bsp(
 
 static struct loading_hologram_particle *holo_build_cloud_from_scenario(
 	int allow_multi_bsp,
-	long *out_count)
+	long *out_count,
+	int *out_bsp_count)
 {
 	struct holo_triangle *tris = NULL;
 	long tri_count = 0;
@@ -1057,7 +1092,7 @@ static struct loading_hologram_particle *holo_build_cloud_from_scenario(
 			error(_error_silent, "hologram: failed to rebind structure bsp #0");
 	}
 
-	cloud = holo_finalize_slices_to_cloud(tris, tri_count, slices, slice_count, HOLO_CLOUD_RADIUS, 0, out_count);
+	cloud = holo_finalize_slices_to_cloud(tris, tri_count, slices, slice_count, HOLO_CLOUD_RADIUS, 0, out_count, out_bsp_count);
 	free(tris);
 	return cloud;
 }
@@ -1103,7 +1138,8 @@ static struct loading_hologram_particle *holo_cache_load(
 	char const *key,
 	int is_ring,
 	float *out_radius,
-	long *out_count)
+	long *out_count,
+	int *out_bsp_count)
 {
 	char path[512];
 	FILE *fp;
@@ -1111,8 +1147,10 @@ static struct loading_hologram_particle *holo_cache_load(
 	struct holo_disk_point *disk_pts;
 	struct loading_hologram_particle *particles;
 	long i;
+	int bsp_cnt;
 
 	*out_count = 0;
+	if (out_bsp_count) *out_bsp_count = 1;
 	if (!key || !key[0])
 		return NULL;
 	holo_build_cache_path(key, path, sizeof(path));
@@ -1155,12 +1193,16 @@ static struct loading_hologram_particle *holo_cache_load(
 		particles[i].target_y = disk_pts[i].y;
 		particles[i].target_z = disk_pts[i].z;
 		particles[i].meta = disk_pts[i].meta;
+		particles[i].wait = disk_pts[i].wait;
 	}
 	free(disk_pts);
 
+	bsp_cnt = (hdr.bsp_count > 1u && hdr.bsp_count <= 32u) ? (int)hdr.bsp_count : 1;
 	if (out_radius)
 		*out_radius = hdr.radius;
-	holo_populate_scatter_and_dust(particles, (long)hdr.count, hdr.radius, is_ring, out_count);
+	if (out_bsp_count)
+		*out_bsp_count = bsp_cnt;
+	holo_populate_scatter_and_dust(particles, (long)hdr.count, hdr.radius, is_ring, (long)bsp_cnt, 1, out_count);
 	return particles;
 }
 
@@ -1168,7 +1210,8 @@ static void holo_cache_save(
 	char const *key,
 	struct loading_hologram_particle const *particles,
 	long total_count,
-	float radius)
+	float radius,
+	int bsp_count)
 {
 	char path[512];
 	FILE *fp;
@@ -1203,11 +1246,13 @@ static void holo_cache_save(
 		disk_pts[i].y = particles[i].target_y;
 		disk_pts[i].z = particles[i].target_z;
 		disk_pts[i].meta = particles[i].meta;
+		disk_pts[i].wait = particles[i].wait;
 	}
 
 	hdr.magic = HOLO_FILE_MAGIC;
 	hdr.version = HOLO_FILE_VERSION;
 	hdr.count = (unsigned int)map_dots;
+	hdr.bsp_count = (bsp_count > 1) ? (unsigned int)bsp_count : 1u;
 	hdr.radius = radius;
 	fwrite(&hdr, sizeof(hdr), 1, fp);
 	fwrite(disk_pts, sizeof(*disk_pts), (size_t)map_dots, fp);
@@ -1235,7 +1280,8 @@ static uint16_t holo_u16(void const *p)
 static struct loading_hologram_particle *holo_extract_xbox_map_file_bsp(
 	char const *uncompressed_map_path,
 	char const *map_key,
-	long *out_count)
+	long *out_count,
+	int *out_bsp_count)
 {
 	FILE *fp;
 	uint8_t hdr[2048];
@@ -1455,10 +1501,13 @@ static struct loading_hologram_particle *holo_extract_xbox_map_file_bsp(
 	free(tag_buf);
 	fclose(fp);
 
-	cloud = holo_finalize_slices_to_cloud(tris, tri_count, slices, slice_count, HOLO_CLOUD_RADIUS, 0, out_count);
+	int final_bsp_cnt = 1;
+	cloud = holo_finalize_slices_to_cloud(tris, tri_count, slices, slice_count, HOLO_CLOUD_RADIUS, 0, out_count, &final_bsp_cnt);
 	free(tris);
+	if (out_bsp_count)
+		*out_bsp_count = final_bsp_cnt;
 	if (cloud && map_key && map_key[0])
-		holo_cache_save(map_key, cloud, *out_count, HOLO_CLOUD_RADIUS);
+		holo_cache_save(map_key, cloud, *out_count, HOLO_CLOUD_RADIUS, final_bsp_cnt);
 	return cloud;
 }
 
@@ -2370,8 +2419,8 @@ static struct loading_hologram_particle *holo_extract_halo_ring_from_a10(
 		}
 	}
 
-	holo_populate_scatter_and_dust(particles, dots_written, HOLO_RING_RADIUS, 1, out_count);
-	holo_cache_save("halo_ring", particles, *out_count, HOLO_RING_RADIUS);
+	holo_populate_scatter_and_dust(particles, dots_written, HOLO_RING_RADIUS, 1, 1, 0, out_count);
+	holo_cache_save("halo_ring", particles, *out_count, HOLO_RING_RADIUS, 1);
 	platform_log("hologram: built v3 Halo Ring from a10.map (inner_bmp=%dx%d outer_bmp=%dx%d dots=%ld)",
 		inner_w, inner_h, outer_w, outer_h, dots_written);
 	return particles;
@@ -2448,7 +2497,7 @@ static struct loading_hologram_particle *holo_build_procedural_halo_ring(long *o
 		}
 	}
 
-	holo_populate_scatter_and_dust(particles, HOLO_MAP_PARTICLE_BUDGET, HOLO_RING_RADIUS, 1, out_count);
+	holo_populate_scatter_and_dust(particles, HOLO_MAP_PARTICLE_BUDGET, HOLO_RING_RADIUS, 1, 1, 0, out_count);
 	return particles;
 }
 
@@ -2461,7 +2510,7 @@ static struct loading_hologram_particle *holo_get_or_build_ring_cloud(long *out_
 	char cand[512];
 	int i;
 
-	cloud = holo_cache_load("halo_ring", 1, &cached_r, out_count);
+	cloud = holo_cache_load("halo_ring", 1, &cached_r, out_count, NULL);
 	if (cloud && *out_count > 0)
 		return cloud;
 
@@ -2496,6 +2545,7 @@ void loading_hologram_load_begin(char const *map_name)
 	char title[160];
 	struct loading_hologram_particle *cloud = NULL;
 	long count = 0;
+	int bsp_count = 1;
 	float radius = HOLO_CLOUD_RADIUS;
 	int cam_mode = LOADING_HOLO_CAM_BSP;
 	int started_ring = 0;
@@ -2512,16 +2562,18 @@ void loading_hologram_load_begin(char const *map_name)
 	holo_format_map_display_name(map_name, title, sizeof(title));
 	holo_extract_clean_map_key(map_name, key, sizeof(key));
 
-	/* Seamless handoff if Download Mode was just active! */
+	/* Seamless handoff if Download Mode was just active (preserve continuous GL clock & spin). */
 	if (s_holo_ctl.mode == HOLO_MODE_DOWNLOAD && loading_hologram_gl_is_ready())
 	{
 		s_holo_ctl.mode = HOLO_MODE_LOAD;
-		s_holo_ctl.start_ms = GetTickCount();
-		s_holo_ctl.last_swap_ms = s_holo_ctl.start_ms;
+		s_holo_ctl.phase_start_ms = GetTickCount();
+		s_holo_ctl.last_swap_ms = s_holo_ctl.phase_start_ms;
 		s_holo_ctl.dl_grace_until_ms = 0;
 		s_holo_ctl.real_progress = 0.05f;
 		s_holo_ctl.shown_progress = 0.05f;
 		s_holo_ctl.started_on_ring = 1;
+		s_holo_ctl.did_morph_from_ring = 0;
+		s_holo_ctl.bsp_count = 1;
 		strncpy(s_holo_ctl.map_name, map_name, sizeof(s_holo_ctl.map_name) - 1);
 		s_holo_ctl.map_name[sizeof(s_holo_ctl.map_name) - 1] = '\0';
 		strncpy(s_holo_ctl.bottom_label, title, sizeof(s_holo_ctl.bottom_label) - 1);
@@ -2531,7 +2583,7 @@ void loading_hologram_load_begin(char const *map_name)
 		return;
 	}
 
-	cloud = holo_cache_load(key, 0, &radius, &count);
+	cloud = holo_cache_load(key, 0, &radius, &count, &bsp_count);
 	if (!cloud || count <= 0)
 	{
 		free(cloud);
@@ -2539,6 +2591,7 @@ void loading_hologram_load_begin(char const *map_name)
 		radius = HOLO_RING_RADIUS;
 		cam_mode = LOADING_HOLO_CAM_RING_CLOSEUP;
 		started_ring = 1;
+		bsp_count = 1;
 	}
 	if (!cloud || count <= 0)
 	{
@@ -2553,25 +2606,29 @@ void loading_hologram_load_begin(char const *map_name)
 		return;
 	}
 	free(cloud);
+	loading_hologram_gl_set_bsp_count(bsp_count);
 
 	s_holo_ctl.mode = HOLO_MODE_LOAD;
-	s_holo_ctl.start_ms = GetTickCount();
-	s_holo_ctl.last_swap_ms = s_holo_ctl.start_ms;
+	s_holo_ctl.render_start_ms = GetTickCount();
+	s_holo_ctl.phase_start_ms = s_holo_ctl.render_start_ms;
+	s_holo_ctl.last_swap_ms = s_holo_ctl.render_start_ms;
 	s_holo_ctl.real_progress = 0.02f;
 	s_holo_ctl.shown_progress = 0.02f;
 	s_holo_ctl.started_on_ring = started_ring;
+	s_holo_ctl.did_morph_from_ring = 0;
+	s_holo_ctl.bsp_count = bsp_count;
 	strncpy(s_holo_ctl.map_name, map_name, sizeof(s_holo_ctl.map_name) - 1);
 	strncpy(s_holo_ctl.bottom_label, title, sizeof(s_holo_ctl.bottom_label) - 1);
 
 	/* Present frame 0 immediately so the legacy load screen never flashes in. */
-	loading_hologram_gl_render(0.0f, 4.0f, 0.02f, 1, 1.0f);
+	loading_hologram_gl_render(0.0f, 4.0f, 0.02f, started_ring ? 1 : 0, 1.0f);
 	platform_video_swap();
 }
 
 void loading_hologram_load_pulse(float real_progress, char const *status_text)
 {
 	DWORD now_ms;
-	float elapsed_sec;
+	float render_elapsed_sec, phase_elapsed_sec;
 	long target_sec;
 	float floor_prog, shown;
 
@@ -2607,14 +2664,15 @@ void loading_hologram_load_pulse(float real_progress, char const *status_text)
 	if (target_sec < 1) target_sec = 4;
 	if (target_sec > 30) target_sec = 30;
 
-	elapsed_sec = (float)(now_ms - s_holo_ctl.start_ms) * 0.001f;
-	floor_prog = elapsed_sec / (float)target_sec;
+	render_elapsed_sec = (float)(now_ms - s_holo_ctl.render_start_ms) * 0.001f;
+	phase_elapsed_sec = (float)(now_ms - s_holo_ctl.phase_start_ms) * 0.001f;
+	floor_prog = phase_elapsed_sec / (float)target_sec;
 	if (floor_prog > 0.92f) floor_prog = 0.92f;
 	shown = s_holo_ctl.real_progress < floor_prog ? s_holo_ctl.real_progress : floor_prog;
 	if (shown < s_holo_ctl.shown_progress) shown = s_holo_ctl.shown_progress;
 	s_holo_ctl.shown_progress = shown;
 
-	loading_hologram_gl_render(elapsed_sec, (float)target_sec, shown, 1, 1.0f);
+	loading_hologram_gl_render(render_elapsed_sec, (float)target_sec, shown, s_holo_ctl.started_on_ring ? 1 : 0, 1.0f);
 	platform_video_swap();
 }
 
@@ -2624,6 +2682,7 @@ void loading_hologram_load_finish(char const *map_name)
 	char title[160];
 	struct loading_hologram_particle *cloud = NULL;
 	long count = 0;
+	int bsp_count = 1;
 	long target_sec;
 	DWORD total_ms, now_ms, elapsed_so_far, finish_start_ms, last_network_ms;
 	int is_mp_coop;
@@ -2644,10 +2703,10 @@ void loading_hologram_load_finish(char const *map_name)
 	holo_format_map_display_name(map_name, title, sizeof(title));
 	holo_extract_clean_map_key(map_name, key, sizeof(key));
 
-	/* Extract accurate multi-BSP cloud from live loaded scenario & save .holo locally. */
-	cloud = holo_build_cloud_from_scenario(1, &count);
+	/* Extract accurate multi-BSP cloud from live loaded scenario & save v4 .holo locally. */
+	cloud = holo_build_cloud_from_scenario(1, &count, &bsp_count);
 	if (cloud && count > 0)
-		holo_cache_save(key, cloud, count, HOLO_CLOUD_RADIUS);
+		holo_cache_save(key, cloud, count, HOLO_CLOUD_RADIUS, bsp_count);
 
 	target_sec = config_integer("display.hologram_loading_seconds");
 	if (target_sec < 1) target_sec = 4;
@@ -2668,17 +2727,23 @@ void loading_hologram_load_finish(char const *map_name)
 			free(cloud);
 			return;
 		}
+		s_holo_ctl.bsp_count = bsp_count;
+		loading_hologram_gl_set_bsp_count(bsp_count);
 		s_holo_ctl.mode = HOLO_MODE_LOAD;
-		s_holo_ctl.start_ms = GetTickCount();
+		s_holo_ctl.render_start_ms = GetTickCount();
+		s_holo_ctl.phase_start_ms = s_holo_ctl.render_start_ms;
 		s_holo_ctl.shown_progress = 0.0f;
 	}
 	else if (cloud && count > 0)
 	{
-		float now_el = (float)(GetTickCount() - s_holo_ctl.start_ms) * 0.001f;
+		float render_now_el = (float)(GetTickCount() - s_holo_ctl.render_start_ms) * 0.001f;
+		s_holo_ctl.bsp_count = bsp_count;
+		loading_hologram_gl_set_bsp_count(bsp_count);
 		if (s_holo_ctl.started_on_ring)
 		{
-			loading_hologram_gl_morph_to(cloud, count, HOLO_CLOUD_RADIUS, LOADING_HOLO_CAM_BSP, now_el, 1.70f);
+			loading_hologram_gl_morph_to(cloud, count, HOLO_CLOUD_RADIUS, LOADING_HOLO_CAM_BSP, render_now_el, 1.90f);
 			s_holo_ctl.started_on_ring = 0;
+			s_holo_ctl.did_morph_from_ring = 1;
 		}
 	}
 	free(cloud);
@@ -2687,10 +2752,16 @@ void loading_hologram_load_finish(char const *map_name)
 	loading_hologram_gl_set_labels(title, is_mp_coop ? "[SPACE / ESC] SKIP" : NULL);
 
 	now_ms = GetTickCount();
-	elapsed_so_far = now_ms - s_holo_ctl.start_ms;
-	if (elapsed_so_far >= total_ms)
+	elapsed_so_far = now_ms - s_holo_ctl.phase_start_ms;
+	if (s_holo_ctl.did_morph_from_ring)
 	{
-		/* Real loading took longer than 4s floor: glide smoothly to 100% and fade out in 0.55s cleanly. */
+		use_continuous = 1;
+		if (total_ms < elapsed_so_far + 2650u)
+			total_ms = elapsed_so_far + 2650u;
+	}
+	else if (elapsed_so_far >= total_ms)
+	{
+		/* Real loading took longer than 4s floor: glide smoothly to 100% and fade out cleanly. */
 		total_ms = elapsed_so_far + 550u;
 		use_continuous = 1;
 	}
@@ -2698,15 +2769,16 @@ void loading_hologram_load_finish(char const *map_name)
 
 	finish_start_ms = now_ms;
 	last_network_ms = now_ms;
-	platform_log("hologram: showing '%s' (total floor %.1fs, mp_skip=%d)", title, base_elapsed_sec, is_mp_coop);
+	platform_log("hologram: showing '%s' (bsps=%d, total floor %.1fs, mp_skip=%d, morphed=%d)",
+		title, s_holo_ctl.bsp_count > 1 ? s_holo_ctl.bsp_count : 1, base_elapsed_sec, is_mp_coop, s_holo_ctl.did_morph_from_ring);
 
 	{
 		unsigned long frames = 0;
 		for (;;)
 		{
 			DWORD cur_ms = GetTickCount();
-			DWORD el_ms = cur_ms - s_holo_ctl.start_ms;
-			float el_sec = (float)el_ms * 0.001f;
+			DWORD el_ms = cur_ms - s_holo_ctl.phase_start_ms;
+			float render_el_sec = (float)(cur_ms - s_holo_ctl.render_start_ms) * 0.001f;
 			float raw_prog = (float)el_ms / (float)total_ms;
 			float shown;
 			float fade = -1.0f;
@@ -2720,7 +2792,7 @@ void loading_hologram_load_finish(char const *map_name)
 
 			if (use_continuous)
 			{
-				DWORD rem = (cur_ms < s_holo_ctl.start_ms + total_ms) ? ((s_holo_ctl.start_ms + total_ms) - cur_ms) : 0u;
+				DWORD rem = (cur_ms < s_holo_ctl.phase_start_ms + total_ms) ? ((s_holo_ctl.phase_start_ms + total_ms) - cur_ms) : 0u;
 				fade = (float)rem / 400.0f;
 				if (fade > 1.0f) fade = 1.0f;
 			}
@@ -2742,7 +2814,8 @@ void loading_hologram_load_finish(char const *map_name)
 					skip_now = 1;
 			}
 
-			loading_hologram_gl_render(el_sec, base_elapsed_sec, shown, use_continuous, fade);
+			loading_hologram_gl_render(use_continuous ? render_el_sec : ((float)el_ms * 0.001f),
+				base_elapsed_sec, shown, use_continuous, fade);
 			platform_video_swap();
 			frames++;
 
@@ -2792,7 +2865,7 @@ void loading_hologram_download_tick(
 	{
 		if (s_holo_ctl.mode == HOLO_MODE_DOWNLOAD)
 		{
-			if (!s_holo_ctl.dl_cancelled_by_esc && s_holo_ctl.dl_progress >= 0.88f)
+			if (!s_holo_ctl.dl_cancelled_by_esc)
 			{
 				if (s_holo_ctl.dl_grace_until_ms == 0)
 					s_holo_ctl.dl_grace_until_ms = GetTickCount() + 2800u;
@@ -2850,7 +2923,8 @@ void loading_hologram_download_tick(
 		}
 		free(ring);
 		s_holo_ctl.mode = HOLO_MODE_DOWNLOAD;
-		s_holo_ctl.start_ms = GetTickCount();
+		s_holo_ctl.render_start_ms = GetTickCount();
+		s_holo_ctl.phase_start_ms = s_holo_ctl.render_start_ms;
 		platform_log("hologram: download overlay active '%s'", bottom);
 	}
 	else
@@ -2882,7 +2956,7 @@ void loading_hologram_present_overlay_if_active(void)
 		return;
 	}
 
-	elapsed_sec = (float)(GetTickCount() - s_holo_ctl.start_ms) * 0.001f;
+	elapsed_sec = (float)(GetTickCount() - s_holo_ctl.render_start_ms) * 0.001f;
 	loading_hologram_gl_render(elapsed_sec, 10.0f, s_holo_ctl.dl_progress, 1, -1.0f);
 }
 
@@ -2919,8 +2993,9 @@ int loading_hologram_cache_begin(int total_maps)
 	free(ring);
 
 	s_holo_ctl.mode = HOLO_MODE_CACHE;
-	s_holo_ctl.start_ms = GetTickCount();
-	s_holo_ctl.last_swap_ms = s_holo_ctl.start_ms;
+	s_holo_ctl.render_start_ms = GetTickCount();
+	s_holo_ctl.phase_start_ms = s_holo_ctl.render_start_ms;
+	s_holo_ctl.last_swap_ms = s_holo_ctl.render_start_ms;
 	s_holo_ctl.real_progress = 0.01f;
 	strncpy(s_holo_ctl.bottom_label, "BUILDING CACHE", sizeof(s_holo_ctl.bottom_label) - 1);
 	strncpy(s_holo_ctl.top_status, top, sizeof(s_holo_ctl.top_status) - 1);
@@ -2957,7 +3032,7 @@ void loading_hologram_cache_pulse(float progress_0_to_1, char const *top_status)
 	platform_pump_events();
 	sound_idle();
 
-	elapsed_sec = (float)(now_ms - s_holo_ctl.start_ms) * 0.001f;
+	elapsed_sec = (float)(now_ms - s_holo_ctl.render_start_ms) * 0.001f;
 	loading_hologram_gl_render(elapsed_sec, 10.0f, s_holo_ctl.real_progress, 1, 1.0f);
 	platform_video_swap();
 }
@@ -2973,6 +3048,7 @@ void loading_hologram_cache_on_xbox_map(
 	char top[256];
 	struct loading_hologram_particle *cloud = NULL;
 	long count = 0;
+	int bsp_count = 1;
 	float elapsed_sec;
 
 	if (s_holo_ctl.mode != HOLO_MODE_CACHE || !loading_hologram_gl_is_ready())
@@ -2991,10 +3067,11 @@ void loading_hologram_cache_on_xbox_map(
 		free(ring);
 	}
 
-	cloud = holo_extract_xbox_map_file_bsp(uncompressed_map_path, key, &count);
+	cloud = holo_extract_xbox_map_file_bsp(uncompressed_map_path, key, &count, &bsp_count);
 	if (cloud && count > 0)
 	{
-		elapsed_sec = (float)(GetTickCount() - s_holo_ctl.start_ms) * 0.001f;
+		elapsed_sec = (float)(GetTickCount() - s_holo_ctl.render_start_ms) * 0.001f;
+		loading_hologram_gl_set_bsp_count(bsp_count);
 		loading_hologram_gl_morph_to(cloud, count, HOLO_CLOUD_RADIUS, LOADING_HOLO_CAM_BSP, elapsed_sec, 1.15f);
 		free(cloud);
 	}
@@ -3015,7 +3092,7 @@ void loading_hologram_cache_end(void)
 	{
 		float fade = (step < 14) ? 1.0f : (float)(28 - step) / 14.0f;
 		now_ms = GetTickCount();
-		el = (float)(now_ms - s_holo_ctl.start_ms) * 0.001f;
+		el = (float)(now_ms - s_holo_ctl.render_start_ms) * 0.001f;
 		platform_pump_events();
 		sound_idle();
 		loading_hologram_gl_render(el, 10.0f, 1.0f, 1, fade);
@@ -3056,7 +3133,7 @@ void loading_hologram_preview_current_map(void)
 	if (!map_name || !*map_name)
 		map_name = "MAP PREVIEW";
 
-	cloud = holo_build_cloud_from_scenario(0, &count);
+	cloud = holo_build_cloud_from_scenario(0, &count, NULL);
 	if (!cloud || count <= 0)
 	{
 		free(cloud);

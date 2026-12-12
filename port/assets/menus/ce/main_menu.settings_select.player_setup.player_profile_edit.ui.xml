@@ -14,14 +14,15 @@
 	<widget name="main_menu/settings_select/player_setup/player_profile_edit/ui/options_menu" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_children" description="main_menu/settings_select/player_setup/player_profile_edit/ui/help">
 		<data input="port settings help"/>
 		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_map" x="54" y="73"/>
-		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_style" x="54" y="103"/>
-		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_theme" x="54" y="133"/>
-		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_theme_hud_force" x="54" y="163"/>
-		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_edit_mode" x="54" y="193"/>
-		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_theme_export" x="54" y="223"/>
-		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_theme_reload" x="54" y="253"/>
-		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_theme_new" x="54" y="283"/>
-		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_theme_reset" x="54" y="313"/>
+		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_style" x="54" y="100"/>
+		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_theme" x="54" y="127"/>
+		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_theme_hud_force" x="54" y="154"/>
+		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_edit_mode" x="54" y="181"/>
+		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_theme_export" x="54" y="208"/>
+		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_theme_reload" x="54" y="235"/>
+		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_theme_new" x="54" y="262"/>
+		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_theme_sync" x="54" y="289"/>
+		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_theme_reset" x="54" y="316"/>
 		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/button_bar" y="414"/>
 	</widget>
 	<widget name="main_menu/settings_select/player_setup/player_profile_edit/ui/button_bar" type="column_list" width="640" height="28" flags="pass_unhandled_to_focused_child left_right_tabs_items">
@@ -97,13 +98,21 @@
 	</widget>
 	<widget name="main_menu/settings_select/player_setup/player_profile_edit/ui/ui_theme_new_label" type="text" controller="1" width="512" height="22" string_list="main_menu/settings_select/player_setup/player_profile_edit/ui/labels" string_index="7" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="4">
 	</widget>
+	<widget name="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_theme_sync" width="512" height="28" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/option_bkds" color="#FF2896FF">
+		<on event="a" run="port ui theme sync"/>
+		<on event="start" run="port ui theme sync"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/ui_theme_sync_label"/>
+	</widget>
+	<widget name="main_menu/settings_select/player_setup/player_profile_edit/ui/ui_theme_sync_label" type="text" controller="1" width="512" height="22" string_list="main_menu/settings_select/player_setup/player_profile_edit/ui/labels" string_index="8" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="4">
+	</widget>
 	<widget name="main_menu/settings_select/player_setup/player_profile_edit/ui/op_ui_theme_reset" width="512" height="28" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/option_bkds" color="#FF2896FF">
 		<on event="a" run="port ui theme reset"/>
 		<on event="start" run="port ui theme reset"/>
 		<on event="left_mouse" run="mouse emit accept event"/>
 		<child widget="main_menu/settings_select/player_setup/player_profile_edit/ui/ui_theme_reset_label"/>
 	</widget>
-	<widget name="main_menu/settings_select/player_setup/player_profile_edit/ui/ui_theme_reset_label" type="text" controller="1" width="512" height="22" string_list="main_menu/settings_select/player_setup/player_profile_edit/ui/labels" string_index="8" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="4">
+	<widget name="main_menu/settings_select/player_setup/player_profile_edit/ui/ui_theme_reset_label" type="text" controller="1" width="512" height="22" string_list="main_menu/settings_select/player_setup/player_profile_edit/ui/labels" string_index="9" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="4">
 	</widget>
 	<widget name="main_menu/settings_select/player_setup/player_profile_edit/ui/button_defaults" type="text" width="128" height="24" bitmap="bitmaps/text_button_background" string_list="strings/common_button_captions" string_index="3" font="ui\small_ui" color="#FFFFFFFF" align="center" text_y="2">
 		<on event="a" run="port settings defaults"/>
@@ -124,6 +133,7 @@
 		<string text="EXPORT STARTER THEME PACK"/>
 		<string text="RELOAD ACTIVE THEME [F8]"/>
 		<string text="CREATE NEW THEME"/>
+		<string text="SYNC / REPAIR ACTIVE THEME"/>
 		<string text="RESET UI TO DEFAULT"/>
 	</strings>
 	<widget name="main_menu/settings_select/player_setup/player_profile_edit/ui_profile_item" type="text" left="51" top="294" width="232" height="32" bitmap="bitmaps/list_item_bkd" text="USER INTERFACE" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="5">

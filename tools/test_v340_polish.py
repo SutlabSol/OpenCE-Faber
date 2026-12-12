@@ -1,0 +1,138 @@
+"""Regression and invariant tests for FaberCE v3.4.0 polish & theme compatibility."""
+
+from __future__ import annotations
+
+import json
+import struct
+from pathlib import Path
+
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+def _png_size(path: Path) -> tuple[int, int]:
+    raw = path.read_bytes()
+    assert raw[:8] == b"\x89PNG\r\n\x1a\n", f"Invalid PNG signature: {path}"
+    return struct.unpack(">II", raw[16:24])
+
+
+def test_settings_profile_options_icons_and_frames() -> None:
+    base = ROOT / "port/assets/menus/ce/shell/main_menu/settings_select/player_setup/player_profile_edit"
+    expected_frames = (1, 3, 4, 5, 6, 8, 9, 10, 11)
+    for idx in expected_frames:
+        p = base / f"profile_options__{idx}.png"
+        assert p.is_file(), f"Missing Settings preview PNG: {p}"
+        w, h = _png_size(p)
+        assert (w, h) == (1024, 512), f"Unexpected canvas for {p.name}: {(w, h)}"
+        with Image.open(p) as im:
+            bbox = im.convert("RGBA").getbbox()
+            assert bbox is not None, f"Empty transparent PNG: {p.name}"
+            # Halo crops top-left 558x404 (2x of 279x202)
+            assert bbox[2] <= 558 and bbox[3] <= 404, f"{p.name} overflows Halo crop bbox={bbox}"
+
+    bitmaps_xml = _read("port/assets/menus/ce/bitmaps.xml")
+    assert 'ce/shell/main_menu/settings_select/player_setup/player_profile_edit/profile_options__11.png' in bitmaps_xml
+
+    manifest = json.loads(_read("port/assets/menus/menus.json"))
+    files = set(manifest["files"])
+    for idx in (9, 10, 11):
+        assert (
+            f"ce/shell/main_menu/settings_select/player_setup/player_profile_edit/profile_options__{idx}.png"
+            in files
+        )
+
+    gdi_c = _read("source/interface/ui_widget_game_data_input_functions.c")
+    assert '"gameplay_profile_item") ? 9 :' in gdi_c
+    assert '"ui_profile_item") ? 10 :' in gdi_c
+    assert '"social_profile_item") ? 11 :' in gdi_c
+
+
+def test_option_b_skulls_variants_and_ui_wiring() -> None:
+    sk_dir = ROOT / "port/assets/menus/ce/port/skulls"
+    manifest = json.loads(_read("port/assets/menus/menus.json"))
+    files = set(manifest["files"])
+
+    for idx in range(40):
+        for prefix, dims in (("icons_on", (96, 96)), ("large", (256, 256)), ("large_on", (256, 256))):
+            rel = f"ce/port/skulls/{prefix}__{idx}.png"
+            p = ROOT / "port/assets/menus" / rel
+            assert p.is_file(), f"Missing skull variant: {p}"
+            assert _png_size(p) == dims, f"Unexpected size for {p.name}"
+            assert rel in files, f"Missing {rel} from menus.json"
+
+    bitmaps_xml = _read("port/assets/menus/ce/bitmaps.xml")
+    ce_menus_py = _read("tools/ce_menus.py")
+    skulls_c = _read("port/linux/game/skulls.c")
+    menu_fn_c = _read("port/linux/game/menu_functions.c")
+
+    for name in ("skulls/icons_on", "skulls/large", "skulls/large_on"):
+        assert f'name="{name}"' in bitmaps_xml
+        assert name in ce_menus_py
+    assert '"pc\\\\skulls\\\\icons_on"' in skulls_c
+    assert '"pc\\\\skulls\\\\large_on"' in menu_fn_c
+    assert '"pc\\\\skulls\\\\large"' in menu_fn_c
+
+
+def test_elite_energy_sword_transparent_geometry_flush() -> None:
+    chief_c = _read("port/linux/game/menu_chief.c")
+    for tok in (
+        "rasterizer_transparent_geometry_begin();",
+        "rasterizer_transparent_geometry_draw(TRUE);",
+        "rasterizer_transparent_geometry_draw(FALSE);",
+        "rasterizer_transparent_geometry_stop();",
+    ):
+        assert tok in chief_c, f"Missing {tok} in menu_chief.c"
+
+
+def test_f7_editor_overrides_and_theme_sync_hardening() -> None:
+    ui_widget_c = _read("source/interface/ui_widget.c")
+    menu_files_c = _read("port/linux/src/menu_files.c")
+    ui_theme_h = _read("port/linux/include/halo_ui_theme.h")
+    ui_theme_c = _read("port/linux/src/ui_theme.c")
+    live_c = _read("port/linux/game/ui_live_editor.c")
+    ui_xml = _read("port/assets/menus/ce/main_menu.settings_select.player_setup.player_profile_edit.ui.xml")
+    menu_fn_c = _read("port/linux/game/menu_functions.c")
+
+    assert "ui_widget_live_set_theme_hidden" in ui_widget_c
+    assert "ui_widget_live_is_theme_hidden" in ui_widget_c
+    assert "ui_widget_live_clear_all_theme_hidden" in ui_widget_c
+    assert "ui_widget_live_shift_children" in ui_widget_c
+    live_apply_body = ui_widget_c.split("void ui_widget_live_apply(", 1)[1].split("void ui_widget_live_set_theme_hidden(", 1)[0]
+    assert "ui_widget_theme_hidden_set" not in live_apply_body
+
+    assert "reader->soft_errors = 1;" in menu_files_c
+    assert "clamp_override_coord" in menu_files_c
+    assert "clamp_override_size" in menu_files_c
+
+    assert "ui_theme_menu_edits_clear_hidden" in ui_theme_h
+    assert "ui_theme_sync_repair_active" in ui_theme_h
+    assert "xml_buf_append_escaped" in ui_theme_c
+    assert "SKULL_LIST.txt" in ui_theme_c
+    assert "ui_theme_sync_repair_active" in ui_theme_c
+
+    for tok in ("ed_is_user_hidden", "ed_draw_text_scaled", "_ed_act_unhide_all", "_ed_act_sync_theme"):
+        assert tok in live_c, f"Missing {tok} in ui_live_editor.c"
+
+    assert 'run="port ui theme sync"' in ui_xml
+    assert "SYNC / REPAIR ACTIVE THEME" in ui_xml
+    assert '"port ui theme sync"' in menu_fn_c
+
+
+def test_hologram_v4_smooth_morph_and_sequential_bsp() -> None:
+    holo_h = _read("port/linux/include/loading_hologram.h")
+    holo_c = _read("port/linux/game/loading_hologram.c")
+    holo_gl = _read("port/linux/src/loading_hologram_gl.c")
+
+    assert "loading_hologram_gl_set_bsp_count" in holo_h
+    assert "#define HOLO_FILE_VERSION          4u" in holo_c
+    assert "render_start_ms" in holo_c
+    assert "phase_start_ms" in holo_c
+    assert "active_slices > 1" in holo_c
+    assert "loading_hologram_gl_set_bsp_count" in holo_gl
+    assert "morphDim" in holo_gl
+    assert "wWidth" in holo_gl

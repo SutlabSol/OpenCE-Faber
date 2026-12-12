@@ -41,6 +41,8 @@ void loading_hologram_gl_morph_to(
 	float elapsed_sec,
 	float morph_duration_sec);
 
+void loading_hologram_gl_set_bsp_count(int bsp_count);
+
 void loading_hologram_gl_render(
 	float elapsed_sec,
 	float total_sec,

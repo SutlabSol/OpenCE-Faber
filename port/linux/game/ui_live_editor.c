@@ -61,6 +61,10 @@ extern boolean ui_widget_live_info(struct widget_instance *w, long *def_tag, cha
 extern struct widget_instance *ui_widget_live_extended_description(struct widget_instance *w);
 extern void ui_widget_live_apply(struct widget_instance *w, short x_off, short y_off, boolean visible,
 	rectangle2d const *bounds, real_argb_color const *text_color);
+extern void ui_widget_live_set_theme_hidden(struct widget_instance *w, boolean hidden);
+extern boolean ui_widget_live_is_theme_hidden(struct widget_instance *w);
+extern void ui_widget_live_clear_all_theme_hidden(void);
+extern void ui_widget_live_shift_children(struct widget_instance *w, short dx, short dy);
 extern short ui_widget_live_get_justification(struct widget_instance *w);
 extern void ui_widget_live_set_justification(struct widget_instance *w, short justification);
 extern boolean ui_widget_live_set_preview_png(struct widget_instance *w,
@@ -86,15 +90,17 @@ extern unsigned long system_milliseconds(void);
 extern FILE *platform_fopen_host(const char *path, const char *mode);
 
 #define ED_MAX_WIDGETS 128
-#define ED_MAX_BTNS 32
+#define ED_MAX_BTNS 40
 #define ED_MAX_UNDO 64
 #define ED_MAX_BLOBS 64
 
 struct ed_widget_entry
 {
 	struct widget_instance *inst;
+	long def_tag;
 	int is_menu_overlay;
 	int is_root_screen;
+	int has_parent;
 	char widget_id[160];
 	short x_off, y_off;
 	short parent_x_off, parent_y_off;
@@ -155,6 +161,8 @@ enum
 	_ed_act_undo,
 	_ed_act_backdrop,
 	_ed_act_hidden_next,
+	_ed_act_unhide_all,
+	_ed_act_sync_theme,
 	_ed_act_revert_backup,
 	_ed_act_mc_name,
 	_ed_act_mc_desc,
@@ -712,12 +720,29 @@ static void ed_undo_pop(void)
 		{
 			if (!s_widgets[i].is_menu_overlay && !strcmp(s_widgets[i].widget_id, u.id) && s_widgets[i].inst)
 			{
+				boolean was_hidden = (u.had_override && u.menu_snap.has_hidden && u.menu_snap.hidden) ? TRUE : FALSE;
+				long j;
+
 				s_widgets[i].x_off = u.x_off;
 				s_widgets[i].y_off = u.y_off;
 				s_widgets[i].visible = u.visible;
 				s_widgets[i].bounds = u.bounds;
 				s_widgets[i].text_color = u.text_color;
 				ui_widget_live_apply(s_widgets[i].inst, u.x_off, u.y_off, u.visible, &u.bounds, &u.text_color);
+				ui_widget_live_set_theme_hidden(s_widgets[i].inst, was_hidden);
+				s_widgets[i].visible = u.visible && !was_hidden;
+				for (j = 0; j < s_widget_count; j++)
+				{
+					if (j == i || s_widgets[j].is_menu_overlay)
+						continue;
+					if ((s_widgets[i].def_tag != NONE && s_widgets[j].def_tag == s_widgets[i].def_tag) ||
+						!strcmp(s_widgets[j].widget_id, u.id))
+					{
+						if (s_widgets[j].inst)
+							ui_widget_live_set_theme_hidden(s_widgets[j].inst, was_hidden);
+						s_widgets[j].visible = !was_hidden;
+					}
+				}
 				ui_widget_live_set_justification(s_widgets[i].inst, u.justification);
 				if (u.prev_blob_idx >= 0 && u.prev_blob_idx < s_png_blob_count && s_png_blobs[u.prev_blob_idx].bytes)
 				{
@@ -765,10 +790,11 @@ static void ed_normalize_widget_name(char const *raw, char *out, size_t cap)
 }
 
 static void ed_collect_widgets_rec(struct widget_instance *w, struct widget_instance *root_screen,
-	short parent_x, short parent_y)
+	short parent_x, short parent_y, int has_parent)
 {
 	while (w && s_widget_count < ED_MAX_WIDGETS)
 	{
+		long def_tag = NONE;
 		char const *name = NULL;
 		short x_off = 0, y_off = 0;
 		boolean visible = TRUE;
@@ -776,7 +802,7 @@ static void ed_collect_widgets_rec(struct widget_instance *w, struct widget_inst
 		real_argb_color tc;
 		struct widget_instance *child = NULL, *next = NULL, *ext = NULL;
 
-		if (ui_widget_live_info(w, NULL, &name, &x_off, &y_off, &visible, &bounds, &tc, &child, &next))
+		if (ui_widget_live_info(w, &def_tag, &name, &x_off, &y_off, &visible, &bounds, &tc, &child, &next))
 		{
 			short abs_x = (short)(parent_x + x_off);
 			short abs_y = (short)(parent_y + y_off);
@@ -790,8 +816,10 @@ static void ed_collect_widgets_rec(struct widget_instance *w, struct widget_inst
 				struct ed_widget_entry *e = &s_widgets[s_widget_count++];
 				memset(e, 0, sizeof(*e));
 				e->inst = w;
+				e->def_tag = def_tag;
 				e->is_menu_overlay = 0;
 				e->is_root_screen = (w == root_screen) ? 1 : 0;
+				e->has_parent = (w == root_screen) ? 0 : has_parent;
 				ed_normalize_widget_name(name, e->widget_id, sizeof(e->widget_id));
 				e->x_off = x_off;
 				e->y_off = y_off;
@@ -814,9 +842,9 @@ static void ed_collect_widgets_rec(struct widget_instance *w, struct widget_inst
 			}
 			ext = ui_widget_live_extended_description(w);
 			if (ext)
-				ed_collect_widgets_rec(ext, root_screen, abs_x, abs_y);
+				ed_collect_widgets_rec(ext, root_screen, abs_x, abs_y, 0);
 			if (child)
-				ed_collect_widgets_rec(child, root_screen, abs_x, abs_y);
+				ed_collect_widgets_rec(child, root_screen, abs_x, abs_y, 1);
 		}
 		w = next;
 	}
@@ -927,15 +955,112 @@ static void ed_draw_outline(short x0, short y0, short x1, short y1, short thickn
 	draw_quad(&r, col);
 }
 
+static int ed_is_user_hidden(struct ed_widget_entry const *e)
+{
+	struct ui_theme_menu_widget_edit const *me;
+
+	if (!e)
+		return 0;
+	if (e->is_menu_overlay)
+	{
+		struct ui_theme_overlay_override const *ov = ui_theme_overlay_get(e->widget_id);
+		return (ov && ov->hidden) ? 1 : 0;
+	}
+	if (e->inst && ui_widget_live_is_theme_hidden(e->inst))
+		return 1;
+	me = ui_theme_menu_edit_find_const(e->widget_id);
+	if (me && me->has_hidden)
+		return me->hidden ? 1 : 0;
+	return 0;
+}
+
+static int ed_is_invisible_container(struct ed_widget_entry const *e)
+{
+	long w, h;
+
+	if (!e || e->is_root_screen || e->is_menu_overlay || e->bmp_name[0])
+		return 0;
+	w = (long)(e->screen_x1 - e->screen_x0);
+	h = (long)(e->screen_y1 - e->screen_y0);
+	return (w >= 560 && h >= 400);
+}
+
+static char const *ed_short_widget_label(char const *widget_id)
+{
+	char const *last;
+	char const *prev;
+
+	if (!widget_id || !widget_id[0])
+		return "";
+	last = strrchr(widget_id, '/');
+	if (!last || last == widget_id)
+		return widget_id;
+	for (prev = last - 1; prev > widget_id; prev--)
+	{
+		if (*prev == '/')
+			return prev + 1;
+	}
+	return widget_id;
+}
+
+static void ed_draw_text_scaled(long font_index, short x0, short y0, short x1, short y1,
+	short just, real base_scale, real_argb_color const *col, char const *txt)
+{
+	wchar_t wide[256];
+	rectangle2d measure_bounds, text_bounds, cursor_bounds, draw_bounds;
+	real avail_w, raw_w, scale, origin_x, draw_y;
+	short cap_mid;
+	long i;
+
+	if (font_index == NONE || !txt || !txt[0] || x1 <= x0 || y1 <= y0)
+		return;
+	for (i = 0; txt[i] && i + 1 < 256; i++)
+		wide[i] = (wchar_t)(unsigned char)txt[i];
+	wide[i] = 0;
+
+	measure_bounds.x0 = 0;
+	measure_bounds.y0 = 0;
+	measure_bounds.x1 = 2000;
+	measure_bounds.y1 = 200;
+	draw_string_set_draw_mode(font_index, NONE, 0, 0, col);
+	draw_unicode_string_compute_bounds(&measure_bounds, wide, &text_bounds, &cursor_bounds);
+	avail_w = (real)(x1 - x0);
+	raw_w = (real)(text_bounds.x1 - text_bounds.x0);
+	scale = base_scale;
+	if (raw_w * scale > avail_w && raw_w > 1.0f)
+	{
+		scale = avail_w / raw_w;
+		if (scale < 0.45f)
+			scale = 0.45f;
+	}
+	if (just == 2)
+		origin_x = (real)x0 + (avail_w - raw_w * scale) * 0.5f;
+	else if (just == 1)
+		origin_x = (real)x1 - raw_w * scale;
+	else
+		origin_x = (real)x0;
+	if (origin_x < (real)x0)
+		origin_x = (real)x0;
+
+	cap_mid = draw_unicode_string_capital_middle(&measure_bounds, wide);
+	if (cap_mid <= 0)
+		cap_mid = 8;
+	draw_y = (real)y0 + ((real)(y1 - y0) * 0.5f) - ((real)cap_mid * scale) + 0.5f;
+
+	draw_bounds.x0 = (short)origin_x;
+	draw_bounds.y0 = (short)draw_y;
+	draw_bounds.x1 = (short)(draw_bounds.x0 + (short)(avail_w / scale) + 24);
+	draw_bounds.y1 = (short)(draw_bounds.y0 + 48);
+
+	rasterizer_text_set_scale(scale, (real)draw_bounds.x0, (real)draw_bounds.y0);
+	draw_string_set_draw_mode(font_index, NONE, 0, 0, col);
+	rasterizer_draw_unicode_string(&draw_bounds, &draw_bounds, NULL, 0, wide);
+	rasterizer_text_set_scale(1.0f, 0.0f, 0.0f);
+}
+
 static void ed_draw_text(long font_index, short x0, short y0, short x1, short y1, short just, real_argb_color const *col, char const *txt)
 {
-	rectangle2d b;
-
-	if (font_index == NONE || !txt || !txt[0])
-		return;
-	b.x0 = x0; b.y0 = y0; b.x1 = x1; b.y1 = y1;
-	draw_string_set_draw_mode(font_index, NONE, just, 0, col);
-	rasterizer_draw_string(&b, &b, NULL, 0, txt);
+	ed_draw_text_scaled(font_index, x0, y0, x1, y1, just, 0.72f, col, txt);
 }
 
 static void ed_apply_map_card_import_png(char const *base, unsigned char const *buf,
@@ -1163,7 +1288,7 @@ static void ed_handle_png_export_write(char const *raw_dst_path)
 	ed_clear_export_buf();
 }
 
-static void ed_record_menu_edit_ex(struct ed_widget_entry const *e, int record_bounds)
+static void ed_record_menu_edit_ex(struct ed_widget_entry const *e, int record_bounds, int record_hidden)
 {
 	struct ui_theme_menu_widget_edit *me;
 
@@ -1183,20 +1308,23 @@ static void ed_record_menu_edit_ex(struct ed_widget_entry const *e, int record_b
 		me->has_height = 1;
 		me->height = (long)(e->bounds.y1 - e->bounds.y0);
 	}
-	if (!e->is_root_screen)
+	if (!e->is_root_screen && e->has_parent)
 	{
 		me->has_x = 1;
 		me->x = (short)(e->x_off - e->parent_x_off);
 		me->has_y = 1;
 		me->y = (short)(e->y_off - e->parent_y_off);
 	}
-	me->has_hidden = 1;
-	me->hidden = e->visible ? 0 : 1;
+	if (record_hidden)
+	{
+		me->has_hidden = 1;
+		me->hidden = ed_is_user_hidden(e) ? 1 : 0;
+	}
 }
 
 static void ed_record_menu_edit(struct ed_widget_entry const *e)
 {
-	ed_record_menu_edit_ex(e, 1);
+	ed_record_menu_edit_ex(e, 1, 0);
 }
 
 static void ed_resize_menu_widget(struct ed_widget_entry *e, short dl, short dt, short dr, short db)
@@ -1314,22 +1442,23 @@ static void ed_nudge_selected(short dx, short dy, int resize_mode)
 					ov->y = (short)(ov->y + dy);
 				}
 			}
-			else if (e->is_root_screen)
+			else if (e->is_root_screen || !e->has_parent)
 			{
-				/* Move only the backdrop bounds, not all child widgets of the screen */
+				/* Root backdrop or unparented widget (e.g. extended_description): shift bounds so XML persists */
 				e->bounds.x0 = (short)(e->bounds.x0 + dx);
 				e->bounds.x1 = (short)(e->bounds.x1 + dx);
 				e->bounds.y0 = (short)(e->bounds.y0 + dy);
 				e->bounds.y1 = (short)(e->bounds.y1 + dy);
-				ui_widget_live_apply(e->inst, 0, 0, e->visible, &e->bounds, NULL);
-				ed_record_menu_edit(e);
+				ui_widget_live_apply(e->inst, e->x_off, e->y_off, e->visible, &e->bounds, NULL);
+				ed_record_menu_edit_ex(e, 1, 0);
 			}
 			else
 			{
 				e->x_off = (short)(e->x_off + dx);
 				e->y_off = (short)(e->y_off + dy);
 				ui_widget_live_apply(e->inst, e->x_off, e->y_off, e->visible, NULL, NULL);
-				ed_record_menu_edit_ex(e, 0);
+				ui_widget_live_shift_children(e->inst, dx, dy);
+				ed_record_menu_edit_ex(e, 0, 0);
 			}
 		}
 	}
@@ -2101,18 +2230,19 @@ static void ed_execute_button(int act, int in_menu)
 					ov->x = (short)(ov->x + dx);
 				}
 			}
-			else if (e->is_root_screen && e->inst)
+			else if ((e->is_root_screen || !e->has_parent) && e->inst)
 			{
 				e->bounds.x0 = (short)(e->bounds.x0 + dx);
 				e->bounds.x1 = (short)(e->bounds.x1 + dx);
-				ui_widget_live_apply(e->inst, 0, 0, e->visible, &e->bounds, NULL);
-				ed_record_menu_edit(e);
+				ui_widget_live_apply(e->inst, e->x_off, e->y_off, e->visible, &e->bounds, NULL);
+				ed_record_menu_edit_ex(e, 1, 0);
 			}
 			else if (e->inst)
 			{
 				e->x_off = (short)(e->x_off + dx);
 				ui_widget_live_apply(e->inst, e->x_off, e->y_off, e->visible, NULL, NULL);
-				ed_record_menu_edit_ex(e, 0);
+				ui_widget_live_shift_children(e->inst, dx, 0);
+				ed_record_menu_edit_ex(e, 0, 0);
 			}
 			ed_set_status(msgs[pick]);
 		}
@@ -2139,10 +2269,25 @@ static void ed_execute_button(int act, int in_menu)
 			}
 			else
 			{
-				e->visible = !e->visible;
-				ui_widget_live_apply(e->inst, e->x_off, e->y_off, e->visible, NULL, NULL);
-				ed_record_menu_edit_ex(e, 0);
-				ed_set_status(e->visible ? "WIDGET SHOWN" : "WIDGET HIDDEN");
+				int new_hidden = !ed_is_user_hidden(e);
+				long j;
+
+				ui_widget_live_set_theme_hidden(e->inst, new_hidden ? TRUE : FALSE);
+				e->visible = !new_hidden;
+				for (j = 0; j < s_widget_count; j++)
+				{
+					if (j == s_selected_widget || s_widgets[j].is_menu_overlay)
+						continue;
+					if ((e->def_tag != NONE && s_widgets[j].def_tag == e->def_tag) ||
+						(!strcmp(s_widgets[j].widget_id, e->widget_id)))
+					{
+						if (s_widgets[j].inst)
+							ui_widget_live_set_theme_hidden(s_widgets[j].inst, new_hidden ? TRUE : FALSE);
+						s_widgets[j].visible = !new_hidden;
+					}
+				}
+				ed_record_menu_edit_ex(e, 0, 1);
+				ed_set_status(new_hidden ? "WIDGET HIDDEN (USE HIDDEN / UNHIDE TO RESTORE)" : "WIDGET SHOWN");
 			}
 		}
 		else if (!in_menu && s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
@@ -2191,7 +2336,7 @@ static void ed_execute_button(int act, int in_menu)
 		for (step = 1; step <= s_widget_count; step++)
 		{
 			long idx = (start + step + s_widget_count) % s_widget_count;
-			if (!s_widgets[idx].visible)
+			if (ed_is_user_hidden(&s_widgets[idx]))
 			{
 				found = idx;
 				break;
@@ -2201,13 +2346,39 @@ static void ed_execute_button(int act, int in_menu)
 		{
 			char msg[160];
 			s_selected_widget = found;
-			snprintf(msg, sizeof(msg), "HIDDEN: %s - CLICK SHOW ITEM TO RESTORE", s_widgets[found].widget_id);
+			snprintf(msg, sizeof(msg), "HIDDEN: %s - CLICK SHOW ITEM TO RESTORE",
+				ed_short_widget_label(s_widgets[found].widget_id));
 			ed_set_status(msg);
 		}
 		else
 		{
-			ed_set_status("NO HIDDEN WIDGETS ON THIS SCREEN");
+			ed_set_status("NO USER-HIDDEN WIDGETS ON THIS SCREEN");
 		}
+	}
+	else if (act == _ed_act_unhide_all)
+	{
+		int cleared;
+		long k;
+		ui_widget_live_clear_all_theme_hidden();
+		for (k = 0; k < s_widget_count; k++)
+		{
+			if (ed_is_user_hidden(&s_widgets[k]) && s_widgets[k].inst)
+				ui_widget_live_set_theme_hidden(s_widgets[k].inst, FALSE);
+		}
+		cleared = ui_theme_menu_edits_clear_hidden();
+		ui_theme_request_reload();
+		{
+			char msg[128];
+			snprintf(msg, sizeof(msg), "UNHID %d HIDDEN WIDGET OVERRIDES", cleared);
+			ed_set_status(msg);
+		}
+	}
+	else if (act == _ed_act_sync_theme)
+	{
+		char status[160];
+		ui_live_editor_reset_widgets();
+		ui_theme_sync_repair_active(status, sizeof(status));
+		ed_set_status(status);
 	}
 	else if (act == _ed_act_revert_backup)
 	{
@@ -2439,10 +2610,13 @@ int ui_live_editor_pointer(struct halo_ui_pointer const *pointer)
 					long w = (long)(e->screen_x1 - e->screen_x0);
 					long h = (long)(e->screen_y1 - e->screen_y0);
 					long area = w * h;
+					int u_hidden = ed_is_user_hidden(e);
 
-					if (pass == 0 && !(e->visible && !e->is_root_screen))
+					if (ed_is_invisible_container(e))
 						continue;
-					if (pass == 1 && !(!e->visible && !e->is_root_screen))
+					if (pass == 0 && !(e->visible && !u_hidden && !e->is_root_screen))
+						continue;
+					if (pass == 1 && !((u_hidden || !e->visible) && !e->is_root_screen))
 						continue;
 					if (pass == 2 && !e->is_root_screen)
 						continue;
@@ -2562,9 +2736,10 @@ static void ed_add_btn(short x, short y, short w, short h, char const *label, in
 		return;
 	r.x0 = x; r.y0 = y; r.x1 = (short)(x + w); r.y1 = (short)(y + h);
 	hovered = (s_hover_x >= r.x0 && s_hover_x <= r.x1 && s_hover_y >= r.y0 && s_hover_y <= r.y1);
-	draw_quad(&r, hovered ? 0xEB193B6EUL : 0xCC0D2342UL);
-	ed_draw_outline(r.x0, r.y0, r.x1, r.y1, 1, hovered ? 0xFFFFCC33UL : 0xFF2896FFUL);
-	ed_draw_text(font_idx, (short)(r.x0 + 3), (short)(r.y0 + 3), (short)(r.x1 - 3), r.y1, 2, tc, label);
+	draw_quad(&r, hovered ? 0xE014345CUL : 0xB8071324UL);
+	ed_draw_outline(r.x0, r.y0, r.x1, r.y1, 1, hovered ? 0xFFFFCC33UL : 0xAA2896FFUL);
+	ed_draw_text_scaled(font_idx, (short)(r.x0 + 3), (short)(r.y0 + 1), (short)(r.x1 - 3), (short)(r.y1 - 1),
+		2, 0.68f, tc, label);
 	s_btns[s_btn_count].x0 = r.x0;
 	s_btns[s_btn_count].y0 = r.y0;
 	s_btns[s_btn_count].x1 = r.x1;
@@ -2580,7 +2755,7 @@ void ui_live_editor_draw(void)
 	int in_menu;
 	long font_idx;
 	real_argb_color white = { 1.0f, 1.0f, 1.0f, 1.0f };
-	real_argb_color cyan = { 1.0f, 0.35f, 0.78f, 1.0f };
+	real_argb_color cyan = { 1.0f, 0.36f, 0.72f, 1.0f };
 	real_argb_color gold = { 1.0f, 1.0f, 0.85f, 0.25f };
 	real_argb_color coral = { 1.0f, 1.0f, 0.45f, 0.45f };
 	short scr_w, scr_h;
@@ -2615,7 +2790,7 @@ void ui_live_editor_draw(void)
 		bar_left = (short)(-ui_extra);
 		bar_right = (short)(640 + ui_extra);
 		s_widget_count = 0;
-		ed_collect_widgets_rec(screen, screen, 0, 0);
+		ed_collect_widgets_rec(screen, screen, 0, 0, 0);
 		ed_append_menu_overlays();
 		if (s_selected_widget >= s_widget_count)
 			s_selected_widget = s_widget_count > 0 ? 0 : -1;
@@ -2647,28 +2822,28 @@ void ui_live_editor_draw(void)
 			struct ed_widget_entry const *e = &s_widgets[i];
 			if (i == s_selected_widget)
 				continue;
-			if (!e->visible)
+			if (ed_is_user_hidden(e))
 			{
 				rectangle2d gbox = { e->screen_x0, e->screen_y0, e->screen_x1, e->screen_y1 };
 				draw_quad(&gbox, 0x38FF3355UL);
 				ed_draw_outline(e->screen_x0, e->screen_y0, e->screen_x1, e->screen_y1, 1, 0xD8FF5566UL);
-				ed_draw_text(font_idx, (short)(e->screen_x0 + 3), (short)(e->screen_y0 + 2),
-					e->screen_x1, e->screen_y1, 0, &coral, "[HIDDEN]");
+				ed_draw_text_scaled(font_idx, (short)(e->screen_x0 + 3), (short)(e->screen_y0 + 2),
+					e->screen_x1, (short)(e->screen_y0 + 16), 0, 0.62f, &coral, "[HIDDEN]");
 			}
-			else
+			else if (!ed_is_invisible_container(e) && e->visible)
 			{
-				ed_draw_outline(e->screen_x0, e->screen_y0, e->screen_x1, e->screen_y1, 1, 0x602896FFUL);
+				ed_draw_outline(e->screen_x0, e->screen_y0, e->screen_x1, e->screen_y1, 1, 0x552896FFUL);
 			}
 		}
 		if (s_selected_widget >= 0 && s_selected_widget < s_widget_count)
 		{
 			struct ed_widget_entry const *sel = &s_widgets[s_selected_widget];
-			if (!sel->visible)
+			if (ed_is_user_hidden(sel))
 			{
 				rectangle2d gbox = { sel->screen_x0, sel->screen_y0, sel->screen_x1, sel->screen_y1 };
 				draw_quad(&gbox, 0x45FF3355UL);
-				ed_draw_text(font_idx, (short)(sel->screen_x0 + 3), (short)(sel->screen_y0 + 2),
-					sel->screen_x1, sel->screen_y1, 0, &gold, "[HIDDEN]");
+				ed_draw_text_scaled(font_idx, (short)(sel->screen_x0 + 3), (short)(sel->screen_y0 + 2),
+					sel->screen_x1, (short)(sel->screen_y0 + 16), 0, 0.62f, &gold, "[HIDDEN]");
 			}
 			ed_draw_outline(sel->screen_x0, sel->screen_y0, sel->screen_x1, sel->screen_y1, 2, 0xFFFFCC33UL);
 			ed_draw_corner_handles(sel->screen_x0, sel->screen_y0, sel->screen_x1, sel->screen_y1, 0xFFFFCC33UL);
@@ -2725,27 +2900,28 @@ void ui_live_editor_draw(void)
 		s_btn_count = 0;
 		if (in_menu)
 		{
-			int sel_hidden = (s_selected_widget >= 0 && s_selected_widget < s_widget_count && !s_widgets[s_selected_widget].visible);
+			int sel_hidden = (s_selected_widget >= 0 && s_selected_widget < s_widget_count &&
+				ed_is_user_hidden(&s_widgets[s_selected_widget]));
 
 			/* Row 1: Navigation, Backdrop, Grid, Undo, Dock, Save, Close */
 			ed_add_btn(6,   r1_y, 50, 19, "PREV", _ed_act_prev, font_idx, &white);
 			ed_add_btn(60,  r1_y, 50, 19, "NEXT", _ed_act_next, font_idx, &white);
-			ed_add_btn(114, r1_y, 92, 19, "BACKDROP", _ed_act_backdrop, font_idx, &cyan);
-			ed_add_btn(210, r1_y, 84, 19, s_grid_snap ? "GRID: 8PX" : "GRID: OFF", _ed_act_grid_or_anchor, font_idx, &cyan);
-			ed_add_btn(298, r1_y, 88, 19, undo_lbl, _ed_act_undo, font_idx, s_undo_count > 0 ? &gold : &white);
-			ed_add_btn(390, r1_y, 58, 19, s_toolbar_bottom ? "BAR ^" : "BAR v", _ed_act_toggle_dock, font_idx, &gold);
-			ed_add_btn(452, r1_y, 88, 19, save_lbl, _ed_act_save, font_idx, dirty ? &gold : &white);
-			ed_add_btn(544, r1_y, 90, 19, "DONE [F7]", _ed_act_close, font_idx, &white);
+			ed_add_btn(114, r1_y, 88, 19, "BACKDROP", _ed_act_backdrop, font_idx, &cyan);
+			ed_add_btn(206, r1_y, 82, 19, s_grid_snap ? "GRID: 8PX" : "GRID: OFF", _ed_act_grid_or_anchor, font_idx, &cyan);
+			ed_add_btn(292, r1_y, 86, 19, undo_lbl, _ed_act_undo, font_idx, s_undo_count > 0 ? &gold : &white);
+			ed_add_btn(382, r1_y, 58, 19, s_toolbar_bottom ? "BAR ^" : "BAR v", _ed_act_toggle_dock, font_idx, &gold);
+			ed_add_btn(444, r1_y, 88, 19, save_lbl, _ed_act_save, font_idx, dirty ? &gold : &white);
+			ed_add_btn(536, r1_y, 96, 19, "DONE [F7]", _ed_act_close, font_idx, &white);
 
 			/* Row 2: Selected Element Art, Color, Justification, Snap, Visibility */
-			ed_add_btn(6,   r2_y, 102, 19, "IMPORT PNG", _ed_act_scale_or_import, font_idx, &white);
-			ed_add_btn(112, r2_y, 102, 19, "EXPORT PNG", _ed_act_export_png, font_idx, &cyan);
-			ed_add_btn(218, r2_y, 68,  19, "COLOR", _ed_act_color, font_idx, &white);
-			ed_add_btn(290, r2_y, 86,  19, align_lbl, _ed_act_align, font_idx, &cyan);
-			ed_add_btn(380, r2_y, 76,  19, "SNAP H", _ed_act_snap, font_idx, &cyan);
-			ed_add_btn(460, r2_y, 98,  19, sel_hidden ? "SHOW ITEM" : "HIDE ITEM", _ed_act_hide, font_idx, sel_hidden ? &gold : &white);
+			ed_add_btn(6,   r2_y, 98,  19, "IMPORT PNG", _ed_act_scale_or_import, font_idx, &white);
+			ed_add_btn(108, r2_y, 98,  19, "EXPORT PNG", _ed_act_export_png, font_idx, &cyan);
+			ed_add_btn(210, r2_y, 64,  19, "COLOR", _ed_act_color, font_idx, &white);
+			ed_add_btn(278, r2_y, 84,  19, align_lbl, _ed_act_align, font_idx, &cyan);
+			ed_add_btn(366, r2_y, 74,  19, "SNAP H", _ed_act_snap, font_idx, &cyan);
+			ed_add_btn(444, r2_y, 96,  19, sel_hidden ? "SHOW ITEM" : "HIDE ITEM", _ed_act_hide, font_idx, sel_hidden ? &gold : &white);
 			if (s_mc_id[0])
-				ed_add_btn(562, r2_y, 76, 19, s_mc_panel_open ? "HIDE CARD" : "MAP CARD", _ed_act_mc_toggle, font_idx, &gold);
+				ed_add_btn(544, r2_y, 88, 19, s_mc_panel_open ? "HIDE CARD" : "MAP CARD", _ed_act_mc_toggle, font_idx, &gold);
 		}
 		else
 		{
@@ -2787,54 +2963,73 @@ void ui_live_editor_draw(void)
 		draw_quad(&sep, 0x902896FFUL);
 	}
 	{
-		int hidden_cnt = 0;
+		short info_max_x = (short)(bar_right - 8);
+		short bx = (short)(bar_right - 4);
+		short by = (short)(scr_h - 21);
+
+		bx = (short)(bx - 80); ed_add_btn(bx, by, 80, 19, "DEFAULT UI", _ed_act_reset_default, font_idx, &gold);
+		bx = (short)(bx - 4 - 78); ed_add_btn(bx, by, 78, 19, "NEW THEME", _ed_act_new_theme, font_idx, &cyan);
+		bx = (short)(bx - 4 - 52); ed_add_btn(bx, by, 52, 19, "SYNC", _ed_act_sync_theme, font_idx, &cyan);
+		bx = (short)(bx - 4 - 58); ed_add_btn(bx, by, 58, 19, "REVERT", _ed_act_revert_backup, font_idx, &gold);
 		if (in_menu)
 		{
+			int hidden_cnt = 0;
 			for (i = 0; i < s_widget_count; i++)
 			{
-				if (!s_widgets[i].visible)
+				if (ed_is_user_hidden(&s_widgets[i]))
 					hidden_cnt++;
 			}
 			if (hidden_cnt > 0)
 			{
 				char hid_lbl[20];
+				bx = (short)(bx - 4 - 58); ed_add_btn(bx, by, 58, 19, "UNHIDE", _ed_act_unhide_all, font_idx, &coral);
 				snprintf(hid_lbl, sizeof(hid_lbl), "HIDDEN (%d)", hidden_cnt);
-				ed_add_btn((short)(scr_w - 376), (short)(scr_h - 21), 92, 19, hid_lbl, _ed_act_hidden_next, font_idx, &gold);
+				bx = (short)(bx - 4 - 78); ed_add_btn(bx, by, 78, 19, hid_lbl, _ed_act_hidden_next, font_idx, &gold);
 			}
 			else
 			{
-				ed_add_btn((short)(scr_w - 376), (short)(scr_h - 21), 92, 19, "HIDDEN (0)", _ed_act_hidden_next, font_idx, &cyan);
+				bx = (short)(bx - 4 - 78); ed_add_btn(bx, by, 78, 19, "HIDDEN (0)", _ed_act_hidden_next, font_idx, &cyan);
 			}
 		}
-		ed_add_btn((short)(scr_w - 280), (short)(scr_h - 21), 74, 19, "REVERT", _ed_act_revert_backup, font_idx, &gold);
-		ed_add_btn((short)(scr_w - 202), (short)(scr_h - 21), 96, 19, "NEW THEME", _ed_act_new_theme, font_idx, &cyan);
-		ed_add_btn((short)(scr_w - 102), (short)(scr_h - 21), 96, 19, "DEFAULT UI", _ed_act_reset_default, font_idx, &gold);
+		info_max_x = (short)(bx - 8);
+
+		if (in_menu && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
+		{
+			struct ed_widget_entry const *sel = &s_widgets[s_selected_widget];
+			char frame_tag[28] = "";
+			if (sel->bmp_frame_count > 1)
+				snprintf(frame_tag, sizeof(frame_tag), " [F%d/%d]",
+					(int)(sel->bmp_frame_index >= 0 ? sel->bmp_frame_index : 0) + 1,
+					(int)sel->bmp_frame_count);
+			if (system_milliseconds() < s_status_until && s_status_msg[0])
+			{
+				snprintf(info, sizeof(info), "%s%s | %s (%d,%d) | %s",
+					ui_theme_active_id(), dirty ? "*" : "",
+					ed_short_widget_label(sel->widget_id),
+					(int)sel->x_off, (int)sel->y_off, s_status_msg);
+			}
+			else
+			{
+				snprintf(info, sizeof(info), "%s%s | %s%s%s (%d,%d)",
+					ui_theme_active_id(), dirty ? "*" : "",
+					ed_short_widget_label(sel->widget_id),
+					ed_is_user_hidden(sel) ? " [HIDDEN]" : "", frame_tag,
+					(int)sel->x_off, (int)sel->y_off);
+			}
+		}
+		else if (!in_menu && s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
+		{
+			snprintf(info, sizeof(info), "%s%s | HUD:%s | %s",
+				ui_theme_active_id(), dirty ? "*" : "", s_hud_items[s_selected_hud].id,
+				(system_milliseconds() < s_status_until) ? s_status_msg : "DRAG CORNERS=RESIZE");
+		}
+		else
+		{
+			snprintf(info, sizeof(info), "%s%s | %s", ui_theme_active_id(), dirty ? "*" : "", s_status_msg);
+		}
+		ed_draw_text_scaled(font_idx, (short)(bar_left + 6), (short)(scr_h - 22), info_max_x, scr_h,
+			0, 0.66f, &cyan, info);
 	}
-	if (in_menu && s_selected_widget >= 0 && s_selected_widget < s_widget_count)
-	{
-		struct ed_widget_entry const *sel = &s_widgets[s_selected_widget];
-		char frame_tag[28] = "";
-		if (sel->bmp_frame_count > 1)
-			snprintf(frame_tag, sizeof(frame_tag), " [F %d/%d]",
-				(int)(sel->bmp_frame_index >= 0 ? sel->bmp_frame_index : 0) + 1,
-				(int)sel->bmp_frame_count);
-		snprintf(info, sizeof(info), "THEME:%s%s | %s%s%s [%d,%d] | %s",
-			ui_theme_active_id(), dirty ? "*" : "", sel->widget_id,
-			sel->visible ? "" : " [HIDDEN]", frame_tag,
-			(int)sel->x_off, (int)sel->y_off,
-			(system_milliseconds() < s_status_until) ? s_status_msg : "DRAG=MOVE CORNERS=RESIZE");
-	}
-	else if (!in_menu && s_selected_hud >= 0 && s_selected_hud < s_hud_item_count)
-	{
-		snprintf(info, sizeof(info), "THEME:%s%s | HUD:%s | %s",
-			ui_theme_active_id(), dirty ? "*" : "", s_hud_items[s_selected_hud].id,
-			(system_milliseconds() < s_status_until) ? s_status_msg : "DRAG CORNERS=RESIZE | CTRL+Z=UNDO");
-	}
-	else
-	{
-		snprintf(info, sizeof(info), "THEME:%s%s | %s", ui_theme_active_id(), dirty ? "*" : "", s_status_msg);
-	}
-	ed_draw_text(font_idx, (short)(bar_left + 8), (short)(scr_h - 20), (short)(scr_w - (in_menu ? 382 : 286)), scr_h, 0, &cyan, info);
 
 	/* Docked Map Card Editor Panel (visible when a map selection screen is open) */
 	s_mc_panel_visible = 0;

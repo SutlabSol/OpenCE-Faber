@@ -5296,14 +5296,76 @@ void ui_widget_live_apply(
 		def = ui_widget_definition_get(w->definition_tag_index);
 		if (def)
 		{
-			ui_widget_theme_hidden_set(def, !visible);
+			/* Never touch s_theme_hidden_defs here — only explicit user Hide/Show actions manage theme hidden state. */
 			if (bounds)
 			{
+				short old_w = (short)(def->bounds.x1 - def->bounds.x0);
+				short old_h = (short)(def->bounds.y1 - def->bounds.y0);
+				short new_w = (short)(bounds->x1 - bounds->x0);
+				short new_h = (short)(bounds->y1 - bounds->y0);
+
 				def->bounds = *bounds;
-				ui_widget_fit_bounds_mark(def);
+				if (new_w != old_w || new_h != old_h)
+					ui_widget_fit_bounds_mark(def);
 			}
 			if (text_color)
 				def->text_color = *text_color;
+		}
+	}
+}
+
+void ui_widget_live_set_theme_hidden(
+	struct widget_instance *w,
+	boolean hidden)
+{
+	if (!w)
+		return;
+	w->visible = !hidden;
+	if (w->definition_tag_index != NONE)
+	{
+		struct ui_widget_definition *def = ui_widget_definition_get(w->definition_tag_index);
+		if (def)
+			ui_widget_theme_hidden_set(def, hidden);
+	}
+}
+
+boolean ui_widget_live_is_theme_hidden(
+	struct widget_instance *w)
+{
+	if (!w || w->definition_tag_index == NONE)
+		return FALSE;
+	return ui_widget_theme_hidden_enabled(ui_widget_definition_get(w->definition_tag_index));
+}
+
+void ui_widget_live_clear_all_theme_hidden(
+	void)
+{
+	s_theme_hidden_count = 0;
+}
+
+void ui_widget_live_shift_children(
+	struct widget_instance *w,
+	short dx,
+	short dy)
+{
+	struct widget_instance *c;
+
+	if (!w || (dx == 0 && dy == 0))
+		return;
+	for (c = w->child; c; c = c->next)
+	{
+		c->horizontal_offset = (short)(c->horizontal_offset + dx);
+		c->vertical_offset = (short)(c->vertical_offset + dy);
+		ui_widget_live_shift_children(c, dx, dy);
+	}
+	if (w->type == _ui_widget_type_column_list || w->type == _ui_widget_type_spinner_list)
+	{
+		struct widget_instance *ext = w->parameters.list.extended_description;
+		if (ext)
+		{
+			ext->horizontal_offset = (short)(ext->horizontal_offset + dx);
+			ext->vertical_offset = (short)(ext->vertical_offset + dy);
+			ui_widget_live_shift_children(ext, dx, dy);
 		}
 	}
 }

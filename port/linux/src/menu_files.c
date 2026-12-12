@@ -550,6 +550,8 @@ struct reader
 	const char *file;
 	XML_Parser parser;
 	int failed;
+	int soft_errors;
+	int soft_failed;
 	/* the open elements, and the widget, bitmap or strings each is in */
 	enum element elements[MAXIMUM_DEPTH];
 	long owners[MAXIMUM_DEPTH];
@@ -571,6 +573,16 @@ static void reader_error(struct reader *reader, const char *format, ...)
 	va_start(arguments, format);
 	vsnprintf(message, sizeof(message), format, arguments);
 	va_end(arguments);
+	if (reader->soft_errors)
+	{
+		if (!reader->soft_failed)
+		{
+			platform_log("menus: %s:%lu: ignoring invalid <override> (%s)", reader->file,
+				(unsigned long)XML_GetCurrentLineNumber(reader->parser), message);
+		}
+		reader->soft_failed = 1;
+		return;
+	}
 	if (!reader->failed)
 	{
 		platform_log("menus: %s:%lu: %s", reader->file,
@@ -1156,9 +1168,15 @@ static void read_override(struct reader *reader, const XML_Char **attributes)
 	};
 
 	memset(&ov, 0, sizeof(ov));
+	reader->soft_errors = 1;
+	reader->soft_failed = 0;
 	read_attributes(reader, "override", attributes, table, sizeof(table) / sizeof(*table));
-	if (reader->failed)
+	reader->soft_errors = 0;
+	if (reader->soft_failed || reader->failed)
+	{
+		reader->soft_failed = 0;
 		return;
+	}
 	grown = grow(reader, s_overrides, s_override_count, sizeof(*s_overrides));
 	if (!grown)
 		return;
@@ -1208,6 +1226,20 @@ static void menu_frame_ensure_png_dims(struct halo_menu_frame *fr, char const *p
 	if (fr->height <= 0) fr->height = 256;
 }
 
+static long clamp_override_coord(long v)
+{
+	if (v < -1200) return -1200;
+	if (v > 1800) return 1800;
+	return v;
+}
+
+static long clamp_override_size(long v)
+{
+	if (v < 1) return 1;
+	if (v > 2048) return 2048;
+	return v;
+}
+
 static void apply_overrides(struct reader *reader)
 {
 	struct halo_menus *menus = &reader->menus;
@@ -1255,15 +1287,16 @@ static void apply_overrides(struct reader *reader)
 
 						if (!strcmp(cname, ov->child))
 						{
-							if (ov->has_x && ov->x > -1500) ch->x = ov->x;
-							if (ov->has_y && ov->y > -1500) ch->y = ov->y;
-							if (ov->hidden && !strcmp(ov->hidden, "true"))
+							if (ov->has_x) ch->x = clamp_override_coord(ov->x);
+							if (ov->has_y) ch->y = clamp_override_coord(ov->y);
+							if (ov->hidden && (!strcmp(ov->hidden, "true") || !strcmp(ov->hidden, "false")))
 							{
+								int hide_flag = !strcmp(ov->hidden, "true") ? 1 : 0;
 								long wi;
 								for (wi = 0; wi < menus->widget_count; wi++)
 								{
 									if (!strcmp(menus->widgets[wi].name, cname))
-										menus->widgets[wi].hidden = 1;
+										menus->widgets[wi].hidden = hide_flag;
 								}
 							}
 						}
@@ -1281,12 +1314,26 @@ static void apply_overrides(struct reader *reader)
 					struct halo_menu_widget *w = &menus->widgets[i];
 					long k;
 
-					if (ov->has_x && ov->x > -1500) w->x = ov->x;
-					if (ov->has_y && ov->y > -1500) w->y = ov->y;
-					if (ov->has_left && ov->left > -1500) w->left = ov->left;
-					if (ov->has_top && ov->top > -1500) w->top = ov->top;
-					if (ov->has_width) { w->width = ov->width; w->has_width = 1; w->fit_bounds = 1; }
-					if (ov->has_height) { w->height = ov->height; w->has_height = 1; w->fit_bounds = 1; }
+					if (ov->has_x) w->x = clamp_override_coord(ov->x);
+					if (ov->has_y) w->y = clamp_override_coord(ov->y);
+					if (ov->has_left) w->left = clamp_override_coord(ov->left);
+					if (ov->has_top) w->top = clamp_override_coord(ov->top);
+					if (ov->has_width && ov->width > 0)
+					{
+						long cw = clamp_override_size(ov->width);
+						if (!w->has_width || cw != w->width)
+							w->fit_bounds = 1;
+						w->width = cw;
+						w->has_width = 1;
+					}
+					if (ov->has_height && ov->height > 0)
+					{
+						long ch_val = clamp_override_size(ov->height);
+						if (!w->has_height || ch_val != w->height)
+							w->fit_bounds = 1;
+						w->height = ch_val;
+						w->has_height = 1;
+					}
 					if (ov->color) w->color = ov->color;
 					if (ov->font) w->font = ov->font;
 					if (ov->align) w->align = ov->align;
@@ -1372,8 +1419,8 @@ static void apply_overrides(struct reader *reader)
 
 							if (cname && !strcmp(cname, ov->widget))
 							{
-								if (ov->has_x && ov->x > -1500) ch->x = ov->x;
-								if (ov->has_y && ov->y > -1500) ch->y = ov->y;
+								if (ov->has_x) ch->x = clamp_override_coord(ov->x);
+								if (ov->has_y) ch->y = clamp_override_coord(ov->y);
 							}
 						}
 					}

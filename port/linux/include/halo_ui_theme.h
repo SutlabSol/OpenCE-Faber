@@ -203,6 +203,7 @@ struct ui_theme_menu_widget_edit const *ui_theme_menu_bitmap_edit_find_const(cha
 struct ui_theme_menu_widget_edit *ui_theme_menu_bitmap_edit_get_mut(char const *bitmap_name, long frame);
 void ui_theme_menu_bitmap_edit_restore(char const *bitmap_name, long frame, int had_entry, struct ui_theme_menu_widget_edit const *snapshot);
 int ui_theme_menu_edits_save_xml(void);
+int ui_theme_menu_edits_clear_hidden(void);
 long ui_theme_menu_edit_count(void);
 struct ui_theme_menu_widget_edit const *ui_theme_menu_edit_at(long index);
 
@@ -222,7 +223,8 @@ char const *ui_theme_campaign_map_id(short level_index);
 char const *ui_theme_stock_mp_map_id(short mp_index);
 void ui_theme_canonical_map_id(char const *raw_name_or_path, char *out_id, unsigned long out_size);
 
-/* 1-click rolling backup snapshot & restore */
+/* 1-click rolling backup snapshot & restore / non-destructive sync */
 int ui_theme_restore_last_backup(char *status_out, unsigned long status_size);
+int ui_theme_sync_repair_active(char *status_out, unsigned long status_size);
 
 #endif /* HALO_UI_THEME_H */

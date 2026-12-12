@@ -909,6 +909,12 @@ def main() -> None:
                                                 for key, _ in port_settings.SKULLS] +
                                [(ROOT / "port/assets/skulls" / f"{mark}.png", 24, 24)
                                 for mark in ("lost", "dropped", "unlocked")]))
+    lines.append(art.port_pngs("skulls/icons_on", [(ROOT / "port/assets/skulls" / f"icons_on__{i}.png", 24, 24)
+                                                   for i in range(len(port_settings.SKULLS))]))
+    lines.append(art.port_pngs("skulls/large", [(ROOT / "port/assets/skulls" / f"large__{i}.png", 128, 128)
+                                                for i in range(len(port_settings.SKULLS))]))
+    lines.append(art.port_pngs("skulls/large_on", [(ROOT / "port/assets/skulls" / f"large_on__{i}.png", 128, 128)
+                                                   for i in range(len(port_settings.SKULLS))]))
     # (the campaign's medals' icons, Halo 3's from halo.bungie.org's high-res
     # medals and Halo: Reach's from Halopedia, port/assets/medals: a frame each
     # in campaign_medals.c's order, which it and campaign_score.c draw)

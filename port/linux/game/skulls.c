@@ -2850,6 +2850,7 @@ menus' bitmaps (display.menus "xbox") */
 void skulls_hud_draw(short local_player_index)
 {
 	long bitmap_index;
+	long bitmap_on_index;
 	struct skull_set found = found_set();
 	struct skull_set lying = carried_definition != NONE ? skulls_lying() : skull_set_none();
 	struct skull_set unlocked = run.unlocked;
@@ -2874,6 +2875,7 @@ void skulls_hud_draw(short local_player_index)
 		(global_scenario->type != _scenario_type_solo && !firefight_active()))
 		return;
 	bitmap_index = tag_loaded(BITMAP_GROUP_TAG, SKULL_ICONS_BITMAP);
+	bitmap_on_index = tag_loaded(BITMAP_GROUP_TAG, "pc\\skulls\\icons_on");
 	if (bitmap_index == NONE)
 		return;
 	width = (short)(render.camera.viewport_bounds.x1 - render.camera.viewport_bounds.x0);
@@ -2893,10 +2895,15 @@ void skulls_hud_draw(short local_player_index)
 		real alpha = 1.0f;
 		short overlay;
 		short column, row;
+		long use_group = bitmap_index;
 
 		if (!skull_set_has(&shown_set, skull))
 			continue;
-		bitmap = bitmap_group_try_and_get_bitmap(bitmap_index, (short)skull);
+		if ((skull_set_has(&level_set, skull) || firefight_active()) && bitmap_on_index != NONE)
+			use_group = bitmap_on_index;
+		bitmap = bitmap_group_try_and_get_bitmap(use_group, (short)skull);
+		if (!bitmap && use_group != bitmap_index)
+			bitmap = bitmap_group_try_and_get_bitmap(bitmap_index, (short)skull);
 		if (!bitmap)
 			continue;
 		column = (short)(shown % SKULL_ICONS_PER_ROW);

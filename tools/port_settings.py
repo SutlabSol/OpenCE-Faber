@@ -234,7 +234,7 @@ SCREENS = {
     "ui": {
         "screen": "ui_settings_screen",
         "header": ("header_ui", f"{PE}/ui/header_ui"),
-        "spacing": 30,
+        "spacing": 27,
         "dynamic_help": True,
         "help_font": "ui\\small_ui",
         "help_top": 346,
@@ -255,6 +255,7 @@ SCREENS = {
             ("EXPORT STARTER THEME PACK", "ui_theme_export", "port ui theme export", None),
             ("RELOAD ACTIVE THEME [F8]", "ui_theme_reload", "port ui theme reload", None),
             ("CREATE NEW THEME", "ui_theme_new", "port ui theme new", None),
+            ("SYNC / REPAIR ACTIVE THEME", "ui_theme_sync", "port ui theme sync", None),
             ("RESET UI TO DEFAULT", "ui_theme_reset", "port ui theme reset", None),
         ],
     },

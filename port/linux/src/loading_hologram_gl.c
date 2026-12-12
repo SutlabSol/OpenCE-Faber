@@ -58,6 +58,8 @@ static struct
 	long particle_cap;
 	float cloud_radius;
 	int camera_mode;
+	int bsp_count;
+	float last_window_width;
 
 	int morph_active;
 	float morph_start_sec;
@@ -69,6 +71,7 @@ static struct
 	float ring_dive_dur_sec;
 	float ring_dive_start_radius;
 	float last_render_spin;
+	float bsp_spin_base_sec;
 
 	GLint bg_u_res;
 	GLint bg_u_time;
@@ -78,7 +81,7 @@ static struct
 	GLint pt_u_view;
 	GLint pt_u_model;
 	GLint pt_u_params; /* x=assemble, y=time, z=pointScale, w=fade */
-	GLint pt_u_depth;  /* x=halfDepth, y=isCloseRing, z=0, w=0 */
+	GLint pt_u_depth;  /* x=halfDepth, y=isCloseRing, z=isMorphing, w=windowWidth */
 
 	GLint bar_u_res;
 	GLint bar_u_params; /* x=progress, y=time, z=fade, w=0 */
@@ -138,7 +141,7 @@ static const char *const k_pt_vert =
 	"uniform vec4 uView[4];\n"
 	"uniform vec4 uModel[4];\n"
 	"uniform vec4 uParams;\n" /* x=assemble, y=time, z=pointScale, w=fade */
-	"uniform vec4 uDepth;\n"  /* x=halfDepth, y=isCloseRing */
+	"uniform vec4 uDepth;\n"  /* x=halfDepth, y=isCloseRing, z=isMorphing, w=windowWidth */
 	"out float vAlpha;\n"
 	"out float vShade;\n"
 	"out float vElev;\n"
@@ -160,13 +163,15 @@ static const char *const k_pt_vert =
 	"    vShade = 0.75;\n"
 	"    vElev = 0.30;\n"
 	"  } else {\n"
-	"    float t = clamp((uParams.x - aTarget.w * 0.68) / 0.32, 0.0, 1.0);\n"
+	"    float wWidth = clamp(uDepth.w, 0.06, 0.36);\n"
+	"    float t = clamp((uParams.x - aTarget.w * (1.0 - wWidth)) / wWidth, 0.0, 1.0);\n"
 	"    t = t * t * (3.0 - 2.0 * t);\n"
 	"    vec3 legA = mix(aStart, aSwerve, t);\n"
 	"    vec3 legB = mix(aSwerve, aTarget.xyz, t);\n"
 	"    pos = mix(legA, legB, t);\n"
 	"    pos += vec3(sin(uParams.y * 1.1 + aTarget.w * 53.0), cos(uParams.y * 1.3 + aTarget.w * 29.0), 0.0) * 0.004 * t;\n"
-	"    vAlpha = uParams.w * smoothstep(0.01, 0.24, t);\n"
+	"    float birthAlpha = (uDepth.z > 0.5) ? 1.0 : smoothstep(0.01, 0.24, t);\n"
+	"    vAlpha = uParams.w * birthAlpha;\n"
 	"    float halfD = max(uDepth.x, 0.001);\n"
 	"    vShade = mix(0.46, 1.0, clamp(pos.z / halfD * 0.5 + 0.5, 0.0, 1.0));\n"
 	"    vElev = clamp(aMeta, 0.0, 1.0);\n"
@@ -178,8 +183,11 @@ static const char *const k_pt_vert =
 	"  float dist = max(-viewPos.z, 0.45);\n"
 	"  float kindScale = isDust > 0.5 ? 0.55 : 1.0;\n"
 	"  float closeFade = uDepth.y > 0.5 ? smoothstep(22.0, 3.0, dist) * 0.65 + 0.35 : 1.0;\n"
-	"  vAlpha *= closeFade;\n"
-	"  gl_PointSize = clamp(uParams.z * kindScale / dist, 1.4, 56.0);\n"
+	"  float morphDim = (uDepth.z > 0.5) ? (1.0 - 0.52 * sin(3.1415926 * clamp(uParams.x, 0.0, 1.0))) : 1.0;\n"
+	"  float nearClipFade = smoothstep(0.45, 2.20, dist);\n"
+	"  vAlpha *= closeFade * morphDim * nearClipFade;\n"
+	"  float maxPt = mix(34.0, 20.0, step(0.5, uDepth.z));\n"
+	"  gl_PointSize = clamp(uParams.z * kindScale / dist, 1.4, maxPt);\n"
 	"}\n";
 
 static const char *const k_pt_frag =
@@ -566,6 +574,9 @@ int loading_hologram_gl_begin(
 
 	s_holo.cloud_radius = cloud_radius > 0.2f ? cloud_radius : 2.35f;
 	s_holo.camera_mode = camera_mode;
+	s_holo.bsp_count = 1;
+	s_holo.last_window_width = 0.32f;
+	s_holo.bsp_spin_base_sec = 0.0f;
 	s_holo.last_assemble = 0.0f;
 	s_holo.ready = 1;
 
@@ -577,6 +588,13 @@ int loading_hologram_gl_begin(
 	xgpu_gl_state_invalidate();
 #endif
 	return 1;
+}
+
+void loading_hologram_gl_set_bsp_count(int bsp_count)
+{
+	if (!s_holo.ready)
+		return;
+	s_holo.bsp_count = (bsp_count > 1) ? bsp_count : 1;
 }
 
 void loading_hologram_gl_morph_to(
@@ -637,8 +655,11 @@ void loading_hologram_gl_morph_to(
 			}
 			else
 			{
-				float t = (cur_asm - src->wait * 0.68f) / 0.32f;
+				float w_win = s_holo.last_window_width;
+				float t;
 				float lax, lay, laz, lbx, lby, lbz;
+				if (w_win < 0.06f || w_win > 0.36f) w_win = 0.32f;
+				t = (cur_asm - src->wait * (1.0f - w_win)) / w_win;
 				if (t < 0.0f) t = 0.0f;
 				if (t > 1.0f) t = 1.0f;
 				t = t * t * (3.0f - 2.0f * t);
@@ -686,14 +707,16 @@ void loading_hologram_gl_morph_to(
 		s_holo.ring_dive_start_sec = elapsed_sec;
 		s_holo.ring_dive_dur_sec = dur;
 		s_holo.ring_dive_start_radius = s_holo.cloud_radius;
-		s_holo.morph_start_sec = elapsed_sec + dur * 0.42f;
-		s_holo.morph_dur_sec = dur * 0.58f;
+		s_holo.morph_start_sec = elapsed_sec + dur * 0.36f;
+		s_holo.morph_dur_sec = dur * 0.64f;
+		s_holo.bsp_spin_base_sec = elapsed_sec + dur * 0.44f;
 	}
 	else
 	{
 		s_holo.ring_dive_active = 0;
 		s_holo.morph_start_sec = elapsed_sec;
 		s_holo.morph_dur_sec = dur;
+		s_holo.bsp_spin_base_sec = 0.0f;
 	}
 	s_holo.cloud_radius = next_radius > 0.2f ? next_radius : 2.35f;
 	s_holo.camera_mode = next_camera_mode;
@@ -824,6 +847,8 @@ void loading_hologram_gl_render(
 	if (s_holo.morph_active)
 	{
 		assemble = (elapsed_sec - s_holo.morph_start_sec) / s_holo.morph_dur_sec;
+		if (assemble >= 1.0f && !s_holo.ring_dive_active)
+			s_holo.morph_active = 0;
 	}
 	else if (continuous_mode)
 	{
@@ -884,7 +909,7 @@ void loading_hologram_gl_render(
 				fov_deg = 48.0f + 10.0f * d;
 				spin = d * 0.06f;
 				ring_blend = 1.0f;
-				point_base = 35.0f + 4.0f * d;
+				point_base = 26.0f - 2.0f * d;
 				half_depth = r * 0.70f;
 				mat4_perspective(fov_deg, aspect, 0.2f, 160.0f, proj);
 			}
@@ -897,7 +922,7 @@ void loading_hologram_gl_render(
 				m = m * m * (3.0f - 2.0f * m);
 				if (rot_t < 0.0f) rot_t = 0.0f;
 				if (rot_t > 1.0f) rot_t = 1.0f;
-				bsp_spin = continuous_mode ? (elapsed_sec * 0.50f) : (rot_t * (2.0f * (float)M_PI));
+				bsp_spin = continuous_mode ? ((elapsed_sec - s_holo.bsp_spin_base_sec) * 0.50f) : (rot_t * (2.0f * (float)M_PI));
 				for (k = 0; k < 3; ++k)
 				{
 					eye[k]    = dive_eye[k] + (b_eye[k] - dive_eye[k]) * m;
@@ -907,7 +932,7 @@ void loading_hologram_gl_render(
 				fov_deg = 58.0f + (42.0f - 58.0f) * m;
 				spin = (1.0f - m) * 0.06f + m * bsp_spin;
 				ring_blend = 1.0f - m;
-				point_base = 39.0f + (27.0f - 39.0f) * m;
+				point_base = 24.0f + 3.0f * m;
 				half_depth = (r * 0.70f) * (1.0f - m) + (s_holo.cloud_radius * 0.70f) * m;
 				mat4_perspective(fov_deg, aspect, 0.12f, 140.0f, proj);
 			}
@@ -949,7 +974,7 @@ void loading_hologram_gl_render(
 		float dist = s_holo.cloud_radius * 2.55f + 0.55f;
 		if (continuous_mode)
 		{
-			spin = elapsed_sec * 0.50f;
+			spin = (elapsed_sec - s_holo.bsp_spin_base_sec) * 0.50f;
 		}
 		else
 		{
@@ -1013,10 +1038,20 @@ void loading_hologram_gl_render(
 	params[2] = point_base * ((float)height / 1080.0f);
 	params[3] = fade;
 	glUniform4fv(s_holo.pt_u_params, 1, params);
-	depth_u[0] = half_depth;
-	depth_u[1] = ring_blend;
-	depth_u[2] = 0.0f;
-	depth_u[3] = 0.0f;
+	{
+		float win_w = 0.32f;
+		if (s_holo.camera_mode == LOADING_HOLO_CAM_BSP && s_holo.bsp_count > 1)
+		{
+			win_w = 0.90f / (float)s_holo.bsp_count;
+			if (win_w < 0.08f) win_w = 0.08f;
+			if (win_w > 0.28f) win_w = 0.28f;
+		}
+		s_holo.last_window_width = win_w;
+		depth_u[0] = half_depth;
+		depth_u[1] = ring_blend;
+		depth_u[2] = s_holo.morph_active ? 1.0f : 0.0f;
+		depth_u[3] = win_w;
+	}
 	glUniform4fv(s_holo.pt_u_depth, 1, depth_u);
 	glBindVertexArray(s_holo.pt_vao);
 	glDrawArrays(GL_POINTS, 0, (GLsizei)s_holo.particle_count);
