@@ -482,7 +482,7 @@ static char const *const port_function_names[] =
 	"port controller cancel",
 	"port team red", "port team blue",
 	"port ui theme export", "port ui theme reload", "port ui edit start",
-	"port ui theme new", "port ui theme reset", "port credits open",
+	"port ui theme new", "port ui theme sync", "port ui theme reset", "port credits open",
 	"port launchpad xbox", "port launchpad opence", "port launchpad spv3",
 	"port return to launchpad",
 	"port setup open", "port setup pick xiso", "port setup pick spv3 zip",

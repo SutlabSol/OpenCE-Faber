@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import html
 import json
+import re
 import struct
 from pathlib import Path
 
@@ -173,3 +175,46 @@ def test_v341_skulls_showcase_scaled_centered_title() -> None:
     menu_fn_c = _read("port/linux/game/menu_functions.c")
     assert "static void menu_draw_unicode_text_scaled_centered(" in menu_fn_c
     assert "menu_draw_unicode_text_scaled_centered(378, 596, 194.5f, large_font, 0.80f, &white_col, hero_name);" in menu_fn_c
+
+
+def test_all_menu_xml_event_and_input_functions_registered() -> None:
+    mt_c = _read("port/linux/game/menu_tags.c")
+    ev_c = _read("source/interface/ui_widget_event_handler_functions.c")
+
+    m_port_fn = re.search(r"port_function_names\[\]\s*=\s*\{(.*?)\};", mt_c, re.S)
+    assert m_port_fn
+    port_fns = set(re.findall(r'"([^"]+)"', m_port_fn.group(1)))
+    assert "port ui theme sync" in port_fns
+
+    m_stock_ev = re.search(
+        r"event_handler_function_list\s*=\s*\{\s*\{.*?\},\s*\{(.*?)\}\s*\};",
+        ev_c,
+        re.S,
+    )
+    assert m_stock_ev
+    stock_fns = set(re.findall(r'"([^"]+)"', m_stock_ev.group(1)))
+
+    m_port_gdi = re.search(r"port_game_data_input_names\[\]\s*=\s*\{(.*?)\};", mt_c, re.S)
+    m_stock_gdi = re.search(r"game_data_input_names\[\]\s*=\s*\{(.*?)\};", mt_c, re.S)
+    assert m_port_gdi and m_stock_gdi
+    valid_inputs = set(re.findall(r'"([^"]+)"', m_port_gdi.group(1))) | set(
+        re.findall(r'"([^"]+)"', m_stock_gdi.group(1))
+    )
+    valid_runs = port_fns | stock_fns
+
+    missing_runs: list[str] = []
+    missing_inputs: list[str] = []
+    for xml_path in sorted((ROOT / "port/assets/menus/ce").rglob("*.xml")):
+        text = xml_path.read_text(encoding="utf-8")
+        for line_no, line in enumerate(text.splitlines(), 1):
+            for raw_run in re.findall(r'\brun="([^"]+)"', line):
+                fn = html.unescape(raw_run)
+                if not fn.startswith("unwired ") and fn not in valid_runs:
+                    missing_runs.append(f"{xml_path.relative_to(ROOT)}:{line_no} -> {fn}")
+            for raw_inp in re.findall(r'\binput="([^"]+)"', line):
+                fn = html.unescape(raw_inp)
+                if not fn.startswith("unwired ") and fn not in valid_inputs:
+                    missing_inputs.append(f"{xml_path.relative_to(ROOT)}:{line_no} -> {fn}")
+
+    assert not missing_runs, f"Unregistered menu XML run= handlers: {missing_runs}"
+    assert not missing_inputs, f"Unregistered menu XML input= functions: {missing_inputs}"

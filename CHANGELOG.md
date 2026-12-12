@@ -1,5 +1,9 @@
 # Changelog
 
+## FaberCE v3.4.2
+- **Fixed Booting into Xbox UI (`port/linux/game/menu_tags.c`):** Registered `"port ui theme sync"` inside `port_function_names[]` so `ce/main_menu.settings_select.player_setup.player_profile_edit.ui.xml` validates cleanly and standalone FaberCE always loads PC menus instead of falling back to stock Xbox UI.
+- **Permanent Menu XML Function Registration Audit (`tools/test_v340_polish.py`):** Added automated validation verifying every `run=` and `input=` handler across all `port/assets/menus/ce/*.xml` screens is registered in `menu_tags.c` or stock engine tables.
+
 ## FaberCE v3.4.1
 - **Hologram Post-Morph Assembly Lock (`loading_hologram_gl.c`):** Added `morph_completed` tracking so a fast local map that finishes morphing from Ring to BSP stays locked at `assemble = 1.0f` instead of snapping backwards along the elapsed-time curve.
 - **`[F7]` Live UI Editor Undo & Bottom Status Bar Polish (`ui_live_editor.c`):** Updated `ed_undo_pop()` to shift container children back by `(u.x_off - prev_x, u.y_off - prev_y)` on `Ctrl+Z`, raised `ed_draw_text_scaled()` minimum scale to `0.54f`, removed the `+ 24` clip-rect overflow, added `L"..."` ellipsis truncation, and tightened bottom status bar buttons for 4:3 displays.

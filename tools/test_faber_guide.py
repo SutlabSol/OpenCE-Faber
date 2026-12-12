@@ -26,12 +26,12 @@ def test_v300_version_bump_and_docs():
     changelog = _read("CHANGELOG.md")
     readme = _read("README.md")
 
-    assert '#define FORGE_VERSION_STRING "3.4.1"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.4.2"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
-    assert '"client_version": "3.4.1"' in stats_c or '\\"client_version\\": \\"3.4.1\\"' in stats_c
-    assert '#define FABER_CREDITS_VERSION "3.4.1"' in credits_c
-    assert "## FaberCE v3.4.1" in changelog
-    assert "FaberCE v3.4.1" in readme
+    assert '"client_version": "3.4.2"' in stats_c or '\\"client_version\\": \\"3.4.2\\"' in stats_c
+    assert '#define FABER_CREDITS_VERSION "3.4.2"' in credits_c
+    assert "## FaberCE v3.4.2" in changelog
+    assert "FaberCE v3.4.2" in readme
 
 
 def test_faberlite_sdk_staging_and_no_webview2():
