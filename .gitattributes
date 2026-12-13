@@ -2,3 +2,5 @@
 # Windows checkout (core.autocrlf): a CRLF shebang line does not start.
 *.sh text eol=lf
 port/android/gradlew text eol=lf
+port/faberlite_sdk/*.c text eol=lf
+port/faberlite_sdk/*.h text eol=lf

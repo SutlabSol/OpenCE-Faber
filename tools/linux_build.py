@@ -213,8 +213,8 @@ def build_update_channel() -> str:
         return override
     ref_name = os.environ.get("GITHUB_REF_NAME", "") or os.environ.get("GITHUB_REF", "")
     ref_name = re.sub(r"^refs/(?:heads|tags)/", "", ref_name.strip())
-    if "testing" in ref_name.lower():
-        return "testing"
+    if ref_name:
+        return "testing" if "testing" in ref_name.lower() else "stable"
     try:
         branch = subprocess.run(
             ["git", "rev-parse", "--abbrev-ref", "HEAD"],

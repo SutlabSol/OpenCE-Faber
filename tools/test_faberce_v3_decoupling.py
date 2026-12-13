@@ -31,8 +31,8 @@ def test_frozen_lite_sdk_matches_fabersuite_verbatim():
     if not (FABER_SUITE / "port/faberlite_sdk").is_dir():
         pytest.skip("FaberSuite reference repo not present alongside workspace")
     for fname in ("faber_lite_loader.h", "faber_lite_loader.c"):
-        src = (FABER_SUITE / "port/faberlite_sdk" / fname).read_bytes()
-        dst = (ROOT / "port/faberlite_sdk" / fname).read_bytes()
+        src = (FABER_SUITE / "port/faberlite_sdk" / fname).read_bytes().replace(b"\r\n", b"\n")
+        dst = (ROOT / "port/faberlite_sdk" / fname).read_bytes().replace(b"\r\n", b"\n")
         assert src == dst, f"Frozen SDK drift detected in {fname}"
 
 

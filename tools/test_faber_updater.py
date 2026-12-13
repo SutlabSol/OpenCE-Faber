@@ -262,17 +262,34 @@ def test_build_update_channel_detection(monkeypatch):
     monkeypatch.delenv("HALO_UPDATE_CHANNEL", raising=False)
     monkeypatch.delenv("GITHUB_REF_NAME", raising=False)
     monkeypatch.delenv("GITHUB_REF", raising=False)
-    assert linux_build.build_update_channel() == "testing"
-    assert 'HALO_UPDATE_CHANNEL=\\"testing\\"' in linux_build.updater_defines(True)
+    branch = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    expected = "testing" if "testing" in branch.lower() else "stable"
+    assert linux_build.build_update_channel() == expected
+    assert f'HALO_UPDATE_CHANNEL=\\"{expected}\\"' in linux_build.updater_defines(True)
 
     monkeypatch.setenv("HALO_UPDATE_CHANNEL", "stable")
     assert linux_build.build_update_channel() == "stable"
+    monkeypatch.setenv("HALO_UPDATE_CHANNEL", "testing")
+    assert linux_build.build_update_channel() == "testing"
 
     monkeypatch.delenv("HALO_UPDATE_CHANNEL", raising=False)
     monkeypatch.setenv("GITHUB_REF_NAME", "main")
-    # Current checkout branch 'testing' still detected only if GITHUB_REF_NAME doesn't have testing
-    assert linux_build.build_update_channel() == "testing"  # git HEAD fallback when REF_NAME lacks testing
-    monkeypatch.setenv("GITHUB_REF_NAME", "v3.2.0-testing")
+    assert linux_build.build_update_channel() == "stable"
+    monkeypatch.setenv("GITHUB_REF_NAME", "v3.8.2")
+    assert linux_build.build_update_channel() == "stable"
+    monkeypatch.setenv("GITHUB_REF_NAME", "v3.8.2-testing")
+    assert linux_build.build_update_channel() == "testing"
+
+    monkeypatch.delenv("GITHUB_REF_NAME", raising=False)
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    assert linux_build.build_update_channel() == "stable"
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/testing")
     assert linux_build.build_update_channel() == "testing"
 
 

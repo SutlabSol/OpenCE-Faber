@@ -1,5 +1,11 @@
 # Changelog
 
+## FaberCE v3.8.2
+
+### Stable Release Promotion & Main-Branch Updater Channel Fix
+- **Stable `main` Release Graduation:** Promotes the full `v2.28.0`–`v3.8.1` feature set to `main` (`Latest` stable release), including `[F7]` Live UI Editor & categorized `theme.toml`, the deduplicated Xbox Tag Pack, `FaberOnlineLite.dll` v4.4.0 integration, Season 2/3 cosmetics & Mythic Armor FX, Precision Nudge, Physics modes, Weld Groups, Undo/Redo, FLG1 v2 persistence, Canvas Mode, and MP edit permissions (`FORGE_NETWORK_VERSION` `0x4631`).
+- **Deterministic Channel Detection (`tools/linux_build.py`, `tools/test_faber_updater.py`):** Fixed `build_update_channel()` so explicit non-testing `GITHUB_REF` / `GITHUB_REF_NAME` refs (`main`, `v3.8.2`) deterministically compile `HALO_UPDATE_CHANNEL="stable"` instead of falling back to local branch name, and made `test_build_update_channel_detection` branch-independent so `v2.27.3` -> `v3.8.2` (`stable`) and `v3.x-testing` -> `v3.8.2` auto-updates work seamlessly.
+
 ## FaberCE v3.8.1
 
 ### Bug Sweep & Polish (Forge Ergonomics, Canvas Mode, FLG1 v2 Reload & Armor FX)
