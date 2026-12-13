@@ -14,9 +14,9 @@
 extern "C" {
 #endif
 
-/* ---------- Forge Release Version & Network Protocol Isolation (v3.5.0, 0x4631) */
+/* ---------- Forge Release Version & Network Protocol Isolation (v3.8.1, 0x4631) */
 
-#define FORGE_VERSION_STRING "3.5.0"
+#define FORGE_VERSION_STRING "3.8.1"
 #define FORGE_NETWORK_VERSION 0x4631
 /* Standard (non-Forge) sessions use OpenCE's own HALO_PORT_NETWORK_VERSION
  * (port/linux/include/halo_port_limits.h), read in forge_get_network_version(),
@@ -86,6 +86,7 @@ enum forge_ui_modal
 	_forge_modal_none = 0,
 	_forge_modal_spawn_palette,
 	_forge_modal_object_properties,
+	_forge_modal_map_options,
 
 	_forge_modal_save_copy_as,
 	_forge_modal_dev_commands,
@@ -117,6 +118,41 @@ enum forge_snap_angle_mode
 	_forge_snap_45_deg,
 	_forge_snap_90_deg,
 	NUMBER_OF_FORGE_SNAP_MODES
+};
+
+enum forge_physics_mode
+{
+	_forge_physics_normal = 0,
+	_forge_physics_fixed,
+	_forge_physics_phased,
+	NUMBER_OF_FORGE_PHYSICS_MODES = 3
+};
+
+#define FORGE_MAX_WELD_GROUPS 16
+#define FORGE_PERM_ALL_PLAYERS 0
+#define FORGE_PERM_HOST_ONLY 1
+
+#define FORGE_MAX_PROP_ROWS 16
+
+enum forge_prop_row_id
+{
+	FORGE_PROP_TEAM_OR_CHANNEL = 0,
+	FORGE_PROP_PHYSICS_MODE,
+	FORGE_PROP_RESPAWN_TIMER,
+	FORGE_PROP_WELD_GROUP,
+	FORGE_PROP_GAMETYPE_MODE,
+	FORGE_PROP_PRECISION_NUDGE,
+	FORGE_PROP_ROT_SNAP,
+	FORGE_PROP_DROP_TO_FLOOR,
+	FORGE_PROP_DELETE_OBJECT,
+	FORGE_PROP_CACHE_TAG,
+	FORGE_PROP_FF_TYPE,
+	FORGE_PROP_FF_ROUNDS,
+	FORGE_PROP_FF_WAVES,
+	FORGE_PROP_FF_RADIUS,
+	FORGE_PROP_FF_TRIG_CHAN,
+	FORGE_PROP_FF_TRIG_COND,
+	FORGE_PROP_FF_TRIG_ACT
 };
 
 /* ---------- Firefight Custom Spawn Marker ('ffsp' / netgame_flag type 15) */
@@ -200,9 +236,18 @@ struct forge_live_instance
 	uint8_t is_ai_unit;
 	uint8_t is_default_scenario_object; /* 1 if adopted from the base map's default scenario objects */
 	uint8_t pad_inst;
+	uint8_t physics_mode;      /* 0 = Normal, 1 = Fixed, 2 = Phased */
+	uint8_t group_id;          /* 0 = None, 1..16 = Weld Group */
+	uint8_t spawned_once;      /* 1 after initial runtime spawn */
+	uint8_t pad_inst2;
 	uint16_t gametype_flags;   /* 0 = All Modes, bit0=CTF, bit1=Slayer, bit2=Oddball, bit3=KOTH, bit4=Race */
 	int16_t netgame_flag_type; /* Scenario netgame_flag type (6=tele_from, 7=tele_to, 8=hill, 2=oddball, 0=ctf) or -1 */
 	int16_t team_designator;   /* Reference/Channel ID or Team Index */
+	int16_t respawn_timer_sec; /* Respawn timer in seconds (0 = Default/Never) */
+	int16_t scenario_category; /* enum forge_scenario_block_category, -1 = unspecified */
+	int16_t scenario_block_index; /* -1 = unspecified */
+	long death_tick;           /* Engine game_time_get() tick when item picked up / vehicle destroyed, or -1 */
+	long cached_def_index;     /* Cached engine tag datum index for this live instance, or NONE */
 	float orig_x, orig_y, orig_z; /* Original scenario position if is_default_scenario_object == 1 */
 	float x, y, z;
 	float yaw, pitch, roll;
@@ -278,6 +323,8 @@ struct forge_runtime_state
 	int palette_cursor;
 	int palette_scroll;
 	int props_cursor;
+	int props_scroll;
+	int active_weld_group; /* 1..16 quick weld target for Ctrl+G */
 	enum forge_snap_angle_mode snap_mode;
 	int ai_team_mode; /* _forge_ai_team_friendly_human or _forge_ai_team_enemy_covenant */
 	int third_person_view; /* Toggleable via console `third_person` or F4 to inspect 343 Guilty Spark */
@@ -375,6 +422,21 @@ struct forge_runtime_state
 	int dev_menu_tab;
 	int dev_menu_cursor;
 	int dev_menu_scroll;
+
+	/* Precision Nudge & Editor Ergonomics (ported from Vanilla v2.15.5) */
+	int nudge_mode_active;
+	int nudge_step_index;       /* 0=0.01, 1=0.05, 2=0.10, 3=0.25 */
+	int nudge_rot_step_index;   /* 0=1 deg, 1=5 deg */
+	int nudge_use_camera_axes;  /* 0=World axes, 1=Camera-aligned axes */
+	int hold_to_delete_enabled; /* 0=instant, 1=hold ~0.5s */
+	float hold_to_delete_timer;
+	float grab_min_distance;    /* default 1.5f */
+	float grab_max_distance;    /* default 25.0f */
+	float grab_default_distance;/* default 4.5f */
+	int held_facing_mode;       /* 0=World Locked (default), 1=Follow Monitor Yaw */
+	int map_options_cursor;
+	int clear_stock_confirm_pending;
+	int edit_permission;        /* 0=all players, 1=host only */
 
 	/* Firefight Map Settings & Trigger Manager Modal State ([F8]) */
 	int ff_config_tab;
@@ -510,6 +572,25 @@ int forge_object_is_network_shared(uint32_t group_tag);
 void forge_3d_move_instance(int32_t live_idx, float x, float y, float z, float yaw, float pitch, float roll, int broadcast_net);
 void forge_3d_move_instance_ext(int32_t live_idx, float x, float y, float z, float yaw, float pitch, float roll, int is_held, int broadcast_net);
 void forge_3d_delete_instance(int32_t live_idx, int broadcast_net);
+void forge_apply_physics_mode_flags(unsigned long *io_flags, uint8_t physics_mode, int is_held);
+void forge_clear_all_stock_objects(void);
+void forge_sync_instance_extended_props_to_edit_state(int32_t live_idx);
+void forge_undo_clear(void);
+void forge_prespawn_prepare_map(char const *map_name);
+void forge_prespawn_dispose_map(void);
+int forge_should_skip_scenario_object(void const *scenario_object, void const *palette);
+int forge_should_skip_netgame_equipment_spawn(short equipment_index, long definition_index, void const *position);
+int forge_validate_safe_object_tag(int32_t tag_index);
+int forge_validate_map_leaf(char const *leaf);
+void forge_snap_to_scenario_placement_origin(uint32_t group_tag, char const *tag_path, float *io_x, float *io_y, float *io_z);
+void forge_resolve_scenario_block_index_from_origin(uint32_t group_tag, char const *tag_path, float orig_x, float orig_y, float orig_z, int16_t *out_cat, int16_t *out_block_idx);
+float forge_flyable_camera_scale(long unit_index);
+float forge_flyable_lift(long vehicle_index, float stock_factor);
+void forge_flyable_sweep(long vehicle_index);
+int forge_server_get_edit_permission(void);
+void forge_server_set_edit_permission(int perm);
+void forge_network_send_object_props(int32_t live_idx);
+void forge_server_mark_dirty(void);
 int forge_is_unit_in_monitor_mode(long unit_index);
 int forge_get_local_player_abs_index(void);
 void forge_render_begin_monitor_visibility(void);

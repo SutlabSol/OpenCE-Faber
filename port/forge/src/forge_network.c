@@ -90,6 +90,224 @@ static int g_host_machine_known[FORGE_MAX_CLIENT_MACHINES];
 static int g_host_machine_sync_cursor[FORGE_MAX_CLIENT_MACHINES];
 static int g_host_machine_mon_synced[FORGE_MAX_CLIENT_MACHINES];
 
+enum forge_net_rate_kind
+{
+	FORGE_RATE_TRANSFORM = 0,
+	FORGE_RATE_MUTATION  = 1,
+	FORGE_RATE_SYNC_REQ  = 2,
+	FORGE_RATE_SAVE_REQ  = 3
+};
+
+struct forge_machine_rate_bucket
+{
+	uint32_t transform_last_ms;
+	float transform_tokens;
+	uint32_t mutation_last_ms;
+	float mutation_tokens;
+	uint32_t last_sync_req_ms;
+	uint32_t last_save_req_ms;
+	uint8_t initialized;
+	uint8_t has_sync_req;
+	uint8_t has_save_req;
+	uint8_t pad_rb;
+};
+
+struct forge_pending_slot_props
+{
+	uint8_t valid;
+	uint8_t physics_mode;
+	uint8_t group_id;
+	uint8_t pad_pp;
+	int16_t team_designator;
+	uint16_t gametype_flags;
+	int16_t respawn_timer_sec;
+	int16_t pad_pp2;
+};
+
+static struct forge_machine_rate_bucket g_host_machine_rates[FORGE_MAX_CLIENT_MACHINES];
+static uint32_t g_host_last_client_save_ms = 0;
+static uint8_t g_host_has_client_save = 0;
+static struct forge_pending_slot_props g_pending_slot_props[FORGE_MAX_LIVE_INSTANCES];
+
+static int forge_net_is_finite_float(float v)
+{
+	uint32_t bits = 0;
+	memcpy(&bits, &v, sizeof(bits));
+	return (bits & 0x7F800000u) != 0x7F800000u;
+}
+
+static int forge_net_coords_valid(float x, float y, float z, int yaw_cr, int pitch_cr, int roll_cr)
+{
+	if (!forge_net_is_finite_float(x) || !forge_net_is_finite_float(y) || !forge_net_is_finite_float(z))
+		return 0;
+	if (x < -50000.0f || x > 50000.0f || y < -50000.0f || y > 50000.0f || z < -50000.0f || z > 50000.0f)
+		return 0;
+	if (yaw_cr < -100000 || yaw_cr > 100000 || pitch_cr < -100000 || pitch_cr > 100000 || roll_cr < -100000 || roll_cr > 100000)
+		return 0;
+	return 1;
+}
+
+int forge_server_get_edit_permission(void)
+{
+	return g_forge.edit_permission ? FORGE_PERM_HOST_ONLY : FORGE_PERM_ALL_PLAYERS;
+}
+
+void forge_server_set_edit_permission(int perm)
+{
+	g_forge.edit_permission = perm ? FORGE_PERM_HOST_ONLY : FORGE_PERM_ALL_PLAYERS;
+}
+
+static int forge_net_client_edit_allowed(int edit_permission, char const *text)
+{
+	if (!text || text[0] != '!' || text[1] != 'F')
+		return 0;
+	if (edit_permission != FORGE_PERM_HOST_ONLY)
+		return 1;
+	if (strncmp(text, "!FT:", 4) == 0 || strcmp(text, "!FQ") == 0)
+		return 1;
+	return 0;
+}
+
+static int forge_net_packet_rate_kind(char const *text)
+{
+	if (!text || text[0] != '!' || text[1] != 'F')
+		return -1;
+	if (strncmp(text, "!FM:", 4) == 0)
+		return FORGE_RATE_TRANSFORM;
+	if (strncmp(text, "!FQ", 3) == 0)
+		return FORGE_RATE_SYNC_REQ;
+	if (strncmp(text, "!FW", 3) == 0)
+		return FORGE_RATE_SAVE_REQ;
+	if (strncmp(text, "!FS:", 4) == 0 ||
+		strncmp(text, "!FD:", 4) == 0 ||
+		strncmp(text, "!FOP:", 5) == 0 ||
+		strncmp(text, "!FXA:", 5) == 0)
+		return FORGE_RATE_MUTATION;
+	return -1;
+}
+
+static int forge_net_rate_limit_allow(
+	struct forge_machine_rate_bucket *b,
+	uint32_t now_ms,
+	int kind)
+{
+	float dt_ms;
+
+	if (!b || kind < 0)
+		return 1;
+
+	if (!b->initialized)
+	{
+		b->initialized = 1;
+		b->transform_last_ms = now_ms;
+		b->transform_tokens = 45.0f;
+		b->mutation_last_ms = now_ms;
+		b->mutation_tokens = 20.0f;
+		b->has_sync_req = 0;
+		b->has_save_req = 0;
+	}
+
+	switch (kind)
+	{
+		case FORGE_RATE_TRANSFORM:
+			dt_ms = (float)(uint32_t)(now_ms - b->transform_last_ms);
+			b->transform_last_ms = now_ms;
+			b->transform_tokens += dt_ms * 0.035f;
+			if (b->transform_tokens > 45.0f)
+				b->transform_tokens = 45.0f;
+			if (b->transform_tokens < 1.0f)
+				return 0;
+			b->transform_tokens -= 1.0f;
+			return 1;
+
+		case FORGE_RATE_MUTATION:
+			dt_ms = (float)(uint32_t)(now_ms - b->mutation_last_ms);
+			b->mutation_last_ms = now_ms;
+			b->mutation_tokens += dt_ms * 0.012f;
+			if (b->mutation_tokens > 20.0f)
+				b->mutation_tokens = 20.0f;
+			if (b->mutation_tokens < 1.0f)
+				return 0;
+			b->mutation_tokens -= 1.0f;
+			return 1;
+
+		case FORGE_RATE_SYNC_REQ:
+			if (b->has_sync_req && (uint32_t)(now_ms - b->last_sync_req_ms) < 2000u)
+				return 0;
+			b->has_sync_req = 1;
+			b->last_sync_req_ms = now_ms;
+			return 1;
+
+		case FORGE_RATE_SAVE_REQ:
+			if (b->has_save_req && (uint32_t)(now_ms - b->last_save_req_ms) < 30000u)
+				return 0;
+			b->has_save_req = 1;
+			b->last_save_req_ms = now_ms;
+			return 1;
+
+		default:
+			return 1;
+	}
+}
+
+static int forge_instance_has_extended_props(struct forge_live_instance const *inst)
+{
+	if (!inst || !inst->active)
+		return 0;
+	if (inst->is_default_scenario_object && inst->edit_entry_index >= 0)
+		return 1;
+	if (inst->gametype_flags != 0 && inst->gametype_flags != 0x0FFFu)
+		return 1;
+	if (inst->physics_mode != 0 || inst->respawn_timer_sec > 0 || inst->group_id != 0)
+		return 1;
+	return 0;
+}
+
+static void forge_format_props_packet(char *out_buf, size_t out_sz, int32_t live_idx, struct forge_live_instance const *inst)
+{
+	snprintf(
+		out_buf,
+		out_sz,
+		"!FOP:%X:%d:%X:%u:%d:%u",
+		(unsigned int)live_idx,
+		(int)inst->team_designator,
+		(unsigned int)inst->gametype_flags,
+		(unsigned int)inst->physics_mode,
+		(int)inst->respawn_timer_sec,
+		(unsigned int)inst->group_id);
+}
+
+static void forge_apply_props_to_live_slot(
+	int32_t live_idx,
+	int16_t team_designator,
+	uint16_t gametype_flags,
+	uint8_t physics_mode,
+	int16_t respawn_timer_sec,
+	uint8_t group_id)
+{
+	struct forge_live_instance *inst;
+
+	if (live_idx < 0 || live_idx >= g_forge.live_instance_count)
+		return;
+	inst = &g_forge.live_instances[live_idx];
+	if (!inst->active)
+		return;
+
+	inst->team_designator = team_designator;
+	inst->gametype_flags = gametype_flags;
+	inst->physics_mode = physics_mode;
+	inst->respawn_timer_sec = respawn_timer_sec;
+	inst->group_id = group_id;
+
+	forge_sync_instance_extended_props_to_edit_state(live_idx);
+
+	if (inst->object_index != NONE && live_idx != g_forge.grabbed_live_index)
+	{
+		forge_3d_move_instance_ext(live_idx, inst->x, inst->y, inst->z,
+			inst->yaw, inst->pitch, inst->roll, 0, 0);
+	}
+}
+
 uint32_t forge_catalog_entry_hash(uint32_t group_tag, char const *tag_path)
 {
 	uint32_t h = 2166136261u;
@@ -201,6 +419,10 @@ void forge_network_reset_session(void)
 		g_host_machine_sync_cursor[i] = -1;
 		g_host_machine_mon_synced[i] = 0;
 	}
+	memset(g_host_machine_rates, 0, sizeof(g_host_machine_rates));
+	g_host_last_client_save_ms = 0;
+	g_host_has_client_save = 0;
+	memset(g_pending_slot_props, 0, sizeof(g_pending_slot_props));
 }
 
 static void forge_format_host_spawn_packet(
@@ -423,6 +645,13 @@ void forge_network_sync_tick(void)
 						inst->team_designator);
 					forge_send_packet_to_machine(m, msg);
 					packets_sent++;
+					if (forge_instance_has_extended_props(inst))
+					{
+						char prop_msg[64];
+						forge_format_props_packet(prop_msg, sizeof(prop_msg), idx, inst);
+						forge_send_packet_to_machine(m, prop_msg);
+						packets_sent++;
+					}
 				}
 				else if (inst->edit_entry_index >= 0)
 				{
@@ -442,6 +671,13 @@ void forge_network_sync_tick(void)
 						is_held);
 					forge_send_packet_to_machine(m, msg);
 					packets_sent++;
+					if (forge_instance_has_extended_props(inst))
+					{
+						char prop_msg[64];
+						forge_format_props_packet(prop_msg, sizeof(prop_msg), idx, inst);
+						forge_send_packet_to_machine(m, prop_msg);
+						packets_sent++;
+					}
 				}
 			}
 
@@ -513,6 +749,26 @@ void forge_network_send_spawn_ext(
 			team_designator);
 		forge_broadcast_packet_to_clients(msg, -1);
 	}
+}
+
+void forge_network_send_object_props(int32_t live_idx)
+{
+	char msg[64];
+	struct forge_live_instance const *inst;
+
+	if (!forge_is_multiplayer_session())
+		return;
+	if (live_idx < 0 || live_idx >= g_forge.live_instance_count)
+		return;
+	inst = &g_forge.live_instances[live_idx];
+	if (!inst->active)
+		return;
+
+	forge_format_props_packet(msg, sizeof(msg), live_idx, inst);
+	if (game_connection() == _game_connection_network_client)
+		forge_send_packet_to_host(msg);
+	else if (game_connection() == _game_connection_network_server)
+		forge_broadcast_packet_to_clients(msg, -1);
 }
 
 void forge_network_send_transform_ext(
@@ -660,6 +916,7 @@ static int32_t forge_resolve_target_live_idx(int live_idx, int obj_abs)
 static void forge_client_configure_linked_object(int32_t live_idx, long obj_idx, int is_held)
 {
 	struct object_datum *obj;
+	uint8_t pmode = _forge_physics_normal;
 
 	if (obj_idx == NONE)
 		return;
@@ -671,7 +928,10 @@ static void forge_client_configure_linked_object(int32_t live_idx, long obj_idx,
 	object_set_automatic_deactivation(obj_idx, FALSE);
 	object_activate(obj_idx);
 
-	SET_FLAG(obj->object.flags, _object_no_collisions_bit, is_held ? TRUE : FALSE);
+	if (live_idx >= 0 && live_idx < g_forge.live_instance_count && g_forge.live_instances[live_idx].active)
+		pmode = g_forge.live_instances[live_idx].physics_mode;
+
+	forge_apply_physics_mode_flags(&obj->object.flags, pmode, is_held);
 	if (TEST_FLAG(_object_mask_unit, obj->object.type))
 	{
 		if (is_held)
@@ -940,6 +1200,19 @@ static void forge_client_handle_host_spawn(
 	{
 		forge_3d_move_instance_ext(match_idx, x, y, z, yaw, pitch, roll, host_is_held, 0);
 	}
+
+	if (match_idx >= 0 && match_idx < FORGE_MAX_LIVE_INSTANCES && g_pending_slot_props[match_idx].valid)
+	{
+		struct forge_pending_slot_props const pp = g_pending_slot_props[match_idx];
+		g_pending_slot_props[match_idx].valid = 0;
+		forge_apply_props_to_live_slot(
+			match_idx,
+			pp.team_designator,
+			pp.gametype_flags,
+			pp.physics_mode,
+			pp.respawn_timer_sec,
+			pp.group_id);
+	}
 }
 
 int forge_network_intercept_chat_packet(long machine_index, char const *text, int is_from_client_to_host)
@@ -949,12 +1222,30 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 	if (text[2] == 'F')
 		return 0; /* !FF* packets belong to Firefight (REQ / Director) */
 
+	if (!g_forge_session_enabled && is_from_client_to_host && strcmp(text, "!FQ") != 0)
+		return 1;
+
+	if (is_from_client_to_host && game_connection() == _game_connection_network_server)
+	{
+		int rkind;
+		if (!forge_net_client_edit_allowed(forge_server_get_edit_permission(), text))
+			return 1;
+		rkind = forge_net_packet_rate_kind(text);
+		if (rkind >= 0 && machine_index >= 0 && machine_index < FORGE_MAX_CLIENT_MACHINES)
+		{
+			uint32_t now_ms = (uint32_t)system_milliseconds();
+			if (!forge_net_rate_limit_allow(&g_host_machine_rates[machine_index], now_ms, rkind))
+				return 1;
+		}
+	}
+
 	/* 1. Per-Player Monitor Mode & 3D Flight State (!FT:) */
 	if (strncmp(text, "!FT:", 4) == 0)
 	{
 		int p_abs = -1, is_mon = 0, yaw_cr = 0, pitch_cr = 0;
 		float x = 0.0f, y = 0.0f, z = 0.0f;
-		if (sscanf(text + 4, "%d:%d:%f:%f:%f:%d:%d", &p_abs, &is_mon, &x, &y, &z, &yaw_cr, &pitch_cr) == 7)
+		if (sscanf(text + 4, "%d:%d:%f:%f:%f:%d:%d", &p_abs, &is_mon, &x, &y, &z, &yaw_cr, &pitch_cr) == 7 &&
+			forge_net_coords_valid(x, y, z, yaw_cr, pitch_cr, 0))
 		{
 			if (is_from_client_to_host && game_connection() == _game_connection_network_server)
 			{
@@ -1055,6 +1346,54 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 		return 1;
 	}
 
+	/* 2c. Extended Object Properties Sync (!FOP:<slot>:<team>:<gflags>:<phys>:<respawn>:<group>) */
+	if (strncmp(text, "!FOP:", 5) == 0)
+	{
+		unsigned int live_idx_u = 0, gflags = 0, pmode = 0, gid = 0;
+		int team = 0, rsec = 0;
+		if (sscanf(text + 5, "%X:%d:%X:%u:%d:%u",
+				&live_idx_u, &team, &gflags, &pmode, &rsec, &gid) == 6 &&
+			(int)live_idx_u >= 0 && (int)live_idx_u < FORGE_MAX_LIVE_INSTANCES)
+		{
+			if (team < -1) team = -1;
+			if (team > 31) team = 31;
+			if (pmode >= NUMBER_OF_FORGE_PHYSICS_MODES) pmode = 0;
+			if (gid > FORGE_MAX_WELD_GROUPS) gid = 0;
+			if (rsec < 0 || rsec > 3600) rsec = 0;
+
+			if ((int)live_idx_u < g_forge.live_instance_count &&
+				g_forge.live_instances[live_idx_u].active)
+			{
+				forge_apply_props_to_live_slot(
+					(int32_t)live_idx_u,
+					(int16_t)team,
+					(uint16_t)gflags,
+					(uint8_t)pmode,
+					(int16_t)rsec,
+					(uint8_t)gid);
+				if (is_from_client_to_host && game_connection() == _game_connection_network_server)
+				{
+					char relay[64];
+					forge_server_mark_dirty();
+					forge_format_props_packet(relay, sizeof(relay), (int32_t)live_idx_u, &g_forge.live_instances[live_idx_u]);
+					forge_broadcast_packet_to_clients(relay, machine_index);
+				}
+			}
+			else
+			{
+				/* Buffer early !FOP: packet if it arrives before !FS: / !FH: creates the live slot */
+				struct forge_pending_slot_props *pp = &g_pending_slot_props[live_idx_u];
+				pp->valid = 1;
+				pp->team_designator = (int16_t)team;
+				pp->gametype_flags = (uint16_t)gflags;
+				pp->physics_mode = (uint8_t)pmode;
+				pp->respawn_timer_sec = (int16_t)rsec;
+				pp->group_id = (uint8_t)gid;
+			}
+		}
+		return 1;
+	}
+
 	/* 3. Client -> Host Packets (!FS:, !FM:, !FD:) */
 	if (is_from_client_to_host && game_connection() == _game_connection_network_server)
 	{
@@ -1063,22 +1402,26 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			unsigned int hash = 0;
 			float x = 0.0f, y = 0.0f, z = 0.0f;
 			int yaw_cr = 0, pitch_cr = 0, roll_cr = 0, team = 0;
-			if (sscanf(text + 4, "%X:%f:%f:%f:%d:%d:%d:%d", &hash, &x, &y, &z, &yaw_cr, &pitch_cr, &roll_cr, &team) == 8)
+			if (sscanf(text + 4, "%X:%f:%f:%f:%d:%d:%d:%d", &hash, &x, &y, &z, &yaw_cr, &pitch_cr, &roll_cr, &team) == 8 &&
+				forge_net_coords_valid(x, y, z, yaw_cr, pitch_cr, roll_cr))
 			{
 				struct forge_catalog_entry const *ce = forge_find_catalog_entry_by_hash(hash);
 				if (ce)
 				{
 					/* Host spawns authoritatively and broadcasts !FH: to all Clients (broadcast_net = 1) */
-					forge_3d_spawn_object_at(
-						ce->group_tag,
-						ce->tag_path,
-						ce->source_cache_id,
-						x, y, z,
-						(float)yaw_cr / 100.0f,
-						(float)pitch_cr / 100.0f,
-						(float)roll_cr / 100.0f,
-						(int16_t)team,
-						1);
+					if (forge_3d_spawn_object_at(
+							ce->group_tag,
+							ce->tag_path,
+							ce->source_cache_id,
+							x, y, z,
+							(float)yaw_cr / 100.0f,
+							(float)pitch_cr / 100.0f,
+							(float)roll_cr / 100.0f,
+							(int16_t)team,
+							1) >= 0)
+					{
+						forge_server_mark_dirty();
+					}
 				}
 			}
 			return 1;
@@ -1088,7 +1431,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			int live_idx = -1, obj_abs = -1, yaw_cr = 0, pitch_cr = 0, roll_cr = 0, is_held = 0;
 			float x = 0.0f, y = 0.0f, z = 0.0f;
 			int n = sscanf(text + 4, "%d:%d:%f:%f:%f:%d:%d:%d:%d", &live_idx, &obj_abs, &x, &y, &z, &yaw_cr, &pitch_cr, &roll_cr, &is_held);
-			if (n >= 8)
+			if (n >= 8 && forge_net_coords_valid(x, y, z, yaw_cr, pitch_cr, roll_cr))
 			{
 				int32_t target_idx = forge_resolve_target_live_idx(live_idx, obj_abs);
 				if (obj_abs >= 0 && obj_abs < FORGE_MAX_TRACKED_NET_OBJECTS)
@@ -1111,6 +1454,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 						(float)roll_cr / 100.0f,
 						(n >= 9) ? is_held : 0,
 						0);
+					forge_server_mark_dirty();
 					snprintf(
 						relay,
 						sizeof(relay),
@@ -1136,6 +1480,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 				if (target_idx >= 0)
 				{
 					forge_3d_delete_instance(target_idx, 0);
+					forge_server_mark_dirty();
 					forge_broadcast_packet_to_clients(text, machine_index);
 				}
 			}

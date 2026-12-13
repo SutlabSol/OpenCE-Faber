@@ -1366,6 +1366,9 @@ static void physics_compute_unit_collisions(
 		return;
 
 	vehicle = vehicle_get(vehicle_index);
+	/* port: skip unit/vehicle collisions while collisions are disabled (e.g. held in Forge) */
+	if (TEST_FLAG(vehicle->object.flags, _object_no_collisions_bit))
+		return;
 	object_count = objects_in_sphere(
 		_object_mask_biped,
 		_object_mask_vehicle + (model_instance_valid ? _object_mask_biped : 0),
@@ -1405,10 +1408,12 @@ static void physics_compute_unit_collisions(
 				{
 					struct unit_datum *other_vehicle = vehicle_get(object_index);
 
-					if (DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) <
+					/* port: do not push against a non-collidable vehicle (e.g. newly copied/held in Forge) */
+					if (!TEST_FLAG(other_vehicle->object.flags, _object_no_collisions_bit) &&
+						(DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) <
 						DATUM_INDEX_TO_ABSOLUTE_INDEX(vehicle_index) ||
 						TEST_FLAG(other_vehicle->object.flags, _object_at_rest_bit) ||
-						other_physics.physics->radius > 0.0f)
+						other_physics.physics->radius > 0.0f))
 					{
 						physics_compute_vehicle_collision(&vehicle_physics, &other_physics);
 					}

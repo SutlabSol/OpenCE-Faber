@@ -76,4 +76,55 @@ int forge_network_version_is_isolated(void)
 	return 0;
 }
 
+void forge_prespawn_prepare_map(char const *map_name)
+{
+	(void)map_name;
+}
+
+void forge_prespawn_dispose_map(void)
+{
+}
+
+int forge_should_skip_scenario_object(void const *scenario_object, void const *palette)
+{
+	(void)scenario_object;
+	(void)palette;
+	return 0;
+}
+
+int forge_should_skip_netgame_equipment_spawn(short equipment_index, long definition_index, void const *position)
+{
+	(void)equipment_index;
+	(void)definition_index;
+	(void)position;
+	return 0;
+}
+
+float forge_flyable_camera_scale(long unit_index)
+{
+	(void)unit_index;
+	return 1.0f;
+}
+
+float forge_flyable_lift(long vehicle_index, float stock_factor)
+{
+	(void)vehicle_index;
+	return stock_factor;
+}
+
+void forge_flyable_sweep(long vehicle_index)
+{
+	(void)vehicle_index;
+}
+
+int forge_server_get_edit_permission(void)
+{
+	return 0;
+}
+
+void forge_server_set_edit_permission(int perm)
+{
+	(void)perm;
+}
+
 #endif /* HALO_WINDOWS */

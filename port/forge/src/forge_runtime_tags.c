@@ -13,6 +13,12 @@
 #include "objects/object_definitions.h"
 #include "units/units.h"
 #include "units/unit_definitions.h"
+#include "units/vehicles.h"
+#include "units/vehicle_datum.h"
+#include "physics/collisions.h"
+#include "scenario/scenario.h"
+#include "scenario/scenario_definitions.h"
+#include "objects/object_types.h"
 #include "models/models.h"
 #include "models/model_definitions.h"
 #include "physics/physics_definitions.h"
@@ -2020,6 +2026,966 @@ static void forge_migrate_legacy_opence_forge_dir(void)
 }
 #endif
 
+/* ---------- Goal 3: Safety Validators, CRC32 Checksum, Prespawn Canvas & Flyable Donors */
+
+static int forge_float_is_finite(float v)
+{
+	uint32_t bits = 0;
+	memcpy(&bits, &v, sizeof(bits));
+	return (bits & 0x7F800000u) != 0x7F800000u;
+}
+
+static int forge_valid_coord(float v)
+{
+	return forge_float_is_finite(v) && v >= -50000.0f && v <= 50000.0f;
+}
+
+static int forge_valid_angle(float v)
+{
+	return forge_float_is_finite(v);
+}
+
+static int forge_clamp_int(int v, int lo, int hi)
+{
+	if (v < lo)
+		return lo;
+	if (v > hi)
+		return hi;
+	return v;
+}
+
+int forge_validate_map_leaf(char const *leaf)
+{
+	static char const *const reserved_names[22] = {
+		"CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+	};
+	char stem[64];
+	size_t len;
+	size_t stem_len;
+	size_t i;
+
+	if (!leaf || !leaf[0])
+		return 0;
+	len = strlen(leaf);
+	if (len >= 64u)
+		return 0;
+	if (leaf[0] == ' ' || leaf[0] == '.' || leaf[len - 1u] == ' ' || leaf[len - 1u] == '.')
+		return 0;
+
+	for (i = 0; i < len; i++)
+	{
+		unsigned char c = (unsigned char)leaf[i];
+		if (c < 0x20u || c == 0x7Fu)
+			return 0;
+		if (c == '/' || c == '\\' || c == ':' || c == '*' ||
+			c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+		{
+			return 0;
+		}
+		if (c == '.' && i + 1u < len && leaf[i + 1u] == '.')
+			return 0;
+	}
+
+	stem_len = 0;
+	while (stem_len < len && leaf[stem_len] != '.' && stem_len < sizeof(stem) - 1u)
+	{
+		stem[stem_len] = leaf[stem_len];
+		stem_len++;
+	}
+	stem[stem_len] = '\0';
+	for (i = 0; i < sizeof(reserved_names) / sizeof(reserved_names[0]); i++)
+	{
+		if (_stricmp(stem, reserved_names[i]) == 0)
+			return 0;
+	}
+	return 1;
+}
+
+static uint32_t forge_crc32_skip_cr(void const *data, size_t len)
+{
+	unsigned char const *bytes = (unsigned char const *)data;
+	uint32_t crc = 0xFFFFFFFFu;
+	size_t i;
+
+	if (!bytes || len == 0)
+		return 0u;
+	for (i = 0; i < len; i++)
+	{
+		unsigned char ch = bytes[i];
+		int bit;
+		if (ch == '\r')
+			continue;
+		crc ^= (uint32_t)ch;
+		for (bit = 0; bit < 8; bit++)
+		{
+			if (crc & 1u)
+				crc = (crc >> 1) ^ 0xEDB88320u;
+			else
+				crc >>= 1;
+		}
+	}
+	return crc ^ 0xFFFFFFFFu;
+}
+
+static int parse_hex_u32_exact8(char const *str, uint32_t *out_val)
+{
+	uint32_t v = 0;
+	int i;
+
+	if (!str || !out_val)
+		return 0;
+	while (*str == ' ' || *str == '\t')
+		str++;
+	for (i = 0; i < 8; i++)
+	{
+		unsigned char c = (unsigned char)str[i];
+		uint32_t nib;
+		if (c >= '0' && c <= '9')
+			nib = (uint32_t)(c - '0');
+		else if (c >= 'a' && c <= 'f')
+			nib = (uint32_t)(10 + (c - 'a'));
+		else if (c >= 'A' && c <= 'F')
+			nib = (uint32_t)(10 + (c - 'A'));
+		else
+			return 0;
+		v = (v << 4) | nib;
+	}
+	if (str[8] != '\0' && str[8] != ' ' && str[8] != '\t')
+		return 0;
+	*out_val = v;
+	return 1;
+}
+
+static int forge_sidecar_verify_checksum(char const *text_buf, size_t text_len)
+{
+	char const *cur;
+	char const *end;
+	char const *state_start = NULL;
+	int has_checksum = 0;
+	uint32_t expected_crc = 0;
+
+	if (!text_buf || text_len == 0)
+		return 0;
+	cur = text_buf;
+	end = text_buf + text_len;
+
+	while (cur < end)
+	{
+		char const *line_start = cur;
+		size_t len = 0;
+		char line[256];
+
+		while (cur + len < end && cur[len] != '\r' && cur[len] != '\n')
+			len++;
+		cur += len;
+		while (cur < end && (*cur == '\r' || *cur == '\n'))
+			cur++;
+
+		if (len >= sizeof(line))
+			len = sizeof(line) - 1u;
+		memcpy(line, line_start, len);
+		line[len] = '\0';
+
+		if (strcmp(line, "[ForgeState]") == 0)
+		{
+			state_start = line_start;
+			break;
+		}
+		if (strncmp(line, "Checksum=", 9) == 0)
+		{
+			if (!parse_hex_u32_exact8(line + 9, &expected_crc))
+				return 0;
+			has_checksum = 1;
+		}
+	}
+
+	if (!has_checksum)
+		return 1;
+	if (!state_start)
+		return 0;
+	return forge_crc32_skip_cr(state_start, (size_t)(end - state_start)) == expected_crc;
+}
+
+void forge_snap_to_scenario_placement_origin(
+	uint32_t group_tag,
+	char const *tag_path,
+	float *io_x,
+	float *io_y,
+	float *io_z)
+{
+	struct scenario *scen;
+	short object_type;
+	float best_d2 = 0.0625f; /* Within 0.25 world units */
+	float best_x = 0.0f, best_y = 0.0f, best_z = 0.0f;
+	int found = 0;
+
+	if (!tag_path || !tag_path[0] || !io_x || !io_y || !io_z)
+		return;
+	scen = global_scenario_try_and_get();
+	if (!scen)
+		return;
+
+	for (object_type = 0; object_type < NUMBER_OF_OBJECT_TYPES; object_type++)
+	{
+		struct object_type_definition *def = object_type_definition_get(object_type);
+		struct tag_block *datums;
+		struct tag_block *palette;
+		long elem_size = 0;
+		long i;
+
+		if (!def || def->placement_tag_block_offset == NONE || def->palette_tag_block_offset == NONE)
+			continue;
+		if ((uint32_t)def->group_tag != group_tag)
+			continue;
+
+		datums = scenario_get_object_type_scenario_datums(scen, object_type, &elem_size);
+		palette = scenario_get_object_type_scenario_palette(scen, object_type);
+		if (!datums || !palette || datums->count <= 0 || palette->count <= 0 ||
+			elem_size < (long)sizeof(struct scenario_object_datum))
+			continue;
+
+		for (i = 0; i < datums->count; i++)
+		{
+			struct scenario_object_datum const *sobj =
+				(struct scenario_object_datum const *)tag_block_get_element_fast(datums, i, elem_size);
+			struct scenario_object_palette_entry const *pal_entry;
+			long ref_idx;
+			char const *ref_name;
+			float dx, dy, dz, d2;
+
+			if (!sobj || sobj->palette_entry_index < 0 || sobj->palette_entry_index >= palette->count)
+				continue;
+			pal_entry = TAG_BLOCK_GET_ELEMENT(
+				palette, sobj->palette_entry_index, struct scenario_object_palette_entry);
+			if (!pal_entry)
+				continue;
+			ref_idx = pal_entry->reference.index;
+			if (ref_idx == NONE || (uint32_t)tag_get_group_tag(ref_idx) != group_tag)
+				continue;
+			ref_name = tag_get_name(ref_idx);
+			if (!ref_name || _stricmp(ref_name, tag_path) != 0)
+				continue;
+
+			dx = sobj->position.x - *io_x;
+			dy = sobj->position.y - *io_y;
+			dz = sobj->position.z - *io_z;
+			d2 = dx * dx + dy * dy + dz * dz;
+			if (d2 < best_d2)
+			{
+				best_d2 = d2;
+				best_x = sobj->position.x;
+				best_y = sobj->position.y;
+				best_z = sobj->position.z;
+				found = 1;
+			}
+		}
+	}
+
+	if (found)
+	{
+		*io_x = best_x;
+		*io_y = best_y;
+		*io_z = best_z;
+	}
+}
+
+int forge_validate_safe_object_tag(int32_t tag_index)
+{
+	long tag_count = 0;
+	struct forge_cache_file_tag_instance const *instances;
+	int32_t abs_idx;
+	uint32_t grp;
+	short expected_type = -1;
+	struct _object_definition const *odef;
+
+	if (tag_index == NONE)
+		return 0;
+
+	instances = (struct forge_cache_file_tag_instance const *)cache_files_tag_instances(&tag_count);
+	if (!instances || tag_count <= 0)
+		return 0;
+
+	abs_idx = (int32_t)DATUM_INDEX_TO_ABSOLUTE_INDEX(tag_index);
+	if (abs_idx < 0 || abs_idx >= (int32_t)tag_count)
+		return 0;
+	if (instances[abs_idx].tag_index != tag_index || !instances[abs_idx].base_address)
+		return 0;
+
+	grp = (uint32_t)instances[abs_idx].group_tag;
+
+	if (grp == 'bipd') expected_type = _object_type_biped;
+	else if (grp == 'vehi') expected_type = _object_type_vehicle;
+	else if (grp == 'weap') expected_type = _object_type_weapon;
+	else if (grp == 'eqip') expected_type = _object_type_equipment;
+	else if (grp == 'scen') expected_type = _object_type_scenery;
+	else if (grp == 'mach') expected_type = _object_type_machine;
+	else if (grp == 'ctrl') expected_type = _object_type_control;
+	else if (grp == 'lifi') expected_type = _object_type_light_fixture;
+	else return 0;
+
+	odef = (struct _object_definition const *)instances[abs_idx].base_address;
+	if (odef->type != expected_type)
+		return 0;
+
+	if (!forge_float_is_finite(odef->bounding_radius) ||
+		!forge_float_is_finite(odef->render_bounding_radius) ||
+		!forge_float_is_finite(odef->bounding_offset.x) ||
+		!forge_float_is_finite(odef->bounding_offset.y) ||
+		!forge_float_is_finite(odef->bounding_offset.z) ||
+		!forge_float_is_finite(odef->origin_offset.x) ||
+		!forge_float_is_finite(odef->origin_offset.y) ||
+		!forge_float_is_finite(odef->origin_offset.z))
+	{
+		return 0;
+	}
+	if (odef->bounding_radius < 0.0f || odef->bounding_radius > 500.0f ||
+		odef->render_bounding_radius < 0.0f || odef->render_bounding_radius > 2000.0f)
+	{
+		return 0;
+	}
+	if (odef->attachments.count < 0 || odef->attachments.count > 64 ||
+		odef->widgets.count < 0 || odef->widgets.count > 64)
+	{
+		return 0;
+	}
+	if ((odef->attachments.count > 0 && !odef->attachments.address) ||
+		(odef->widgets.count > 0 && !odef->widgets.address))
+	{
+		return 0;
+	}
+
+	if (odef->model.index != NONE)
+	{
+		int32_t m_abs = (int32_t)DATUM_INDEX_TO_ABSOLUTE_INDEX(odef->model.index);
+		uint32_t m_grp;
+		struct model const *mod;
+		if (m_abs < 0 || m_abs >= (int32_t)tag_count ||
+			instances[m_abs].tag_index != odef->model.index ||
+			!instances[m_abs].base_address)
+		{
+			return 0;
+		}
+		m_grp = (uint32_t)instances[m_abs].group_tag;
+		if (m_grp != 'mode' && m_grp != 'mod2')
+			return 0;
+		mod = (struct model const *)instances[m_abs].base_address;
+		if (mod->nodes.count < 0 || mod->nodes.count > MAXIMUM_NODES_PER_MODEL ||
+			mod->geometries.count < 0 || mod->geometries.count > MAXIMUM_GEOMETRIES_PER_MODEL ||
+			mod->regions.count < 0 || mod->regions.count > MAXIMUM_REGIONS_PER_MODEL)
+		{
+			return 0;
+		}
+	}
+
+	if (odef->animation_graph.index != NONE)
+	{
+		int32_t a_abs = (int32_t)DATUM_INDEX_TO_ABSOLUTE_INDEX(odef->animation_graph.index);
+		if (a_abs < 0 || a_abs >= (int32_t)tag_count ||
+			instances[a_abs].tag_index != odef->animation_graph.index ||
+			!instances[a_abs].base_address)
+		{
+			return 0;
+		}
+	}
+	if (odef->collision_model.index != NONE)
+	{
+		int32_t c_abs = (int32_t)DATUM_INDEX_TO_ABSOLUTE_INDEX(odef->collision_model.index);
+		if (c_abs < 0 || c_abs >= (int32_t)tag_count ||
+			instances[c_abs].tag_index != odef->collision_model.index ||
+			!instances[c_abs].base_address)
+		{
+			return 0;
+		}
+	}
+	if (odef->physics.index != NONE)
+	{
+		int32_t p_abs = (int32_t)DATUM_INDEX_TO_ABSOLUTE_INDEX(odef->physics.index);
+		if (p_abs < 0 || p_abs >= (int32_t)tag_count ||
+			instances[p_abs].tag_index != odef->physics.index ||
+			!instances[p_abs].base_address)
+		{
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
+struct forge_prespawn_delete_rec
+{
+	int16_t scenario_category;
+	int16_t scenario_block_index;
+	float orig_x;
+	float orig_y;
+	float orig_z;
+	char tag_path[FORGE_TAG_PATH_MAX];
+};
+
+static int s_prespawn_active = 0;
+static int s_prespawn_clear_stock = 0;
+static struct forge_prespawn_delete_rec s_prespawn_deletes[FORGE_MAX_DEFAULT_OBJECT_EDITS];
+static int s_prespawn_delete_count = 0;
+
+static void forge_prespawn_reset(void)
+{
+	s_prespawn_active = 0;
+	s_prespawn_clear_stock = 0;
+	s_prespawn_delete_count = 0;
+}
+
+static char *forge_prespawn_read_file_buf(char const *path, size_t *out_sz)
+{
+	FILE *f;
+	long sz;
+	char *buf;
+	size_t rd;
+
+	if (out_sz)
+		*out_sz = 0;
+	if (!path || !path[0])
+		return NULL;
+	f = fopen(path, "rb");
+	if (!f)
+		return NULL;
+	if (fseek(f, 0, SEEK_END) != 0)
+	{
+		fclose(f);
+		return NULL;
+	}
+	sz = ftell(f);
+	if (sz <= 0 || sz >= 4 * 1024 * 1024)
+	{
+		fclose(f);
+		return NULL;
+	}
+	fseek(f, 0, SEEK_SET);
+	buf = (char *)malloc((size_t)sz + 1u);
+	if (!buf)
+	{
+		fclose(f);
+		return NULL;
+	}
+	rd = fread(buf, 1, (size_t)sz, f);
+	fclose(f);
+	buf[rd] = '\0';
+	if (out_sz)
+		*out_sz = rd;
+	return buf;
+}
+
+static char *forge_load_verified_prespawn_buf(char const *leaf)
+{
+	static char const *const map_cands[5] = {
+		"custom_maps/%s.map",
+		"Faber_data/forge_maps/%s.map",
+		"Faber_data/forge_maps/%s/%s.map",
+		"forge_maps/%s.map",
+		"forge_maps/%s/%s.map"
+	};
+	static char const *const txt_cands[3] = {
+		"Faber_data/forge_maps/%s/%s",
+		"forge_maps/%s/%s",
+		"custom_maps/%s"
+	};
+	char path[512];
+	int i;
+
+	if (!forge_validate_map_leaf(leaf))
+		return NULL;
+
+	/* 1. Embedded FLG1 [ForgeState] trailer */
+	for (i = 0; i < 5; i++)
+	{
+		FILE *f;
+		uint8_t hdr[0x200];
+		if (strstr(map_cands[i], "%s/%s"))
+			snprintf(path, sizeof(path), map_cands[i], leaf, leaf);
+		else
+			snprintf(path, sizeof(path), map_cands[i], leaf);
+		f = fopen(path, "rb");
+		if (!f)
+			continue;
+		if (fread(hdr, 1, sizeof(hdr), f) == sizeof(hdr))
+		{
+			uint32_t state_off = 0, state_sz = 0, sig = 0;
+			memcpy(&state_off, hdr + 0x1E4u, 4);
+			memcpy(&state_sz, hdr + 0x1E8u, 4);
+			memcpy(&sig, hdr + 0x1FCu, 4);
+			if (sig == 0x464C4731u && state_off >= 0x800u && state_sz > 0 && state_sz < 4u * 1024u * 1024u)
+			{
+				char *buf = (char *)malloc((size_t)state_sz + 1u);
+				if (buf)
+				{
+					if (fseek(f, (long)state_off, SEEK_SET) == 0 && fread(buf, 1, state_sz, f) == state_sz)
+					{
+						buf[state_sz] = '\0';
+						if (strstr(buf, "[ForgeState]") != NULL && forge_sidecar_verify_checksum(buf, state_sz))
+						{
+							fclose(f);
+							return buf;
+						}
+					}
+					free(buf);
+				}
+			}
+		}
+		fclose(f);
+	}
+
+	/* 2. Sidecar .txt with .txt.prev rollback fallback */
+	for (i = 0; i < 3; i++)
+	{
+		size_t sz = 0;
+		char *buf;
+		char prev_path[528];
+		if (strstr(txt_cands[i], "%s/%s"))
+			snprintf(path, sizeof(path), txt_cands[i], leaf, leaf);
+		else
+			snprintf(path, sizeof(path), txt_cands[i], leaf);
+		snprintf(prev_path, sizeof(prev_path), "%s.txt", path);
+		buf = forge_prespawn_read_file_buf(prev_path, &sz);
+		if (buf)
+		{
+			if (strstr(buf, "[ForgeState]") != NULL && forge_sidecar_verify_checksum(buf, sz))
+				return buf;
+			free(buf);
+
+			snprintf(prev_path, sizeof(prev_path), "%s.txt.prev", path);
+			buf = forge_prespawn_read_file_buf(prev_path, &sz);
+			if (buf)
+			{
+				if (strstr(buf, "[ForgeState]") != NULL && forge_sidecar_verify_checksum(buf, sz))
+					return buf;
+				free(buf);
+			}
+		}
+	}
+	return NULL;
+}
+
+static void forge_prespawn_parse_buffer(char const *text_buf)
+{
+	static struct
+	{
+		int deleted;
+		int16_t scen_cat;
+		int16_t scen_bidx;
+		float ox, oy, oz;
+		char tag_path[FORGE_TAG_PATH_MAX];
+	} s_recs[FORGE_MAX_DEFAULT_OBJECT_EDITS];
+	int rec_cnt = 0;
+	int clear_stock = 0;
+	int in_forge_state = 0;
+	char const *cur = text_buf;
+	char line[512];
+	int i;
+
+	if (!cur)
+		return;
+
+	while (*cur)
+	{
+		size_t len = 0;
+		while (cur[len] && cur[len] != '\r' && cur[len] != '\n')
+			len++;
+		if (len >= sizeof(line))
+			len = sizeof(line) - 1u;
+		memcpy(line, cur, len);
+		line[len] = '\0';
+		cur += len;
+		while (*cur == '\r' || *cur == '\n')
+			cur++;
+
+		if (strcmp(line, "[ForgeState]") == 0)
+		{
+			in_forge_state = 1;
+		}
+		else if (strcmp(line, "ClearStockObjects=1") == 0)
+		{
+			clear_stock = 1;
+		}
+		else if (in_forge_state && strncmp(line, "DEFAULT_EDIT|", 13) == 0)
+		{
+			unsigned int grp = 0;
+			int deleted = 0;
+			float ox = 0, oy = 0, oz = 0, nx = 0, ny = 0, nz = 0, nyaw = 0, npitch = 0, nroll = 0;
+			char tpath[FORGE_TAG_PATH_MAX];
+			tpath[0] = '\0';
+			if (rec_cnt < FORGE_MAX_DEFAULT_OBJECT_EDITS &&
+				sscanf(line + 13, "%u|%d|%f|%f|%f|%f|%f|%f|%f|%f|%f|%255[^\r\n]",
+					&grp, &deleted, &ox, &oy, &oz, &nx, &ny, &nz, &nyaw, &npitch, &nroll, tpath) == 12 &&
+				forge_valid_coord(ox) && forge_valid_coord(oy) && forge_valid_coord(oz))
+			{
+				s_recs[rec_cnt].deleted = deleted ? 1 : 0;
+				s_recs[rec_cnt].scen_cat = FORGE_SCEN_CAT_NONE;
+				s_recs[rec_cnt].scen_bidx = -1;
+				s_recs[rec_cnt].ox = ox;
+				s_recs[rec_cnt].oy = oy;
+				s_recs[rec_cnt].oz = oz;
+				snprintf(s_recs[rec_cnt].tag_path, sizeof(s_recs[rec_cnt].tag_path), "%s", tpath);
+				rec_cnt++;
+			}
+		}
+		else if (in_forge_state && strncmp(line, "DEFAULT_INDEX|", 14) == 0)
+		{
+			int didx = -1, cat = -1, bidx = -1;
+			if (sscanf(line + 14, "%d|%d|%d", &didx, &cat, &bidx) == 3 &&
+				didx >= 0 && didx < rec_cnt &&
+				cat >= 0 && cat <= FORGE_SCEN_CAT_LIGHT_FIXTURE &&
+				bidx >= 0 && bidx < 4096)
+			{
+				s_recs[didx].scen_cat = (int16_t)cat;
+				s_recs[didx].scen_bidx = (int16_t)bidx;
+			}
+		}
+	}
+
+	s_prespawn_clear_stock = clear_stock;
+	s_prespawn_delete_count = 0;
+	for (i = 0; i < rec_cnt; i++)
+	{
+		if (s_recs[i].deleted && s_prespawn_delete_count < FORGE_MAX_DEFAULT_OBJECT_EDITS)
+		{
+			struct forge_prespawn_delete_rec *dst = &s_prespawn_deletes[s_prespawn_delete_count++];
+			dst->scenario_category = s_recs[i].scen_cat;
+			dst->scenario_block_index = s_recs[i].scen_bidx;
+			dst->orig_x = s_recs[i].ox;
+			dst->orig_y = s_recs[i].oy;
+			dst->orig_z = s_recs[i].oz;
+			snprintf(dst->tag_path, sizeof(dst->tag_path), "%s", s_recs[i].tag_path);
+		}
+	}
+	s_prespawn_active = (s_prespawn_clear_stock || s_prespawn_delete_count > 0) ? 1 : 0;
+}
+
+void forge_prespawn_prepare_map(char const *map_name)
+{
+	char const *slash;
+	char leaf[64];
+	char *buf;
+
+	forge_prespawn_reset();
+	if (!map_name || !map_name[0])
+		return;
+	if (game_connection() == _game_connection_network_client)
+		return;
+
+	slash = strrchr(map_name, '\\');
+	if (!slash)
+		slash = strrchr(map_name, '/');
+	snprintf(leaf, sizeof(leaf), "%s", slash ? (slash + 1) : map_name);
+	if (_stricmp(leaf, "ui") == 0)
+		return;
+	if (!forge_validate_map_leaf(leaf))
+		return;
+
+	buf = forge_load_verified_prespawn_buf(leaf);
+	if (!buf)
+		return;
+	forge_prespawn_parse_buffer(buf);
+	free(buf);
+}
+
+void forge_prespawn_dispose_map(void)
+{
+	forge_prespawn_reset();
+}
+
+int forge_should_skip_scenario_object(void const *scenario_object_ptr, void const *palette_ptr)
+{
+	static struct
+	{
+		short object_type;
+		int16_t scen_cat;
+	} const cat_map[5] = {
+		{ _object_type_scenery, FORGE_SCEN_CAT_SCENERY },
+		{ _object_type_vehicle, FORGE_SCEN_CAT_VEHICLE },
+		{ _object_type_machine, FORGE_SCEN_CAT_MACHINE },
+		{ _object_type_control, FORGE_SCEN_CAT_CONTROL },
+		{ _object_type_light_fixture, FORGE_SCEN_CAT_LIGHT_FIXTURE }
+	};
+	struct scenario_object_datum const *scenario_object = (struct scenario_object_datum const *)scenario_object_ptr;
+	struct tag_block const *palette = (struct tag_block const *)palette_ptr;
+	struct scenario *scen;
+	int16_t scen_cat = FORGE_SCEN_CAT_NONE;
+	int16_t block_idx = -1;
+	long def_idx = NONE;
+	char const *tag_path = NULL;
+	int m_i;
+	int i;
+
+	if (!s_prespawn_active || !scenario_object || !palette)
+		return 0;
+	scen = global_scenario_try_and_get();
+	if (!scen)
+		return 0;
+
+	for (m_i = 0; m_i < 5; m_i++)
+	{
+		long elem_size = 0;
+		struct tag_block *datums = scenario_get_object_type_scenario_datums(scen, cat_map[m_i].object_type, &elem_size);
+		struct tag_block *scen_pal = scenario_get_object_type_scenario_palette(scen, cat_map[m_i].object_type);
+		if (scen_pal == palette && datums && datums->address && elem_size > 0)
+		{
+			uintptr_t base = (uintptr_t)datums->address;
+			uintptr_t ptr = (uintptr_t)scenario_object;
+			if (ptr >= base)
+			{
+				uintptr_t off = ptr - base;
+				uintptr_t idx = off / (uintptr_t)elem_size;
+				if ((off % (uintptr_t)elem_size) == 0 && idx < (uintptr_t)datums->count)
+				{
+					scen_cat = cat_map[m_i].scen_cat;
+					block_idx = (int16_t)idx;
+				}
+			}
+			break;
+		}
+	}
+
+	if (scen_cat == FORGE_SCEN_CAT_NONE || block_idx < 0)
+		return 0;
+	if (s_prespawn_clear_stock)
+		return 1;
+
+	if (VALID_INDEX(scenario_object->palette_entry_index, palette->count))
+	{
+		def_idx = TAG_BLOCK_GET_ELEMENT(
+			palette, scenario_object->palette_entry_index, struct scenario_object_palette_entry)->reference.index;
+		if (def_idx != NONE)
+			tag_path = tag_get_name(def_idx);
+	}
+
+	for (i = 0; i < s_prespawn_delete_count; i++)
+	{
+		struct forge_prespawn_delete_rec const *d = &s_prespawn_deletes[i];
+		if (d->scenario_category >= 0 && d->scenario_block_index >= 0)
+		{
+			if (d->scenario_category == scen_cat && d->scenario_block_index == block_idx)
+				return 1;
+		}
+		else
+		{
+			float dx = scenario_object->position.x - d->orig_x;
+			float dy = scenario_object->position.y - d->orig_y;
+			float dz = scenario_object->position.z - d->orig_z;
+			if (tag_path && d->tag_path[0] && _stricmp(tag_path, d->tag_path) != 0)
+				continue;
+			if (dx * dx + dy * dy <= 36.0f && (float)fabs((double)dz) <= 12.0f)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+int forge_should_skip_netgame_equipment_spawn(
+	short equipment_index,
+	long definition_index,
+	void const *position)
+{
+	real_point3d const *pos = (real_point3d const *)position;
+	int i;
+
+	(void)definition_index;
+	if (!s_prespawn_active)
+		return 0;
+	if (s_prespawn_clear_stock)
+		return 1;
+	for (i = 0; i < s_prespawn_delete_count; i++)
+	{
+		struct forge_prespawn_delete_rec const *d = &s_prespawn_deletes[i];
+		if (d->scenario_category == FORGE_SCEN_CAT_NETGAME_EQUIPMENT && d->scenario_block_index >= 0)
+		{
+			if ((short)d->scenario_block_index == equipment_index)
+				return 1;
+		}
+		else if (pos && d->scenario_category == FORGE_SCEN_CAT_NONE)
+		{
+			float dx = pos->x - d->orig_x;
+			float dy = pos->y - d->orig_y;
+			float dz = pos->z - d->orig_z;
+			if (dx * dx + dy * dy < 2.25f && dz * dz < 4.0f)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+static int forge_is_dynamic_donor_tag_index(long tag_index, uint32_t base_count, int has_saved_base)
+{
+	uint32_t abs_idx;
+	if (!has_saved_base || tag_index == NONE)
+		return 0;
+	abs_idx = (uint32_t)DATUM_INDEX_TO_ABSOLUTE_INDEX(tag_index);
+	return (abs_idx >= base_count) ? 1 : 0;
+}
+
+static float forge_flyable_lift_compute(
+	int is_registered_flyer,
+	float seat_power,
+	unsigned long veh_flags,
+	float stock_factor)
+{
+	if (!is_registered_flyer || seat_power <= 0.01f)
+		return stock_factor;
+	if (TEST_FLAG(veh_flags, 2))
+		return 0.25f;
+	if (TEST_FLAG(veh_flags, 3))
+		return 1.15f;
+	return 0.77f;
+}
+
+#define FORGE_MAX_FLYABLE_DONORS 32
+
+static struct
+{
+	long def_idx;
+	float cam_scale;
+	float sweep_radius;
+} s_flyable_donor_defs[FORGE_MAX_FLYABLE_DONORS];
+
+static int s_flyable_donor_count = 0;
+
+static void forge_reset_flyable_donors(void)
+{
+	memset(s_flyable_donor_defs, 0, sizeof(s_flyable_donor_defs));
+	s_flyable_donor_count = 0;
+}
+
+static void forge_register_flyable_donor(long def_idx, float cam_scale, float sweep_radius)
+{
+	int i;
+	if (def_idx == NONE)
+		return;
+	for (i = 0; i < s_flyable_donor_count; i++)
+	{
+		if (s_flyable_donor_defs[i].def_idx == def_idx)
+		{
+			s_flyable_donor_defs[i].cam_scale = cam_scale;
+			s_flyable_donor_defs[i].sweep_radius = sweep_radius;
+			return;
+		}
+	}
+	if (s_flyable_donor_count < FORGE_MAX_FLYABLE_DONORS)
+	{
+		s_flyable_donor_defs[s_flyable_donor_count].def_idx = def_idx;
+		s_flyable_donor_defs[s_flyable_donor_count].cam_scale = cam_scale;
+		s_flyable_donor_defs[s_flyable_donor_count].sweep_radius = sweep_radius;
+		s_flyable_donor_count++;
+	}
+}
+
+static int forge_find_flyable_donor_index(long def_idx)
+{
+	int i;
+	if (def_idx == NONE)
+		return -1;
+	for (i = 0; i < s_flyable_donor_count; i++)
+	{
+		if (s_flyable_donor_defs[i].def_idx == def_idx)
+			return i;
+	}
+	return -1;
+}
+
+float forge_flyable_camera_scale(long unit_index)
+{
+	struct object_datum *u;
+	struct object_datum *v = NULL;
+	int idx;
+
+	if (s_flyable_donor_count == 0 || unit_index == NONE)
+		return 1.0f;
+
+	u = (struct object_datum *)object_try_and_get_and_verify_type(unit_index, _object_mask_unit);
+	if (!u)
+		return 1.0f;
+	if (u->object.type == _object_type_vehicle)
+		v = u;
+	else if (u->object.parent_object_index != NONE)
+		v = (struct object_datum *)object_try_and_get_and_verify_type(u->object.parent_object_index, _object_mask_vehicle);
+	if (!v)
+		return 1.0f;
+
+	idx = forge_find_flyable_donor_index(v->definition_index);
+	return (idx >= 0) ? s_flyable_donor_defs[idx].cam_scale : 1.0f;
+}
+
+float forge_flyable_lift(long vehicle_index, float stock_factor)
+{
+	struct vehicle_datum *veh;
+	int idx;
+
+	if (s_flyable_donor_count == 0 || vehicle_index == NONE)
+		return stock_factor;
+
+	veh = vehicle_datum_try_and_get(vehicle_index);
+	if (!veh)
+		return stock_factor;
+
+	idx = forge_find_flyable_donor_index(veh->definition_index);
+	return forge_flyable_lift_compute(idx >= 0 ? 1 : 0, veh->unit.seat_power[0], veh->vehicle.flags, stock_factor);
+}
+
+void forge_flyable_sweep(long vehicle_index)
+{
+	struct vehicle_datum *veh;
+	int idx;
+	float vx, vy, vz, spd, sweep_r, len;
+	real_point3d orig;
+	real_vector3d vec;
+	struct collision_result coll;
+
+	if (s_flyable_donor_count == 0 || vehicle_index == NONE)
+		return;
+
+	veh = vehicle_datum_try_and_get(vehicle_index);
+	if (!veh || TEST_FLAG(veh->object.flags, _object_no_collisions_bit))
+		return;
+
+	idx = forge_find_flyable_donor_index(veh->definition_index);
+	if (idx < 0)
+		return;
+
+	vx = veh->object.translational_velocity.i;
+	vy = veh->object.translational_velocity.j;
+	vz = veh->object.translational_velocity.k;
+	spd = square_root(vx * vx + vy * vy + vz * vz);
+	if (spd <= 0.002f)
+		return;
+
+	sweep_r = s_flyable_donor_defs[idx].sweep_radius;
+	len = spd + sweep_r;
+	orig = veh->object.position;
+	vec.i = (vx / spd) * len;
+	vec.j = (vy / spd) * len;
+	vec.k = (vz / spd) * len;
+	memset(&coll, 0, sizeof(coll));
+	if (collision_test_vector(
+			FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+			&orig, &vec, vehicle_index, &coll))
+	{
+		float vn = vx * coll.plane.n.i + vy * coll.plane.n.j + vz * coll.plane.n.k;
+		if (vn < 0.0f)
+		{
+			veh->object.translational_velocity.i = vx - vn * coll.plane.n.i;
+			veh->object.translational_velocity.j = vy - vn * coll.plane.n.j;
+			veh->object.translational_velocity.k = vz - vn * coll.plane.n.k;
+		}
+	}
+}
+
+static int s_forge_server_dirty = 0;
+static unsigned long s_forge_server_last_edit_ms = 0;
+
+void forge_server_mark_dirty(void)
+{
+	s_forge_server_dirty = 1;
+	s_forge_server_last_edit_ms = system_milliseconds();
+}
+
 void forge_runtime_init(void)
 {
 	if (g_forge.initialized)
@@ -2192,6 +3158,11 @@ void forge_runtime_on_map_unload(void)
 	g_forge.no_hud_mode = 0;
 	g_forge.photo_fov_deg = 0.0f;
 	g_forge.preview_capture_stage = 0;
+	g_forge.edit_state.clear_stock_objects = 0;
+	g_forge.clear_stock_confirm_pending = 0;
+	g_forge.nudge_mode_active = 0;
+	forge_reset_flyable_donors();
+	forge_undo_clear();
 	memset(&g_forge.edit_state.ff_config, 0, sizeof(g_forge.edit_state.ff_config));
 	g_forge.edit_state.ff_config.starting_lives = 7;
 	g_forge.edit_state.ff_trigger_count = 0;
@@ -2520,26 +3491,118 @@ static int is_valid_cyborg_driver_seat_label(char const *label)
 static void patch_vehicle_tag_for_player_driving(long vehi_tag_idx, char const *tag_path)
 {
 	struct unit_definition *ud;
+	struct scenario *scen;
+	int is_dynamic_donor;
+	int is_mp_scenario;
+	int is_pelican = 0;
+	int is_dropship = 0;
+	int pilot_idx = 0;
+	long s_i;
 
 	if (vehi_tag_idx == NONE)
 		return;
+	if (forge_find_flyable_donor_index(vehi_tag_idx) >= 0)
+		return;
 
 	ud = (struct unit_definition *)tag_get('vehi', vehi_tag_idx);
-	if (ud)
+	if (!ud)
+		return;
+
+	scen = global_scenario_try_and_get();
+	is_dynamic_donor = forge_is_dynamic_donor_tag_index(
+		vehi_tag_idx,
+		forge_get_base_map_tag_count(),
+		s_dyn_tags.saved_base_instances != NULL);
+	is_mp_scenario = (scen && scen->type == _scenario_type_multiplayer) ? 1 : 0;
+
+	if ((is_dynamic_donor || is_mp_scenario) && ud->unit.seats.count > 0 && ud->unit.seats.address)
 	{
-		ud->unit.flags |= FLAG(_unit_has_entrance_points_inside_bounding_sphere_bit);
-		if (ud->unit.seats.count > 0 && ud->unit.seats.address)
+		struct unit_seat *seats = (struct unit_seat *)ud->unit.seats.address;
+		for (s_i = 0; s_i < ud->unit.seats.count && s_i < 32; s_i++)
 		{
-			struct unit_seat *seat0 = (struct unit_seat *)ud->unit.seats.address;
-			seat0->flags &= ~FLAG(_unit_seat_invisible_bit);
-			seat0->flags |= FLAG(_unit_seat_driver_bit) |
-							FLAG(_unit_seat_third_person_camera_bit) |
-							FLAG(_unit_seat_third_person_on_enter_bit);
-			if (tag_path && strstr(tag_path, "wraith"))
-				seat0->flags |= FLAG(_unit_seat_gunner_bit);
-			if (!is_valid_cyborg_driver_seat_label(seat0->label))
-				snprintf(seat0->label, sizeof(seat0->label), "W-driver");
+			if (is_dynamic_donor)
+				seats[s_i].built_in_actor_reference.index = NONE;
+			if (_stricmp(seats[s_i].label, "P-driver") == 0)
+			{
+				is_pelican = 1;
+				pilot_idx = (int)s_i;
+			}
+			else if (_stricmp(seats[s_i].label, "c_dropship driver") == 0)
+			{
+				is_dropship = 1;
+				pilot_idx = (int)s_i;
+			}
 		}
+	}
+
+	if ((is_pelican || is_dropship) && (is_dynamic_donor || is_mp_scenario) &&
+		ud->unit.seats.count > pilot_idx && ud->unit.seats.address)
+	{
+		struct unit_seat *seats = (struct unit_seat *)ud->unit.seats.address;
+		struct unit_seat *pilot = &seats[pilot_idx];
+		uint8_t *vbytes = (uint8_t *)ud;
+
+		ud->unit.flags &= ~FLAG(_unit_has_no_aiming_bit);
+		ud->unit.flags |= FLAG(_unit_has_entrance_points_inside_bounding_sphere_bit);
+		for (s_i = 0; s_i < ud->unit.seats.count && s_i < 32; s_i++)
+		{
+			seats[s_i].flags &= ~(FLAG(_unit_seat_invisible_bit) | FLAG(1) | FLAG(11));
+			if (is_pelican &&
+				(_stricmp(seats[s_i].label, "P-riderLF") == 0 ||
+				 _stricmp(seats[s_i].label, "P-riderRF") == 0))
+			{
+				seats[s_i].flags &= ~(FLAG(_unit_seat_invisible_bit) | FLAG(1) | FLAG(11));
+			}
+		}
+
+		snprintf(pilot->label, sizeof(pilot->label), "W-driver");
+		if (is_pelican && !pilot->marker_name[0])
+			snprintf(pilot->marker_name, sizeof(pilot->marker_name), "driver enter");
+		else if (is_dropship)
+			snprintf(pilot->marker_name, sizeof(pilot->marker_name), "cd-passengerl01");
+
+		pilot->flags &= ~(FLAG(_unit_seat_invisible_bit) | FLAG(1) | FLAG(11));
+		pilot->flags |= FLAG(_unit_seat_driver_bit) |
+			FLAG(_unit_seat_third_person_camera_bit) |
+			FLAG(_unit_seat_third_person_on_enter_bit);
+
+		if (pilot->yaw_rate < 1.5f)
+			pilot->yaw_rate = 1.5f;
+		if (pilot->pitch_rate < 1.5f)
+			pilot->pitch_rate = 1.5f;
+		if (pilot->camera.pitch_minimum > -0.7854f)
+			pilot->camera.pitch_minimum = -0.7854f;
+		if (pilot->camera.pitch_maximum < 0.7854f)
+			pilot->camera.pitch_maximum = 0.7854f;
+		if (ud->unit.camera.pitch_minimum > -0.7854f)
+			ud->unit.camera.pitch_minimum = -0.7854f;
+		if (ud->unit.camera.pitch_maximum < 0.7854f)
+			ud->unit.camera.pitch_maximum = 0.7854f;
+
+		/* vehicle_definition::vehicle_type (+0x2F4 = _vehicle_type_human_plane),
+		   unknown2f8 (+0x2F8 max speed), and unknown300 (+0x300 accel). */
+		*(int16_t *)(vbytes + 0x2F4u) = 3;
+		*(float *)(vbytes + 0x2F8u) = is_pelican ? 0.55f : 0.45f;
+		*(float *)(vbytes + 0x300u) = is_pelican ? 0.03f : 0.025f;
+		forge_register_flyable_donor(
+			vehi_tag_idx,
+			is_pelican ? 1.3f : 2.6f,
+			is_pelican ? 3.5f : 4.5f);
+		return;
+	}
+
+	ud->unit.flags |= FLAG(_unit_has_entrance_points_inside_bounding_sphere_bit);
+	if (ud->unit.seats.count > 0 && ud->unit.seats.address)
+	{
+		struct unit_seat *seat0 = (struct unit_seat *)ud->unit.seats.address;
+		seat0->flags &= ~FLAG(_unit_seat_invisible_bit);
+		seat0->flags |= FLAG(_unit_seat_driver_bit) |
+						FLAG(_unit_seat_third_person_camera_bit) |
+						FLAG(_unit_seat_third_person_on_enter_bit);
+		if (tag_path && strstr(tag_path, "wraith"))
+			seat0->flags |= FLAG(_unit_seat_gunner_bit);
+		if (!is_valid_cyborg_driver_seat_label(seat0->label))
+			snprintf(seat0->label, sizeof(seat0->label), "W-driver");
 	}
 }
 
@@ -4767,6 +5830,8 @@ long forge_resolve_engine_tag(uint32_t group_tag, char const *tag_path, uint32_t
 	idx = find_native_or_mp_variant_tag(group_tag, tag_path);
 	if (idx != NONE)
 	{
+		if (!forge_validate_safe_object_tag(idx))
+			return NONE;
 		if (group_tag == 'vehi')
 			patch_vehicle_tag_for_player_driving(idx, tag_path);
 		return idx;
@@ -7325,6 +8390,12 @@ int forge_ui_save_copy_as(char const *new_map_name)
 		snprintf(clean_name, sizeof(clean_name), "%s", new_map_name);
 	}
 
+	if (!forge_validate_map_leaf(clean_name))
+	{
+		forge_set_status("ERROR: Invalid map name '%s'", clean_name);
+		return 0;
+	}
+
 	resolve_current_base_map_path(base_map_path, sizeof(base_map_path));
 
 #ifdef _WIN32
@@ -7393,6 +8464,8 @@ static void parse_forge_state_text_buffer(char const *text_buf, char const *leaf
 	char const *cur = text_buf;
 	char line[512];
 	int in_forge_state = 0;
+	int32_t last_obj_edit_idx = -1;
+	int32_t last_obj_live_idx = -1;
 
 	if (!cur)
 		return;
@@ -7417,6 +8490,10 @@ static void parse_forge_state_text_buffer(char const *text_buf, char const *leaf
 			g_forge.save_map_name_len = (int)strlen(g_forge.save_map_name);
 			g_forge.has_saved_map_once = 1;
 		}
+		else if (strcmp(line, "ClearStockObjects=1") == 0)
+		{
+			g_forge.edit_state.clear_stock_objects = 1;
+		}
 		else if (strcmp(line, "[ForgeState]") == 0)
 		{
 			in_forge_state = 1;
@@ -7429,13 +8506,23 @@ static void parse_forge_state_text_buffer(char const *text_buf, char const *leaf
 			float x = 0, y = 0, z = 0, yaw = 0, pitch = 0, roll = 0;
 			char tpath[256];
 			tpath[0] = 0;
+			last_obj_edit_idx = -1;
+			last_obj_live_idx = -1;
 			if (sscanf(line + 7, "%u|%d|%d|%f|%f|%f|%f|%f|%f|%d|%255[^\r\n]",
-					&grp, &src_cache, &baked, &x, &y, &z, &yaw, &pitch, &roll, &team, tpath) == 11 && tpath[0])
+					&grp, &src_cache, &baked, &x, &y, &z, &yaw, &pitch, &roll, &team, tpath) == 11 &&
+				tpath[0] &&
+				forge_valid_coord(x) && forge_valid_coord(y) && forge_valid_coord(z) &&
+				forge_valid_angle(yaw) && forge_valid_angle(pitch) && forge_valid_angle(roll))
 			{
 				if (!baked)
 				{
 					/* Cached tag object not baked into base_map: spawn live now! */
-					forge_3d_spawn_object_at((uint32_t)grp, tpath, (uint8_t)src_cache, x, y, z, yaw, pitch, roll, (int16_t)team, 0);
+					int32_t spawned_li = forge_3d_spawn_object_at((uint32_t)grp, tpath, (uint8_t)src_cache, x, y, z, yaw, pitch, roll, (int16_t)team, 0);
+					if (spawned_li >= 0 && spawned_li < g_forge.live_instance_count)
+					{
+						last_obj_live_idx = spawned_li;
+						last_obj_edit_idx = g_forge.live_instances[spawned_li].edit_entry_index;
+					}
 				}
 				else
 				{
@@ -7493,7 +8580,12 @@ static void parse_forge_state_text_buffer(char const *text_buf, char const *leaf
 					if (found_oidx == NONE)
 					{
 						/* Not yet spawned by scenario: spawn live and record in placed_objects */
-						forge_3d_spawn_object_at((uint32_t)grp, tpath, (uint8_t)src_cache, x, y, z, yaw, pitch, roll, (int16_t)team, 0);
+						int32_t spawned_li = forge_3d_spawn_object_at((uint32_t)grp, tpath, (uint8_t)src_cache, x, y, z, yaw, pitch, roll, (int16_t)team, 0);
+						if (spawned_li >= 0 && spawned_li < g_forge.live_instance_count)
+						{
+							last_obj_live_idx = spawned_li;
+							last_obj_edit_idx = g_forge.live_instances[spawned_li].edit_entry_index;
+						}
 					}
 					else if (g_forge.edit_state.placed_object_count < FORGE_MAX_PLACED_OBJECTS)
 					{
@@ -7514,6 +8606,7 @@ static void parse_forge_state_text_buffer(char const *text_buf, char const *leaf
 						po->x = x; po->y = y; po->z = z;
 						po->yaw = yaw; po->pitch = pitch; po->roll = roll;
 						po->team_index = (int16_t)team;
+						last_obj_edit_idx = po_idx;
 
 						if (fobj && fobj->definition_index != NONE)
 						{
@@ -7540,8 +8633,66 @@ static void parse_forge_state_text_buffer(char const *text_buf, char const *leaf
 							inst->yaw = yaw; inst->pitch = pitch; inst->roll = roll;
 							snprintf(inst->tag_path, sizeof(inst->tag_path), "%s", tpath);
 							forge_3d_move_instance(li_idx, x, y, z, yaw, pitch, roll, 0);
+							last_obj_live_idx = li_idx;
 						}
 					}
+				}
+			}
+		}
+		else if (in_forge_state && strncmp(line, "OBJECT_PROPS|", 13) == 0)
+		{
+			int pidx = -1, rsec = 0;
+			unsigned int pmode = 0, gid = 0;
+			int32_t target_po = -1;
+			int32_t target_li = -1;
+			if (sscanf(line + 13, "%d|%u|%d|%u", &pidx, &pmode, &rsec, &gid) == 4)
+			{
+				if (pidx >= 0 && pidx < g_forge.edit_state.placed_object_count)
+					target_po = pidx;
+				else
+					target_po = last_obj_edit_idx;
+			}
+			else if (sscanf(line + 13, "%u|%d|%u", &pmode, &rsec, &gid) >= 3)
+			{
+				target_po = last_obj_edit_idx;
+				target_li = last_obj_live_idx;
+			}
+
+			pmode = (unsigned int)forge_clamp_int((int)pmode, 0, NUMBER_OF_FORGE_PHYSICS_MODES - 1);
+			rsec = forge_clamp_int(rsec, 0, 3600);
+			gid = (unsigned int)forge_clamp_int((int)gid, 0, FORGE_MAX_WELD_GROUPS);
+
+			if (target_po >= 0 && target_po < g_forge.edit_state.placed_object_count)
+			{
+				int32_t li;
+				struct forge_placed_object_entry *po = &g_forge.edit_state.placed_objects[target_po];
+				po->physics_mode = (uint8_t)pmode;
+				po->respawn_timer_sec = (int16_t)rsec;
+				po->group_id = (uint8_t)gid;
+				for (li = 0; li < g_forge.live_instance_count; li++)
+				{
+					if (g_forge.live_instances[li].active &&
+						!g_forge.live_instances[li].is_default_scenario_object &&
+						g_forge.live_instances[li].edit_entry_index == target_po)
+					{
+						target_li = li;
+						break;
+					}
+				}
+			}
+			if (target_li >= 0 && target_li < g_forge.live_instance_count && g_forge.live_instances[target_li].active)
+			{
+				struct forge_live_instance *inst = &g_forge.live_instances[target_li];
+				inst->physics_mode = (uint8_t)pmode;
+				inst->respawn_timer_sec = (int16_t)rsec;
+				inst->group_id = (uint8_t)gid;
+				if (inst->object_index != NONE)
+				{
+					forge_3d_move_instance_ext(
+						target_li,
+						inst->x, inst->y, inst->z,
+						inst->yaw, inst->pitch, inst->roll,
+						0, 0);
 				}
 			}
 		}
@@ -7644,57 +8795,134 @@ static void parse_forge_state_text_buffer(char const *text_buf, char const *leaf
 			tpath[0] = 0;
 			if (sscanf(line + 13, "%u|%d|%f|%f|%f|%f|%f|%f|%f|%f|%f|%255[^\r\n]",
 					&grp, &deleted, &ox, &oy, &oz, &nx, &ny, &nz, &nyaw, &npitch, &nroll, tpath) == 12 &&
+				forge_valid_coord(ox) && forge_valid_coord(oy) && forge_valid_coord(oz) &&
+				forge_valid_coord(nx) && forge_valid_coord(ny) && forge_valid_coord(nz) &&
+				forge_valid_angle(nyaw) && forge_valid_angle(npitch) && forge_valid_angle(nroll) &&
 				g_forge.edit_state.default_edit_count < FORGE_MAX_DEFAULT_OBJECT_EDITS)
 			{
-				struct forge_default_object_edit *de = &g_forge.edit_state.default_edits[g_forge.edit_state.default_edit_count++];
+				int32_t de_idx = g_forge.edit_state.default_edit_count++;
+				struct forge_default_object_edit *de = &g_forge.edit_state.default_edits[de_idx];
 				struct object_iterator iter;
 				struct object_datum *obj;
 				long found_oidx = NONE;
 				float best_d2 = 9.0f;
+				size_t tlen = strlen(tpath);
 
 				memset(de, 0, sizeof(*de));
 				de->active = 1;
 				de->group_tag = (uint32_t)grp;
 				de->deleted = (uint8_t)deleted;
+				de->scenario_category = FORGE_SCEN_CAT_NONE;
+				de->scenario_block_index = -1;
 				de->orig_x = ox; de->orig_y = oy; de->orig_z = oz;
 				de->new_x = nx; de->new_y = ny; de->new_z = nz;
 				de->new_yaw = nyaw; de->new_pitch = npitch; de->new_roll = nroll;
 				snprintf(de->tag_path, sizeof(de->tag_path), "%s", tpath);
 
-				/* Apply default edit live if the scenario object is still at its unedited origin (e.g. Xbox v5 FLG1 container) */
-				object_iterator_new(&iter, (unsigned long)-1, 0);
-				while ((obj = object_iterator_next(&iter)) != NULL)
+				if (!s_prespawn_clear_stock)
 				{
-					float dx = obj->object.position.x - ox;
-					float dy = obj->object.position.y - oy;
-					float dz = obj->object.position.z - oz;
-					float d2 = dx * dx + dy * dy + dz * dz * 0.25f;
-					if (obj->object.parent_object_index != NONE)
-						continue;
-					if (obj->object.type == _object_type_biped &&
-						((struct unit_datum *)obj)->unit.player_index != NONE)
-						continue;
-					if (d2 < best_d2)
+					/* Apply default edit live if the scenario object is still at its unedited origin */
+					object_iterator_new(&iter, (unsigned long)-1, 0);
+					while ((obj = object_iterator_next(&iter)) != NULL)
 					{
-						best_d2 = d2;
-						found_oidx = iter.index;
+						float dx = obj->object.position.x - ox;
+						float dy = obj->object.position.y - oy;
+						float dz = obj->object.position.z - oz;
+						float d2 = dx * dx + dy * dy + dz * dz * 0.25f;
+						char const *oname = NULL;
+						if (obj->object.parent_object_index != NONE)
+							continue;
+						if (obj->object.type == _object_type_biped &&
+							((struct unit_datum *)obj)->unit.player_index != NONE)
+							continue;
+						if (tpath[0] && obj->definition_index != NONE)
+						{
+							oname = tag_get_name(obj->definition_index);
+							if (oname && oname[0] &&
+								_stricmp(oname, tpath) != 0 &&
+								_strnicmp(oname, tpath, tlen) != 0)
+							{
+								continue;
+							}
+						}
+						if (d2 < best_d2)
+						{
+							best_d2 = d2;
+							found_oidx = iter.index;
+						}
+					}
+					if (found_oidx != NONE)
+					{
+						if (deleted)
+						{
+							object_delete(found_oidx);
+						}
+						else if (g_forge.live_instance_count < FORGE_MAX_LIVE_INSTANCES)
+						{
+							int32_t li_idx = g_forge.live_instance_count++;
+							struct forge_live_instance *inst = &g_forge.live_instances[li_idx];
+							memset(inst, 0, sizeof(*inst));
+							inst->active = 1;
+							inst->object_index = found_oidx;
+							inst->actor_index = NONE;
+							inst->edit_entry_index = de_idx;
+							inst->group_tag = (uint32_t)grp;
+							inst->source_cache_id = 0;
+							inst->is_default_scenario_object = 1;
+							inst->orig_x = ox; inst->orig_y = oy; inst->orig_z = oz;
+							inst->x = nx; inst->y = ny; inst->z = nz;
+							inst->yaw = nyaw; inst->pitch = npitch; inst->roll = nroll;
+							snprintf(inst->tag_path, sizeof(inst->tag_path), "%s", tpath);
+							forge_3d_move_instance_ext(li_idx, nx, ny, nz, nyaw, npitch, nroll, 0, 0);
+						}
+						else
+						{
+							struct object_datum *fobj = (struct object_datum *)object_try_and_get_and_verify_type(found_oidx, (unsigned long)-1);
+							if (fobj)
+							{
+								fobj->object.position.x = nx;
+								fobj->object.position.y = ny;
+								fobj->object.position.z = nz;
+							}
+						}
 					}
 				}
-				if (found_oidx != NONE)
+			}
+		}
+		else if (in_forge_state && strncmp(line, "DEFAULT_INDEX|", 14) == 0)
+		{
+			int didx = -1, cat = -1, bidx = -1;
+			if (sscanf(line + 14, "%d|%d|%d", &didx, &cat, &bidx) == 3 &&
+				didx >= 0 && didx < g_forge.edit_state.default_edit_count &&
+				cat >= 0 && cat <= FORGE_SCEN_CAT_LIGHT_FIXTURE &&
+				bidx >= 0 && bidx < 4096)
+			{
+				g_forge.edit_state.default_edits[didx].scenario_category = (int16_t)cat;
+				g_forge.edit_state.default_edits[didx].scenario_block_index = (int16_t)bidx;
+			}
+		}
+		else if (in_forge_state && strncmp(line, "DEFAULT_PROPS|", 14) == 0)
+		{
+			int didx = -1, rsec = 0;
+			unsigned int pmode = 0, gid = 0;
+			if (sscanf(line + 14, "%d|%u|%d|%u", &didx, &pmode, &rsec, &gid) >= 4 &&
+				didx >= 0 && didx < g_forge.edit_state.default_edit_count)
+			{
+				struct forge_default_object_edit *de = &g_forge.edit_state.default_edits[didx];
+				int32_t li;
+				de->physics_mode = (uint8_t)forge_clamp_int((int)pmode, 0, NUMBER_OF_FORGE_PHYSICS_MODES - 1);
+				de->respawn_timer_sec = (int16_t)forge_clamp_int(rsec, 0, 3600);
+				de->group_id = (uint8_t)forge_clamp_int((int)gid, 0, FORGE_MAX_WELD_GROUPS);
+				for (li = 0; li < g_forge.live_instance_count; li++)
 				{
-					if (deleted)
+					struct forge_live_instance *inst = &g_forge.live_instances[li];
+					if (inst->active && inst->is_default_scenario_object && inst->edit_entry_index == didx)
 					{
-						object_delete(found_oidx);
-					}
-					else
-					{
-						struct object_datum *fobj = (struct object_datum *)object_try_and_get_and_verify_type(found_oidx, (unsigned long)-1);
-						if (fobj)
-						{
-							fobj->object.position.x = nx;
-							fobj->object.position.y = ny;
-							fobj->object.position.z = nz;
-						}
+						inst->physics_mode = de->physics_mode;
+						inst->respawn_timer_sec = de->respawn_timer_sec;
+						inst->group_id = de->group_id;
+						forge_3d_move_instance_ext(li, inst->x, inst->y, inst->z,
+							inst->yaw, inst->pitch, inst->roll, 0, 0);
 					}
 				}
 			}
@@ -8214,6 +9442,8 @@ void forge_load_saved_map_state_if_present(char const *map_name)
 	snprintf(leaf, sizeof(leaf), "%s", slash ? (slash + 1) : map_name);
 
 	/* 1. Read embedded [OpenCE Forge Map] / [ForgeState] directly from .map header (0x1E4 / 0x1E8) */
+	if (!forge_validate_map_leaf(leaf))
+		return;
 	snprintf(map_path, sizeof(map_path), "custom_maps/%s.map", leaf);
 	f = fopen(map_path, "rb");
 	if (!f)
@@ -8257,10 +9487,13 @@ void forge_load_saved_map_state_if_present(char const *map_name)
 						if (fseek(f, (long)state_off, SEEK_SET) == 0 && fread(buf, 1, state_sz, f) == state_sz)
 						{
 							buf[state_sz] = 0;
-							parse_forge_state_text_buffer(buf, leaf);
-							free(buf);
-							fclose(f);
-							return;
+							if (forge_sidecar_verify_checksum(buf, state_sz))
+							{
+								parse_forge_state_text_buffer(buf, leaf);
+								free(buf);
+								fclose(f);
+								return;
+							}
 						}
 						free(buf);
 					}
@@ -8286,6 +9519,7 @@ void forge_load_saved_map_state_if_present(char const *map_name)
 	if (f)
 	{
 		long sz;
+		int loaded_ok = 0;
 		fseek(f, 0, SEEK_END);
 		sz = ftell(f);
 		fseek(f, 0, SEEK_SET);
@@ -8296,11 +9530,42 @@ void forge_load_saved_map_state_if_present(char const *map_name)
 			{
 				size_t rd = fread(buf, 1, (size_t)sz, f);
 				buf[rd] = 0;
-				parse_forge_state_text_buffer(buf, leaf);
+				if (forge_sidecar_verify_checksum(buf, rd))
+				{
+					parse_forge_state_text_buffer(buf, leaf);
+					loaded_ok = 1;
+				}
 				free(buf);
 			}
 		}
 		fclose(f);
+		if (!loaded_ok)
+		{
+			char prev_path[528];
+			FILE *pf;
+			snprintf(prev_path, sizeof(prev_path), "%s.prev", txt_path);
+			pf = fopen(prev_path, "rb");
+			if (pf)
+			{
+				long psz;
+				fseek(pf, 0, SEEK_END);
+				psz = ftell(pf);
+				fseek(pf, 0, SEEK_SET);
+				if (psz > 0 && psz < 4 * 1024 * 1024)
+				{
+					char *pbuf = (char *)malloc((size_t)psz + 1u);
+					if (pbuf)
+					{
+						size_t prd = fread(pbuf, 1, (size_t)psz, pf);
+						pbuf[prd] = 0;
+						if (forge_sidecar_verify_checksum(pbuf, prd))
+							parse_forge_state_text_buffer(pbuf, leaf);
+						free(pbuf);
+					}
+				}
+				fclose(pf);
+			}
+		}
 	}
 }
 

@@ -702,8 +702,10 @@ boolean game_load(
 	{
 		/* port: how long the map's load takes once it is in the cache, in the port's log */
 		extern void platform_log(char const *format, ...);
+		extern void forge_prespawn_prepare_map(char const *map_name);
 		unsigned long started = GetTickCount();
 
+		forge_prespawn_prepare_map(options->map_name);
 		if (scenario_load(options->map_name))
 		{
 			game_globals->map_loaded = TRUE;
@@ -1105,6 +1107,10 @@ void game_dispose_from_old_map(
 
 	/* Record and sync any active session stats before player_data/game_state are disposed */
 	firefight_stats_on_map_dispose();
+	{
+		extern void forge_prespawn_dispose_map(void);
+		forge_prespawn_dispose_map();
+	}
 
 	/* port: a replay being recorded ends with its map (port/linux/game/network_replay.c) */
 	network_replay_stop();

@@ -1,15 +1,19 @@
-"""Milestone 2 regression tests: Season 2 cosmetics (196 emblems, np_157..180,
-16 custom metallic visor styles, FaberOnlineLite.dll v4.2.0 sync, SemVer 3.5.0).
+"""Milestone 2, 2B & Season 3 regression tests: Season 2 cosmetics (196 emblems, np_157..180,
+16 custom metallic visor styles, 16 Mythic Armor Effects), Season 3 Weapon/Armor Skins + shader pass,
+opt-out toggles, FaberOnlineLite.dll v4.4.0 sync, SemVer 3.8.1.
 """
 import hashlib
+import os
 import re
+import shutil
+import subprocess
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-EXPECTED_LITE_DLL_SIZE = 675328
-EXPECTED_LITE_DLL_SHA256 = "90C6C100849FC02A6432ACB7E048B54A196868116119CA08F4354320DA235FF3"
+EXPECTED_LITE_DLL_SIZE = 677376
+EXPECTED_LITE_DLL_SHA256 = "9E82AC24347B05BB557108AAA4FC5AE9EA6E8631F0F4EC7397B602FABB039471"
 
 S2_EMBLEM_NAMES = [
     "Spartan Visor", "Energy Blade", "Orbital Ring", "Drop Pod",
@@ -130,3 +134,229 @@ def test_16_visor_styles_sync_preservation_and_renderer():
     assert "faber_armor_visor_shader_tint(" in mdl_c
     assert "D3DRS_PSRGBINPUTS2" in mdl_c
     assert "firefight_draw_visor_accent_strip(" in ge_c
+
+
+def test_milestone2b_mythic_armor_fx_and_opt_outs():
+    cfg_c = _read("port/linux/src/port_config.c")
+    assert '"display.custom_visors"' in cfg_c and '"HALO_COSMETICS_VISORS"' in cfg_c
+    assert '"display.armor_effects"' in cfg_c and '"HALO_COSMETICS_ARMOR_FX"' in cfg_c
+
+    ff_h = _read("port/linux/include/halo_firefight.h")
+    for tok in (
+        "firefight_hud_draw_armor_fx(",
+        "firefight_stats_get_visor_style(",
+        "firefight_stats_get_armor_fx(",
+        "firefight_stats_visors_enabled(",
+        "firefight_stats_armor_fx_enabled(",
+    ):
+        assert tok in ff_h, f"Missing {tok} in halo_firefight.h"
+
+    stats_c = _read("port/linux/game/firefight_stats.c")
+    for tok in (
+        "FX_ID:",
+        "VISOR_ENABLED:",
+        "FX_ENABLED:",
+        'fl_loader_get_extra_cosmetic("armor_fx"',
+        'fl_loader_get_extra_cosmetic("visor_enabled"',
+        'fl_loader_get_extra_cosmetic("armor_fx_enabled"',
+        "firefight_stats_visors_enabled(",
+        "firefight_stats_armor_fx_enabled(",
+    ):
+        assert tok in stats_c, f"Missing {tok} in firefight_stats.c"
+
+    armor_c = _read("port/linux/game/faber_armor.c")
+    assert "firefight_stats_visors_enabled()" in armor_c
+    assert "faber_armor_get_peer_armor_fx(" in armor_c
+
+    hud_c = _read("port/linux/game/firefight_hud.c")
+    src_hud_c = _read("source/interface/hud.c")
+    assert "k_ff_armor_fx_specs[16]" in hud_c
+    assert "ff_get_armor_fx_glow_bitmap(" in hud_c
+    assert "firefight_hud_draw_armor_fx(" in hud_c
+    assert "dist < 0.45f || dist > 45.0f" in hud_c
+    assert "collision_test_line(" in hud_c
+    assert "firefight_stats_visors_enabled()" in hud_c
+    assert "firefight_stats_armor_fx_enabled()" in hud_c
+    assert "if (!cinematic_in_progress())" in src_hud_c
+    assert "firefight_hud_draw_armor_fx();" in src_hud_c
+
+    expected_fx = [
+        (0, 0, "_ff_fx_none", 100, 116, 139, 30, 41, 59),
+        (1, 1, "_ff_fx_aura", 56, 189, 248, 3, 105, 161),
+        (2, 2, "_ff_fx_mist", 186, 230, 253, 2, 132, 199),
+        (3, 1, "_ff_fx_sparks", 250, 204, 21, 180, 83, 9),
+        (4, 2, "_ff_fx_flame", 168, 85, 247, 76, 29, 149),
+        (5, 1, "_ff_fx_ring", 34, 197, 94, 20, 83, 45),
+        (6, 1, "_ff_fx_sparks", 251, 146, 60, 154, 52, 18),
+        (7, 3, "_ff_fx_mist", 224, 242, 254, 14, 165, 233),
+        (8, 1, "_ff_fx_spore", 163, 230, 53, 54, 83, 20),
+        (9, 2, "_ff_fx_confetti", 244, 114, 182, 253, 224, 71),
+        (10, 2, "_ff_fx_flame", 251, 146, 60, 220, 38, 38),
+        (11, 2, "_ff_fx_ring", 103, 232, 249, 37, 99, 235),
+        (12, 1, "_ff_fx_lightning", 56, 189, 248, 99, 102, 241),
+        (13, 2, "_ff_fx_flame", 96, 165, 250, 29, 78, 216),
+        (14, 2, "_ff_fx_ring", 103, 232, 249, 129, 140, 248),
+        (15, 3, "_ff_fx_lightning", 244, 114, 182, 56, 189, 248),
+    ]
+    for _idx, anchor, style, hr, hg, hb, lr, lg, lb in expected_fx:
+        pat = rf"\{{\s*{anchor}\s*,\s*{style}\s*,\s*{hr}\s*,\s*{hg}\s*,\s*{hb}\s*,\s*{lr}\s*,\s*{lg}\s*,\s*{lb}\s*\}}"
+        assert re.search(pat, hud_c), f"Missing/mismatched k_ff_armor_fx_specs[{_idx}]"
+
+
+def test_season3_weapon_and_armor_skins_sync_and_shader():
+    cfg_c = _read("port/linux/src/port_config.c")
+    assert '"display.weapon_skins"' in cfg_c and '"HALO_COSMETICS_WSKINS"' in cfg_c
+    assert '"display.armor_skins"' in cfg_c and '"HALO_COSMETICS_ASKINS"' in cfg_c
+
+    ff_h = _read("port/linux/include/halo_firefight.h")
+    for tok in (
+        "firefight_stats_get_weapon_skin(",
+        "firefight_stats_get_armor_skin(",
+        "firefight_stats_weapon_skins_enabled(",
+        "firefight_stats_armor_skins_enabled(",
+        "firefight_cosmetics_set_fp_hands_draw(",
+        "firefight_cosmetics_apply_model_skin(",
+    ):
+        assert tok in ff_h, f"Missing {tok} in halo_firefight.h"
+
+    stats_c = _read("port/linux/game/firefight_stats.c")
+    for tok in (
+        "WSKIN_ID:",
+        "ASKIN_ID:",
+        "WSKIN_ENABLED:",
+        "ASKIN_ENABLED:",
+        'fl_loader_get_extra_cosmetic("weapon_skin"',
+        'fl_loader_get_extra_cosmetic("armor_skin"',
+        'fl_loader_get_extra_cosmetic("weapon_skins_enabled"',
+        'fl_loader_get_extra_cosmetic("armor_skins_enabled"',
+        "firefight_stats_get_weapon_skin(",
+        "firefight_stats_get_armor_skin(",
+        "firefight_stats_weapon_skins_enabled(",
+        "firefight_stats_armor_skins_enabled(",
+    ):
+        assert tok in stats_c, f"Missing {tok} in firefight_stats.c"
+
+    hud_c = _read("port/linux/game/firefight_hud.c")
+    for tok in (
+        "k_ff_visor_specs[16]",
+        "k_ff_weapon_skins[16]",
+        "k_ff_armor_skins[16]",
+        "ff_clamp01(",
+        "firefight_cosmetics_set_fp_hands_draw(",
+        "firefight_cosmetics_apply_model_skin(",
+    ):
+        assert tok in hud_c, f"Missing {tok} in firefight_hud.c"
+
+    fp_c = _read("source/interface/first_person_weapons.c")
+    assert "firefight_cosmetics_set_fp_hands_draw(TRUE)" in fp_c
+    assert "firefight_cosmetics_set_fp_hands_draw(FALSE)" in fp_c
+
+    mdl_c = _read("source/rasterizer/xbox/rasterizer_xbox_models.c")
+    assert "firefight_cosmetics_apply_model_skin(" in mdl_c
+
+    eng_h = _read("port/forge/include/forge_engine.h")
+    assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
+    assert '#define FORGE_VERSION_STRING "3.8.1"' in eng_h
+
+
+def test_lite_dll_v440_32bit_probe(tmp_path):
+    clang = shutil.which("clang") or (
+        r"C:\Program Files\LLVM\bin\clang.exe"
+        if Path(r"C:\Program Files\LLVM\bin\clang.exe").is_file()
+        else None
+    )
+    assert clang is not None, "clang compiler not found for 32-bit Lite probe"
+
+    dll_src = ROOT / "build/windows/FaberOnlineLite.dll"
+    if not dll_src.is_file():
+        dll_src = ROOT / "port/faberlite_sdk/bin/x86/FaberOnlineLite.dll"
+    assert dll_src.is_file()
+
+    shutil.copy2(dll_src, tmp_path / "FaberOnlineLite.dll")
+    cos_file = tmp_path / "cosmetics.txt"
+    cos_file.write_text(
+        "VISOR_STYLE:7\n"
+        "FX_ID:13\n"
+        "WSKIN_ID:11\n"
+        "ASKIN_ID:14\n"
+        "VISOR_ENABLED:1\n"
+        "FX_ENABLED:1\n"
+        "WSKIN_ENABLED:1\n"
+        "ASKIN_ENABLED:0\n",
+        encoding="utf-8",
+    )
+
+    probe_c = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windows.h>
+#include "faber_lite_loader.h"
+
+static void on_toast(const char *msg) { (void)msg; }
+static void on_cos(void) {}
+
+int main(void) {
+    HMODULE h = LoadLibraryA("FaberOnlineLite.dll");
+    if (!h) return 10;
+    fl_query_api_fn q = (fl_query_api_fn)GetProcAddress(h, "faber_lite_query_api");
+    if (!q) return 11;
+    const struct fl_api_v1 *api = q(FABER_LITE_ABI_VERSION);
+    if (!api || api->abi_version != 1U) return 12;
+    if (!api->runtime_version || strcmp(api->runtime_version, "4.4.0") != 0) {
+        fprintf(stderr, "unexpected runtime_version: %s\n", api->runtime_version ? api->runtime_version : "<null>");
+        return 13;
+    }
+    FreeLibrary(h);
+
+    struct fl_host_callbacks cb = { on_toast, on_cos };
+    if (!fl_loader_init(&cb, "faberce", "3.8.1")) return 14;
+    if (!fl_loader_is_ready()) return 15;
+
+    const char *keys[] = {
+        "visor_style", "armor_fx", "weapon_skin", "armor_skin",
+        "visor_enabled", "armor_fx_enabled", "weapon_skins_enabled", "armor_skins_enabled"
+    };
+    const char *expect[] = { "7", "13", "11", "14", "1", "1", "1", "0" };
+    for (int i = 0; i < 8; i++) {
+        char buf[64] = "";
+        if (!fl_loader_get_extra_cosmetic(keys[i], buf, sizeof(buf))) {
+            fprintf(stderr, "missing key %s\n", keys[i]);
+            fl_loader_shutdown();
+            return 20 + i;
+        }
+        if (strcmp(buf, expect[i]) != 0) {
+            fprintf(stderr, "mismatch %s: got=%s expect=%s\n", keys[i], buf, expect[i]);
+            fl_loader_shutdown();
+            return 30 + i;
+        }
+    }
+    fl_loader_shutdown();
+    return 0;
+}
+"""
+    src_probe = tmp_path / "probe_lite.c"
+    exe_probe = tmp_path / "probe_lite.exe"
+    src_probe.write_text(probe_c, encoding="utf-8")
+
+    sdk_dir = ROOT / "port/faberlite_sdk"
+    cmd = [
+        clang,
+        "--target=i686-pc-windows-msvc",
+        "-O1",
+        f"-I{sdk_dir}",
+        str(src_probe),
+        str(sdk_dir / "faber_lite_loader.c"),
+        "-o",
+        str(exe_probe),
+    ]
+    comp = subprocess.run(cmd, capture_output=True, text=True)
+    assert comp.returncode == 0, f"clang probe failed:\n{comp.stdout}\n{comp.stderr}"
+
+    env = os.environ.copy()
+    env["LOCALAPPDATA"] = str(tmp_path)
+    env["HALO_FABER_COSMETICS_FILE"] = str(cos_file)
+    env.pop("HALO_FABERLIVE_OVERLAY", None)
+    run = subprocess.run([str(exe_probe)], cwd=str(tmp_path), env=env, capture_output=True, text=True)
+    assert run.returncode == 0, f"probe failed rc={run.returncode}:\n{run.stdout}\n{run.stderr}"
+

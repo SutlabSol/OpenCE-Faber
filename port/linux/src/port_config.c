@@ -339,6 +339,14 @@ static const struct config_setting config_settings[] =
 		"non-stock or custom map HUD bitmaps (instead of matching stock CRCs only)." },
 	{ "display.nameplate_enabled", _config_boolean, "true", "HALO_NAMEPLATE_ENABLED", _environment_value, _platform_all,
 		"Show the active player's nameplate card in the main menu." },
+	{ "display.custom_visors", _config_boolean, "true", "HALO_COSMETICS_VISORS", _environment_value, _platform_all,
+		"Apply FaberOnline custom visor tints to Spartan visors." },
+	{ "display.armor_effects", _config_boolean, "true", "HALO_COSMETICS_ARMOR_FX", _environment_value, _platform_all,
+		"Render client-side Mythic Armor Effects on Spartans in third-person and multiplayer views." },
+	{ "display.weapon_skins", _config_boolean, "true", "HALO_COSMETICS_WSKINS", _environment_value, _platform_all,
+		"Apply FaberOnline Season 3 weapon skin finishes to your local weapons." },
+	{ "display.armor_skins", _config_boolean, "true", "HALO_COSMETICS_ASKINS", _environment_value, _platform_all,
+		"Apply FaberOnline Season 3 armor coatings to your local Spartan armor and first-person hands." },
 	{ "display.nameplate_corner", _config_string, "\"top_right\"", "HALO_NAMEPLATE_CORNER", _environment_value, _platform_all,
 		"Which corner displays the main menu nameplate: \"top_right\",\n"
 		"\"top_left\", \"bottom_left\", or \"bottom_right\". The FABER logo stays at\n"

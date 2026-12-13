@@ -1165,6 +1165,7 @@ void firefight_draw_h3_ranked_icon(short x0, short y0, short size, short ranked_
 void firefight_draw_player_emblem(short x0, short y0, short size, struct firefight_emblem_info const *emblem, real alpha);
 void firefight_draw_mcc_nameplate(short x0, short y0, short x1, short y1, short nameplate_id, pixel32 armor_accent, real alpha);
 void firefight_draw_visor_accent_strip(short x0, short y0, short x1, short y1, short visor_style, real alpha);
+void firefight_hud_draw_armor_fx(void);
 void firefight_hud_invalidate_cosmetics_cache(void);
 void firefight_stats_on_cosmetics_updated(void);
 void firefight_hud_draw_pgcr_extras(long mvp_player_index, short mvp_row);
@@ -1312,6 +1313,25 @@ void firefight_stats_set_clan_tag(long profile_index, char const *tag);
 char const *firefight_stats_country_code_str(short country_idx);
 char const *firefight_stats_country_name_str(short country_idx);
 void firefight_stats_force_save(long profile_index);
+short firefight_stats_get_visor_style(void);
+short firefight_stats_get_armor_fx(void);
+short firefight_stats_get_weapon_skin(void);
+short firefight_stats_get_armor_skin(void);
+boolean firefight_stats_visors_enabled(void);
+boolean firefight_stats_armor_fx_enabled(void);
+boolean firefight_stats_weapon_skins_enabled(void);
+boolean firefight_stats_armor_skins_enabled(void);
+void firefight_hud_draw_armor_fx(void);
+void firefight_cosmetics_set_fp_hands_draw(boolean drawing_hands);
+void firefight_cosmetics_apply_model_skin(
+	long unique_identifier,
+	boolean is_first_person,
+	short change_color_source,
+	boolean has_reflection_cube,
+	void *diffuse_change_color_rgb,
+	void *self_illumination_rgb,
+	void *perpendicular_argb,
+	void *parallel_argb);
 void firefight_stats_get_friend_code(long profile_index, char *out_code, size_t code_sz);
 void firefight_stats_get_api_base_url(char *out_base, size_t base_sz);
 boolean firefight_stats_build_signed_headers(

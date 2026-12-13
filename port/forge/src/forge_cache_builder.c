@@ -211,6 +211,32 @@ int forge_map_file_is_faber_owned(char const *map_path, char const *map_name)
 	return 0;
 }
 
+static uint32_t cb_crc32_skip_cr(void const *data, size_t len)
+{
+	unsigned char const *bytes = (unsigned char const *)data;
+	uint32_t crc = 0xFFFFFFFFu;
+	size_t i;
+
+	if (!bytes || len == 0)
+		return 0u;
+	for (i = 0; i < len; i++)
+	{
+		unsigned char ch = bytes[i];
+		int bit;
+		if (ch == '\r')
+			continue;
+		crc ^= (uint32_t)ch;
+		for (bit = 0; bit < 8; bit++)
+		{
+			if (crc & 1u)
+				crc = (crc >> 1) ^ 0xEDB88320u;
+			else
+				crc >>= 1;
+		}
+	}
+	return crc ^ 0xFFFFFFFFu;
+}
+
 static int cb_write_file_atomic(char const *dest_path, uint8_t const *data, uint32_t size)
 {
 	char tmp_path[560];
@@ -245,6 +271,26 @@ static int cb_write_file_atomic(char const *dest_path, uint8_t const *data, uint
 		return 0;
 	}
 
+	{
+		char prev_path[560];
+		FILE *src_f = fopen(dest_path, "rb");
+		if (src_f)
+		{
+			FILE *prev_f;
+			snprintf(prev_path, sizeof(prev_path), "%s.prev", dest_path);
+			prev_f = fopen(prev_path, "wb");
+			if (prev_f)
+			{
+				uint8_t copy_buf[8192];
+				size_t rd;
+				while ((rd = fread(copy_buf, 1, sizeof(copy_buf), src_f)) > 0)
+					fwrite(copy_buf, 1, rd, prev_f);
+				fflush(prev_f);
+				fclose(prev_f);
+			}
+			fclose(src_f);
+		}
+	}
 #ifdef _WIN32
 	if (MoveFileExA(tmp_path, dest_path, 0x1u | 0x8u)) /* MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH */
 		return 1;
@@ -5995,6 +6041,215 @@ static void inplace_apply_default_object_edit(
 	}
 }
 
+static void cb_append_text(struct forge_byte_buf *buf, char const *text, int len)
+{
+	if (len > 0 && buf && buf->data)
+	{
+		uint32_t o = buf_alloc(buf, (uint32_t)len, 1);
+		if (buf->data)
+			memcpy(buf->data + o, text, (size_t)len);
+	}
+}
+
+static void cb_build_forge_state_v2_buffer(
+	struct forge_byte_buf *state_buf,
+	char const *output_map_name,
+	char const *base_map_name,
+	struct forge_scenario_edit_state const *edits,
+	struct forge_source_map *base_map_opt,
+	struct forge_pending_bake_obj const *pending_objs_opt,
+	int pending_count_opt)
+{
+	struct forge_byte_buf body_buf;
+	char line[512];
+	int line_len;
+	uint32_t body_crc = 0u;
+	int32_t i;
+
+	buf_init(state_buf, 16384u);
+	buf_init(&body_buf, 16384u);
+
+	line_len = snprintf(line, sizeof(line), "[ForgeState]\r\n");
+	cb_append_text(&body_buf, line, line_len);
+
+	if (edits)
+	{
+		int emitted_def_idx = 0;
+		int emitted_obj_idx = 0;
+
+		for (i = 0; i < edits->default_edit_count; i++)
+		{
+			struct forge_default_object_edit const *de = &edits->default_edits[i];
+			if (!de->active)
+				continue;
+			line_len = snprintf(line, sizeof(line),
+				"DEFAULT_EDIT|%u|%d|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%s\r\n",
+				(unsigned)de->group_tag, (int)de->deleted,
+				de->orig_x, de->orig_y, de->orig_z,
+				de->new_x, de->new_y, de->new_z,
+				de->new_yaw, de->new_pitch, de->new_roll,
+				de->tag_path);
+			cb_append_text(&body_buf, line, line_len);
+
+			if (de->scenario_category >= 0 && de->scenario_block_index >= 0)
+			{
+				line_len = snprintf(line, sizeof(line),
+					"DEFAULT_INDEX|%d|%d|%d\r\n",
+					emitted_def_idx,
+					(int)de->scenario_category,
+					(int)de->scenario_block_index);
+				cb_append_text(&body_buf, line, line_len);
+			}
+			if (de->physics_mode != 0 || de->respawn_timer_sec != 0 || de->group_id != 0)
+			{
+				line_len = snprintf(line, sizeof(line),
+					"DEFAULT_PROPS|%d|%u|%d|%u\r\n",
+					emitted_def_idx,
+					(unsigned)de->physics_mode,
+					(int)de->respawn_timer_sec,
+					(unsigned)de->group_id);
+				cb_append_text(&body_buf, line, line_len);
+			}
+			emitted_def_idx++;
+		}
+
+		for (i = 0; i < edits->placed_object_count; i++)
+		{
+			struct forge_placed_object_entry const *po = &edits->placed_objects[i];
+			int baked = 0;
+			if (!po->tag_path[0] || po->x < -90000.0f)
+				continue;
+			if (base_map_opt)
+			{
+				uint32_t g = po->group_tag;
+				int32_t j;
+				if (g == 'mach' || g == 'lifi' || g == 'ctrl')
+					;
+				else if (g == 'scen' || po->category == _forge_object_scenery) g = 'scen';
+				else if (g == 'bipd' || po->category == _forge_object_biped) g = 'bipd';
+				else if (g == 'vehi' || po->category == _forge_object_vehicle) g = 'vehi';
+				else if (g == 'weap' || po->category == _forge_object_weapon) g = 'weap';
+				else if (g == 'eqip' || po->category == _forge_object_equipment) g = 'eqip';
+				if (src_map_find_tag_or_variant(base_map_opt, g, po->tag_path) >= 0)
+					baked = 1;
+				else if (pending_objs_opt)
+				{
+					for (j = 0; j < pending_count_opt; j++)
+					{
+						if (pending_objs_opt[j].group_tag == g &&
+							_stricmp(pending_objs_opt[j].tag_path, po->tag_path) == 0 &&
+							pending_objs_opt[j].baked_tag_idx >= 0)
+						{
+							baked = 1;
+							break;
+						}
+					}
+				}
+			}
+			line_len = snprintf(line, sizeof(line),
+				"OBJECT|%u|%d|%d|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%d|%s\r\n",
+				(unsigned)po->group_tag,
+				(int)po->source_cache_id,
+				baked,
+				po->x, po->y, po->z,
+				po->yaw, po->pitch, po->roll,
+				(int)po->team_index,
+				po->tag_path);
+			cb_append_text(&body_buf, line, line_len);
+
+			if (po->physics_mode != 0 || po->respawn_timer_sec != 0 || po->group_id != 0)
+			{
+				line_len = snprintf(line, sizeof(line),
+					"OBJECT_PROPS|%d|%u|%d|%u\r\n",
+					emitted_obj_idx,
+					(unsigned)po->physics_mode,
+					(int)po->respawn_timer_sec,
+					(unsigned)po->group_id);
+				cb_append_text(&body_buf, line, line_len);
+			}
+			emitted_obj_idx++;
+		}
+
+		for (i = 0; i < edits->ai_spawn_count; i++)
+		{
+			struct forge_ai_spawn_entry const *ai = &edits->ai_spawns[i];
+			if (!ai->actor_variant_path[0])
+				continue;
+			line_len = snprintf(line, sizeof(line),
+				"AI|%.4f|%.4f|%.4f|%.4f|%d|%s\r\n",
+				ai->x, ai->y, ai->z, ai->yaw,
+				(int)ai->team_designator,
+				ai->actor_variant_path);
+			cb_append_text(&body_buf, line, line_len);
+		}
+
+		for (i = 0; i < edits->netgame_flag_count; i++)
+		{
+			struct forge_netgame_flag_entry const *nf = &edits->netgame_flags[i];
+			if (nf->type != 15)
+				continue;
+			line_len = snprintf(line, sizeof(line),
+				"FF_SPAWN|%.4f|%.4f|%.4f|%.4f|%d|%.2f|%u|%u|%u\r\n",
+				nf->x, nf->y, nf->z, nf->yaw,
+				(int)nf->usage_id,
+				nf->ff_radius >= 1.5f ? nf->ff_radius : 6.0f,
+				(unsigned)nf->ff_trigger_cond,
+				(unsigned)nf->ff_trigger_action,
+				(unsigned)nf->ff_trigger_channel);
+			cb_append_text(&body_buf, line, line_len);
+		}
+
+		line_len = snprintf(line, sizeof(line),
+			"FF_CONFIG|%u|%u|%u|%u|%u|%d|%u|%u|%u|%u\r\n",
+			(unsigned)edits->ff_config.enabled,
+			(unsigned)edits->ff_config.default_submode,
+			(unsigned)edits->ff_config.faction,
+			(unsigned)edits->ff_config.difficulty,
+			(unsigned)edits->ff_config.set_limit,
+			(int)edits->ff_config.starting_lives,
+			(unsigned)edits->ff_config.wave_twists,
+			(unsigned)edits->ff_config.hvt_bosses,
+			(unsigned)edits->ff_config.bonus_style,
+			(unsigned)edits->ff_config.map_overrides_mode);
+		cb_append_text(&body_buf, line, line_len);
+
+		for (i = 0; i < edits->ff_trigger_count && i < FORGE_MAX_FF_TRIGGERS; i++)
+		{
+			struct forge_ff_trigger const *tr = &edits->ff_triggers[i];
+			line_len = snprintf(line, sizeof(line),
+				"FF_TRIGGER|%d|%u|%u|%u|%u|%d\r\n",
+				i, (unsigned)tr->active, (unsigned)tr->condition,
+				(unsigned)tr->action, (unsigned)tr->channel, (int)tr->param);
+			cb_append_text(&body_buf, line, line_len);
+		}
+	}
+
+	if (body_buf.data && body_buf.size > 0)
+		body_crc = cb_crc32_skip_cr(body_buf.data, body_buf.size);
+
+	line_len = snprintf(line, sizeof(line),
+		"[OpenCE Forge Map]\r\n"
+		"FormatVersion=2\r\n"
+		"ForgeSource=UserCreated\r\n"
+		"Map Name: %s\r\n"
+		"Base Map: %s\r\n"
+		"Author: OpenCE : Faber Creator\r\n"
+		"Objects Placed: %d\r\n"
+		"AI Squads: %d\r\n"
+		"%s"
+		"Checksum=%08x\r\n",
+		output_map_name ? output_map_name : "",
+		base_map_name ? base_map_name : "",
+		edits ? (int)edits->placed_object_count : 0,
+		edits ? (int)edits->ai_spawn_count : 0,
+		(edits && edits->clear_stock_objects) ? "ClearStockObjects=1\r\n" : "",
+		(unsigned int)body_crc);
+	cb_append_text(state_buf, line, line_len);
+	if (body_buf.data && body_buf.size > 0)
+		cb_append_text(state_buf, (char const *)body_buf.data, (int)body_buf.size);
+	buf_free(&body_buf);
+}
+
 static int forge_build_xbox_flg1_map(
 	char const *want_file,
 	char const *base_map_path,
@@ -6096,130 +6351,14 @@ static int forge_build_xbox_flg1_map(
 		return 0;
 	}
 
-	buf_init(&state_buf, 16384u);
-	line_len = snprintf(line, sizeof(line),
-		"[OpenCE Forge Map]\r\n"
-		"ForgeSource=UserCreated\r\n"
-		"Map Name: %s\r\n"
-		"Base Map: %s\r\n"
-		"Author: OpenCE : Faber Creator\r\n"
-		"Objects Placed: %d\r\n"
-		"AI Squads: %d\r\n"
-		"[ForgeState]\r\n",
+	cb_build_forge_state_v2_buffer(
+		&state_buf,
 		output_map_name,
 		base_stem,
-		edits ? (int)edits->placed_object_count : 0,
-		edits ? (int)edits->ai_spawn_count : 0);
-	if (line_len > 0 && state_buf.data)
-	{
-		uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
-		if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
-	}
-	if (edits)
-	{
-		for (i = 0; i < edits->default_edit_count; i++)
-		{
-			struct forge_default_object_edit const *de = &edits->default_edits[i];
-			if (!de->active)
-				continue;
-			line_len = snprintf(line, sizeof(line),
-				"DEFAULT_EDIT|%u|%d|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%s\r\n",
-				(unsigned)de->group_tag, (int)de->deleted,
-				de->orig_x, de->orig_y, de->orig_z,
-				de->new_x, de->new_y, de->new_z,
-				de->new_yaw, de->new_pitch, de->new_roll,
-				de->tag_path);
-			if (line_len > 0 && state_buf.data)
-			{
-				uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
-				if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
-			}
-		}
-		for (i = 0; i < edits->placed_object_count; i++)
-		{
-			struct forge_placed_object_entry const *po = &edits->placed_objects[i];
-			if (!po->tag_path[0] || po->x < -90000.0f)
-				continue;
-			line_len = snprintf(line, sizeof(line),
-				"OBJECT|%u|%d|0|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%d|%s\r\n",
-				(unsigned)po->group_tag,
-				(int)po->source_cache_id,
-				po->x, po->y, po->z,
-				po->yaw, po->pitch, po->roll,
-				(int)po->team_index,
-				po->tag_path);
-			if (line_len > 0 && state_buf.data)
-			{
-				uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
-				if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
-			}
-		}
-		for (i = 0; i < edits->ai_spawn_count; i++)
-		{
-			struct forge_ai_spawn_entry const *ai = &edits->ai_spawns[i];
-			if (!ai->actor_variant_path[0])
-				continue;
-			line_len = snprintf(line, sizeof(line),
-				"AI|%.4f|%.4f|%.4f|%.4f|%d|%s\r\n",
-				ai->x, ai->y, ai->z, ai->yaw,
-				(int)ai->team_designator,
-				ai->actor_variant_path);
-			if (line_len > 0 && state_buf.data)
-			{
-				uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
-				if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
-			}
-		}
-		for (i = 0; i < edits->netgame_flag_count; i++)
-		{
-			struct forge_netgame_flag_entry const *nf = &edits->netgame_flags[i];
-			if (nf->type != 15)
-				continue;
-			line_len = snprintf(line, sizeof(line),
-				"FF_SPAWN|%.4f|%.4f|%.4f|%.4f|%d|%.2f|%u|%u|%u\r\n",
-				nf->x, nf->y, nf->z, nf->yaw,
-				(int)nf->usage_id,
-				nf->ff_radius >= 1.5f ? nf->ff_radius : 6.0f,
-				(unsigned)nf->ff_trigger_cond,
-				(unsigned)nf->ff_trigger_action,
-				(unsigned)nf->ff_trigger_channel);
-			if (line_len > 0 && state_buf.data)
-			{
-				uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
-				if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
-			}
-		}
-		line_len = snprintf(line, sizeof(line),
-			"FF_CONFIG|%u|%u|%u|%u|%u|%d|%u|%u|%u|%u\r\n",
-			(unsigned)edits->ff_config.enabled,
-			(unsigned)edits->ff_config.default_submode,
-			(unsigned)edits->ff_config.faction,
-			(unsigned)edits->ff_config.difficulty,
-			(unsigned)edits->ff_config.set_limit,
-			(int)edits->ff_config.starting_lives,
-			(unsigned)edits->ff_config.wave_twists,
-			(unsigned)edits->ff_config.hvt_bosses,
-			(unsigned)edits->ff_config.bonus_style,
-			(unsigned)edits->ff_config.map_overrides_mode);
-		if (line_len > 0 && state_buf.data)
-		{
-			uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
-			if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
-		}
-		for (i = 0; i < edits->ff_trigger_count && i < FORGE_MAX_FF_TRIGGERS; i++)
-		{
-			struct forge_ff_trigger const *tr = &edits->ff_triggers[i];
-			line_len = snprintf(line, sizeof(line),
-				"FF_TRIGGER|%d|%u|%u|%u|%u|%d\r\n",
-				i, (unsigned)tr->active, (unsigned)tr->condition,
-				(unsigned)tr->action, (unsigned)tr->channel, (int)tr->param);
-			if (line_len > 0 && state_buf.data)
-			{
-				uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
-				if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
-			}
-		}
-	}
+		edits,
+		NULL,
+		NULL,
+		0);
 
 	desc_len = (uint32_t)snprintf(desc_buf, sizeof(desc_buf),
 		"OpenCE : Faber Map: %s\r\n"
@@ -6699,10 +6838,35 @@ int forge_export_scenario_map(
 
 	if (edits)
 	{
-		/* 1. Apply edits/deletions to default scenario objects */
-		for (i = 0; i < edits->default_edit_count; i++)
+		/* 1. Apply edits/deletions to default scenario objects (or zero stock blocks in Canvas Mode) */
+		if (edits->clear_stock_objects)
 		{
-			inplace_apply_default_object_edit(&out, tag_data_offset, scnr_foff, &edits->default_edits[i]);
+			static uint32_t const canvas_blk_offs[8] = {
+				(uint32_t)offsetof(struct scenario, scenery),
+				(uint32_t)offsetof(struct scenario, vehicles),
+				(uint32_t)offsetof(struct scenario, equipment),
+				(uint32_t)offsetof(struct scenario, weapons),
+				(uint32_t)offsetof(struct scenario, machines),
+				(uint32_t)offsetof(struct scenario, controls),
+				(uint32_t)offsetof(struct scenario, light_fixtures),
+				(uint32_t)offsetof(struct scenario, netgame_equipment)
+			};
+			int ci;
+			for (ci = 0; ci < 8; ci++)
+			{
+				if (scnr_foff + canvas_blk_offs[ci] + 12u <= out.size)
+				{
+					write_s32(out.data + scnr_foff + canvas_blk_offs[ci] + 0u, 0);
+					write_u32(out.data + scnr_foff + canvas_blk_offs[ci] + 4u, 0);
+				}
+			}
+		}
+		else
+		{
+			for (i = 0; i < edits->default_edit_count; i++)
+			{
+				inplace_apply_default_object_edit(&out, tag_data_offset, scnr_foff, &edits->default_edits[i]);
+			}
 		}
 
 		/* 2. Apply player spawn and netgame flag additions/replacements */
@@ -7013,160 +7177,14 @@ int forge_export_scenario_map(
 		buf_free(&s_cb_raw_media);
 		s_cb_media_patch_count = 0;
 
-		buf_init(&state_buf, 16384u);
-		line_len = snprintf(line, sizeof(line),
-			"[OpenCE Forge Map]\r\n"
-			"ForgeSource=UserCreated\r\n"
-			"Map Name: %s\r\n"
-			"Base Map: %s\r\n"
-			"Author: OpenCE : Faber Creator\r\n"
-			"Objects Placed: %d\r\n"
-			"AI Squads: %d\r\n",
+		cb_build_forge_state_v2_buffer(
+			&state_buf,
 			output_map_name,
 			base_map.map_name,
-			edits ? (int)edits->placed_object_count : 0,
-			edits ? (int)edits->ai_spawn_count : 0);
-		if (line_len > 0 && state_buf.data)
-		{
-			uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
-			if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
-		}
-		if (edits)
-		{
-			line_len = snprintf(line, sizeof(line), "[ForgeState]\r\n");
-			if (line_len > 0 && state_buf.data)
-			{
-				uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
-				if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
-			}
-			for (i = 0; i < edits->default_edit_count; i++)
-			{
-				struct forge_default_object_edit const *de = &edits->default_edits[i];
-				if (!de->active)
-					continue;
-				line_len = snprintf(line, sizeof(line),
-					"DEFAULT_EDIT|%u|%d|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%s\r\n",
-					(unsigned)de->group_tag, (int)de->deleted,
-					de->orig_x, de->orig_y, de->orig_z,
-					de->new_x, de->new_y, de->new_z,
-					de->new_yaw, de->new_pitch, de->new_roll,
-					de->tag_path);
-				if (line_len > 0 && state_buf.data)
-				{
-					uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
-					if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
-				}
-			}
-			for (i = 0; i < edits->placed_object_count; i++)
-			{
-				struct forge_placed_object_entry const *po = &edits->placed_objects[i];
-				uint32_t g = po->group_tag;
-				int baked = 0;
-				if (!po->tag_path[0] || po->x < -90000.0f)
-					continue;
-				if (g == 'mach' || g == 'lifi' || g == 'ctrl')
-					;
-				else if (g == 'scen' || po->category == _forge_object_scenery) g = 'scen';
-				else if (g == 'bipd' || po->category == _forge_object_biped) g = 'bipd';
-				else if (g == 'vehi' || po->category == _forge_object_vehicle) g = 'vehi';
-				else if (g == 'weap' || po->category == _forge_object_weapon) g = 'weap';
-				else if (g == 'eqip' || po->category == _forge_object_equipment) g = 'eqip';
-				if (src_map_find_tag_or_variant(&base_map, g, po->tag_path) >= 0)
-					baked = 1;
-				else
-				{
-					for (j = 0; j < pending_count; j++)
-					{
-						if (pending_objs[j].group_tag == g &&
-							_stricmp(pending_objs[j].tag_path, po->tag_path) == 0 &&
-							pending_objs[j].baked_tag_idx >= 0)
-						{
-							baked = 1;
-							break;
-						}
-					}
-				}
-				line_len = snprintf(line, sizeof(line),
-					"OBJECT|%u|%d|%d|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%d|%s\r\n",
-					(unsigned)po->group_tag,
-					(int)po->source_cache_id,
-					baked,
-					po->x, po->y, po->z,
-					po->yaw, po->pitch, po->roll,
-					(int)po->team_index,
-					po->tag_path);
-				if (line_len > 0 && state_buf.data)
-				{
-					uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
-					if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
-				}
-			}
-			for (i = 0; i < edits->ai_spawn_count; i++)
-			{
-				struct forge_ai_spawn_entry const *ai = &edits->ai_spawns[i];
-				if (!ai->actor_variant_path[0])
-					continue;
-				line_len = snprintf(line, sizeof(line),
-					"AI|%.4f|%.4f|%.4f|%.4f|%d|%s\r\n",
-					ai->x, ai->y, ai->z, ai->yaw,
-					(int)ai->team_designator,
-					ai->actor_variant_path);
-				if (line_len > 0 && state_buf.data)
-				{
-					uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
-					if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
-				}
-			}
-			for (i = 0; i < edits->netgame_flag_count; i++)
-			{
-				struct forge_netgame_flag_entry const *nf = &edits->netgame_flags[i];
-				if (nf->type != 15)
-					continue;
-				line_len = snprintf(line, sizeof(line),
-					"FF_SPAWN|%.4f|%.4f|%.4f|%.4f|%d|%.2f|%u|%u|%u\r\n",
-					nf->x, nf->y, nf->z, nf->yaw,
-					(int)nf->usage_id,
-					nf->ff_radius >= 1.5f ? nf->ff_radius : 6.0f,
-					(unsigned)nf->ff_trigger_cond,
-					(unsigned)nf->ff_trigger_action,
-					(unsigned)nf->ff_trigger_channel);
-				if (line_len > 0 && state_buf.data)
-				{
-					uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
-					if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
-				}
-			}
-			line_len = snprintf(line, sizeof(line),
-				"FF_CONFIG|%u|%u|%u|%u|%u|%d|%u|%u|%u|%u\r\n",
-				(unsigned)edits->ff_config.enabled,
-				(unsigned)edits->ff_config.default_submode,
-				(unsigned)edits->ff_config.faction,
-				(unsigned)edits->ff_config.difficulty,
-				(unsigned)edits->ff_config.set_limit,
-				(int)edits->ff_config.starting_lives,
-				(unsigned)edits->ff_config.wave_twists,
-				(unsigned)edits->ff_config.hvt_bosses,
-				(unsigned)edits->ff_config.bonus_style,
-				(unsigned)edits->ff_config.map_overrides_mode);
-			if (line_len > 0 && state_buf.data)
-			{
-				uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
-				if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
-			}
-			for (i = 0; i < edits->ff_trigger_count && i < FORGE_MAX_FF_TRIGGERS; i++)
-			{
-				struct forge_ff_trigger const *tr = &edits->ff_triggers[i];
-				line_len = snprintf(line, sizeof(line),
-					"FF_TRIGGER|%d|%u|%u|%u|%u|%d\r\n",
-					i, (unsigned)tr->active, (unsigned)tr->condition,
-					(unsigned)tr->action, (unsigned)tr->channel, (int)tr->param);
-				if (line_len > 0 && state_buf.data)
-				{
-					uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
-					if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
-				}
-			}
-		}
+			edits,
+			&base_map,
+			pending_objs,
+			pending_count);
 
 		desc_len = (uint32_t)snprintf(desc_buf, sizeof(desc_buf),
 			"OpenCE : Faber Map: %s\r\n"

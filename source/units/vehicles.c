@@ -1518,6 +1518,10 @@ static void update_human_plane_physics(
 		throttle = throttle*throttle;
 
 		factor = !TEST_FLAG(vehicle->vehicle.flags, 2) ? (TEST_FLAG(vehicle->vehicle.flags, 3) ? 1.0f : 0.75f) : 0.25f;
+		{
+			extern float forge_flyable_lift(long vehicle_index, float stock_factor);
+			factor = forge_flyable_lift(vehicle_index, factor);
+		}
 		factor *= 1.0f-throttle;
 		interpolate_scalar(&vehicle->vehicle.hover, factor*vehicle->unit.seat_power[0], 0.05f);
 
@@ -2658,6 +2662,10 @@ boolean vehicle_update(
 			break;
 		case _vehicle_type_human_plane:
 			update_human_plane_physics(vehicle_index, powered_mass_points, mass_points);
+			{
+				extern void forge_flyable_sweep(long vehicle_index);
+				forge_flyable_sweep(vehicle_index);
+			}
 			break;
 		case _vehicle_type_alien_scout:
 			update_alien_scout_physics(vehicle_index, steering_angle, powered_mass_points, mass_points);

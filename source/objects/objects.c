@@ -4273,11 +4273,13 @@ long object_new_from_scenario(
 
 	/* port: a palette entry the scenario has (a map's index; retail's are
 	all NONE or in range) */
+	extern int forge_should_skip_scenario_object(void const *scenario_object, void const *palette);
 	if (VALID_INDEX(scenario_object->palette_entry_index, palette->count) &&
 		(
 			!object_globals->initial_placement ||
 			!TEST_FLAG(scenario_object->placement_flags, _scenario_object_placement_not_automatic_bit)
-		))
+		) &&
+		!forge_should_skip_scenario_object(scenario_object, palette))
 	{
 		if (scenario_object->name_index==NONE ||
 			object_name_list_lookup(scenario_object->name_index)==NONE)

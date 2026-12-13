@@ -10123,6 +10123,11 @@ static void game_engine_update_item_spawn(
 				/* port: the map's weapons swapped for the host's Tag
 				Injector multiplayer profile's (tag_multiplayer.c) */
 				definition_index = tag_multiplayer_netgame_item(equipment_index, definition_index);
+				{
+					extern int forge_should_skip_netgame_equipment_spawn(short equipment_index, long definition_index, void const *position);
+					if (forge_should_skip_netgame_equipment_spawn(equipment_index, definition_index, &equipment->position))
+						continue;
+				}
 
 				/* port: the gametype's no weapons on the map */
 				if (definition_index != NONE && game_variant_options_get()->no_map_weapons &&

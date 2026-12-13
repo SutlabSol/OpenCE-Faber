@@ -126,6 +126,7 @@ symbols in this file:
 #include "held_weapon_lighting.h" /* port: port/linux/game/held_weapon_lighting.c */
 #include "modern_shadows.h" /* port: receiver-specific shadow maps */
 #include "view_fov.h" /* port: port/linux/game/view_fov.c */
+#include "halo_firefight.h" /* port: port/linux/include/halo_firefight.h */
 
 extern boolean faber_armor_visor_shader_is_active(void const *shader_ptr);
 extern void faber_armor_visor_shader_tint(
@@ -2138,6 +2139,17 @@ void _rasterizer_model_draw(
 						&perpendicular,
 						&parallel);
 				}
+
+				/* port: client-side FaberOnline weapon/armor skin & visor shader pass (purely visual) */
+				firefight_cosmetics_apply_model_skin(
+					local_parameters->unique_identifier,
+					TEST_FLAG(local_parameters->geometry_flags, _rasterizer_geometry_first_person_bit),
+					shader_model->model.change_color_source,
+					(boolean)(shader_model->model.reflection_cube_map.index != NONE),
+					&diffuse_change_color,
+					&self_illumination_color,
+					&perpendicular,
+					&parallel);
 
 				vertex_constants[0].n[0] = shader_model->model.detail_map_scale;
 				vertex_constants[0].n[1] = shader_model->model.detail_map_scale*

@@ -93,6 +93,7 @@ enum
 	_object_has_collision_model_bit,
 	_object_force_baseline_update_bit,
 	_object_has_been_updated_from_network_bit,
+	_object_forge_phased_bit,
 	NUMBER_OF_OBJECT_DATA_FLAGS,
 };
 

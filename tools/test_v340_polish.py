@@ -302,7 +302,7 @@ def test_v345_bug_sweep_and_build_number_fixes() -> None:
 
     sys.path.insert(0, str(ROOT / "tools"))
     import embed_assets  # noqa: E402
-    assert embed_assets._default_faber_build_number() == "30500"
+    assert embed_assets._default_faber_build_number() == "30801"
     assert any(p.name == "forge_engine.h" for p in embed_assets.hud_configure_inputs())
 
     comm_c = _read("port/linux/game/community.c")

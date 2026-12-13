@@ -115,6 +115,7 @@ symbols in this file:
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
 #include "network_chat.h" /* port: port/linux/game/network_chat.c */
 #include "campaign_score.h" /* port: port/linux/game/campaign_score.c */
+#include "halo_firefight.h" /* port: port/linux/game/firefight_hud.c */
 #include "network_votekick.h" /* port: port/linux/game/network_votekick.c */
 #include "spv3_coop.h" /* port: port/linux/game/spv3_coop.h */
 #include "text/font_group.h"
@@ -1654,6 +1655,9 @@ void hud_draw_screen(
 				hud_show_action_response(player_index);
 			hud_play_unit_sounds(player, FALSE);
 		}
+		if (!cinematic_in_progress())
+			firefight_hud_draw_armor_fx();
+
 		/* port: the campaign's score and time at the bottom right
 		(game.campaign_score: port/linux/game/campaign_score.c), and the
 		skulls on, their icons, above it (port/linux/game/skulls.c) */

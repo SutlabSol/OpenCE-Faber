@@ -28,6 +28,7 @@ Halo 1 CE-styled Firefight HUD module:
 #include "interface/interface.h"
 #include "math/real_math.h"
 #include "objects/objects.h"
+#include "physics/collisions.h"
 #include "rasterizer/rasterizer.h"
 #include "render/render.h"
 #include "render/render_camera_projection.h"
@@ -4036,7 +4037,7 @@ void firefight_draw_visor_accent_strip(
 	short sx0, sx1, sy0, sy1, band;
 	pixel32 hi_c, lo_c;
 
-	if (w < 24 || h < 8 || alpha <= 0.01f)
+	if (w < 24 || h < 8 || alpha <= 0.01f || !firefight_stats_visors_enabled())
 		return;
 	vs = faber_armor_visor_style_get(visor_style);
 	if (!vs)
@@ -4281,6 +4282,530 @@ void firefight_hud_draw_pgcr_extras(
 				bar_label, bx0 + 4.0f, bx1 - 4.0f, by0 + 1.5f,
 				0.48f, _ff_text_center, &white);
 		}
+	}
+}
+
+/* ---------- Client-Side Mythic Armor Effects (FX_ID:0..15) */
+
+enum ff_armor_fx_style
+{
+	_ff_fx_none = 0,
+	_ff_fx_aura,
+	_ff_fx_mist,
+	_ff_fx_sparks,
+	_ff_fx_flame,
+	_ff_fx_ring,
+	_ff_fx_spore,
+	_ff_fx_confetti,
+	_ff_fx_lightning
+};
+
+struct ff_armor_fx_spec
+{
+	short anchor; /* 0=none, 1=spine, 2=head, 3=aura */
+	short style;
+	unsigned char hi_r, hi_g, hi_b;
+	unsigned char lo_r, lo_g, lo_b;
+};
+
+static struct ff_armor_fx_spec const k_ff_armor_fx_specs[16] =
+{
+	{ 0, _ff_fx_none,      100, 116, 139,  30,  41,  59 },
+	{ 1, _ff_fx_aura,       56, 189, 248,   3, 105, 161 },
+	{ 2, _ff_fx_mist,      186, 230, 253,   2, 132, 199 },
+	{ 1, _ff_fx_sparks,    250, 204,  21, 180,  83,   9 },
+	{ 2, _ff_fx_flame,     168,  85, 247,  76,  29, 149 },
+	{ 1, _ff_fx_ring,       34, 197,  94,  20,  83,  45 },
+	{ 1, _ff_fx_sparks,    251, 146,  60, 154,  52,  18 },
+	{ 3, _ff_fx_mist,      224, 242, 254,  14, 165, 233 },
+	{ 1, _ff_fx_spore,     163, 230,  53,  54,  83,  20 },
+	{ 2, _ff_fx_confetti,  244, 114, 182, 253, 224,  71 },
+	{ 2, _ff_fx_flame,     251, 146,  60, 220,  38,  38 },
+	{ 2, _ff_fx_ring,      103, 232, 249,  37,  99, 235 },
+	{ 1, _ff_fx_lightning,  56, 189, 248,  99, 102, 241 },
+	{ 2, _ff_fx_flame,      96, 165, 250,  29,  78, 216 },
+	{ 2, _ff_fx_ring,      103, 232, 249, 129, 140, 248 },
+	{ 3, _ff_fx_lightning, 244, 114, 182,  56, 189, 248 }
+};
+
+static struct bitmap_data s_fx_glow_bitmap;
+static IDirect3DDevice8 *s_fx_glow_device = NULL;
+
+static struct bitmap_data *ff_get_armor_fx_glow_bitmap(void)
+{
+	pixel32 pixels[64 * 64];
+	D3DLOCKED_RECT locked_rect;
+	int y, x;
+
+	if (!global_d3d_device)
+		return NULL;
+	if (s_fx_glow_device != global_d3d_device)
+	{
+		if (s_fx_glow_bitmap.hardware_format)
+			IDirect3DTexture8_Release((IDirect3DTexture8 *)s_fx_glow_bitmap.hardware_format);
+		csmemset(&s_fx_glow_bitmap, 0, sizeof(s_fx_glow_bitmap));
+		s_fx_glow_device = global_d3d_device;
+	}
+	if (s_fx_glow_bitmap.hardware_format)
+		return &s_fx_glow_bitmap;
+
+	csmemset(&s_fx_glow_bitmap, 0, sizeof(s_fx_glow_bitmap));
+	s_fx_glow_bitmap.signature = 'bitm';
+	s_fx_glow_bitmap.width = 64;
+	s_fx_glow_bitmap.height = 64;
+	s_fx_glow_bitmap.depth = 1;
+	s_fx_glow_bitmap.type = 0;
+	s_fx_glow_bitmap.format = 11; /* _bitmap_format_a8r8g8b8 */
+	s_fx_glow_bitmap.flags = 1;
+	s_fx_glow_bitmap.mipmap_count = 0;
+	s_fx_glow_bitmap.pixels_offset = 0;
+	s_fx_glow_bitmap.pixels_size = 64 * 64 * 4;
+	s_fx_glow_bitmap.tag_index = NONE;
+	s_fx_glow_bitmap.cache_block_index = NONE;
+
+	if (IDirect3DDevice8_CreateTexture(
+			global_d3d_device, 64, 64, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED,
+			(IDirect3DTexture8 **)&s_fx_glow_bitmap.hardware_format) < 0)
+	{
+		s_fx_glow_bitmap.hardware_format = NULL;
+		return NULL;
+	}
+
+	for (y = 0; y < 64; y++)
+	{
+		real dy = (((real)y + 0.5f) / 32.0f) - 1.0f;
+		for (x = 0; x < 64; x++)
+		{
+			real dx = (((real)x + 0.5f) / 32.0f) - 1.0f;
+			real r = square_root(dx * dx + dy * dy);
+			real g = (r < 1.0f) ? (1.0f - r) : 0.0f;
+			unsigned int a = (unsigned int)(g * g * 255.0f + 0.5f);
+			if (a > 255u) a = 255u;
+			pixels[y * 64 + x] = ((pixel32)a << 24) | 0x00FFFFFFUL;
+		}
+	}
+
+	csmemset(&locked_rect, 0, sizeof(locked_rect));
+	if (IDirect3DTexture8_LockRect(
+			(IDirect3DTexture8 *)s_fx_glow_bitmap.hardware_format,
+			0, &locked_rect, NULL, D3DLOCK_NOOVERWRITE) >= 0 && locked_rect.pBits)
+	{
+		rasterizer_xbox_bitmap_swizzle2d_long(locked_rect.pBits, pixels, 64, 64);
+		IDirect3DTexture8_UnlockRect((IDirect3DTexture8 *)s_fx_glow_bitmap.hardware_format, 0);
+	}
+	return &s_fx_glow_bitmap;
+}
+
+void firefight_hud_draw_armor_fx(void)
+{
+	extern boolean cinematic_in_progress(void);
+	short local_fx_id;
+	struct bitmap_data *glow;
+	struct data_iterator pit;
+	struct player_datum *pd;
+	unsigned long now_ms;
+	real t_sec, vw, vh;
+	short vx0, vy0, vx1, vy1;
+
+	if (!global_d3d_device || !player_data || !firefight_stats_armor_fx_enabled() || cinematic_in_progress())
+		return;
+
+	local_fx_id = firefight_stats_get_armor_fx();
+	glow = ff_get_armor_fx_glow_bitmap();
+	if (!glow || !glow->hardware_format)
+		return;
+
+	vx0 = render.camera.viewport_bounds.x0;
+	vy0 = render.camera.viewport_bounds.y0;
+	vx1 = render.camera.viewport_bounds.x1;
+	vy1 = render.camera.viewport_bounds.y1;
+	vw = (real)(vx1 - vx0);
+	vh = (real)(vy1 - vy0);
+	if (vw <= 1.0f || vh <= 1.0f)
+		return;
+
+	now_ms = system_milliseconds();
+	t_sec = (real)(now_ms % 600000UL) * 0.001f;
+
+	data_iterator_new(&pit, player_data);
+	while ((pd = (struct player_datum *)data_iterator_next(&pit)) != NULL)
+	{
+		short fx_id;
+		struct ff_armor_fx_spec const *spec;
+		struct unit_datum *ud;
+		real_point3d origin, anchor;
+		struct collision_result col;
+		real dist;
+		int i, pcount = 14;
+
+		if (pd->quit_out_of_game || pd->unit_index == NONE)
+			continue;
+		fx_id = (pd->local_player_index != NONE)
+			? local_fx_id
+			: faber_armor_get_peer_armor_fx(pd->name);
+		if (fx_id <= 0 || fx_id >= FABER_ARMOR_FX_COUNT)
+			continue;
+
+		ud = (struct unit_datum *)object_try_and_get_and_verify_type(pd->unit_index, _object_mask_unit);
+		if (!ud || TEST_FLAG(ud->object.damage_flags, _object_dead_bit))
+			continue;
+
+		spec = &k_ff_armor_fx_specs[fx_id];
+		object_get_origin(pd->unit_index, &origin);
+		anchor = origin;
+		anchor.z += (spec->anchor == 2) ? 0.58f : ((spec->anchor == 3) ? 0.42f : 0.36f);
+
+		dist = distance3d(&render.camera.position, &anchor);
+		if (dist < 0.45f || dist > 45.0f)
+			continue;
+
+		if (collision_test_line(_collision_test_for_line_of_sight_flags, &render.camera.position, &anchor, pd->unit_index, &col) &&
+			col.t < 0.92f)
+		{
+			continue;
+		}
+
+		for (i = 0; i < pcount; i++)
+		{
+			real phase = t_sec * 1.65f + (real)i * 0.4487989f;
+			real cyc = phase - (real)(int)phase;
+			real ang = phase * 2.1f + (real)i * 1.0471975f;
+			real_point3d wp = anchor;
+			real_point3d vp;
+			real_point2d sp;
+			real sz_px, mix;
+			unsigned char r, g, b, a;
+			pixel32 col_argb;
+			rectangle2d dst;
+
+			if (spec->style == _ff_fx_flame)
+			{
+				real rad = 0.08f * (1.0f - cyc * 0.55f);
+				wp.x += (real)cos((double)ang) * rad;
+				wp.y += (real)sin((double)ang) * rad;
+				wp.z += cyc * 0.24f - 0.04f;
+			}
+			else if (spec->style == _ff_fx_ring)
+			{
+				real rad = 0.21f;
+				wp.x += (real)cos((double)ang) * rad;
+				wp.y += (real)sin((double)ang) * rad;
+				wp.z += (real)sin((double)(t_sec * 2.4f + (real)i * 0.4f)) * 0.03f;
+			}
+			else if (spec->style == _ff_fx_lightning)
+			{
+				real rad = 0.16f + 0.08f * (real)sin((double)(phase * 7.3f));
+				wp.x += (real)cos((double)(ang * 2.7f)) * rad;
+				wp.y += (real)sin((double)(ang * 2.7f)) * rad;
+				wp.z += ((real)((i % 5) - 2)) * 0.08f;
+			}
+			else if (spec->style == _ff_fx_confetti)
+			{
+				real rad = 0.18f * cyc + 0.06f;
+				wp.x += (real)cos((double)ang) * rad;
+				wp.y += (real)sin((double)ang) * rad;
+				wp.z += 0.22f - cyc * 0.36f;
+			}
+			else if (spec->style == _ff_fx_spore)
+			{
+				real rad = 0.22f + 0.08f * (real)sin((double)phase);
+				wp.x += (real)cos((double)(ang * 0.7f)) * rad;
+				wp.y += (real)sin((double)(ang * 0.7f)) * rad;
+				wp.z += (cyc - 0.5f) * 0.28f;
+			}
+			else
+			{
+				real rad = 0.15f + 0.07f * cyc;
+				wp.x += (real)cos((double)ang) * rad;
+				wp.y += (real)sin((double)ang) * rad;
+				wp.z += (cyc - 0.35f) * 0.24f;
+			}
+
+			matrix4x3_transform_point(&render.frustum.world_to_view, &wp, &vp);
+			if (!render_camera_view_to_screen(&render.camera, &render.frustum, &vp, &sp))
+				continue;
+
+			sz_px = (vh * 0.14f) / (dist > 0.6f ? dist : 0.6f);
+			if (spec->style == _ff_fx_flame) sz_px *= 1.25f;
+			else if (spec->style == _ff_fx_ring) sz_px *= 0.85f;
+			if (sz_px < 4.0f) sz_px = 4.0f;
+			if (sz_px > 42.0f) sz_px = 42.0f;
+
+			dst.x0 = (short)(sp.x - sz_px * 0.5f);
+			dst.y0 = (short)(sp.y - sz_px * 0.5f);
+			dst.x1 = (short)(sp.x + sz_px * 0.5f);
+			dst.y1 = (short)(sp.y + sz_px * 0.5f);
+			if (dst.x1 <= vx0 || dst.x0 >= vx1 || dst.y1 <= vy0 || dst.y0 >= vy1)
+				continue;
+
+			mix = (i & 1) ? 0.75f : 0.25f;
+			if (spec->style == _ff_fx_confetti)
+			{
+				static unsigned char const k_conf[4][3] =
+				{
+					{ 244, 114, 182 }, { 253, 224, 71 }, { 56, 189, 248 }, { 52, 211, 153 }
+				};
+				r = k_conf[i & 3][0];
+				g = k_conf[i & 3][1];
+				b = k_conf[i & 3][2];
+			}
+			else
+			{
+				r = (unsigned char)((real)spec->lo_r + ((real)spec->hi_r - (real)spec->lo_r) * mix);
+				g = (unsigned char)((real)spec->lo_g + ((real)spec->hi_g - (real)spec->lo_g) * mix);
+				b = (unsigned char)((real)spec->lo_b + ((real)spec->hi_b - (real)spec->lo_b) * mix);
+			}
+			a = (unsigned char)(140.0f + 90.0f * (1.0f - cyc));
+			col_argb = ((pixel32)a << 24) | ((pixel32)r << 16) | ((pixel32)g << 8) | (pixel32)b;
+			draw_bitmap_in_rect(glow, &dst, NULL, NULL, col_argb, NULL, TRUE);
+		}
+	}
+}
+
+/* ---------- Client-Side Weapon Skins, Armor Skins & Visor Shader Pass (v4.4.0) */
+
+struct ff_skin_spec
+{
+	short pattern; /* 0=stock, 1=matte, 2=camo, 3=alloy, 4=stripe, 5=hazard, 6=circuit, 7=mythic */
+	unsigned char hi_r, hi_g, hi_b;
+	unsigned char lo_r, lo_g, lo_b;
+	unsigned char sp_r, sp_g, sp_b;
+};
+
+static struct ff_skin_spec const k_ff_visor_specs[16] = {
+	{ 0, 250, 204,  21, 133,  77,  14, 254, 240, 138 },
+	{ 3, 226, 232, 240,  71,  85, 105, 248, 250, 252 },
+	{ 1, 132, 169, 108,  54,  77,  41, 163, 190, 140 },
+	{ 3,  59, 130, 246,  30,  58, 138, 147, 197, 253 },
+	{ 1,  71,  85, 105,   9,  13,  22, 148, 163, 184 },
+	{ 3, 239,  68,  68, 127,  29,  29, 252, 165, 165 },
+	{ 3,  34, 197,  94,  20,  83,  45, 134, 239, 172 },
+	{ 6,  34, 211, 238,  14, 116, 144, 165, 243, 252 },
+	{ 3, 168,  85, 247,  76,  29, 149, 216, 180, 254 },
+	{ 3, 251, 146,  60, 124,  45,  18, 253, 186, 116 },
+	{ 3, 248, 250, 252, 100, 116, 139, 255, 255, 255 },
+	{ 5, 163, 230,  53,  54,  83,  20, 217, 249, 157 },
+	{ 6,  96, 165, 250,  29,  78, 216, 191, 219, 254 },
+	{ 6, 253, 224,  71, 234,  88,  12, 254, 249, 195 },
+	{ 6, 103, 232, 249,  99, 102, 241, 224, 242, 254 },
+	{ 7, 244, 114, 182,  56, 189, 248, 253, 224,  71 }
+};
+
+static struct ff_skin_spec const k_ff_weapon_skins[16] = {
+	{ 0, 148, 163, 184,  51,  65,  85, 203, 213, 225 },
+	{ 1, 132, 169, 108,  54,  77,  41, 163, 190, 140 },
+	{ 2, 214, 180, 124, 120,  88,  48, 238, 214, 168 },
+	{ 1, 100, 116, 139,  15,  23,  42, 148, 163, 184 },
+	{ 3, 203, 213, 225,  71,  85, 105, 248, 250, 252 },
+	{ 2, 234,  88,  12, 124,  45,  18, 251, 146,  60 },
+	{ 4, 226, 232, 240,  56, 189, 248, 240, 249, 255 },
+	{ 3, 168,  85, 247,  59,   7, 100, 216, 180, 254 },
+	{ 6,  56, 189, 248,  12,  74, 110, 125, 211, 252 },
+	{ 5, 163, 230,  53,  54,  83,  20, 190, 242, 100 },
+	{ 5, 239,  68,  68, 127,  29,  29, 250, 204,  21 },
+	{ 3, 250, 204,  21, 133,  77,  14, 254, 240, 138 },
+	{ 6, 245, 158,  11,  69,  26,   3, 103, 232, 249 },
+	{ 1,  99, 102, 241,  17,  24,  39, 165, 180, 252 },
+	{ 6, 103, 232, 249,  49,  46, 129, 224, 242, 254 },
+	{ 7, 244, 114, 182,  14, 116, 144, 253, 224,  71 }
+};
+
+static struct ff_skin_spec const k_ff_armor_skins[16] = {
+	{ 0, 148, 163, 184,  51,  65,  85, 203, 213, 225 },
+	{ 1, 101, 138,  76,  38,  56,  28, 163, 190, 140 },
+	{ 2, 226, 232, 240, 100, 116, 139, 255, 255, 255 },
+	{ 3,  59, 130, 246,  30,  58, 138, 147, 197, 253 },
+	{ 3, 203, 213, 225,  51,  65,  85, 248, 250, 252 },
+	{ 2, 217, 119,   6, 120,  53,  15, 253, 186, 116 },
+	{ 4, 186, 230, 253,  30,  64, 175, 240, 249, 255 },
+	{ 3, 168,  85, 247,  76,  29, 149, 233, 213, 255 },
+	{ 2,  34, 197,  94,  20,  83,  45, 134, 239, 172 },
+	{ 5, 163, 230,  53,  63,  98,  18, 217, 249, 157 },
+	{ 4, 239,  68,  68, 127,  29,  29, 252, 165, 165 },
+	{ 1,  71,  85, 105,   9,  13,  22, 148, 163, 184 },
+	{ 3, 250, 204,  21, 113,  63,  18, 254, 249, 195 },
+	{ 6,  96, 165, 250,  30,  58, 138, 191, 219, 254 },
+	{ 6, 103, 232, 249,  49,  46, 129, 224, 242, 254 },
+	{ 7, 244, 114, 182,  56, 189, 248, 253, 224,  71 }
+};
+
+static boolean s_fp_hands_draw = FALSE;
+
+static real ff_clamp01(real v)
+{
+	if (v < 0.0f) return 0.0f;
+	if (v > 1.0f) return 1.0f;
+	return v;
+}
+
+void firefight_cosmetics_set_fp_hands_draw(boolean drawing_hands)
+{
+	s_fp_hands_draw = drawing_hands ? TRUE : FALSE;
+}
+
+void firefight_cosmetics_apply_model_skin(
+	long unique_identifier,
+	boolean is_first_person,
+	short change_color_source,
+	boolean has_reflection_cube,
+	void *diffuse_change_color_rgb,
+	void *self_illumination_rgb,
+	void *perpendicular_argb,
+	void *parallel_argb)
+{
+	real_rgb_color *diff = (real_rgb_color *)diffuse_change_color_rgb;
+	real_rgb_color *self_illum = (real_rgb_color *)self_illumination_rgb;
+	real_argb_color *perp = (real_argb_color *)perpendicular_argb;
+	real_argb_color *para = (real_argb_color *)parallel_argb;
+	struct ff_skin_spec const *spec = NULL;
+	real hi_r, hi_g, hi_b, lo_r, lo_g, lo_b, sp_r, sp_g, sp_b;
+	real w_diff = 0.0f, w_spec = 0.0f, glow = 0.0f;
+	boolean is_visor = FALSE;
+
+	if (!diff || !self_illum || !perp || !para)
+		return;
+
+	if (is_first_person)
+	{
+		if (!s_fp_hands_draw)
+		{
+			short ws = firefight_stats_get_weapon_skin();
+			if (ws > 0 && ws < 16 && firefight_stats_weapon_skins_enabled())
+				spec = &k_ff_weapon_skins[ws];
+		}
+		else
+		{
+			short as = firefight_stats_get_armor_skin();
+			if (as > 0 && as < 16 && firefight_stats_armor_skins_enabled())
+				spec = &k_ff_armor_skins[as];
+		}
+	}
+	else if (unique_identifier != NONE && player_data)
+	{
+		struct data_iterator pit;
+		struct player_datum *pd;
+		long local_unit = NONE;
+		long local_wpn = NONE;
+
+		data_iterator_new(&pit, player_data);
+		while ((pd = (struct player_datum *)data_iterator_next(&pit)) != NULL)
+		{
+			if (pd->local_player_index == 0 && pd->unit_index != NONE)
+			{
+				struct unit_datum *ud = (struct unit_datum *)object_try_and_get_and_verify_type(
+					pd->unit_index, _object_mask_unit);
+				local_unit = pd->unit_index;
+				if (ud && ud->unit.current_weapon_index >= 0 &&
+					ud->unit.current_weapon_index < MAXIMUM_WEAPONS_PER_UNIT)
+				{
+					local_wpn = ud->unit.weapon_object_indices[ud->unit.current_weapon_index];
+				}
+				break;
+			}
+		}
+
+		if (unique_identifier == local_unit && local_unit != NONE)
+		{
+			if (has_reflection_cube && change_color_source == 0)
+			{
+				short vs = firefight_stats_get_visor_style();
+				if (vs > 0 && vs < 16 && firefight_stats_visors_enabled())
+				{
+					spec = &k_ff_visor_specs[vs];
+					is_visor = TRUE;
+				}
+			}
+			else
+			{
+				short as = firefight_stats_get_armor_skin();
+				if (as > 0 && as < 16 && firefight_stats_armor_skins_enabled())
+					spec = &k_ff_armor_skins[as];
+			}
+		}
+		else if (unique_identifier == local_wpn && local_wpn != NONE)
+		{
+			short ws = firefight_stats_get_weapon_skin();
+			if (ws > 0 && ws < 16 && firefight_stats_weapon_skins_enabled())
+				spec = &k_ff_weapon_skins[ws];
+		}
+	}
+
+	if (!spec)
+		return;
+
+	hi_r = (real)spec->hi_r * (1.0f / 255.0f);
+	hi_g = (real)spec->hi_g * (1.0f / 255.0f);
+	hi_b = (real)spec->hi_b * (1.0f / 255.0f);
+	lo_r = (real)spec->lo_r * (1.0f / 255.0f);
+	lo_g = (real)spec->lo_g * (1.0f / 255.0f);
+	lo_b = (real)spec->lo_b * (1.0f / 255.0f);
+	sp_r = (real)spec->sp_r * (1.0f / 255.0f);
+	sp_g = (real)spec->sp_g * (1.0f / 255.0f);
+	sp_b = (real)spec->sp_b * (1.0f / 255.0f);
+
+	if (spec->pattern == 7)
+	{
+		real ph = (real)(system_milliseconds() % 60000UL) * 0.0022f;
+		real s_mix = 0.5f + 0.5f * (real)sin((double)ph);
+		hi_r = ff_clamp01(hi_r * (1.0f - s_mix) + sp_r * s_mix);
+		hi_g = ff_clamp01(hi_g * (1.0f - s_mix) + lo_g * s_mix);
+		hi_b = ff_clamp01(hi_b * (1.0f - s_mix) + lo_b * s_mix);
+	}
+
+	if (is_visor)
+	{
+		w_diff = 0.0f;
+		w_spec = 0.85f;
+		glow = (spec->pattern >= 6) ? 0.14f : 0.04f;
+	}
+	else if (spec->pattern == 1)
+	{
+		w_diff = 0.62f; w_spec = 0.30f; glow = 0.0f;
+	}
+	else if (spec->pattern == 3)
+	{
+		w_diff = 0.52f; w_spec = 0.78f; glow = 0.02f;
+	}
+	else if (spec->pattern >= 6)
+	{
+		real pulse = 0.55f + 0.45f * (real)sin((double)(system_milliseconds() % 60000UL) * 0.0035);
+		w_diff = 0.58f; w_spec = 0.82f; glow = 0.12f * pulse;
+	}
+	else
+	{
+		w_diff = 0.58f; w_spec = 0.55f; glow = (spec->pattern == 5) ? 0.06f : 0.0f;
+	}
+
+	if (w_diff > 0.0f && (change_color_source > 0 || is_first_person))
+	{
+		real dr = hi_r * 0.72f + lo_r * 0.28f;
+		real dg = hi_g * 0.72f + lo_g * 0.28f;
+		real db = hi_b * 0.72f + lo_b * 0.28f;
+		diff->red   = ff_clamp01(diff->red   * (1.0f - w_diff) + dr * w_diff);
+		diff->green = ff_clamp01(diff->green * (1.0f - w_diff) + dg * w_diff);
+		diff->blue  = ff_clamp01(diff->blue  * (1.0f - w_diff) + db * w_diff);
+	}
+
+	if (has_reflection_cube && w_spec > 0.0f)
+	{
+		perp->red   = ff_clamp01(perp->red   * (1.0f - w_spec) + hi_r * w_spec);
+		perp->green = ff_clamp01(perp->green * (1.0f - w_spec) + hi_g * w_spec);
+		perp->blue  = ff_clamp01(perp->blue  * (1.0f - w_spec) + hi_b * w_spec);
+		para->red   = ff_clamp01(para->red   * (1.0f - w_spec) + sp_r * w_spec);
+		para->green = ff_clamp01(para->green * (1.0f - w_spec) + sp_g * w_spec);
+		para->blue  = ff_clamp01(para->blue  * (1.0f - w_spec) + sp_b * w_spec);
+		if (spec->pattern == 3 || is_visor)
+		{
+			perp->alpha = ff_clamp01(perp->alpha * 1.15f + 0.08f);
+			para->alpha = ff_clamp01(para->alpha * 1.15f + 0.08f);
+		}
+	}
+
+	if (glow > 0.0f)
+	{
+		self_illum->red   = ff_clamp01(self_illum->red   + sp_r * glow);
+		self_illum->green = ff_clamp01(self_illum->green + sp_g * glow);
+		self_illum->blue  = ff_clamp01(self_illum->blue  + sp_b * glow);
 	}
 }
 

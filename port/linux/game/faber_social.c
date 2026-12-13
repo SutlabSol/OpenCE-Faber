@@ -485,6 +485,7 @@ static void parse_armor_obj(char const *obj_s, char const *obj_e, struct faber_a
 	if (j_long(obj_s, obj_e, "secondary_color", &v)) ar->secondary_color = (byte)PIN(v, 0, 17);
 	if (j_long(obj_s, obj_e, "visor_color", &v)) ar->visor_color = (byte)PIN(v, 0, 17);
 	if (j_long(obj_s, obj_e, "visor_style", &v)) ar->visor_style = (byte)PIN(v, 0, FABER_VISOR_STYLE_COUNT - 1);
+	if (j_long(obj_s, obj_e, "armor_fx", &v)) ar->armor_fx = (byte)PIN(v, 0, FABER_ARMOR_FX_COUNT - 1);
 	reg = strstr(obj_s, "\"regions\"");
 	if (reg && reg < obj_e)
 	{
@@ -1045,12 +1046,12 @@ static void send_heartbeat_now(void)
 		"\"status\":\"%s\",\"activity\":\"%s\",\"players_cur\":%d,\"players_max\":%d,\"join_address\":\"%s\",\"country_idx\":%d,\"clan_tag\":\"%s\","
 		"\"emblem\":{\"fg\":%d,\"bg\":%d,\"toggle\":%d,\"c1\":%d,\"c2\":%d,\"c3\":%d,\"nameplate\":%d},"
 		"\"armor_loadout\":{\"species\":%d,\"elite_preset\":%d,\"spartan_preset\":%d,"
-		"\"primary_color\":%d,\"secondary_color\":%d,\"visor_color\":%d,\"visor_style\":%d,\"regions\":[%d,%d,%d,%d,%d,%d,%d,%d]}}",
+		"\"primary_color\":%d,\"secondary_color\":%d,\"visor_color\":%d,\"visor_style\":%d,\"armor_fx\":%d,\"regions\":[%d,%d,%d,%d,%d,%d,%d,%d]}}",
 		pid, e_gt, fc, st_wire, e_act, (int)cur, (int)maxp, e_jaddr, (int)cidx, e_clan,
 		(int)emb.foreground, (int)emb.background, emb.secondary_layer ? 1 : 0,
 		(int)emb.primary_color, (int)emb.secondary_color, (int)emb.background_color, (int)emb.nameplate,
 		(int)lo.species, (int)lo.elite_preset, (int)lo.spartan_preset,
-		(int)lo.primary_color, (int)lo.secondary_color, (int)lo.visor_color, (int)lo.visor_style,
+		(int)lo.primary_color, (int)lo.secondary_color, (int)lo.visor_color, (int)lo.visor_style, (int)lo.armor_fx,
 		(int)lo.region_perms[0], (int)lo.region_perms[1], (int)lo.region_perms[2], (int)lo.region_perms[3],
 		(int)lo.region_perms[4], (int)lo.region_perms[5], (int)lo.region_perms[6], (int)lo.region_perms[7]);
 

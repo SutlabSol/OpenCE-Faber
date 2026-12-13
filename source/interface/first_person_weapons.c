@@ -128,6 +128,7 @@ symbols in this file:
 #include "units/units.h"
 #include "view_fov.h" /* port: port/linux/game/view_fov.c */
 #include "viewmodel_shield.h" /* port: port/linux/game/viewmodel_shield.c */
+#include "halo_firefight.h" /* port: port/linux/include/halo_firefight.h */
 
 /* ---------- constants */
 
@@ -580,6 +581,7 @@ void first_person_weapon_draw(
 						/* port: only the posed hands receive the shield modifier (viewmodel_shield.c). */
 						viewmodel_shield_apply(render.local_player_index, unit_index,
 							first_person_interface->hands.index, model_node_matrices, unit_functions, &model_effect);
+						firefight_cosmetics_set_fp_hands_draw(TRUE); /* port: flag FP hands vs weapon for skin shader */
 						render_model(
 							first_person_interface->hands.index,
 							0.0f,
@@ -594,6 +596,7 @@ void first_person_weapon_draw(
 							first_person_weapon->weapon_index,
 							0,
 							FLAG(_render_model_first_person_bit));
+						firefight_cosmetics_set_fp_hands_draw(FALSE); /* port: end FP hands draw */
 					}
 				}
 			}
@@ -1693,7 +1696,7 @@ static void first_person_weapon_switch_weapons(
 								weapon_definition->weapon.interface_definition.first_person_animations.index,
 								first_person_weapon->weapon_node_remapping_table);
 
-						if (first_person_weapon->weapon_node_remapping_table_valid &&
+						if (first_person_weapon->weapon_node_remapping_table_valid ||
 							first_person_weapon->hands_node_remapping_table_valid)
 						{
 							first_person_weapon->weapon_index= weapon_index;
@@ -2146,7 +2149,7 @@ static boolean model_build_remapping_table_for_animation_graph(
 {
 	struct model *model= model_definition_get(model_index);
 	struct animation_graph *animation_graph= animation_graph_definition_get(animation_graph_index);
-	boolean valid= TRUE;
+	short matched_count= 0;
 	short model_node_index;
 
 	/* port: no more model nodes than the table holds, and only graph nodes
@@ -2177,14 +2180,16 @@ static boolean model_build_remapping_table_for_animation_graph(
 		if (animation_graph_node_index!=NONE)
 		{
 			node_remapping_table[model_node_index]= animation_graph_node_index;
+			matched_count++;
 		}
 		else
 		{
-			valid= FALSE;
+			/* Fallback unmatched cross-map FP nodes to root node 0 rather than failing the whole weapon */
+			node_remapping_table[model_node_index]= 0;
 		}
 	}
 
-	return valid;
+	return matched_count > 0;
 }
 
 static void weapon_play_first_person_weapon_sound(

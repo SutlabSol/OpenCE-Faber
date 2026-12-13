@@ -1,5 +1,34 @@
 # Changelog
 
+## FaberCE v3.8.1
+
+### Bug Sweep & Polish (Forge Ergonomics, Canvas Mode, FLG1 v2 Reload & Armor FX)
+- **Keybind & Radial Wheel Conflict Fixes (`forge_3d_mode.c`):** Suppressed the Radial Category Wheel (`B`) while contextual Precision Nudge is active so `B` cleanly toggles `1°`/`5°` rotation step without opening the radial wheel; gated `cur_g` / `cur_z` and Monitor `VK_CONTROL` descent on `!ctrl_down` / `!cur_undo && !cur_redo && !cur_weld` so `Ctrl+G`, `Ctrl+Z`, and `Ctrl+Y` never trigger floor-snap, rot-snap cycle, or downward camera jerk.
+- **Canvas Mode & `[F3]` Map Options Polish (`forge_3d_mode.c`, `forge_cache_builder.c`, `forge_runtime_tags.c`):** Cleared stale Undo history on `forge_clear_all_stock_objects()`; restricted `CLEAR ALL STOCK OBJECTS` row visibility/input to host/local sessions; widened `[F3]` Map Options (`396px`) so `GRAB MAX RANGE:` / `EDIT PERMISSION:` no longer crowd value arrows; zeroed stock scenario blocks when baking Canvas Mode `.map` exports; reset `clear_stock_objects` and `nudge_mode_active` on map unload.
+- **FLG1 v2 Reload & Cutscene Guards (`forge_runtime_tags.c`, `firefight_hud.c`):** Normalized `OBJECT_PROPS|` and `DEFAULT_PROPS|` reload to call `forge_3d_move_instance_ext(...)` so `Fixed`/`Phased` defaults and placed vehicles stay frozen; matched `DEFAULT_EDIT|` tag paths and adopted moved default objects with full yaw/pitch/roll orientation; suppressed Mythic Armor FX billboards during `cinematic_in_progress()`.
+
+## FaberCE v3.8.0
+
+### Forge Placement Ergonomics, Physics, Weld Groups, Undo/Redo, Canvas Mode & MP Security
+- **Precision Nudge, Physics Modes & Held Facing (`forge_3d_mode.c`, `objects.h`, `collisions.{h,c}`, `physics.c`):** Added Precision Nudge (`N` + `Tab` World/Camera axes, `H` axis lock, contextual `V`/`B` while active, directional nudges, `E`/`Q` vertical step, `Left Alt` step rotation), `Normal` / `Fixed` / `Phased` (`_object_forge_phased_bit`) physics modes, `World Locked` default held facing toggleable to `Follow Cam` via `F3` Map Options, Stamp-Place (`C`), 1.0s vehicle duplication cooldown + `forge_damp_nearby_vehicle_impulses()`, `forge_item_unbury()`, `0.5s` Hold-to-Delete + aimed delete, and player-dropped item & corpse guards (`units.c`).
+- **Weld Groups, Undo/Redo & Modals (`forge_3d_mode.c`):** Added 16 Weld Groups (`Ctrl+G` link, `Shift+Ctrl+G` detach, up to 128 followers moving/rotating rigidly with parent), 128-record Transaction Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), scrollable Object Properties modal (preserving Firefight triggers & tag caching), and `F3` Map Options modal (Canvas Mode `Clear Stock Objects`, Respawn Timer, MP Edit Permission, Held Facing).
+- **FLG1 v2 Persistence, Canvas Pre-Spawn & Cross-Map Fixes (`forge_runtime_tags.c`, `forge_cache_builder.c`, `game.c`, `objects.c`, `game_engine.c`, `first_person_weapons.c`, `units.c`, `following_camera.c`, `vehicles.c`):** Added `FormatVersion=2`, IEEE CRC32 (`Checksum=`) with `.tmp`/`.prev` atomic rollback, `ClearStockObjects=1`, `DEFAULT_INDEX|` / `DEFAULT_PROPS|` / `OBJECT_PROPS|`, `forge_validate_map_leaf()`, `forge_validate_safe_object_tag()`, `forge_snap_to_scenario_placement_origin()`, cross-map FP root-node `0` remapping & `"ar"` grip fallback, and donor flyable aircraft (`forge_flyable_*`) while keeping 3D Magnetic Snap Points, Radial Category Wheel, Firefight (`ffsp`), AI Squads, SharedForge `.ofpack` (`!FP:<csv>`), and Xbox Tag Pack intact.
+- **MP Edit Permission, Rate Limiting & Extended Property Sync (`forge_network.c`, `server_commands.c`):** Added `!FOP:` extended property sync (keeping `!FP:<csv>` SharedForge `.ofpack` guard and `FORGE_NETWORK_VERSION` `0x4631` untouched), `All Players` / `Host Only` edit permission (`sv_forge_perm [all|host]`), and per-client token-bucket rate limiting.
+
+## FaberCE v3.7.0
+
+### FaberOnline v4.4.0 / Season 3 ("The Silent Foundry") Sync
+- **`FaberOnlineLite.dll` v4.4.0 Sync:** Updated 32-bit `FaberOnlineLite.dll` (`677,376` bytes, SHA-256 `9E82AC24347B05BB557108AAA4FC5AE9EA6E8631F0F4EC7397B602FABB039471`, ABI `1U` frozen), adding Season 3 runtime cosmetic queries for `weapon_skin`, `armor_skin`, `weapon_skins_enabled`, and `armor_skins_enabled`.
+- **Weapon Skins & Armor Skins Sync Keys (`port_config.c`, `firefight_stats.c`):** Added `display.weapon_skins` (`HALO_COSMETICS_WSKINS`, default `true`) and `display.armor_skins` (`HALO_COSMETICS_ASKINS`, default `true`), plus `WSKIN_ID:<0..15>`, `ASKIN_ID:<0..15>`, `WSKIN_ENABLED:<0|1>`, and `ASKIN_ENABLED:<0|1>` parsing and non-destructive preservation alongside `VISOR_STYLE` / `FX_ID` across Hub `cosmetics.txt`, profile saves, and standalone Lite sync.
+- **Client-Side Visual Skin Shader Pass (`first_person_weapons.c`, `firefight_hud.c`, `rasterizer_xbox_models.c`):** Added canonical 16-entry Weapon Skin, Armor Skin, and Visor Style tables (`firefight_cosmetics_apply_model_skin()` + `firefight_cosmetics_set_fp_hands_draw()`) modulating diffuse change-color, self-illumination, and reflection specular colors cleanly clamped to `[0.0f, 1.0f]` strictly for local player 0's FP weapon/hands, 3P Spartan, and held weapon — zero `.map` edits, zero tag-name matching, and zero `FORGE_NETWORK_VERSION` (`0x4631`) or retail OpenCE netcode changes.
+
+## FaberCE v3.6.0
+
+### Milestone 2B — Client-Side Mythic Armor Effects & Cosmetic Opt-Out Toggles
+- **`FaberOnlineLite.dll` v4.3.0 Sync:** Updated 32-bit `FaberOnlineLite.dll` (`676,352` bytes, SHA-256 `9A006A1DDCAFA6058D3C2EF8D3BF8A89D04CC41C44B53A4B3B57B561CFBBC9B5`, ABI `1U` unchanged) querying `armor_fx`, `visor_enabled`, and `armor_fx_enabled` via `fl_loader_get_extra_cosmetic()`.
+- **Cosmetic Opt-Out Toggles (`port_config.c`, `firefight_stats.c`):** Added `display.custom_visors` (`HALO_COSMETICS_VISORS`, default `true`) and `display.armor_effects` (`HALO_COSMETICS_ARMOR_FX`, default `true`), plus `FX_ID:<0..15>`, `VISOR_ENABLED:<0|1>`, and `FX_ENABLED:<0|1>` parsing and non-destructive preservation across `cosmetics.txt` / `faberce_cosmetics.txt` writes.
+- **Client-Side Mythic Armor Effects (`firefight_hud.c`, `hud.c`):** Added purely visual procedural 64x64 radial-glow billboard particles around living Spartan head/spine/aura anchors (`FX_ID:0..15`, local and `lobby_cosmetics` peer synced), automatically suppressed in first-person (`dist < 0.45f`), beyond `45.0f`, during cinematics, or when occluded (`collision_test_line`). `FORGE_NETWORK_VERSION` (`0x4631`) and retail OpenCE packets remain unchanged.
+
 ## FaberCE v3.5.0
 
 ### Milestone 2 — Season 2 Cosmetics, 196 Emblems & 16 Custom Visor Styles

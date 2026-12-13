@@ -217,6 +217,7 @@ static void reset_loadout_defaults(struct faber_armor_loadout *lo)
 	lo->secondary_color = 5;
 	lo->visor_color = 5;
 	lo->visor_style = 0;
+	lo->armor_fx = 0;
 }
 
 static boolean file_exists(char const *p)
@@ -452,6 +453,7 @@ void faber_armor_set_loadout(long profile_index, struct faber_armor_loadout cons
 	s_profile_loadout.secondary_color = (byte)PIN(s_profile_loadout.secondary_color, 0, 17);
 	s_profile_loadout.visor_color = (byte)PIN(s_profile_loadout.visor_color, 0, 17);
 	s_profile_loadout.visor_style = (byte)PIN(s_profile_loadout.visor_style, 0, FABER_VISOR_STYLE_COUNT - 1);
+	s_profile_loadout.armor_fx = (byte)PIN(s_profile_loadout.armor_fx, 0, FABER_ARMOR_FX_COUNT - 1);
 	if (s_profile_loadout.species == _faber_species_elite)
 	{
 		faber_armor_ensure_xbox_elites_extracted(FALSE);
@@ -483,6 +485,19 @@ void faber_armor_set_visor_style(short style_id)
 {
 	faber_armor_set_visor_style_silent(style_id);
 	firefight_stats_force_save(NONE);
+}
+
+short faber_armor_get_armor_fx(long profile_index)
+{
+	struct faber_armor_loadout lo;
+	faber_armor_get_loadout(profile_index, &lo);
+	return (short)PIN(lo.armor_fx, 0, FABER_ARMOR_FX_COUNT - 1);
+}
+
+void faber_armor_set_armor_fx_silent(short fx_id)
+{
+	faber_armor_initialize();
+	s_profile_loadout.armor_fx = (byte)PIN(fx_id, 0, FABER_ARMOR_FX_COUNT - 1);
 }
 
 boolean faber_armor_spartan_slot_unlocked(long profile_index, short slot_idx, short perm_idx, char *out_req, size_t req_sz)
@@ -606,13 +621,14 @@ size_t faber_armor_append_profile_line(char *buf, size_t pos, size_t cap)
 		(int)s_profile_loadout.region_perms[5],
 		(int)s_profile_loadout.region_perms[6],
 		(int)s_profile_loadout.region_perms[7]);
-	if (pos + 24 < cap)
+	if (pos + 40 < cap)
 	{
 		pos += (size_t)snprintf(
 			buf + pos,
 			cap - pos,
-			"VISOR_STYLE:%d\n",
-			(int)PIN(s_profile_loadout.visor_style, 0, FABER_VISOR_STYLE_COUNT - 1));
+			"VISOR_STYLE:%d\nFX_ID:%d\n",
+			(int)PIN(s_profile_loadout.visor_style, 0, FABER_VISOR_STYLE_COUNT - 1),
+			(int)PIN(s_profile_loadout.armor_fx, 0, FABER_ARMOR_FX_COUNT - 1));
 	}
 	return pos;
 }
@@ -631,11 +647,13 @@ size_t faber_armor_append_json(struct faber_armor_loadout const *lo, char *buf, 
 		"    \"secondary_color\": %d,\n"
 		"    \"visor_color\": %d,\n"
 		"    \"visor_style\": %d,\n"
+		"    \"armor_fx\": %d,\n"
 		"    \"regions\": [%d,%d,%d,%d,%d,%d,%d,%d]\n"
 		"  },\n",
 		(int)a->species, (int)a->elite_preset, (int)a->spartan_preset,
 		(int)a->primary_color, (int)a->secondary_color, (int)a->visor_color,
 		(int)PIN(a->visor_style, 0, FABER_VISOR_STYLE_COUNT - 1),
+		(int)PIN(a->armor_fx, 0, FABER_ARMOR_FX_COUNT - 1),
 		(int)a->region_perms[0], (int)a->region_perms[1],
 		(int)a->region_perms[2], (int)a->region_perms[3],
 		(int)a->region_perms[4], (int)a->region_perms[5],
@@ -676,6 +694,35 @@ void faber_armor_set_peer_cosmetics(char const *player_name, struct faber_armor_
 		resolve_elite_model_outside_render(loadout->elite_preset == _elite_preset_specops);
 }
 
+static boolean lookup_peer_loadout_by_wname(wchar_t const *player_name, struct faber_armor_loadout *out_lo)
+{
+	char pname[32];
+	size_t i;
+
+	if (!player_name || !out_lo)
+		return FALSE;
+	for (i = 0; player_name[i] && i < sizeof(pname) - 1; i++)
+		pname[i] = (char)toupper((unsigned char)(player_name[i] & 0x7F));
+	pname[i] = '\0';
+	for (i = 0; i < MAX_PEER_COSMETICS; i++)
+	{
+		if (s_peers[i].valid && strcmp(s_peers[i].key_upper, pname) == 0)
+		{
+			*out_lo = s_peers[i].loadout;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+short faber_armor_get_peer_armor_fx(wchar_t const *player_name)
+{
+	struct faber_armor_loadout lo;
+	if (!lookup_peer_loadout_by_wname(player_name, &lo))
+		return 0;
+	return (short)PIN(lo.armor_fx, 0, FABER_ARMOR_FX_COUNT - 1);
+}
+
 static boolean resolve_unit_loadout(long object_index, struct faber_armor_loadout *out_lo)
 {
 	struct object_datum *obj = object_try_and_get(object_index);
@@ -701,22 +748,8 @@ static boolean resolve_unit_loadout(long object_index, struct faber_armor_loadou
 
 	{
 		struct player_datum *p = player_try_and_get(player_idx);
-		char pname[32];
-		size_t i;
-		if (p)
-		{
-			for (i = 0; p->name[i] && i < sizeof(pname) - 1; i++)
-				pname[i] = (char)toupper((unsigned char)(p->name[i] & 0x7F));
-			pname[i] = '\0';
-			for (i = 0; i < MAX_PEER_COSMETICS; i++)
-			{
-				if (s_peers[i].valid && strcmp(s_peers[i].key_upper, pname) == 0)
-				{
-					*out_lo = s_peers[i].loadout;
-					return TRUE;
-				}
-			}
-		}
+		if (p && lookup_peer_loadout_by_wname(p->name, out_lo))
+			return TRUE;
 	}
 	return FALSE;
 }
@@ -988,6 +1021,8 @@ void faber_armor_visor_render_begin(short visor_style, long model_tag_index)
 {
 	s_active_visor_style = 0;
 	s_active_visor_shader = NULL;
+	if (!firefight_stats_visors_enabled())
+		return;
 	if (visor_style <= 0 || visor_style >= FABER_VISOR_STYLE_COUNT || model_tag_index == NONE)
 		return;
 	s_active_visor_shader = find_visor_shader_for_model(model_tag_index);
@@ -1001,7 +1036,7 @@ void faber_armor_visor_render_begin_object(long object_index, long model_tag_ind
 
 	s_active_visor_style = 0;
 	s_active_visor_shader = NULL;
-	if (model_tag_index == NONE)
+	if (model_tag_index == NONE || !firefight_stats_visors_enabled())
 		return;
 	faber_armor_initialize();
 	if (!resolve_unit_loadout(object_index, &lo))

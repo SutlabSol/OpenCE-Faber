@@ -20,7 +20,7 @@ extern "C" {
 
 /* ---------- constants */
 
-#define FORGE_MAX_PLACED_OBJECTS 512
+#define FORGE_MAX_PLACED_OBJECTS 1024
 #define FORGE_MAX_PLAYER_SPAWNS 512
 #define FORGE_MAX_NETGAME_FLAGS 512
 #define FORGE_MAX_NETGAME_EQUIPMENT 200
@@ -50,6 +50,17 @@ enum forge_ai_team_designator
 	_forge_ai_team_enemy_sentinel = 3 /* Hostile Sentinel (_game_team_sentinel) */
 };
 
+enum forge_scenario_block_category
+{
+	FORGE_SCEN_CAT_NONE = -1,
+	FORGE_SCEN_CAT_SCENERY = 0,
+	FORGE_SCEN_CAT_VEHICLE = 1,
+	FORGE_SCEN_CAT_NETGAME_EQUIPMENT = 2,
+	FORGE_SCEN_CAT_MACHINE = 3,
+	FORGE_SCEN_CAT_CONTROL = 4,
+	FORGE_SCEN_CAT_LIGHT_FIXTURE = 5
+};
+
 /* ---------- structures */
 
 struct forge_placed_object_entry
@@ -63,6 +74,9 @@ struct forge_placed_object_entry
 	int16_t bsp_index;
 	uint16_t placement_flags;
 	uint16_t gametype_flags; /* 0 = All Modes, bit0=CTF, bit1=Slayer, bit2=Oddball, bit3=KOTH, bit4=Race */
+	uint8_t physics_mode;    /* 0 = Normal, 1 = Fixed, 2 = Phased */
+	uint8_t group_id;        /* 0 = None, 1..16 = Weld Group */
+	int16_t respawn_timer_sec; /* Respawn timer in seconds (0 = Default/Never) */
 	uint8_t source_cache_id;
 	uint8_t active;
 };
@@ -73,6 +87,11 @@ struct forge_default_object_edit
 	uint8_t deleted;
 	uint8_t active;
 	uint16_t gametype_flags; /* 0 = All Modes, bit0=CTF, bit1=Slayer, bit2=Oddball, bit3=KOTH, bit4=Race */
+	uint8_t physics_mode;    /* 0 = Normal, 1 = Fixed, 2 = Phased */
+	uint8_t group_id;        /* 0 = None, 1..16 = Weld Group */
+	int16_t respawn_timer_sec; /* Respawn timer in seconds (0 = Default/Never) */
+	int16_t scenario_category; /* enum forge_scenario_block_category, -1 = unspecified */
+	int16_t scenario_block_index; /* -1 = unspecified */
 	char tag_path[FORGE_TAG_PATH_MAX];
 	float orig_x, orig_y, orig_z;
 	float new_x, new_y, new_z;
@@ -162,6 +181,7 @@ struct forge_scenario_edit_state
 	int replace_netgame_equipment;
 	int replace_placed_objects;
 	int replace_ai_spawns;
+	int clear_stock_objects; /* 1 = Canvas Mode (suppresses all stock scenario objects and netgame equipment pre-spawn) */
 
 	int32_t player_spawn_count;
 	struct forge_player_spawn_entry player_spawns[FORGE_MAX_PLAYER_SPAWNS];

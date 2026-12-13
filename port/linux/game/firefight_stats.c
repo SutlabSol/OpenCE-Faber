@@ -255,6 +255,14 @@ static char const *const s_country_names[FIREFIGHT_NAMEPLATE_FLAG_COUNT] =
 	"Argentina", "Chile", "Philippines", "South Africa"
 };
 
+static short s_cos_armor_fx = 0;
+static short s_cos_weapon_skin = 0;
+static short s_cos_armor_skin = 0;
+static boolean s_cos_visor_enabled = TRUE;
+static boolean s_cos_armor_fx_enabled = TRUE;
+static boolean s_cos_wskin_enabled = TRUE;
+static boolean s_cos_askin_enabled = TRUE;
+
 static void reset_extended_profile_state(void)
 {
 	short i;
@@ -274,6 +282,13 @@ static void reset_extended_profile_state(void)
 	g_pinned_achievements[3] = _ach_skull_collector;
 	g_country_code_idx = 0;
 	g_clan_tag[0] = '\0';
+	s_cos_armor_fx = 0;
+	s_cos_weapon_skin = 0;
+	s_cos_armor_skin = 0;
+	s_cos_visor_enabled = TRUE;
+	s_cos_armor_fx_enabled = TRUE;
+	s_cos_wskin_enabled = TRUE;
+	s_cos_askin_enabled = TRUE;
 	faber_events_reset_profile_state();
 	faber_armor_reset_profile_state();
 }
@@ -1759,6 +1774,47 @@ static void sync_lite_profile_cosmetics(void)
 		faber_armor_set_visor_style_silent((short)atoi(vs_buf));
 	else
 		faber_armor_set_visor_style_silent(0);
+	vs_buf[0] = '\0';
+	if (fl_loader_get_extra_cosmetic("armor_fx", vs_buf, sizeof(vs_buf)) && vs_buf[0])
+	{
+		s_cos_armor_fx = (short)PIN(atoi(vs_buf), 0, FABER_ARMOR_FX_COUNT - 1);
+		faber_armor_set_armor_fx_silent(s_cos_armor_fx);
+	}
+	else
+	{
+		s_cos_armor_fx = 0;
+		faber_armor_set_armor_fx_silent(0);
+	}
+	vs_buf[0] = '\0';
+	if (fl_loader_get_extra_cosmetic("visor_enabled", vs_buf, sizeof(vs_buf)) && vs_buf[0])
+		s_cos_visor_enabled = (atoi(vs_buf) != 0) ? TRUE : FALSE;
+	else
+		s_cos_visor_enabled = TRUE;
+	vs_buf[0] = '\0';
+	if (fl_loader_get_extra_cosmetic("armor_fx_enabled", vs_buf, sizeof(vs_buf)) && vs_buf[0])
+		s_cos_armor_fx_enabled = (atoi(vs_buf) != 0) ? TRUE : FALSE;
+	else
+		s_cos_armor_fx_enabled = TRUE;
+	vs_buf[0] = '\0';
+	if (fl_loader_get_extra_cosmetic("weapon_skin", vs_buf, sizeof(vs_buf)) && vs_buf[0])
+		s_cos_weapon_skin = (short)PIN(atoi(vs_buf), 0, 15);
+	else
+		s_cos_weapon_skin = 0;
+	vs_buf[0] = '\0';
+	if (fl_loader_get_extra_cosmetic("armor_skin", vs_buf, sizeof(vs_buf)) && vs_buf[0])
+		s_cos_armor_skin = (short)PIN(atoi(vs_buf), 0, 15);
+	else
+		s_cos_armor_skin = 0;
+	vs_buf[0] = '\0';
+	if (fl_loader_get_extra_cosmetic("weapon_skins_enabled", vs_buf, sizeof(vs_buf)) && vs_buf[0])
+		s_cos_wskin_enabled = (atoi(vs_buf) != 0) ? TRUE : FALSE;
+	else
+		s_cos_wskin_enabled = TRUE;
+	vs_buf[0] = '\0';
+	if (fl_loader_get_extra_cosmetic("armor_skins_enabled", vs_buf, sizeof(vs_buf)) && vs_buf[0])
+		s_cos_askin_enabled = (atoi(vs_buf) != 0) ? TRUE : FALSE;
+	else
+		s_cos_askin_enabled = TRUE;
 	if (fv.clan_tag[0])
 	{
 		char clean[8];
@@ -1962,6 +2018,35 @@ static void load_profile_records(long profile_index)
 			else if (strncmp(line, "VISOR_STYLE:", 12) == 0)
 			{
 				faber_armor_set_visor_style_silent((short)atoi(line + 12));
+			}
+			else if (strncmp(line, "FX_ID:", 6) == 0)
+			{
+				s_cos_armor_fx = (short)PIN(atoi(line + 6), 0, FABER_ARMOR_FX_COUNT - 1);
+				faber_armor_set_armor_fx_silent(s_cos_armor_fx);
+			}
+			else if (strncmp(line, "VISOR_ENABLED:", 14) == 0)
+			{
+				s_cos_visor_enabled = (atoi(line + 14) != 0) ? TRUE : FALSE;
+			}
+			else if (strncmp(line, "FX_ENABLED:", 11) == 0)
+			{
+				s_cos_armor_fx_enabled = (atoi(line + 11) != 0) ? TRUE : FALSE;
+			}
+			else if (strncmp(line, "WSKIN_ID:", 9) == 0)
+			{
+				s_cos_weapon_skin = (short)PIN(atoi(line + 9), 0, 15);
+			}
+			else if (strncmp(line, "ASKIN_ID:", 9) == 0)
+			{
+				s_cos_armor_skin = (short)PIN(atoi(line + 9), 0, 15);
+			}
+			else if (strncmp(line, "WSKIN_ENABLED:", 14) == 0)
+			{
+				s_cos_wskin_enabled = (atoi(line + 14) != 0) ? TRUE : FALSE;
+			}
+			else if (strncmp(line, "ASKIN_ENABLED:", 14) == 0)
+			{
+				s_cos_askin_enabled = (atoi(line + 14) != 0) ? TRUE : FALSE;
 			}
 			else if (tampered_save)
 			{
@@ -2407,6 +2492,13 @@ static boolean write_suite_cosmetics_preserving_visor(char const *cpath)
 	FILE *fp;
 	struct faber_armor_loadout lo;
 	int preserved_visor = -1;
+	int preserved_fx = 0;
+	int preserved_wskin = 0;
+	int preserved_askin = 0;
+	int preserved_visor_en = 1;
+	int preserved_fx_en = 1;
+	int preserved_wskin_en = 1;
+	int preserved_askin_en = 1;
 	char cline[256];
 	char const *corner_str;
 	int seed_corner = 0;
@@ -2416,16 +2508,37 @@ static boolean write_suite_cosmetics_preserving_visor(char const *cpath)
 
 	faber_armor_get_loadout(NONE, &lo);
 	preserved_visor = (int)PIN(lo.visor_style, 0, FABER_VISOR_STYLE_COUNT - 1);
+	preserved_fx = (int)PIN(lo.armor_fx, 0, FABER_ARMOR_FX_COUNT - 1);
+	preserved_wskin = (int)PIN(s_cos_weapon_skin, 0, 15);
+	preserved_askin = (int)PIN(s_cos_armor_skin, 0, 15);
+	preserved_visor_en = s_cos_visor_enabled ? 1 : 0;
+	preserved_fx_en = s_cos_armor_fx_enabled ? 1 : 0;
+	preserved_wskin_en = s_cos_wskin_enabled ? 1 : 0;
+	preserved_askin_en = s_cos_askin_enabled ? 1 : 0;
 
-	/* Preserve any existing VISOR_STYLE line on disk so in-game ARMOR edits never wipe FaberOnline visor styles */
+	/* Preserve any existing VISOR_STYLE / FX_ID / WSKIN_ID / ASKIN_ID / opt-out lines on disk so in-game ARMOR edits never wipe them */
 	fp = platform_fopen_host(cpath, "r");
 	if (fp)
 	{
 		while (fgets(cline, sizeof(cline), fp))
 		{
-			int vs = 0;
-			if (strncmp(cline, "VISOR_STYLE:", 12) == 0 && sscanf(cline + 12, "%d", &vs) == 1)
-				preserved_visor = PIN(vs, 0, FABER_VISOR_STYLE_COUNT - 1);
+			int val = 0;
+			if (strncmp(cline, "VISOR_STYLE:", 12) == 0 && sscanf(cline + 12, "%d", &val) == 1)
+				preserved_visor = PIN(val, 0, FABER_VISOR_STYLE_COUNT - 1);
+			else if (strncmp(cline, "FX_ID:", 6) == 0 && sscanf(cline + 6, "%d", &val) == 1)
+				preserved_fx = PIN(val, 0, FABER_ARMOR_FX_COUNT - 1);
+			else if (strncmp(cline, "VISOR_ENABLED:", 14) == 0 && sscanf(cline + 14, "%d", &val) == 1)
+				preserved_visor_en = val ? 1 : 0;
+			else if (strncmp(cline, "FX_ENABLED:", 11) == 0 && sscanf(cline + 11, "%d", &val) == 1)
+				preserved_fx_en = val ? 1 : 0;
+			else if (strncmp(cline, "WSKIN_ID:", 9) == 0 && sscanf(cline + 9, "%d", &val) == 1)
+				preserved_wskin = PIN(val, 0, 15);
+			else if (strncmp(cline, "ASKIN_ID:", 9) == 0 && sscanf(cline + 9, "%d", &val) == 1)
+				preserved_askin = PIN(val, 0, 15);
+			else if (strncmp(cline, "WSKIN_ENABLED:", 14) == 0 && sscanf(cline + 14, "%d", &val) == 1)
+				preserved_wskin_en = val ? 1 : 0;
+			else if (strncmp(cline, "ASKIN_ENABLED:", 14) == 0 && sscanf(cline + 14, "%d", &val) == 1)
+				preserved_askin_en = val ? 1 : 0;
 		}
 		fclose(fp);
 	}
@@ -2461,6 +2574,13 @@ static boolean write_suite_cosmetics_preserving_visor(char const *cpath)
 	fprintf(fp, "NAMEPLATE_DISPLAY:%d\n", config_boolean("display.nameplate_enabled") ? 1 : 0);
 	fprintf(fp, "NAMEPLATE_CORNER:%d\n", seed_corner);
 	fprintf(fp, "VISOR_STYLE:%d\n", preserved_visor);
+	fprintf(fp, "FX_ID:%d\n", preserved_fx);
+	fprintf(fp, "VISOR_ENABLED:%d\n", preserved_visor_en);
+	fprintf(fp, "FX_ENABLED:%d\n", preserved_fx_en);
+	fprintf(fp, "WSKIN_ID:%d\n", preserved_wskin);
+	fprintf(fp, "ASKIN_ID:%d\n", preserved_askin);
+	fprintf(fp, "WSKIN_ENABLED:%d\n", preserved_wskin_en);
+	fprintf(fp, "ASKIN_ENABLED:%d\n", preserved_askin_en);
 	fclose(fp);
 	record_cosmetics_file_stamp(cpath);
 	return TRUE;
@@ -2519,6 +2639,43 @@ static boolean sync_suite_cosmetics_file(void)
 			if (sscanf(cline + 12, "%d", &vs) == 1)
 				faber_armor_set_visor_style_silent((short)vs);
 		}
+		else if (strncmp(cline, "FX_ID:", 6) == 0)
+		{
+			int fx = 0;
+			if (sscanf(cline + 6, "%d", &fx) == 1)
+			{
+				s_cos_armor_fx = (short)PIN(fx, 0, FABER_ARMOR_FX_COUNT - 1);
+				faber_armor_set_armor_fx_silent(s_cos_armor_fx);
+			}
+		}
+		else if (strncmp(cline, "VISOR_ENABLED:", 14) == 0)
+		{
+			s_cos_visor_enabled = atoi(cline + 14) ? TRUE : FALSE;
+		}
+		else if (strncmp(cline, "FX_ENABLED:", 11) == 0)
+		{
+			s_cos_armor_fx_enabled = atoi(cline + 11) ? TRUE : FALSE;
+		}
+		else if (strncmp(cline, "WSKIN_ID:", 9) == 0)
+		{
+			int ws = 0;
+			if (sscanf(cline + 9, "%d", &ws) == 1)
+				s_cos_weapon_skin = (short)PIN(ws, 0, 15);
+		}
+		else if (strncmp(cline, "ASKIN_ID:", 9) == 0)
+		{
+			int as = 0;
+			if (sscanf(cline + 9, "%d", &as) == 1)
+				s_cos_armor_skin = (short)PIN(as, 0, 15);
+		}
+		else if (strncmp(cline, "WSKIN_ENABLED:", 14) == 0)
+		{
+			s_cos_wskin_enabled = atoi(cline + 14) ? TRUE : FALSE;
+		}
+		else if (strncmp(cline, "ASKIN_ENABLED:", 14) == 0)
+		{
+			s_cos_askin_enabled = atoi(cline + 14) ? TRUE : FALSE;
+		}
 		else if (strncmp(cline, "COUNTRY:", 8) == 0)
 		{
 			int ci = 0;
@@ -2558,11 +2715,69 @@ static boolean sync_suite_cosmetics_file(void)
 	return TRUE;
 }
 
+short firefight_stats_get_visor_style(void)
+{
+	maybe_reload_suite_cosmetics_live(NONE);
+	return faber_armor_get_visor_style(NONE);
+}
+
+short firefight_stats_get_armor_fx(void)
+{
+	maybe_reload_suite_cosmetics_live(NONE);
+	return (short)PIN(s_cos_armor_fx, 0, FABER_ARMOR_FX_COUNT - 1);
+}
+
+boolean firefight_stats_visors_enabled(void)
+{
+	maybe_reload_suite_cosmetics_live(NONE);
+	return config_boolean("display.custom_visors") && s_cos_visor_enabled;
+}
+
+boolean firefight_stats_armor_fx_enabled(void)
+{
+	maybe_reload_suite_cosmetics_live(NONE);
+	return config_boolean("display.armor_effects") && s_cos_armor_fx_enabled;
+}
+
+short firefight_stats_get_weapon_skin(void)
+{
+	maybe_reload_suite_cosmetics_live(NONE);
+	return (short)PIN(s_cos_weapon_skin, 0, 15);
+}
+
+short firefight_stats_get_armor_skin(void)
+{
+	maybe_reload_suite_cosmetics_live(NONE);
+	return (short)PIN(s_cos_armor_skin, 0, 15);
+}
+
+boolean firefight_stats_weapon_skins_enabled(void)
+{
+	maybe_reload_suite_cosmetics_live(NONE);
+	return config_boolean("display.weapon_skins") && s_cos_wskin_enabled;
+}
+
+boolean firefight_stats_armor_skins_enabled(void)
+{
+	maybe_reload_suite_cosmetics_live(NONE);
+	return config_boolean("display.armor_skins") && s_cos_askin_enabled;
+}
+
 static void maybe_reload_suite_cosmetics_live(long profile_index)
 {
 	char cpath[512];
 	unsigned long now_ms;
 	struct posix_file_information info;
+	long lite_dirty;
+
+#if defined(__clang__) || defined(__GNUC__)
+	lite_dirty = __atomic_exchange_n(&s_lite_cosmetics_dirty, 0L, __ATOMIC_ACQ_REL);
+#else
+	lite_dirty = s_lite_cosmetics_dirty;
+	s_lite_cosmetics_dirty = 0L;
+#endif
+	if (lite_dirty)
+		sync_lite_profile_cosmetics();
 
 	now_ms = system_milliseconds();
 	if (s_cosmetics_last_poll_ms != 0 && (now_ms - s_cosmetics_last_poll_ms) < 500UL)
@@ -2580,7 +2795,7 @@ static void maybe_reload_suite_cosmetics_live(long profile_index)
 		s_cosmetics_mtime_nsec != (unsigned long)info.modification_nanoseconds ||
 		s_cosmetics_size != (unsigned long)info.size_low)
 	{
-		if (sync_suite_cosmetics_file())
+		if (sync_suite_cosmetics_file() && g_career_loaded)
 		{
 			long active_idx = get_active_profile_index(profile_index);
 			save_profile_records(active_idx);
@@ -3040,7 +3255,7 @@ static char *serialize_telemetry_json_payload(
 			"{\n"
 			"  \"game\": \"FaberCE\",\n"
 			"  \"schema_version\": 4,\n"
-			"  \"client_version\": \"3.5.0\",\n"
+			"  \"client_version\": \"3.8.1\",\n"
 			"  \"category\": \"%s\",\n"
 			"  \"player_id\": \"%s\",\n"
 			"  \"device_id\": \"%s\",\n"

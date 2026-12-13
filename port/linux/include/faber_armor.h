@@ -19,6 +19,7 @@ extern "C" {
 
 #define FABER_ARMOR_REGION_SLOTS 8
 #define FABER_VISOR_STYLE_COUNT 16
+#define FABER_ARMOR_FX_COUNT 16
 
 struct faber_visor_style_desc
 {
@@ -66,6 +67,7 @@ struct faber_armor_loadout
 	byte secondary_color;                   /* 0..17 */
 	byte visor_color;                       /* 0..17 */
 	byte visor_style;                       /* 0..15 FaberOnline Season 2 metallic visor style */
+	byte armor_fx;                          /* 0..15 FaberOnline Mythic Armor Effect */
 	char custom_pack_id[32];                /* Optional community .ocetags pack ID */
 };
 
@@ -73,6 +75,9 @@ struct faber_visor_style_desc const *faber_armor_visor_style_get(short style_id)
 short faber_armor_get_visor_style(long profile_index);
 void faber_armor_set_visor_style(short style_id);
 void faber_armor_set_visor_style_silent(short style_id);
+short faber_armor_get_armor_fx(long profile_index);
+void faber_armor_set_armor_fx_silent(short fx_id);
+short faber_armor_get_peer_armor_fx(wchar_t const *player_name);
 void faber_armor_visor_render_begin(short visor_style, long model_tag_index);
 void faber_armor_visor_render_begin_object(long object_index, long model_tag_index);
 void faber_armor_visor_render_end(void);

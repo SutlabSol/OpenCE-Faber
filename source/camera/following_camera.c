@@ -170,6 +170,16 @@ void following_camera_deterministic(
 
 	pitch = arcsine(forward->k);
 	camera_track_splut(camera, pitch, &offset);
+	{
+		extern float forge_flyable_camera_scale(long unit_index);
+		float scale = forge_flyable_camera_scale(unit_index);
+		if (scale != 1.0f)
+		{
+			offset.i *= scale;
+			offset.j *= scale;
+			offset.k *= scale;
+		}
+	}
 
 	forward_x = forward->i;
 	forward_y = forward->j;
@@ -269,6 +279,16 @@ void following_camera_update(
 			"magnitude3d(&result->forward) > 0.9999f && magnitude3d(&result->forward) < 1.0001f");
 
 		camera_track_splut(camera_info.camera, facing.pitch, &track_offset);
+		{
+			extern float forge_flyable_camera_scale(long unit_index);
+			float scale = forge_flyable_camera_scale(camera_info.unit_index);
+			if (scale != 1.0f)
+			{
+				track_offset.i *= scale;
+				track_offset.j *= scale;
+				track_offset.k *= scale;
+			}
+		}
 		command->depth = magnitude3d(&track_offset);
 		command->offset.i =
 			(command->depth * cosine(facing.pitch) + track_offset.i) * camera->distance_scale;
