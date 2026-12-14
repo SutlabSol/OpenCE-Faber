@@ -127,6 +127,7 @@ symbols in this file:
 #include "modern_shadows.h" /* port: receiver-specific shadow maps */
 #include "view_fov.h" /* port: port/linux/game/view_fov.c */
 #include "halo_firefight.h" /* port: port/linux/include/halo_firefight.h */
+#include "ocem_pbr.h" /* port: port/linux/game/ocem_pbr.c */
 
 extern boolean faber_armor_visor_shader_is_active(void const *shader_ptr);
 extern void faber_armor_visor_shader_tint(
@@ -2127,6 +2128,18 @@ void _rasterizer_model_draw(
 				parallel.blue =
 					shader_model->model.parallel_tint_color.blue*
 					local_parameters->lighting.reflection_tint_color.blue;
+
+				if (ocem_pbr_has_active_shaders())
+				{
+					ocem_pbr_apply_model_shader(
+						shader,
+						(boolean)(shader_model->model.reflection_cube_map.index != NONE),
+						reflection_fraction,
+						&diffuse_change_color,
+						&self_illumination_color,
+						&perpendicular,
+						&parallel);
+				}
 
 				visor_tinted = faber_armor_visor_shader_is_active(shader);
 				if (visor_tinted)

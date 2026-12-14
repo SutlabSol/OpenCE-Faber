@@ -347,3 +347,145 @@ def test_mantle_bridge_protocol_v1_e2e() -> None:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+def test_transient_tag_test_init_txt_oneshot_c_harness(tmp_path: Path) -> None:
+    import shutil
+
+    clang = shutil.which("clang") or (
+        r"C:\Program Files\LLVM\bin\clang.exe"
+        if Path(r"C:\Program Files\LLVM\bin\clang.exe").is_file()
+        else None
+    )
+    if clang is None:
+        pytest.skip("clang compiler not found")
+
+    console_c = (ROOT / "source" / "main" / "console.c").read_text(encoding="utf-8")
+    for tok in (
+        "console_line_is_transient_tag_test_map(",
+        "console_tag_test_map_exists(",
+        "_opence_tt_",
+        "_opence_tag_test",
+        "HALO_BOOT_MAP",
+    ):
+        assert tok in console_c, f"Missing {tok} in source/main/console.c"
+
+    start_idx = console_c.index("static boolean console_str_contains_ci(")
+    end_idx = console_c.index("void console_dispose(", start_idx)
+    console_funcs = console_c[start_idx:end_idx]
+
+    driver = tmp_path / "init_oneshot_test.c"
+    exe = tmp_path / "init_oneshot_test.exe"
+    driver.write_text(
+        r"""
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef unsigned char boolean;
+#define TRUE 1
+#define FALSE 0
+#define NONE (-1)
+#define NUMBEROF(a) ((short)(sizeof(a) / sizeof((a)[0])))
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#define _error_log 0
+#define MAXIMUM_NUMBER_OF_PREVIOUS_COMMANDS 8
+
+static struct {
+    char previous_commands[MAXIMUM_NUMBER_OF_PREVIOUS_COMMANDS][255];
+    short previous_command_count;
+    short newest_previous_command_index;
+    short selected_previous_command_index;
+} console_globals = { {{0}}, 0, -1, NONE };
+
+static int g_eval_count = 0;
+static char g_evals[8][200];
+
+static boolean halo_server_mode(void) { return FALSE; }
+static boolean game_in_editor(void) { return FALSE; }
+static boolean hs_compile_and_evaluate(char const *cmd) {
+    if (g_eval_count < 8) {
+        snprintf(g_evals[g_eval_count++], sizeof(g_evals[0]), "%s", cmd);
+    }
+    return TRUE;
+}
+static void error(int level, char const *fmt, ...) { (void)level; (void)fmt; }
+
+static FILE *test_fopen(char const *path, char const *mode) {
+    if (strncmp(path, "d:\\", 3) == 0) {
+        char rel[320];
+        size_t i;
+        snprintf(rel, sizeof(rel), "%s", path + 3);
+        for (i = 0; rel[i]; i++) if (rel[i] == '\\') rel[i] = '/';
+        return fopen(rel, mode);
+    }
+    return fopen(path, mode);
+}
+static int test_remove(char const *path) {
+    if (strncmp(path, "d:\\", 3) == 0) return remove(path + 3);
+    return remove(path);
+}
+#define fopen test_fopen
+#define remove test_remove
+"""
+        + "\n"
+        + console_funcs
+        + r"""
+#undef fopen
+#undef remove
+
+int main(void) {
+    char out_map[200];
+    FILE *fp;
+    char buf[256];
+
+    if (!console_line_is_transient_tag_test_map("map_name custom_maps\\_opence_tt_855536", out_map, sizeof(out_map))) return 1;
+    if (!console_line_is_transient_tag_test_map("  MAP_NAME  \"custom_maps\\_opence_tag_test_7\" ; cmt", out_map, sizeof(out_map))) return 2;
+    if (console_line_is_transient_tag_test_map("map_name bloodgulch", out_map, sizeof(out_map))) return 3;
+    if (console_line_is_transient_tag_test_map("display_framerate true", out_map, sizeof(out_map))) return 4;
+
+    /* Case A: init.txt has permanent line + stale missing _opence_tt_ -> skips stale and rewrites init.txt */
+    fp = fopen("init.txt", "w");
+    fprintf(fp, "display_framerate true\nmap_name custom_maps\\_opence_tt_999\n");
+    fclose(fp);
+    console_startup();
+    if (g_eval_count != 1 || strcmp(g_evals[0], "display_framerate true") != 0) return 5;
+    fp = fopen("init.txt", "r");
+    if (!fp) return 6;
+    buf[0] = '\0';
+    fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    if (strstr(buf, "_opence_tt_") != NULL || strstr(buf, "display_framerate true") == NULL) return 7;
+
+    /* Case B: init.txt has ONLY existing _opence_tt_ -> executes once and removes init.txt */
+    g_eval_count = 0;
+    fp = fopen("custom_maps/_opence_tt_123.map", "wb");
+    fwrite("head", 1, 4, fp);
+    fclose(fp);
+    fp = fopen("init.txt", "w");
+    fprintf(fp, "map_name custom_maps\\_opence_tt_123\n");
+    fclose(fp);
+    console_startup();
+    if (g_eval_count != 1 || strcmp(g_evals[0], "map_name custom_maps\\_opence_tt_123") != 0) return 8;
+    if (fopen("init.txt", "r") != NULL) return 9;
+
+    printf("TRANSIENT INIT ONESHOT OK\n");
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "custom_maps").mkdir()
+    comp = subprocess.run(
+        [
+            clang, "--target=i686-pc-windows-msvc", "-fuse-ld=lld", "-O1",
+            "-D_CRT_SECURE_NO_WARNINGS", str(driver), "-o", str(exe),
+        ],
+        capture_output=True, text=True,
+    )
+    assert comp.returncode == 0, comp.stdout + comp.stderr
+    env = {k: v for k, v in os.environ.items() if k != "HALO_BOOT_MAP"}
+    run = subprocess.run([str(exe)], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert run.returncode == 0, f"init_oneshot_test rc={run.returncode}: {run.stdout} {run.stderr}"
+    assert "TRANSIENT INIT ONESHOT OK" in run.stdout

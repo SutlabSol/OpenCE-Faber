@@ -11,6 +11,7 @@ transparent decompressor, and active-map lifecycle hooks (strict C89).
 
 #ifndef OCEM_STANDALONE_TEST
 #include "ocem_render.h"
+#include "ocem_pbr.h"
 #include "cseries/cseries.h"
 #include "cseries/errors.h"
 #include "structures/structure_bsp_definitions.h"
@@ -875,6 +876,7 @@ void ocem_active_close(void)
 {
 	uint32_t i;
 
+	ocem_pbr_dispose();
 	ocem_active_unload_bsp();
 	for (i = 0U; i < ocem_active_state.bsp_meta_count; i++)
 		free(ocem_active_state.bsp_meta[i].bytes);

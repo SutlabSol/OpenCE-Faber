@@ -1,6 +1,6 @@
 """Milestone 2, 2B & Season 3 regression tests: Season 2 cosmetics (196 emblems, np_157..180,
 16 custom metallic visor styles, 16 Mythic Armor Effects), Season 3 Weapon/Armor Skins + shader pass,
-opt-out toggles, FaberOnlineLite.dll v4.4.0 sync, SemVer 3.10.0.
+opt-out toggles, FaberOnlineLite.dll v5.1.0 sync, SemVer 3.11.0.
 """
 import hashlib
 import os
@@ -12,8 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-EXPECTED_LITE_DLL_SIZE = 677376
-EXPECTED_LITE_DLL_SHA256 = "9E82AC24347B05BB557108AAA4FC5AE9EA6E8631F0F4EC7397B602FABB039471"
+EXPECTED_LITE_DLL_SIZE = 681472
+EXPECTED_LITE_DLL_SHA256 = "2CEE7DEB40B47DA57119BA6536D0EEDDFE236ECBA6D44769E1D6C618CA8B4872"
 
 S2_EMBLEM_NAMES = [
     "Spartan Visor", "Energy Blade", "Orbital Ring", "Drop Pod",
@@ -256,10 +256,10 @@ def test_season3_weapon_and_armor_skins_sync_and_shader():
 
     eng_h = _read("port/forge/include/forge_engine.h")
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
-    assert '#define FORGE_VERSION_STRING "3.10.0"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.11.0"' in eng_h
 
 
-def test_lite_dll_v440_32bit_probe(tmp_path):
+def test_lite_dll_v510_32bit_probe(tmp_path):
     clang = shutil.which("clang") or (
         r"C:\Program Files\LLVM\bin\clang.exe"
         if Path(r"C:\Program Files\LLVM\bin\clang.exe").is_file()
@@ -303,14 +303,14 @@ int main(void) {
     if (!q) return 11;
     const struct fl_api_v1 *api = q(FABER_LITE_ABI_VERSION);
     if (!api || api->abi_version != 1U) return 12;
-    if (!api->runtime_version || strcmp(api->runtime_version, "4.4.0") != 0) {
+    if (!api->runtime_version || strcmp(api->runtime_version, "5.1.0") != 0) {
         fprintf(stderr, "unexpected runtime_version: %s\n", api->runtime_version ? api->runtime_version : "<null>");
         return 13;
     }
     FreeLibrary(h);
 
     struct fl_host_callbacks cb = { on_toast, on_cos };
-    if (!fl_loader_init(&cb, "faberce", "3.10.0")) return 14;
+    if (!fl_loader_init(&cb, "faberce", "3.11.0")) return 14;
     if (!fl_loader_is_ready()) return 15;
 
     const char *keys[] = {

@@ -170,6 +170,7 @@ symbols in this file:
 #include "rasterizer/xbox/rasterizer_xbox_pixel_shader.h"
 #include "rasterizer_xbox_draw_primitives.h"
 #include "rasterizer_xbox_internal.h"
+#include "ocem_pbr.h" /* port: port/linux/game/ocem_pbr.c */
 
 
 /* port: the margin past the dynamic lights' distance attenuation's box
@@ -760,6 +761,7 @@ void _rasterizer_environment_lightmap_draw(
 		real_rgb_color secondary_color;
 		real_rgb_color plasma_on_color;
 		real_rgb_color plasma_off_color;
+		real_rgb_color pbr_material_color;
 		real primary_value;
 		real secondary_value;
 		real plasma_value;
@@ -774,6 +776,7 @@ void _rasterizer_environment_lightmap_draw(
 			vertex_buffer);
 		shader_environment = (struct shader_environment_definition *)
 			shader_get_and_verify_type((struct shader *)shader, _shader_type_environment);
+		pbr_material_color = shader_environment->environment.diffuse.material_color;
 		rasterizer_set_vertex_shader_permutation(
 			16,
 			vertex_buffer->type,
@@ -964,8 +967,19 @@ void _rasterizer_environment_lightmap_draw(
 			pixel_shader.final_combiner_inputs_abcd = 0x0A0F000C;
 			pixel_shader.final_combiner_inputs_efg = 0x1C011800;
 		}
+		if (ocem_pbr_has_active_shaders())
+		{
+			if (ocem_pbr_apply_environment_lightmap(
+					shader,
+					&pbr_material_color,
+					(illumination->map.index != NONE) ? &primary_color : NULL) &&
+				illumination->map.index != NONE)
+			{
+				pixel_shader.constant_0[3] = real_rgb_color_to_pixel32(&primary_color);
+			}
+		}
 		pixel_shader.final_combiner_constant_0 =
-			real_rgb_color_to_pixel32(&shader_environment->environment.diffuse.material_color);
+			real_rgb_color_to_pixel32(&pbr_material_color);
 
 		if (rasterizer_globals.lightmap_mode == _rasterizer_lightmap_mode_no_lightmap)
 		{
@@ -1995,6 +2009,9 @@ void _rasterizer_environment_specular_light_draw(
 		rasterizer_debug_options.draw_environment_specular_lights)
 	{
 		struct shader_environment_definition *shader_environment;
+		real spec_brightness;
+		real_rgb_color spec_perp;
+		real_rgb_color spec_para;
 
 		match_assert(
 			"c:\\halo\\SOURCE\\rasterizer\\xbox\\rasterizer_xbox_environment.c",
@@ -2002,8 +2019,15 @@ void _rasterizer_environment_specular_light_draw(
 			shader);
 		shader_environment = (struct shader_environment_definition *)
 			shader_get_and_verify_type((struct shader *)shader, _shader_type_environment);
+		spec_brightness = shader_environment->environment.specular.brightness;
+		spec_perp = shader_environment->environment.specular.view_perpendicular_color;
+		spec_para = shader_environment->environment.specular.view_parallel_color;
+		if (ocem_pbr_has_active_shaders())
+		{
+			ocem_pbr_apply_environment_specular(shader, &spec_brightness, &spec_perp, &spec_para);
+		}
 
-		if (shader_environment->environment.specular.brightness > 0.0f &&
+		if (spec_brightness > 0.0f &&
 			rasterizer_environment_globals.specular_light_brightness > 0.0f)
 		{
 			real_vector4d texture_transform_constants[3];
@@ -2049,14 +2073,14 @@ void _rasterizer_environment_specular_light_draw(
 
 			pixel_shader.constant_0[2] = real_alpha_to_pixel32(
 				rasterizer_environment_globals.specular_light_brightness *
-				shader_environment->environment.specular.brightness);
+				spec_brightness);
 			pixel_shader.constant_1[2] = real_alpha_to_pixel32(
 				rasterizer_environment_globals.specular_light_brightness *
-				shader_environment->environment.specular.brightness);
+				spec_brightness);
 			pixel_shader.constant_0[3] =
-				real_rgb_color_to_pixel32(&shader_environment->environment.specular.view_perpendicular_color);
+				real_rgb_color_to_pixel32(&spec_perp);
 			pixel_shader.constant_1[3] =
-				real_rgb_color_to_pixel32(&shader_environment->environment.specular.view_parallel_color);
+				real_rgb_color_to_pixel32(&spec_para);
 			/* port: keep enhanced reflections the colour of their emitting light. */
 			pixel_shader.constant_0[3] = plasma_specular_color(pixel_shader.constant_0[3]);
 			pixel_shader.constant_1[3] = plasma_specular_color(pixel_shader.constant_1[3]);
@@ -2283,6 +2307,9 @@ void _rasterizer_environment_specular_lightmap_draw(
 		!rasterizer_environment_globals.lightmap_missing)
 	{
 		struct shader_environment_definition *shader_environment;
+		real spec_brightness;
+		real_rgb_color spec_perp;
+		real_rgb_color spec_para;
 
 		match_assert(
 			"c:\\halo\\SOURCE\\rasterizer\\xbox\\rasterizer_xbox_environment.c",
@@ -2290,8 +2317,15 @@ void _rasterizer_environment_specular_lightmap_draw(
 			shader);
 		shader_environment = (struct shader_environment_definition *)
 			shader_get_and_verify_type((struct shader *)shader, _shader_type_environment);
+		spec_brightness = shader_environment->environment.specular.brightness;
+		spec_perp = shader_environment->environment.specular.view_perpendicular_color;
+		spec_para = shader_environment->environment.specular.view_parallel_color;
+		if (ocem_pbr_has_active_shaders())
+		{
+			ocem_pbr_apply_environment_specular(shader, &spec_brightness, &spec_perp, &spec_para);
+		}
 
-		if (shader_environment->environment.specular.brightness > 0.0f &&
+		if (spec_brightness > 0.0f &&
 			TEST_FLAG(
 				shader_environment->environment.specular.flags,
 				_shader_environment_specular_lightmap_bit))
@@ -2331,13 +2365,13 @@ void _rasterizer_environment_specular_lightmap_draw(
 			D3DDevice_SetVertexShaderConstant(-84, texture_transform_constants, 3);
 
 			pixel_shader.constant_0[2] =
-				real_alpha_to_pixel32(shader_environment->environment.specular.brightness);
+				real_alpha_to_pixel32(spec_brightness);
 			pixel_shader.constant_1[2] =
-				real_alpha_to_pixel32(shader_environment->environment.specular.brightness);
+				real_alpha_to_pixel32(spec_brightness);
 			pixel_shader.constant_0[3] =
-				real_rgb_color_to_pixel32(&shader_environment->environment.specular.view_perpendicular_color);
+				real_rgb_color_to_pixel32(&spec_perp);
 			pixel_shader.constant_1[3] =
-				real_rgb_color_to_pixel32(&shader_environment->environment.specular.view_parallel_color);
+				real_rgb_color_to_pixel32(&spec_para);
 
 			if (TEST_FLAG(
 				shader_environment->environment.flags,
@@ -2592,6 +2626,10 @@ void _rasterizer_environment_reflection_mirror_draw(
 		global_window_parameters.rasterizer_target == _rasterizer_target_render_primary)
 	{
 		struct shader_environment_definition *shader_environment;
+		real refl_perp_b;
+		real refl_para_b;
+		real_rgb_color refl_perp_c;
+		real_rgb_color refl_para_c;
 
 		match_assert(
 			"c:\\halo\\SOURCE\\rasterizer\\xbox\\rasterizer_xbox_environment.c",
@@ -2599,12 +2637,21 @@ void _rasterizer_environment_reflection_mirror_draw(
 			shader);
 		shader_environment = (struct shader_environment_definition *)
 			shader_get_and_verify_type((struct shader *)shader, _shader_type_environment);
+		refl_perp_b = shader_environment->environment.reflection.view_perpendicular_brightness;
+		refl_para_b = shader_environment->environment.reflection.view_parallel_brightness;
+		refl_perp_c = shader_environment->environment.specular.view_perpendicular_color;
+		refl_para_c = shader_environment->environment.specular.view_parallel_color;
+		if (ocem_pbr_has_active_shaders())
+		{
+			ocem_pbr_apply_environment_reflection(
+				shader, &refl_perp_b, &refl_para_b, &refl_perp_c, &refl_para_c);
+		}
 
 		if (TEST_FLAG(
 			shader_environment->environment.reflection.flags,
 			_shader_environment_reflection_dynamic_mirror_bit) &&
-			(shader_environment->environment.reflection.view_perpendicular_brightness > 0.0f ||
-			shader_environment->environment.reflection.view_parallel_brightness > 0.0f))
+			(refl_perp_b > 0.0f ||
+			refl_para_b > 0.0f))
 		{
 			real_vector4d texture_transform_constants[3];
 			real_rgb_color mirror_color;
@@ -2745,11 +2792,11 @@ void _rasterizer_environment_reflection_mirror_draw(
 				PS_REGISTER_DISCARD,
 				PS_COMBINEROUTPUT_IDENTITY);
 			pixel_shader.constant_0[3] = real_a_rgb_color_to_pixel32(
-				shader_environment->environment.reflection.view_perpendicular_brightness,
-				&shader_environment->environment.specular.view_perpendicular_color);
+				refl_perp_b,
+				&refl_perp_c);
 			pixel_shader.constant_1[3] = real_a_rgb_color_to_pixel32(
-				shader_environment->environment.reflection.view_parallel_brightness,
-				&shader_environment->environment.specular.view_parallel_color);
+				refl_para_b,
+				&refl_para_c);
 			pixel_shader.alpha_inputs[3] = PS_COMBINERINPUTS(
 				PS_REGISTER_R0 | PS_INPUTMAPPING_UNSIGNED_INVERT,
 				PS_REGISTER_C1 | PS_CHANNEL_ALPHA,
@@ -2848,6 +2895,10 @@ void _rasterizer_environment_reflection_draw(
 	{
 		struct shader_environment_definition *shader_environment;
 		short reflection_type;
+		real refl_perp_b;
+		real refl_para_b;
+		real_rgb_color refl_perp_c;
+		real_rgb_color refl_para_c;
 
 		match_assert(
 			"c:\\halo\\SOURCE\\rasterizer\\xbox\\rasterizer_xbox_environment.c",
@@ -2855,6 +2906,15 @@ void _rasterizer_environment_reflection_draw(
 			shader);
 		shader_environment = (struct shader_environment_definition *)
 			shader_get_and_verify_type((struct shader *)shader, _shader_type_environment);
+		refl_perp_b = shader_environment->environment.reflection.view_perpendicular_brightness;
+		refl_para_b = shader_environment->environment.reflection.view_parallel_brightness;
+		refl_perp_c = shader_environment->environment.specular.view_perpendicular_color;
+		refl_para_c = shader_environment->environment.specular.view_parallel_color;
+		if (ocem_pbr_has_active_shaders())
+		{
+			ocem_pbr_apply_environment_reflection(
+				shader, &refl_perp_b, &refl_para_b, &refl_perp_c, &refl_para_c);
+		}
 
 		reflection_type = shader_environment->environment.reflection.type;
 		if (reflection_type == _shader_environment_reflection_type_bumped_cube_map ||
@@ -2872,8 +2932,8 @@ void _rasterizer_environment_reflection_draw(
 			}
 		}
 
-		if ((shader_environment->environment.reflection.view_perpendicular_brightness > 0.0f ||
-			shader_environment->environment.reflection.view_parallel_brightness > 0.0f) &&
+		if ((refl_perp_b > 0.0f ||
+			refl_para_b > 0.0f) &&
 			shader_environment->environment.reflection.cube_map.index != NONE)
 		{
 			real_vector4d texture_transform_constants[3];
@@ -3056,11 +3116,11 @@ void _rasterizer_environment_reflection_draw(
 				PS_REGISTER_DISCARD,
 				PS_COMBINEROUTPUT_IDENTITY);
 			pixel_shader.constant_0[3] = real_a_rgb_color_to_pixel32(
-				shader_environment->environment.reflection.view_perpendicular_brightness,
-				&shader_environment->environment.specular.view_perpendicular_color);
+				refl_perp_b,
+				&refl_perp_c);
 			pixel_shader.constant_1[3] = real_a_rgb_color_to_pixel32(
-				shader_environment->environment.reflection.view_parallel_brightness,
-				&shader_environment->environment.specular.view_parallel_color);
+				refl_para_b,
+				&refl_para_c);
 			pixel_shader.alpha_inputs[3] = PS_COMBINERINPUTS(
 				PS_REGISTER_R0 | PS_INPUTMAPPING_UNSIGNED_INVERT,
 				PS_REGISTER_C1 | PS_CHANNEL_ALPHA,

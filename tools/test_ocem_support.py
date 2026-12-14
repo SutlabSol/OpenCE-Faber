@@ -50,7 +50,7 @@ def test_mantle_ocem_binary_markers_present() -> None:
 
 def test_ocem_source_invariants_and_version_isolation() -> None:
     eng_h = _read("port/forge/include/forge_engine.h")
-    assert '#define FORGE_VERSION_STRING "3.10.0"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.11.0"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     limits_h = _read("port/linux/include/halo_port_limits.h")
@@ -214,3 +214,164 @@ def test_ocem_verify_self_test_both_profiles(
         assert "FaberCE (Unleashed PC UNLIMITED)" in proc.stdout
         assert "allow_sim=1" in proc.stdout
     assert "OCEM V2 CODEC SELF-TEST OK" in proc.stdout
+
+
+def test_ocem_shader_pbr_source_invariants() -> None:
+    pbr_h = _read("port/linux/game/ocem_pbr.h")
+    pbr_c = _read("port/linux/game/ocem_pbr.c")
+    ext_h = _read("port/linux/game/ocem_tag_ext.h")
+    models_c = _read("source/rasterizer/xbox/rasterizer_xbox_models.c")
+    env_c = _read("source/rasterizer/xbox/rasterizer_xbox_environment.c")
+    ce_cache = _read("port/linux/game/custom_edition_cache.c")
+    ocem_cache = _read("port/linux/game/ocem_cache.c")
+    cff_c = _read("port/linux/game/cache_file_formats.c")
+
+    for tok in (
+        "OCEM_PBR_FLAG_ENABLED",
+        "OCEM_PBR_FLAG_HAS_BASE_COLOR",
+        "OCEM_PBR_FLAG_HAS_EMISSIVE",
+        "OCEM_PBR_SCALAR_ROUGHNESS",
+        "OCEM_PBR_SCALAR_METALLIC",
+    ):
+        assert tok in ext_h, f"Missing {tok} in ocem_tag_ext.h"
+
+    for tok in (
+        "struct ocem_pbr_eval",
+        "ocem_pbr_evaluate(",
+        "ocem_pbr_bind_table(",
+        "ocem_pbr_dispose(",
+        "ocem_pbr_has_active_shaders(",
+        "ocem_pbr_apply_model_shader(",
+        "ocem_pbr_apply_environment_lightmap(",
+        "ocem_pbr_apply_environment_specular(",
+        "ocem_pbr_apply_environment_reflection(",
+    ):
+        assert tok in pbr_h and tok in pbr_c, f"Missing {tok} in ocem_pbr.{{h,c}}"
+
+    assert "ocem_pbr_has_active_shaders()" in models_c
+    assert "ocem_pbr_apply_model_shader(" in models_c
+    assert "ocem_pbr_has_active_shaders()" in env_c
+    assert "ocem_pbr_apply_environment_lightmap(" in env_c
+    assert "ocem_pbr_apply_environment_specular(" in env_c
+    assert "ocem_pbr_apply_environment_reflection(" in env_c
+    assert "custom_edition_ocem_bind_pbr_shaders(" in ce_cache
+    assert "custom_edition_cache_shader_at_index(" in ce_cache and "custom_edition_cache_shader_at_index(" in cff_c
+    assert "ocem_pbr_dispose();" in ocem_cache
+
+
+def test_ocem_shader_pbr_evaluate_c_harness(tmp_path: Path) -> None:
+    clang = _find_clang()
+    assert clang is not None
+
+    driver = tmp_path / "pbr_test.c"
+    exe = tmp_path / "pbr_test.exe"
+    driver.write_text(
+        r"""
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "ocem_format.h"
+#include "ocem_tag_ext.h"
+#include "ocem_pbr.h"
+
+static int in01(float v) { return (v == v) && v >= 0.0f && v <= 1.0f; }
+
+int main(void) {
+    struct ocem_ext_shader_pbr pbr_in, pbr_out;
+    struct ocem_tag_ext_build_record rec_in;
+    struct ocem_tag_ext_table tbl;
+    struct ocem_tag_ext_record_view const *rv;
+    struct ocem_pbr_eval ev;
+    uint8_t payload[108];
+    uint8_t *oext_buf = NULL;
+    uint32_t oext_bytes = 0;
+
+    /* 1. Metallic colored conductor + emissive + specular */
+    memset(&pbr_in, 0, sizeof(pbr_in));
+    pbr_in.pbr_flags = OCEM_PBR_FLAG_ENABLED | OCEM_PBR_FLAG_HAS_BASE_COLOR |
+        OCEM_PBR_FLAG_HAS_EMISSIVE | OCEM_PBR_FLAG_HAS_ORM_FACTORS | OCEM_PBR_FLAG_SPECULAR_COLOR;
+    pbr_in.channel_layout = 1U;
+    pbr_in.scalars[OCEM_PBR_SCALAR_ROUGHNESS] = 0.20f;
+    pbr_in.scalars[OCEM_PBR_SCALAR_METALLIC] = 1.0f;
+    pbr_in.scalars[OCEM_PBR_SCALAR_AO_STRENGTH] = 0.90f;
+    pbr_in.scalars[OCEM_PBR_SCALAR_NORMAL_SCALE] = 1.25f;
+    pbr_in.scalars[OCEM_PBR_SCALAR_BASE_R] = 0.80f;
+    pbr_in.scalars[OCEM_PBR_SCALAR_BASE_G] = 0.50f;
+    pbr_in.scalars[OCEM_PBR_SCALAR_BASE_B] = 0.20f;
+    pbr_in.scalars[OCEM_PBR_SCALAR_EMISSIVE_R] = 0.50f;
+    pbr_in.scalars[OCEM_PBR_SCALAR_EMISSIVE_G] = 0.25f;
+    pbr_in.scalars[OCEM_PBR_SCALAR_EMISSIVE_B] = 0.00f;
+    pbr_in.scalars[OCEM_PBR_SCALAR_EMISSIVE_INT] = 2.0f;
+    pbr_in.scalars[OCEM_PBR_SCALAR_SPEC_STRENGTH] = 1.0f;
+
+    if (!ocem_tag_ext_write_shader_pbr(&pbr_in, payload)) return 1;
+    memset(&rec_in, 0, sizeof(rec_in));
+    rec_in.tag_index = 42U;
+    rec_in.group_fourcc = 0x736F736FU; /* 'soso' */
+    rec_in.ext_type = OCEM_EXT_TYPE_SHADER_PBR;
+    rec_in.compat_class = OCEM_EXT_COMPAT_VISUAL_ONLY;
+    rec_in.ext_version = 1U;
+    rec_in.payload = payload;
+    rec_in.payload_size = 108U;
+    if (!ocem_tag_ext_pack(&rec_in, 1U, &oext_buf, &oext_bytes)) return 2;
+    if (ocem_tag_ext_unpack(oext_buf, oext_bytes, 0, &tbl) != 1) return 3;
+    rv = ocem_tag_ext_find(&tbl, 42U, OCEM_EXT_TYPE_SHADER_PBR);
+    if (!rv || !ocem_tag_ext_read_shader_pbr(&tbl, rv, &pbr_out)) return 4;
+
+    ocem_pbr_evaluate(&pbr_out, &ev);
+    if (!ev.active) return 5;
+    if (fabsf(ev.f0_perp[0] - 0.80f) > 1e-4f || fabsf(ev.f0_perp[2] - 0.20f) > 1e-4f) return 6;
+    if (fabsf(ev.emissive[0] - 1.0f) > 1e-4f || fabsf(ev.emissive[1] - 0.50f) > 1e-4f) return 7;
+    if (!in01(ev.perp_alpha) || !in01(ev.para_alpha) || !in01(ev.diffuse_energy) || !in01(ev.spec_brightness)) return 8;
+    if (ev.diffuse_energy >= 0.30f) return 9; /* metallic suppresses diffuse energy */
+
+    /* 2. Dielectric (low F0) */
+    memset(&pbr_in, 0, sizeof(pbr_in));
+    pbr_in.pbr_flags = OCEM_PBR_FLAG_ENABLED | OCEM_PBR_FLAG_HAS_ORM_FACTORS;
+    pbr_in.scalars[OCEM_PBR_SCALAR_ROUGHNESS] = 0.60f;
+    pbr_in.scalars[OCEM_PBR_SCALAR_METALLIC] = 0.0f;
+    ocem_pbr_evaluate(&pbr_in, &ev);
+    if (fabsf(ev.f0_perp[0] - 0.04f) > 1e-4f || fabsf(ev.diffuse_energy - 1.0f) > 1e-4f) return 10;
+
+    /* 3. NaN/Inf/Out-of-bounds sanitization & [0,1] clamping */
+    memset(&pbr_in, 0, sizeof(pbr_in));
+    pbr_in.pbr_flags = OCEM_PBR_FLAG_ENABLED | OCEM_PBR_FLAG_HAS_BASE_COLOR |
+        OCEM_PBR_FLAG_HAS_EMISSIVE | OCEM_PBR_FLAG_HAS_ORM_FACTORS | OCEM_PBR_FLAG_SPECULAR_COLOR;
+    pbr_in.scalars[OCEM_PBR_SCALAR_ROUGHNESS] = 0.0f / 0.0f; /* NaN */
+    pbr_in.scalars[OCEM_PBR_SCALAR_METALLIC] = 5.0f;
+    pbr_in.scalars[OCEM_PBR_SCALAR_BASE_R] = -3.0f;
+    pbr_in.scalars[OCEM_PBR_SCALAR_BASE_G] = 1e20f;
+    pbr_in.scalars[OCEM_PBR_SCALAR_EMISSIVE_R] = 99.0f;
+    pbr_in.scalars[OCEM_PBR_SCALAR_SPEC_STRENGTH] = 100.0f;
+    ocem_pbr_evaluate(&pbr_in, &ev);
+    for (int i = 0; i < 3; i++) {
+        if (!in01(ev.base_tint[i]) || !in01(ev.emissive[i]) ||
+            !in01(ev.f0_perp[i]) || !in01(ev.f0_para[i])) return 11;
+    }
+    if (!in01(ev.roughness) || !in01(ev.metallic) ||
+        !in01(ev.perp_alpha) || !in01(ev.para_alpha) ||
+        !in01(ev.diffuse_energy) || !in01(ev.spec_brightness)) return 12;
+
+    ocem_tag_ext_free(&tbl);
+    free(oext_buf);
+    printf("OCEM PBR EVALUATOR OK\n");
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+
+    game_dir = ROOT / "port" / "linux" / "game"
+    _run([
+        clang, "--target=i686-pc-windows-msvc", "-fuse-ld=lld", "-O2",
+        "-DOCEM_STANDALONE_TEST=1", "-D_CRT_SECURE_NO_WARNINGS",
+        f"-I{game_dir}",
+        str(driver),
+        str(game_dir / "ocem_tag_ext.c"),
+        str(game_dir / "ocem_pbr.c"),
+        "-o", str(exe),
+    ])
+    proc = subprocess.run([str(exe)], cwd=tmp_path, capture_output=True, text=True)
+    assert proc.returncode == 0, f"pbr_test failed rc={proc.returncode}:\n{proc.stdout}\n{proc.stderr}"
+    assert "OCEM PBR EVALUATOR OK" in proc.stdout

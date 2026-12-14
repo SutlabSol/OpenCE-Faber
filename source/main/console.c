@@ -54,6 +54,9 @@ symbols in this file:
 #include "cseries.h"
 #include "console.h"
 
+#include <ctype.h>
+#include <stdlib.h>
+
 #include "cseries/errors.h"
 #include "cseries/profile.h"
 #include "editor/editor_stubs.h"
@@ -482,10 +485,183 @@ static void console_complete(
 	return;
 }
 
+static boolean console_str_contains_ci(
+	char const *haystack,
+	char const *needle)
+{
+	size_t nlen;
+	char const *p;
+
+	if (!haystack || !needle || !needle[0])
+	{
+		return FALSE;
+	}
+	nlen = strlen(needle);
+	for (p = haystack; *p; p++)
+	{
+		size_t i;
+		for (i = 0; i < nlen && p[i]; i++)
+		{
+			if (tolower((unsigned char)p[i]) != tolower((unsigned char)needle[i]))
+			{
+				break;
+			}
+		}
+		if (i == nlen)
+		{
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+static boolean console_line_is_transient_tag_test_map(
+	char const *line,
+	char *out_map,
+	size_t out_cap)
+{
+	char const *p;
+	char const *end;
+	size_t len;
+	static char const kw[] = "map_name";
+	size_t i;
+
+	if (out_map && out_cap > 0)
+	{
+		out_map[0] = '\0';
+	}
+	if (!line)
+	{
+		return FALSE;
+	}
+	p = line;
+	while (*p == ' ' || *p == '\t')
+	{
+		p++;
+	}
+	for (i = 0; kw[i]; i++)
+	{
+		if (tolower((unsigned char)p[i]) != (unsigned char)kw[i])
+		{
+			return FALSE;
+		}
+	}
+	p += 8;
+	if (*p != ' ' && *p != '\t')
+	{
+		return FALSE;
+	}
+	while (*p == ' ' || *p == '\t')
+	{
+		p++;
+	}
+	if (*p == '"')
+	{
+		p++;
+		end = p;
+		while (*end && *end != '"')
+		{
+			end++;
+		}
+	}
+	else
+	{
+		end = p;
+		while (*end && *end != ' ' && *end != '\t' && *end != ';' && *end != '\r' && *end != '\n')
+		{
+			end++;
+		}
+	}
+	len = (size_t)(end - p);
+	if (len == 0 || !out_map || out_cap < 2)
+	{
+		return FALSE;
+	}
+	if (len >= out_cap)
+	{
+		len = out_cap - 1;
+	}
+	memcpy(out_map, p, len);
+	out_map[len] = '\0';
+
+	return console_str_contains_ci(out_map, "_opence_tt_") ||
+		console_str_contains_ci(out_map, "_opence_tag_test");
+}
+
+static boolean console_ends_with_ci(
+	char const *str,
+	char const *suffix)
+{
+	size_t slen;
+	size_t suflen;
+	size_t i;
+
+	if (!str || !suffix)
+	{
+		return FALSE;
+	}
+	slen = strlen(str);
+	suflen = strlen(suffix);
+	if (slen < suflen)
+	{
+		return FALSE;
+	}
+	for (i = 0; i < suflen; i++)
+	{
+		if (tolower((unsigned char)str[slen - suflen + i]) != tolower((unsigned char)suffix[i]))
+		{
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+static boolean console_tag_test_map_exists(
+	char const *map_name)
+{
+	static char const *const exts[3] = { ".ocemu", ".ocem", ".map" };
+	char probe[300];
+	FILE *fp;
+	int i;
+
+	if (!map_name || !map_name[0] || strstr(map_name, "..") != NULL)
+	{
+		return FALSE;
+	}
+	if (console_ends_with_ci(map_name, ".ocemu") ||
+		console_ends_with_ci(map_name, ".ocem") ||
+		console_ends_with_ci(map_name, ".map"))
+	{
+		snprintf(probe, sizeof(probe), "d:\\%s", map_name);
+		fp = fopen(probe, "rb");
+		if (fp)
+		{
+			fclose(fp);
+			return TRUE;
+		}
+		return FALSE;
+	}
+	for (i = 0; i < 3; i++)
+	{
+		snprintf(probe, sizeof(probe), "d:\\%s%s", map_name, exts[i]);
+		fp = fopen(probe, "rb");
+		if (fp)
+		{
+			fclose(fp);
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 void console_startup(
 	void)
 {
 	char buffer[200];
+	char kept_lines[64][200];
+	short kept_count = 0;
+	boolean stripped_transient = FALSE;
+	char const *init_path;
 	FILE *file;
 	short newest_previous_command_index;
 
@@ -494,20 +670,51 @@ void console_startup(
 	and none of them (a password) is kept in the console's history */
 	if (halo_server_mode())
 		return;
-	if (!game_in_editor())
-	{
-		file = fopen("d:\\init.txt", "r");
-	}
-	else
-	{
-		file = fopen("editor_d:\\init.txt", "r");
-	}
+	init_path = !game_in_editor() ? "d:\\init.txt" : "editor_d:\\init.txt";
+	file = fopen(init_path, "r");
 
 	if (file)
 	{
 		while (fgets(buffer, NUMBEROF(buffer)-1, file))
 		{
-			strtok(buffer, "\r\n\t");
+			size_t blen;
+			char tt_map[200];
+
+			buffer[NUMBEROF(buffer) - 1] = '\0';
+			blen = strlen(buffer);
+			while (blen > 0 && (buffer[blen - 1] == '\r' || buffer[blen - 1] == '\n' || buffer[blen - 1] == '\t'))
+			{
+				buffer[--blen] = '\0';
+			}
+			if (blen == 0)
+			{
+				continue;
+			}
+
+			if (console_line_is_transient_tag_test_map(buffer, tt_map, sizeof(tt_map)))
+			{
+				char const *boot_env = getenv("HALO_BOOT_MAP");
+				stripped_transient = TRUE;
+				if ((!boot_env || !boot_env[0]) && console_tag_test_map_exists(tt_map))
+				{
+					if (hs_compile_and_evaluate(buffer))
+					{
+						error(_error_log, "init: consumed one-shot tag-test command: %s", buffer);
+					}
+				}
+				else
+				{
+					error(_error_log, "init: skipped stale tag-test command: %s", buffer);
+				}
+				continue;
+			}
+
+			if (kept_count < 64)
+			{
+				snprintf(kept_lines[kept_count], sizeof(kept_lines[kept_count]), "%s", buffer);
+				kept_count++;
+			}
+
 			newest_previous_command_index = (console_globals.newest_previous_command_index + 1) % MAXIMUM_NUMBER_OF_PREVIOUS_COMMANDS;
 
 			console_globals.newest_previous_command_index = newest_previous_command_index;
@@ -523,6 +730,27 @@ void console_startup(
 		}
 
 		fclose(file);
+
+		if (stripped_transient)
+		{
+			if (kept_count > 0)
+			{
+				FILE *wfp = fopen(init_path, "w");
+				if (wfp)
+				{
+					short k;
+					for (k = 0; k < kept_count; k++)
+					{
+						fprintf(wfp, "%s\n", kept_lines[k]);
+					}
+					fclose(wfp);
+				}
+			}
+			else
+			{
+				remove(init_path);
+			}
+		}
 	}
 
 	return;

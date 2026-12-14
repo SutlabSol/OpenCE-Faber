@@ -3108,6 +3108,77 @@ void *custom_edition_cache_tag_get(
 		NULL;
 }
 
+static int is_shader_group_fourcc(uint32_t group_tag)
+{
+	switch (group_tag)
+	{
+		case 'shdr':
+		case 'soso':
+		case 'senv':
+		case 'smet':
+		case 'sgla':
+		case 'schi':
+		case 'scex':
+		case 'sotr':
+		case 'swat':
+		case 'spla':
+			return 1;
+		default:
+			return 0;
+	}
+}
+
+void *custom_edition_cache_shader_at_index(
+	uint8_t *tag_cache,
+	uint32_t loaded_bytes,
+	uint32_t tag_index_or_handle)
+{
+	struct load_state state;
+	uint8_t const *instances;
+	uint8_t const *instance;
+	int32_t tag_count;
+	uint32_t abs_index;
+	uint32_t group_tag;
+	uint32_t parent_tag;
+	uint32_t offset;
+
+	loaded_state_initialize(&state, tag_cache, loaded_bytes);
+	instances = loaded_tag_instances(&state, &tag_count);
+	if (!instances || tag_count <= 0)
+	{
+		return NULL;
+	}
+	if (tag_index_or_handle < (uint32_t)tag_count)
+	{
+		abs_index = tag_index_or_handle;
+		instance = instances + abs_index * TAG_INSTANCE_BYTES;
+	}
+	else
+	{
+		abs_index = tag_index_or_handle & ABSOLUTE_INDEX_MASK;
+		if (abs_index >= (uint32_t)tag_count)
+		{
+			return NULL;
+		}
+		instance = instances + abs_index * TAG_INSTANCE_BYTES;
+		if (read_u32(instance + TAG_INSTANCE_HANDLE_OFFSET) != tag_index_or_handle)
+		{
+			return NULL;
+		}
+	}
+	group_tag = read_u32(instance + TAG_INSTANCE_GROUP_OFFSET);
+	parent_tag = read_u32(instance + TAG_INSTANCE_PARENT_GROUP_OFFSET);
+	if (!is_shader_group_fourcc(group_tag) && !is_shader_group_fourcc(parent_tag))
+	{
+		return NULL;
+	}
+	if (!tag_cache_offset(&state, read_u32(instance + TAG_INSTANCE_ADDRESS_OFFSET), SHADER_BYTES, &offset))
+	{
+		return NULL;
+	}
+	return tag_cache + offset;
+}
+
 void *custom_edition_cache_block_element(
 	uint8_t *tag_cache,
 	uint32_t loaded_bytes,

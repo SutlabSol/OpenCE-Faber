@@ -12,7 +12,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-EXPECTED_V440_SHA256 = "9E82AC24347B05BB557108AAA4FC5AE9EA6E8631F0F4EC7397B602FABB039471"
+EXPECTED_V510_SIZE = 681472
+EXPECTED_V510_SHA256 = "2CEE7DEB40B47DA57119BA6536D0EEDDFE236ECBA6D44769E1D6C618CA8B4872"
 
 
 def _read(rel: str) -> str:
@@ -27,11 +28,13 @@ def _find_clang() -> str | None:
     return str(candidate) if candidate.is_file() else None
 
 
-def test_lite_dll_untouched_and_sdk_exports_synced() -> None:
+def test_lite_dll_v510_and_sdk_exports_synced() -> None:
     dll_path = ROOT / "port" / "faberlite_sdk" / "bin" / "x86" / "FaberOnlineLite.dll"
     assert dll_path.is_file()
-    digest = hashlib.sha256(dll_path.read_bytes()).hexdigest().upper()
-    assert digest == EXPECTED_V440_SHA256, "FaberOnlineLite.dll must not be modified in this repo"
+    raw = dll_path.read_bytes()
+    assert len(raw) == EXPECTED_V510_SIZE
+    digest = hashlib.sha256(raw).hexdigest().upper()
+    assert digest == EXPECTED_V510_SHA256, "Bundled FaberOnlineLite.dll must match v5.1.0 SHA-256"
 
     hdr = _read("port/faberlite_sdk/faber_lite_loader.h")
     src = _read("port/faberlite_sdk/faber_lite_loader.c")
@@ -177,7 +180,7 @@ __declspec(dllexport) int __cdecl faber_lite_set_local_armor(const char *armor_l
 int main(void) {
     struct fl_host_callbacks cb = { NULL, NULL };
     char buf[512] = "";
-    if (!fl_loader_init(&cb, "faberce", "3.10.0")) return 10;
+    if (!fl_loader_init(&cb, "faberce", "3.11.0")) return 10;
     if (!fl_loader_is_ready()) return 11;
     if (!fl_loader_get_extra_cosmetic("armor_line", buf, sizeof(buf))) return 12;
     if (strcmp(buf, "1:2:0:10:5:9:1:0:1:0:0:0:0:0") != 0) return 13;
@@ -312,3 +315,71 @@ int main(void) {
     assert comp.returncode == 0, comp.stdout + comp.stderr
     run = subprocess.run([str(harness_exe)], capture_output=True, text=True)
     assert run.returncode == 0, f"parse_lite_lobby_armor_lines rc={run.returncode}"
+
+
+def test_real_lite_dll_v510_armor_exports_32bit_probe(tmp_path: Path) -> None:
+    clang = _find_clang()
+    if clang is None:
+        pytest.skip("clang compiler not found")
+
+    sdk_dir = ROOT / "port" / "faberlite_sdk"
+    dll_src = sdk_dir / "bin" / "x86" / "FaberOnlineLite.dll"
+    assert dll_src.is_file()
+    shutil.copy2(dll_src, tmp_path / "FaberOnlineLite.dll")
+
+    probe_c = tmp_path / "real_v510_probe.c"
+    probe_exe = tmp_path / "real_v510_probe.exe"
+    probe_c.write_text(
+        r"""
+#include <stdio.h>
+#include <string.h>
+#include <windows.h>
+#include "faber_lite_loader.h"
+
+static void on_toast(const char *m) { (void)m; }
+static void on_cos(void) {}
+
+int main(void) {
+    HMODULE h = LoadLibraryA("FaberOnlineLite.dll");
+    fl_query_api_fn q;
+    const struct fl_api_v1 *api;
+    struct fl_host_callbacks cb = { on_toast, on_cos };
+    char buf[256] = "";
+    if (!h) return 10;
+    q = (fl_query_api_fn)GetProcAddress(h, "faber_lite_query_api");
+    if (!q) return 11;
+    api = q(FABER_LITE_ABI_VERSION);
+    if (!api || !api->runtime_version || strcmp(api->runtime_version, "5.1.0") != 0) return 12;
+    if (!GetProcAddress(h, "faber_lite_get_extra_cosmetic")) return 13;
+    if (!GetProcAddress(h, "faber_lite_fetch_lobby_armor")) return 14;
+    if (!GetProcAddress(h, "faber_lite_set_local_armor")) return 15;
+    FreeLibrary(h);
+
+    if (!fl_loader_init(&cb, "faberce", "3.11.0")) return 16;
+    if (!fl_loader_is_ready()) return 17;
+    if (!fl_loader_set_local_armor("ARMOR:1:2:0:10:5:9:1:0:1:0:0:0:0:0")) return 18;
+    if (!fl_loader_get_extra_cosmetic("armor_line", buf, sizeof(buf))) return 19;
+    if (strcmp(buf, "1:2:0:10:5:9:1:0:1:0:0:0:0:0") != 0) {
+        fprintf(stderr, "unexpected armor_line: %s\n", buf);
+        fl_loader_shutdown();
+        return 20;
+    }
+    fl_loader_shutdown();
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    comp = subprocess.run(
+        [
+            clang, "--target=i686-pc-windows-msvc", "-fuse-ld=lld", "-O1",
+            "-D_CRT_SECURE_NO_WARNINGS", f"-I{sdk_dir}",
+            str(probe_c), str(sdk_dir / "faber_lite_loader.c"), "-o", str(probe_exe),
+        ],
+        capture_output=True, text=True,
+    )
+    assert comp.returncode == 0, comp.stdout + comp.stderr
+    env = {k: v for k, v in dict(__import__("os").environ).items() if k != "HALO_FABERLIVE_OVERLAY"}
+    env["LOCALAPPDATA"] = str(tmp_path)
+    run = subprocess.run([str(probe_exe)], cwd=str(tmp_path), env=env, capture_output=True, text=True)
+    assert run.returncode == 0, f"real v5.1.0 probe rc={run.returncode}: {run.stdout} {run.stderr}"

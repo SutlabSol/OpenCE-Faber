@@ -22,11 +22,11 @@
 
 ## Expanding on OpenCE & Continued Compatibility
 
-**OpenCE : Faber (`FaberCE v3.10.0`)** builds directly on the native C decompilation and cross-platform architecture of **OpenCE** (`build-486` / `cda675c8`, based on Xbox build `01.01.14.2342`), transforming Halo: Combat Evolved into a direct-boot Firefight, Forge (with SharedForge `.ofpack` support), Theater, OpenSauce (`.yelo`), SPV3 Co-op, OCEM/OCEMU (`.ocem` / `.ocemu` + Chimera Zstd/Zlib `.map`), and Competitive Sandbox build while preserving **100% compatibility** with standard OpenCE installations:
+**OpenCE : Faber (`FaberCE v3.11.0`)** builds directly on the native C decompilation and cross-platform architecture of **OpenCE** (`build-486` / `cda675c8`, based on Xbox build `01.01.14.2342`), transforming Halo: Combat Evolved into a direct-boot Firefight, Forge (with SharedForge `.ofpack` support), Theater, OpenSauce (`.yelo`), SPV3 Co-op, OCEM v1/v2 (`.ocem` / `.ocemu` with `SHADER_PBR` & Chimera Zstd/Zlib `.map`), Mantle CS Playtest Bridge, and Competitive Sandbox build while preserving **100% compatibility** with standard OpenCE installations:
 
 - **Shared Root & Zero Conflicts:** OpenCE : Faber reads your existing `maps/`, `custom_maps/`, `mcc_maps/`, `saves/`, `config.toml`, `brokers.txt`, and `masters.txt` directly. All Faber-exclusive tag caches, custom UI panels, SharedForge `.ofpack` packs (`Faber_data/packs/` or `HALO_FORGE_SHARED_ROOT`), and creator attributions live cleanly inside `Faber_data/` (auto-migrated from legacy v1 layouts).
 - **Network Cross-Play & Forge Isolation:** Standard Multiplayer supports OpenCE protocol version `44` with `43–44` cross-play compatibility, while live Forge Multiplayer sessions isolate into `FORGE_NETWORK_VERSION` (`0x4631`) with `!FP:<csv>` MP Asset Guard so stock lobbies are never disrupted.
-- **Standalone & Offline-First (with Optional FaberOnline Lite SDK):** Download **`FaberCE-windows-release.zip`** (shipping `FaberCE.exe`, `SDL3.dll`, optional `FaberOnlineLite.dll`, `talking-timer.bin`, `brokers.txt`, `masters.txt`, `init.txt.example`, `gametypes/`, licenses, `README.md`, `CHANGELOG.md`, `CREDITS.MD`, and `Faber_data/`) and run 100% locally offline—or sign in via `FaberOnlineLite.dll` / launch inside **FaberOnline** (`FaberOnline.exe`) for overlay, on-demand cosmetics streaming, and web stats sync. Self-update checks target `SutlabSol/OpenCE-Faber` (`update.faber_repository`) and automatically yield to FaberOnline when managed (`HALO_UPDATE_AUTO=false` / `HALO_DISABLE_SELF_UPDATE=1`).
+- **Standalone & Offline-First (with Optional FaberOnline Lite SDK):** Download **`FaberCE-windows-release.zip`** (shipping `FaberCE.exe`, `SDL3.dll`, optional `FaberOnlineLite.dll` v5.1.0, `talking-timer.bin`, `brokers.txt`, `masters.txt`, `init.txt.example`, `gametypes/`, licenses, `README.md`, `CHANGELOG.md`, `CREDITS.MD`, and `Faber_data/`) and run 100% locally offline—or sign in via `FaberOnlineLite.dll` / launch inside **FaberOnline** (`FaberOnline.exe`) for overlay, on-demand cosmetics streaming, and web stats sync. Self-update checks target `SutlabSol/OpenCE-Faber` (`update.faber_repository`) and automatically yield to FaberOnline when managed (`HALO_UPDATE_AUTO=false` / `HALO_DISABLE_SELF_UPDATE=1`).
 - **HaloStats.cc & Social Comms (`https://halostats.cc`):** When opted in, sync your Service Record, Firefight/Social/Ranked stats, 96 daily & weekly Challenges, 1,000G Achievements, and live multi-channel `[T]` chat cleanly via the **FaberOnline Lite SDK** (`FaberOnlineLite.dll`) or external FaberOnline overlay (`[Alt+F1]`). Offline standalone play requires no account and performs zero background web traffic.
 - **Cross-Compatible Custom Maps & Saves:** Maps forged or modified in **OpenCE : Faber** export as standard Halo Custom Edition `.map` files in `custom_maps/` within vanilla OpenCE's memory layout (`22 MB` Xbox / `23 MB` Custom Edition tag cache, `0x81A00000` game-state base), complete with baked tags and AI encounters, so maps and mid-mission campaign checkpoint saves stay interchangeable with standard OpenCE and OpenForge installations.
 - **Original Campaign & Upgrades Intact:** All upstream OpenCE features—including 128-player P2P/LAN netcode, 4-player split-screen, Campaign Co-Op, MCC Workshop map support, the Enemy & Weapon Randomizer, 40 Skulls, Daily Challenges, and High-Res HUD/Text—remain fully intact.
@@ -78,9 +78,9 @@ Edit any map in real time, solo or in online Co-Op Forge sessions:
 
 ---
 
-### 4. In-Game Social Drawer, Global Online Board & Live Chat (`[F10]` / `[T]`)
+### 4. In-Game Social Drawer, Global Online Board & Live Chat (`[Alt+F1]` / `[T]`)
 Stay connected across main menus, lobbies, custom UI maps, and [`https://halostats.cc`](https://halostats.cc):
-- **Right-Edge Vertical `S O C I A L` Tab (`[F10]`):** Smooth slide-out Forge-styled drawer with **`FRIENDS`**, **`ONLINE`** (global active players directory with one-click `+ADD`), **`LOBBY`**, and **`REQ`** tabs plus persistent friend codes (`FBR-XXXX`).
+- **Right-Edge Vertical `S O C I A L` Tab:** Smooth slide-out Forge-styled drawer with **`FRIENDS`**, **`ONLINE`** (global active players directory with one-click `+ADD`), **`LOBBY`**, and **`REQ`** tabs plus persistent friend codes (`FBR-XXXX`), powered seamlessly via **`FaberOnlineLite.dll`** (`[Alt+F1]` overlay; `[F10]` stays reserved for screenshots).
 - **Online / Away / Appear Offline Presence (`social.status`):** Click the drawer status pill (or run `/status online|away|offline` in chat) to switch your live presence state across both in-game drawers and the **HaloStats.cc** directory.
 - **Multi-Channel `[T]` / `[U]` Chat Popup:** Send real-time Ed25519/HMAC-authenticated messages across **Global**, **Clan**, **Friends**, and **DM** channels synced directly with HaloStats.cc Comms.
 
@@ -113,8 +113,8 @@ Run headless Windows or Linux dedicated servers via `--server` (`--port`, `--nam
 
 ### 9. Service Record, Armor Hall, Challenges & HaloStats.cc Sync
 - **Halo 3 / MCC-Style Progression:** Earn persistent Career XP and climb through military ranks and **1–50 Competitive Skill Ranks**, rendered live on the top-right Main Menu nameplate and in-game scoreboard.
-- **3D Armor Hall (Spartan-II & Sangheili Elite):** Inspect and customize your live rotating 3D Spartan-II and Sangheili Elite models directly inside Main Menus—including custom UI maps—with armor presets, primary/secondary/glow colors, weapon swaps (`[R]`), and rotation controls.
-- **164 Halo 3 & Halo 4 Emblems + 84 Nameplates:** Customize a 2-layer emblem from **164 deduplicated Halo 3 & Halo 4 foregrounds** × **16 beveled backgrounds** with 32-bit color palette accuracy, plus **84 high-res nameplates** (including 24 country flags & seasonal live-event rewards).
+- **3D Armor Hall & Cross-Platform Biped Sync (Spartan-II & Sangheili Elite):** Inspect and customize your live rotating 3D Spartan-II and Sangheili Elite models directly inside Main Menus—including custom UI maps—with armor presets, primary/secondary/glow colors, weapon swaps (`[R]`), and rotation controls, synchronized live across multiplayer lobbies via **`FaberOnlineLite.dll` v5.1.0** (`faber_lite_fetch_lobby_armor` / `faber_lite_set_local_armor`).
+- **196 Emblems, 141+ Streamed Nameplates, 16 Visors, 16 Armor FX & 32 Weapon/Armor Skins:** Customize a 2-layer emblem from **196 Halo 3, Halo 4 & Season 2 foregrounds** × **16 beveled backgrounds** with 32-bit color palette accuracy, **141+ high-res nameplates** (streamed on demand via `FaberOnlineLite.dll` including 24 country flags & seasonal rewards), **16 Custom Metallic Visor Styles**, **16 Mythic Armor Effects**, **16 Weapon Skins**, and **16 Armor Skins** with per-category opt-out toggles.
 - **96-Challenge Rotation, 1,000G Achievements & HaloStats.cc:** Track Daily/Weekly Challenges and 1,000G Achievements in-game and sync automatically to [`https://halostats.cc`](https://halostats.cc) via local **Ed25519 profile keys** (with private Firefight / Social / Ranked K/D split, visibility controls, and 6-digit web pairing).
 
 ---
@@ -147,6 +147,7 @@ Use `FaberCE-windows-release.zip` from [Releases](https://github.com/SutlabSol/O
 FaberCE/
 ├── FaberCE.exe             # Primary OpenCE : Faber executable
 ├── SDL3.dll                # SDL3 runtime library
+├── FaberOnlineLite.dll     # Optional FaberOnline Lite v5.1.0 runtime SDK
 ├── brokers.txt             # P2P lobby broker list
 ├── masters.txt             # Custom Edition master server list
 ├── init.txt.example        # Dedicated server command template

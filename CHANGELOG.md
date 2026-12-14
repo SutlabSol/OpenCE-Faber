@@ -1,5 +1,13 @@
 # Changelog
 
+## FaberCE v3.11.0
+
+### One-Shot Tag-Test Boot Guard, FaberOnlineLite v5.1.0 Sync, OCEM v2 `SHADER_PBR`, & Housekeeping
+- **One-Shot Tag-Test `init.txt` Fix (`source/main/console.c`, `build/windows/init.txt`):** Removed stale `map_name custom_maps\_opence_tt_855536` from the shipped runtime `init.txt` and updated `console_startup()` so transient tag-test commands (`_opence_tt_*` / `_opence_tag_test*`) are consumed/stripped from `init.txt` automatically (and skipped cleanly if the target map is missing or `HALO_BOOT_MAP` is set), preventing subsequent normal launches from re-loading the last tag-tested map.
+- **`FaberOnlineLite.dll` v5.1.0 Sync (`port/faberlite_sdk/bin/x86/FaberOnlineLite.dll`):** Synced the bundled 32-bit `FaberOnlineLite.dll` (`681,472` bytes, SHA-256 `2CEE7DEB40B47DA57119BA6536D0EEDDFE236ECBA6D44769E1D6C618CA8B4872`) from FaberOnline v5.1.0 with live `faber_lite_fetch_lobby_armor`, `faber_lite_set_local_armor`, and `faber_lite_get_extra_cosmetic` exports.
+- **OCEM v2 `SHADER_PBR` (`0x0001`) Rendering Pass (`port/linux/game/ocem_pbr.{h,c}`, `ocem_tag_ext.h`, `cache_file_formats.{h,c}`, `custom_edition_cache.c`, `ocem_cache.c`, `source/rasterizer/xbox/rasterizer_xbox_{models,environment}.c`):** Wired OEXT `SHADER_PBR` sidecar material parameters (roughness, metallic, AO, base tint, emissive RGB + intensity, F0 perpendicular/parallel reflectance, and specular color) into model (`soso`) and environment (`senv` lightmap/specular/reflection) shader passes via O(log K) pointer lookup without mutating tag memory or affecting non-PBR maps.
+- **Housekeeping (`README.md`, `halostats-web`):** Updated `README.md` for `v3.11.0` cosmetics/feature counts (196 Emblems, 141+ streamed Nameplates, Season 2/3 Visors/FX/Skins, Spartan-II & Elite sync, `[Alt+F1]` overlay, and OCEM v2 `SHADER_PBR`) and retired the legacy `halostats-web` directory (superseded by `FaberOnline/web/faberlive/`).
+
 ## FaberCE v3.10.0
 
 ### FaberOnline v5.1.0 Spartan-II vs. Sangheili Elite Biped Sync & Shared Cosmetics

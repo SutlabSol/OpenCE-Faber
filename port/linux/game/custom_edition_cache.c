@@ -40,6 +40,7 @@ where its offset falls in their combined offset space.
 #include "ocem_format.h"
 #include "ocem_codecs.h"
 #include "ocem_cache.h"
+#include "ocem_pbr.h"
 #include "ocem_profile.h"
 
 #include <stdint.h>
@@ -1665,6 +1666,66 @@ static boolean custom_edition_ocem_prepare_resources(
 	return TRUE;
 }
 
+static void custom_edition_ocem_bind_pbr_shaders(
+	uint8_t *tag_cache,
+	uint32_t loaded_bytes)
+{
+	struct ocem_tag_ext_table const *tbl;
+	void const **shader_ptrs;
+	struct ocem_ext_shader_pbr *pbrs;
+	uint32_t pbr_count = 0U;
+	uint32_t i;
+
+	ocem_pbr_dispose();
+	if (!ocem_active_is_open())
+	{
+		return;
+	}
+	tbl = ocem_active_tag_ext_table();
+	if (!tbl || tbl->record_count == 0U)
+	{
+		return;
+	}
+
+	shader_ptrs = (void const **)calloc((size_t)tbl->record_count, sizeof(void const *));
+	pbrs = (struct ocem_ext_shader_pbr *)calloc((size_t)tbl->record_count, sizeof(*pbrs));
+	if (!shader_ptrs || !pbrs)
+	{
+		free(shader_ptrs);
+		free(pbrs);
+		return;
+	}
+
+	for (i = 0U; i < tbl->record_count; i++)
+	{
+		struct ocem_tag_ext_record_view const *rec = &tbl->records[i];
+		void *shader_ptr;
+		if (rec->ext_type != OCEM_EXT_TYPE_SHADER_PBR)
+		{
+			continue;
+		}
+		if (!ocem_tag_ext_read_shader_pbr(tbl, rec, &pbrs[pbr_count]))
+		{
+			continue;
+		}
+		shader_ptr = custom_edition_cache_shader_at_index(tag_cache, loaded_bytes, rec->tag_index);
+		if (!shader_ptr)
+		{
+			continue;
+		}
+		shader_ptrs[pbr_count] = shader_ptr;
+		pbr_count++;
+	}
+
+	if (pbr_count > 0U)
+	{
+		ocem_pbr_bind_table(shader_ptrs, pbrs, pbr_count);
+		error(_error_silent, "ocem: bound %lu SHADER_PBR extensions", (unsigned long)pbr_count);
+	}
+	free(shader_ptrs);
+	free(pbrs);
+}
+
 /* Makes the tags custom_edition_cache_load loaded into `tag_cache` this
 build's: their resource offsets mapped, their bytes converted, then
 checked as an Xbox map's tags are; then their bitmaps checked, their
@@ -1779,10 +1840,15 @@ static boolean custom_edition_cache_tags_convert(
 	if (!custom_edition_cache_tags_validate(tag_cache, report))
 		return FALSE;
 	loaded_bytes = report->tag_data_bytes + report->resource_tag_bytes;
-	return custom_edition_bitmaps_verify(tag_cache, loaded_bytes) &&
+	if (!(custom_edition_bitmaps_verify(tag_cache, loaded_bytes) &&
 		custom_edition_reordered_bitmaps_find(tag_cache, loaded_bytes, custom_edition_cache_globals.behaviours) &&
 		custom_edition_scripts_convert(tag_cache, loaded_bytes) &&
-		custom_edition_cache_models_convert(tag_cache, report);
+		custom_edition_cache_models_convert(tag_cache, report)))
+	{
+		return FALSE;
+	}
+	custom_edition_ocem_bind_pbr_shaders(tag_cache, loaded_bytes);
+	return TRUE;
 }
 
 /* Whether Custom Edition maps may run (game.custom_edition) and the map

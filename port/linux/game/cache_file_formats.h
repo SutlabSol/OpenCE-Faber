@@ -490,6 +490,11 @@ void *custom_edition_cache_tag_get(
 	uint32_t group_tag,
 	uint32_t definition_bytes);
 
+void *custom_edition_cache_shader_at_index(
+	uint8_t *tag_cache,
+	uint32_t loaded_bytes,
+	uint32_t tag_index_or_handle);
+
 /* The element `element_index` of `element_bytes` bytes of the tag block at
 `block`, in a tag of a tag cache custom_edition_cache_load filled, or NULL
 unless the block's elements lie within the tag cache: any value may be asked
