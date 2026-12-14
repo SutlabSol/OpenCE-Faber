@@ -589,6 +589,17 @@ boolean structure_render_surface_from_point_and_leaf(
 				{
 					real_point3d triangle_points[NUMBER_OF_VERTICES_PER_TRIANGLE];
 
+					/* port: guard stripped OCEM v2 BSP materials with empty vertex data */
+					if (material->vertices.count <= 0 ||
+						material->compressed_vertex_data.size <= 0 ||
+						!material->compressed_vertex_data.address ||
+						surface->vertex_indices[0] >= material->vertices.count ||
+						surface->vertex_indices[1] >= material->vertices.count ||
+						surface->vertex_indices[2] >= material->vertices.count)
+					{
+						continue;
+					}
+
 					environment_vertex_compressed_get_point(
 						structure_material_get_vertex(
 							material,

@@ -962,6 +962,7 @@ void network_game_client_dispose(
 {
 	/* port: a replay's playback ends with its client */
 	network_replay_playback_stop();
+	forge_set_ocem_lobby_client(0);
 	if (client)
 	{
 		network_game_client_reset_settings_staging(); /* port: discard partial old-host settings */
@@ -2203,8 +2204,17 @@ boolean network_game_client_initiate_join_game(
 
 		if ((advertised & HALO_PORT_MODDED_VERSION_MARK) == HALO_PORT_MODDED_VERSION_MARK)
 			advertised = network_game_client_advertised_versions[game_index].base_version;
-		network_game_client_join_version = (word)(advertised && advertised < HALO_PORT_NETWORK_VERSION &&
-			HALO_PORT_NETWORK_VERSION_PLAYS(advertised, FALSE) ? advertised : HALO_PORT_NETWORK_VERSION);
+		if (advertised == OCEM_FABER_LOBBY_NETWORK_VERSION)
+		{
+			forge_set_ocem_lobby_client(1);
+			network_game_client_join_version = (word)OCEM_FABER_LOBBY_NETWORK_VERSION;
+		}
+		else
+		{
+			forge_set_ocem_lobby_client(0);
+			network_game_client_join_version = (word)(advertised && advertised < HALO_PORT_NETWORK_VERSION &&
+				HALO_PORT_NETWORK_VERSION_PLAYS(advertised, FALSE) ? advertised : HALO_PORT_NETWORK_VERSION);
+		}
 	}
 
 	success = network_connection_connect(client->connection, address, 0);

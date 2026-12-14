@@ -10524,6 +10524,7 @@ static void lobby_browser_begin(void)
 static void lobby_browser_end(void)
 {
 	lobby_browser.joining = lobby_browser.ready = FALSE;
+	forge_set_ocem_lobby_client(0);
 	p2p_lobby_browse(FALSE);
 }
 
@@ -11251,7 +11252,10 @@ static void lobby_browser_update(struct widget_instance *list)
 		{
 			/* (its press posted: waiting for it, or for the timeout) */
 			if (now - lobby_browser.join_time > LOBBY_BROWSER_JOIN_TIMEOUT)
+			{
 				lobby_browser.joining = lobby_browser.ready = FALSE;
+				forge_set_ocem_lobby_client(0);
+			}
 		}
 		else if (lobby_browser_joined_game())
 		{
@@ -11286,6 +11290,7 @@ static void lobby_browser_update(struct widget_instance *list)
 			lobby_browser.failed_time = now ? now : 1;
 			lobby_browser.failed_word = word;
 			lobby_browser.joining = FALSE;
+			forge_set_ocem_lobby_client(0);
 			platform_log("menus: could not reach the server browser's game %s", lobby_browser.name);
 			ui_play_audio_feedback_sound(SOUND_ERROR);
 		}
@@ -11457,8 +11462,12 @@ static void lobby_browser_update(struct widget_instance *list)
 lobby_browser_update) */
 static boolean lobby_browser_join(struct p2p_listing const *game, short controller)
 {
+	forge_set_ocem_lobby_client(game->network_version == OCEM_FABER_LOBBY_NETWORK_VERSION ? 1 : 0);
 	if (!p2p_join_listing(game))
+	{
+		forge_set_ocem_lobby_client(0);
 		return FALSE;
+	}
 	csmemcpy(lobby_browser.identifier, game->identifier, sizeof(lobby_browser.identifier));
 	csmemcpy(lobby_browser.name, game->name, sizeof(lobby_browser.name));
 	lobby_browser.joining = TRUE;
@@ -11491,7 +11500,10 @@ static boolean lobby_browser_select(struct widget_instance *widget, short contro
 
 		lobby_browser.joining = lobby_browser.ready = FALSE;
 		if (!found)
+		{
+			forge_set_ocem_lobby_client(0);
 			return campaign_fail();
+		}
 		lobby_dedicated_set(found, lobby_browser.joining_dedicated);
 		if (advertised_in_progress(found))
 		{

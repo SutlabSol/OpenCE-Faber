@@ -10,6 +10,7 @@ header included in hcex build.
 
 /* ---------- headers */
 
+#include "ocem_profile.h" /* port: profile-driven surface/triangle limits */
 #include "render_cameras.h"
 #include "structures/structures.h"
 #include "structures/structure_render.h"
@@ -20,10 +21,10 @@ enum
 {
 	MAXIMUM_RENDERED_DISTANT_LIGHTS = 2,
 	MAXIMUM_RENDERED_POINT_LIGHTS = 2,
-	/* port: twice the Xbox's 16384 structure triangles a frame */
-	MAXIMUM_RENDERED_ENVIRONMENT_SURFACES = 32768,
+	/* port: profile-driven environment surface ceiling */
+	MAXIMUM_RENDERED_ENVIRONMENT_SURFACES = OCEM_MAX_RENDERED_ENV_SURFACES,
 	MAXIMUM_RENDERED_CLUSTERS = 128,
-	MAXIMUM_SURFACES_PER_STRUCTURE = 0x20000,
+	MAXIMUM_SURFACES_PER_STRUCTURE = OCEM_MAX_SURFACES_PER_STRUCTURE,
 	/* the native builds' (halo_port_capacity.h: the Xbox's 128 on Android
 	and the Xbox builds) */
 	MAXIMUM_RENDERED_LIGHTS = HALO_PORT_MAXIMUM_RENDERED_LIGHTS,
@@ -96,7 +97,7 @@ struct render_globals
 	unsigned long visible_cluster_flags[MAXIMUM_CLUSTERS_PER_STRUCTURE / LONG_BITS];
 	struct rendered_cluster rendered_clusters[MAXIMUM_RENDERED_CLUSTERS];
 	short rendered_cluster_count;
-	unsigned long environment_surface_flags[MAXIMUM_SURFACES_PER_STRUCTURE];
+	unsigned long environment_surface_flags[BIT_VECTOR_SIZE_IN_LONGS(MAXIMUM_SURFACES_PER_STRUCTURE)];
 	/* port: a long, as a short would wrap at the raised count */
 	long environment_surface_count;
 	long environment_surface_indices[MAXIMUM_RENDERED_ENVIRONMENT_SURFACES];

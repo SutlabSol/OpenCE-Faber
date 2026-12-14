@@ -455,5 +455,14 @@ boolean custom_edition_cache_tag_window(
 	unsigned long *max_out);
 void custom_edition_structure_bsp_unload(
 	void);
+unsigned long custom_edition_ocem_tex_base(
+	void);
+boolean custom_edition_cache_advance_extent(
+	unsigned long virtual_offset,
+	unsigned long skip_bytes);
+boolean custom_edition_map_is_ocem(
+	char const *level_name);
+boolean custom_edition_active_map_is_ocem(
+	void);
 
 #endif

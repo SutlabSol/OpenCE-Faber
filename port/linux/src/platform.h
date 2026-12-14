@@ -11,6 +11,8 @@ against the SDK prototype it replaces.
 #ifndef __HALO_LINUX_PLATFORM_H
 #define __HALO_LINUX_PLATFORM_H
 
+#include "ocem_profile.h"
+
 /* The host's own declarations come first. The XDK's Winsock names and
 types (select, fd_set, timeval, ...) are then moved out of glibc's way while
 the SDK headers are read, exactly as game code sees them. */
@@ -195,7 +197,7 @@ Edition maps' textures and geometry: halo_port_capacity.h), the x86-64
 guest's too, whose image is linked below the window. Its pages are backed
 as they are used. port/windows/src/win32_memory_watch.c has the same
 size. */
-#define PLATFORM_CONTIGUOUS_SIZE 0x20000000UL
+#define PLATFORM_CONTIGUOUS_SIZE OCEM_CONTIGUOUS_SIZE_DESKTOP
 #define PLATFORM_CONTIGUOUS_MAXIMUM PLATFORM_CONTIGUOUS_SIZE
 #endif
 #define PLATFORM_ANY_PHYSICAL_ADDRESS 0xffffffffUL
@@ -242,6 +244,11 @@ void *halo_custom_edition_tag_cache(void);
 /* why it is NULL ("" when it is not), for debug.txt */
 const char *halo_custom_edition_tag_cache_problem(void);
 unsigned long halo_custom_edition_tag_cache_capacity(void);
+void *halo_custom_edition_tag_cache_commit(unsigned long bytes);
+void halo_custom_edition_tag_cache_decommit(void);
+int halo_ce_window_contains(unsigned long address, unsigned long size);
+void *halo_ce_window_subcommit(unsigned long address, unsigned long size);
+void halo_ce_window_subdecommit(unsigned long address, unsigned long size);
 /* which textures hold their channels where Halo PC keeps them
 (xbox_textures.c; also declared for the game there) */
 void halo_custom_edition_texels_channels(const void *texels, unsigned char channel_order);

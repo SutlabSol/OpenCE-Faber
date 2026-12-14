@@ -71,11 +71,11 @@ def _http_request(url: str, method: str = "GET", payload: dict | None = None) ->
 
 def test_source_invariants_and_version_bump():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.8.2"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.10.0"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
-    assert '\\"client_version\\": \\"3.8.2\\"' in stats_c or '"client_version": "3.8.2"' in stats_c
+    assert '\\"client_version\\": \\"3.10.0\\"' in stats_c or '"client_version": "3.10.0"' in stats_c
 
     png_h = (ROOT / "port/linux/src/png_decode.h").read_text(encoding="utf-8")
     png_c = (ROOT / "port/linux/src/png_decode.c").read_text(encoding="utf-8")
@@ -458,7 +458,9 @@ def test_v2270_social_settings_native_chat_model_toggle_and_font_unescape():
 
     armor_c = (ROOT / "port/linux/game/faber_armor.c").read_text(encoding="utf-8")
     assert "game_engine_has_teams()" in armor_c
-    assert "out_color_scratch[i] = primary_rgb;" in armor_c
+    assert "out_color_scratch[0] = player_profile_get_rgb_color((long)lo.primary_color);" in armor_c
+    assert "out_color_scratch[1] = player_profile_get_rgb_color((long)lo.secondary_color);" in armor_c
+    assert "out_color_scratch[2] = player_profile_get_rgb_color((long)lo.visor_color);" in armor_c
 
     mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
     assert 'L"Model: Elite Major"' in mf_c and 'L"Model: Spartan"' in mf_c

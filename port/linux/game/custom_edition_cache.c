@@ -26,6 +26,9 @@ where its offset falls in their combined offset space.
 #include "tag_files/files.h"
 #include "tag_files/tag_files.h"
 #include "cache/cache_files.h"
+#include "bitmaps/bitmap_group.h"
+#include "bitmaps/bitmaps.h"
+#include "sound/sound_definitions.h"
 #include "scenario/scenario_definitions.h"
 #include "cache_file_formats.h"
 #include "custom_edition_cache.h"
@@ -34,6 +37,10 @@ where its offset falls in their combined offset space.
 #include "map_share.h"
 #include "opensauce_hs.h"
 #include "mcc_loading.h"
+#include "ocem_format.h"
+#include "ocem_codecs.h"
+#include "ocem_cache.h"
+#include "ocem_profile.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -41,11 +48,6 @@ where its offset falls in their combined offset space.
 #include <xtl.h>
 
 #ifdef HALO_SWITCH
-/* the host's cache of textures' bytes, outside the Xbox window (port/switch/host/host_texture_cache.c), which a
-Custom Edition map's bitmaps are kept in as read, before custom_edition_bitmap_pixels_arrived converts them: the
-texture cache, half the window, takes them back from it rather than from the card. Keyed by where they are in the
-map's combined space, the top bit set (a mod bitmap's keys have it clear: mod_bitmaps.c); emptied as each map's tags
-go (mod_bitmaps_tags_unloaded) */
 int host_texture_cache_get(uint64_t key, uint32_t buffer, uint32_t size);
 void host_texture_cache_put(uint64_t key, uint32_t buffer, uint32_t size);
 void memory_watch_prepare_write(void *address, unsigned long size);
@@ -59,6 +61,8 @@ extern int platform_enum_host_files(const char *host_dir,
 /* ---------- constants */
 
 #define MAP_FILE_EXTENSION ".map"
+#define OCEM_FILE_EXTENSION ".ocem"
+#define OCEMU_FILE_EXTENSION ".ocemu"
 #define YELO_FILE_EXTENSION ".yelo"
 /* as the cache file loader's own map paths */
 #define MAP_PATH_SIZE 256
@@ -71,9 +75,11 @@ typedef char verify_custom_edition_tag_cache_bytes[
 
 /* the combined offset space: the map (CUSTOM_EDITION_CACHE_FILE_MAXIMUM_BYTES
 at most), the Ogg Vorbis sounds decoded at load (custom_edition_sounds.c)
-after the largest map it takes, then resource map extent tokens */
+after the largest map it takes, resource map extent tokens, OTEX, and BSP_META */
 #define COMBINED_DECODED_OFFSET 0x40000000UL
 #define COMBINED_TOKEN_BASE 0x50000000UL
+#define COMBINED_OCEM_TEX_BASE 0x70000000UL
+#define COMBINED_OCEM_BSP_BASE 0x78000000UL
 #define COMBINED_OFFSET_LIMIT 0x80000000UL
 
 /* The renderer write-protects the memory it has made textures of and learns
@@ -88,6 +94,11 @@ layer does (port/linux/src/xbox_files.c, read_at). */
 struct custom_edition_file
 {
 	FILE *stream;
+	uint8_t *memory_buffer;
+	uint32_t memory_size;
+	uint8_t *ocem_tag_meta;
+	uint32_t ocem_tag_meta_offset;
+	uint32_t ocem_tag_meta_size;
 	struct cache_file_source source;
 };
 
@@ -96,6 +107,16 @@ struct custom_edition_virtual_extent
 	uint64_t file_offset;
 	uint32_t size;
 	uint8_t resource_type;
+};
+
+struct ocem_texture_binding
+{
+	uint32_t page_id;
+	uint16_t target_width;
+	uint16_t target_height;
+	uint16_t mipmap_count;
+	uint16_t reserved;
+	uint32_t pixels_size;
 };
 
 struct custom_edition_file_set
@@ -135,6 +156,7 @@ struct custom_edition_cache_globals
 	/* the Halo PC behaviours the loaded map relies on (enum
 	custom_edition_behaviour, flags) */
 	uint32_t behaviours;
+	enum cache_file_format loaded_format;
 	/* the tag cache and the bytes of it the loaded tags use */
 	uint8_t *tag_cache;
 	uint32_t loaded_bytes;
@@ -143,6 +165,9 @@ struct custom_edition_cache_globals
 	uint32_t tag_cache_bytes;
 	uint32_t file_length;
 	struct custom_edition_file_set files;
+	struct ocem_texture_binding *ocem_tex_bindings;
+	uint32_t ocem_tex_count;
+	uint32_t ocem_tex_capacity;
 	byte read_staging[READ_STAGING_BYTES];
 };
 
@@ -189,6 +214,20 @@ static int custom_edition_stream_read64(
 	return fread(buffer, 1, size, stream) == size;
 }
 
+static int custom_edition_memory_read(
+	void *context,
+	uint64_t offset,
+	uint32_t size,
+	void *buffer)
+{
+	struct custom_edition_file const *file = (struct custom_edition_file const *)context;
+
+	if (!file || !file->memory_buffer || offset > file->memory_size || size > file->memory_size - offset)
+		return 0;
+	memcpy(buffer, file->memory_buffer + (size_t)offset, size);
+	return 1;
+}
+
 static int custom_edition_file_read(
 	void *context,
 	uint64_t offset,
@@ -198,11 +237,42 @@ static int custom_edition_file_read(
 	return custom_edition_stream_read64((FILE *)context, offset, size, buffer);
 }
 
-static boolean custom_edition_file_open(
+static int custom_edition_ocem_read(
+	void *context,
+	uint64_t offset,
+	uint32_t size,
+	void *buffer)
+{
+	struct custom_edition_file const *file = (struct custom_edition_file const *)context;
+
+	if (!file)
+		return 0;
+	if (file->ocem_tag_meta && file->ocem_tag_meta_size > 0 &&
+		offset >= file->ocem_tag_meta_offset &&
+		size <= file->ocem_tag_meta_size &&
+		offset - file->ocem_tag_meta_offset <= file->ocem_tag_meta_size - size)
+	{
+		memcpy(buffer, file->ocem_tag_meta + (size_t)(offset - file->ocem_tag_meta_offset), size);
+		return 1;
+	}
+	if (offset >= (uint64_t)COMBINED_OCEM_BSP_BASE &&
+		offset < (uint64_t)COMBINED_OFFSET_LIMIT &&
+		ocem_active_bsp_meta_read((uint32_t)offset, size, buffer))
+	{
+		return 1;
+	}
+	return custom_edition_stream_read64(file->stream, offset, size, buffer);
+}
+
+static boolean custom_edition_file_open_mode(
 	struct custom_edition_file *file,
-	char const *path)
+	char const *path,
+	boolean decompress_chimera)
 {
 	uint64_t size = 0;
+	uint8_t header[CACHE_FILE_HEADER_BYTES];
+	int is_chimera = 0;
+	int is_ocem = 0;
 
 	memset(file, 0, sizeof(*file));
 	file->stream = fopen(path, "rb");
@@ -227,11 +297,93 @@ static boolean custom_edition_file_open(
 		}
 		size = (uint64_t)end_pos;
 	}
+	if (size >= CACHE_FILE_HEADER_BYTES &&
+		custom_edition_stream_read64(file->stream, 0ULL, CACHE_FILE_HEADER_BYTES, header))
+	{
+		is_ocem = ocem_probe_header(header, size, NULL, &is_chimera) > 0;
+	}
+	if (is_chimera)
+	{
+		if (decompress_chimera)
+		{
+			fclose(file->stream);
+			file->stream = NULL;
+			if (!ocem_chimera_decompress_file(path, &file->memory_buffer, &file->memory_size))
+				return FALSE;
+			file->source.context = file;
+			file->source.read = custom_edition_memory_read;
+			file->source.size = file->memory_size;
+			return TRUE;
+		}
+		else
+		{
+			/* Fast header-only identification for map browser listings */
+			uint8_t *hdr_copy = (uint8_t *)malloc(CACHE_FILE_HEADER_BYTES);
+			if (!hdr_copy)
+			{
+				fclose(file->stream);
+				file->stream = NULL;
+				return FALSE;
+			}
+			memcpy(hdr_copy, header, CACHE_FILE_HEADER_BYTES);
+			hdr_copy[0x04] = 0x61; hdr_copy[0x05] = 0x02; hdr_copy[0x06] = 0x00; hdr_copy[0x07] = 0x00; /* 609 */
+			hdr_copy[0x0C] = 0; hdr_copy[0x0D] = 0; hdr_copy[0x0E] = 0; hdr_copy[0x0F] = 0;
+			fclose(file->stream);
+			file->stream = NULL;
+			file->memory_buffer = hdr_copy;
+			file->memory_size = CACHE_FILE_HEADER_BYTES;
+			file->source.context = file;
+			file->source.read = custom_edition_memory_read;
+			file->source.size = CACHE_FILE_HEADER_BYTES;
+			return TRUE;
+		}
+	}
+	if (is_ocem && decompress_chimera)
+	{
+		struct ocem_container container;
+
+		if (ocem_container_open(path, &container))
+		{
+			struct ocem_chunk_descriptor const *tag_desc = ocem_container_find_chunk(
+				&container, OCEM_CHUNK_TAG_META, 0);
+			if (tag_desc && tag_desc->codec != _ocem_codec_raw)
+			{
+				uint8_t *tag_buf = NULL;
+				uint32_t tag_bytes = 0;
+
+				if (ocem_container_read_chunk(&container, tag_desc, &tag_buf, &tag_bytes))
+				{
+					uint32_t header_tag_off = ocem_le32(header + 0x10U);
+					uint32_t header_file_len = ocem_le32(header + 0x08U);
+					uint32_t virtual_size = (uint32_t)size;
+
+					if (header_file_len > virtual_size && header_file_len <= COMBINED_DECODED_OFFSET)
+						virtual_size = header_file_len;
+					file->ocem_tag_meta = tag_buf;
+					file->ocem_tag_meta_offset = header_tag_off;
+					file->ocem_tag_meta_size = tag_bytes;
+					file->source.context = file;
+					file->source.read = custom_edition_ocem_read;
+					file->source.size = virtual_size;
+					ocem_container_close(&container);
+					return TRUE;
+				}
+			}
+			ocem_container_close(&container);
+		}
+	}
 	file->source.context = file->stream;
 	file->source.read = custom_edition_file_read;
 	file->source.size = size;
 
 	return TRUE;
+}
+
+static boolean custom_edition_file_open(
+	struct custom_edition_file *file,
+	char const *path)
+{
+	return custom_edition_file_open_mode(file, path, FALSE);
 }
 
 static void custom_edition_file_close(
@@ -242,6 +394,19 @@ static void custom_edition_file_close(
 		fclose(file->stream);
 		file->stream = NULL;
 	}
+	if (file->memory_buffer)
+	{
+		free(file->memory_buffer);
+		file->memory_buffer = NULL;
+	}
+	file->memory_size = 0;
+	if (file->ocem_tag_meta)
+	{
+		free(file->ocem_tag_meta);
+		file->ocem_tag_meta = NULL;
+	}
+	file->ocem_tag_meta_offset = 0;
+	file->ocem_tag_meta_size = 0;
 
 	return;
 }
@@ -319,7 +484,24 @@ static char const *custom_edition_level_split(
 	return NULL;
 }
 
-/* whether <folder><name><extension> (or .yelo for maps), made in path, exists */
+static boolean name_has_explicit_map_ext(
+	char const *name)
+{
+	size_t len;
+
+	if (!name)
+		return FALSE;
+	len = strlen(name);
+	if (len > 6 && !_stricmp(name + len - 6, OCEMU_FILE_EXTENSION))
+		return TRUE;
+	if (len > 5 && (!_stricmp(name + len - 5, OCEM_FILE_EXTENSION) || !_stricmp(name + len - 5, YELO_FILE_EXTENSION)))
+		return TRUE;
+	if (len > 4 && !_stricmp(name + len - 4, MAP_FILE_EXTENSION))
+		return TRUE;
+	return FALSE;
+}
+
+/* whether <folder><name><extension> (or .ocemu / .ocem / .map / .yelo for maps), made in path, exists */
 static boolean maps_folder_has(
 	char const *folder,
 	char const *name,
@@ -328,22 +510,59 @@ static boolean maps_folder_has(
 {
 	/* (the install's only when there is one: an Xbox drive of the save
 	folder is made when first looked in, port/linux/src/xbox_files.c) */
-	if (strlen(folder) + strlen(name) + strlen(extension) >= MAP_PATH_SIZE ||
-		(!strcmp(folder, CUSTOM_EDITION_INSTALL_MAP_DIRECTORY) && !custom_edition_install_present()))
+	if (!strcmp(folder, CUSTOM_EDITION_INSTALL_MAP_DIRECTORY) && !custom_edition_install_present())
+	{
+		return FALSE;
+	}
+	if (!strcmp(extension, MAP_FILE_EXTENSION))
+	{
+		if (name_has_explicit_map_ext(name))
+		{
+			size_t nlen = strlen(name);
+
+			if (OCEM_BUILD_PROFILE < OCEM_PROFILE_PC_UNLIMITED &&
+				nlen > 6 && !_stricmp(name + nlen - 6, OCEMU_FILE_EXTENSION))
+			{
+				return FALSE;
+			}
+			if (strlen(folder) + nlen >= MAP_PATH_SIZE)
+				return FALSE;
+			sprintf(path, "%s%s", folder, name);
+			return file_path_exists(path);
+		}
+		if (OCEM_BUILD_PROFILE >= OCEM_PROFILE_PC_UNLIMITED &&
+			strlen(folder) + strlen(name) + strlen(OCEMU_FILE_EXTENSION) < MAP_PATH_SIZE)
+		{
+			sprintf(path, "%s%s%s", folder, name, OCEMU_FILE_EXTENSION);
+			if (file_path_exists(path))
+				return TRUE;
+		}
+		if (strlen(folder) + strlen(name) + strlen(OCEM_FILE_EXTENSION) < MAP_PATH_SIZE)
+		{
+			sprintf(path, "%s%s%s", folder, name, OCEM_FILE_EXTENSION);
+			if (file_path_exists(path))
+				return TRUE;
+		}
+		if (strlen(folder) + strlen(name) + strlen(MAP_FILE_EXTENSION) < MAP_PATH_SIZE)
+		{
+			sprintf(path, "%s%s%s", folder, name, MAP_FILE_EXTENSION);
+			if (file_path_exists(path))
+				return TRUE;
+		}
+		if (strlen(folder) + strlen(name) + strlen(YELO_FILE_EXTENSION) < MAP_PATH_SIZE)
+		{
+			sprintf(path, "%s%s%s", folder, name, YELO_FILE_EXTENSION);
+			return file_path_exists(path);
+		}
+		return FALSE;
+	}
+	if (strlen(folder) + strlen(name) + strlen(extension) >= MAP_PATH_SIZE)
 	{
 		return FALSE;
 	}
 	sprintf(path, "%s%s%s", folder, name, extension);
 
-	if (file_path_exists(path))
-		return TRUE;
-	if (!strcmp(extension, MAP_FILE_EXTENSION) &&
-		strlen(folder) + strlen(name) + strlen(YELO_FILE_EXTENSION) < MAP_PATH_SIZE)
-	{
-		sprintf(path, "%s%s%s", folder, name, YELO_FILE_EXTENSION);
-		return file_path_exists(path);
-	}
-	return FALSE;
+	return file_path_exists(path);
 }
 
 /* <folder>\<subfolder>\<name><extension>, the first subfolder that has it.
@@ -369,12 +588,13 @@ static boolean maps_subfolder_has(
 	do
 	{
 		char nested[MAP_PATH_SIZE];
+		size_t max_ext_len = strlen(extension) > 6 ? strlen(extension) : 6;
 
 		if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
 			continue;
 		if (!strcmp(data.cFileName, ".") || !strcmp(data.cFileName, ".."))
 			continue;
-		if (strlen(folder) + strlen(data.cFileName) + 1 + strlen(name) + strlen(extension) >= MAP_PATH_SIZE)
+		if (strlen(folder) + strlen(data.cFileName) + 1 + strlen(name) + max_ext_len >= MAP_PATH_SIZE)
 			continue;
 		sprintf(nested, "%s%s\\", folder, data.cFileName);
 		if (maps_folder_has(nested, name, extension, path))
@@ -388,7 +608,7 @@ static boolean maps_subfolder_has(
 	return FALSE;
 }
 
-/* The custom_maps folder's one map named <name>_<hash>.map, for a name
+/* The custom_maps folder's one map named <name>_<hash>.(ocemu|ocem|map), for a name
 without the hash its file has: its file name (without the extension) in
 `hashed` (MAP_PATH_SIZE characters). A download beside another version of
 its name is named so (map_share.c), and a build of before named every map so
@@ -397,42 +617,53 @@ static boolean maps_folder_hashed_name(
 	char const *name,
 	char *hashed)
 {
+	static char const * const hashed_exts[] = { OCEMU_FILE_EXTENSION, OCEM_FILE_EXTENSION, MAP_FILE_EXTENSION };
 	char pattern[MAP_PATH_SIZE];
 	WIN32_FIND_DATAA data;
 	HANDLE find;
 	short count = 0;
+	short ei;
 
 	if (map_share_name_hashed(name) ||
-		strlen(CUSTOM_EDITION_MAP_DIRECTORY) + strlen(name) + 1 + MAP_SHARE_NAME_DIGITS + 4 >= MAP_PATH_SIZE)
+		strlen(CUSTOM_EDITION_MAP_DIRECTORY) + strlen(name) + 1 + MAP_SHARE_NAME_DIGITS + 6 >= MAP_PATH_SIZE)
 	{
 		return FALSE;
 	}
-	sprintf(pattern, "%s%s_*%s", CUSTOM_EDITION_MAP_DIRECTORY, name, MAP_FILE_EXTENSION);
-	find = FindFirstFileA(pattern, &data);
-	if (find == INVALID_HANDLE_VALUE)
-		return FALSE;
-	do
+	for (ei = 0; ei < (short)(sizeof(hashed_exts) / sizeof(hashed_exts[0])); ei++)
 	{
-		char found[sizeof(data.cFileName) + 1];
-		size_t length;
+		size_t ext_len = strlen(hashed_exts[ei]);
 
-		memcpy(found, data.cFileName, sizeof(data.cFileName));
-		found[sizeof(data.cFileName)] = 0;
-		length = strlen(found);
-		if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || length <= strlen(MAP_FILE_EXTENSION))
+		if (OCEM_BUILD_PROFILE < OCEM_PROFILE_PC_UNLIMITED && !strcmp(hashed_exts[ei], OCEMU_FILE_EXTENSION))
 			continue;
-		found[length - strlen(MAP_FILE_EXTENSION)] = 0;
-		/* (the name and a hash: not a longer name that starts the same) */
-		if (!map_share_name_hashed(found) || (size_t)map_share_name_base_length(found) != strlen(name) ||
-			_strnicmp(found, name, strlen(name)))
+		sprintf(pattern, "%s%s_*%s", CUSTOM_EDITION_MAP_DIRECTORY, name, hashed_exts[ei]);
+		find = FindFirstFileA(pattern, &data);
+		if (find == INVALID_HANDLE_VALUE)
+			continue;
+		do
 		{
-			continue;
-		}
-		if (count++)
+			char found[sizeof(data.cFileName) + 1];
+			size_t length;
+
+			memcpy(found, data.cFileName, sizeof(data.cFileName));
+			found[sizeof(data.cFileName)] = 0;
+			length = strlen(found);
+			if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || length <= ext_len)
+				continue;
+			found[length - ext_len] = 0;
+			/* (the name and a hash: not a longer name that starts the same) */
+			if (!map_share_name_hashed(found) || (size_t)map_share_name_base_length(found) != strlen(name) ||
+				_strnicmp(found, name, strlen(name)))
+			{
+				continue;
+			}
+			if (count++)
+				break;
+			strcpy(hashed, found);
+		} while (FindNextFileA(find, &data));
+		CloseHandle(find);
+		if (count > 1)
 			break;
-		strcpy(hashed, found);
-	} while (FindNextFileA(find, &data));
-	CloseHandle(find);
+	}
 
 	return count == 1;
 }
@@ -460,7 +691,9 @@ static boolean custom_edition_map_named(
 		size_t length = strlen(name);
 
 		if (!_strnicmp(script_name, name, length) &&
-			(!csstrcasecmp(script_name + length, MAP_FILE_EXTENSION) ||
+			(!csstrcasecmp(script_name + length, OCEMU_FILE_EXTENSION) ||
+			 !csstrcasecmp(script_name + length, OCEM_FILE_EXTENSION) ||
+			 !csstrcasecmp(script_name + length, MAP_FILE_EXTENSION) ||
 			 !csstrcasecmp(script_name + length, YELO_FILE_EXTENSION)) &&
 			file_path_exists(custom_edition_script_map_path))
 		{
@@ -973,7 +1206,7 @@ static int custom_edition_extent_allocate(
 	(void)is_fallback;
 	if (!files || !out_virtual_offset || type <= _resource_map_none || type >= NUMBER_OF_RESOURCE_MAP_TYPES)
 		return 0;
-	if (files->extent_count >= 0x10000000U)
+	if (files->extent_count >= (COMBINED_OCEM_TEX_BASE - COMBINED_TOKEN_BASE))
 		return 0;
 
 	if (files->extent_count == files->extent_capacity)
@@ -1048,7 +1281,12 @@ static boolean custom_edition_file_set_tags_validate(
 	if (files->extent_count > 0)
 	{
 		ranges[range_count].offset = COMBINED_TOKEN_BASE;
-		ranges[range_count++].size = COMBINED_OFFSET_LIMIT - COMBINED_TOKEN_BASE;
+		ranges[range_count++].size = COMBINED_OCEM_TEX_BASE - COMBINED_TOKEN_BASE;
+	}
+	if (!isolated && custom_edition_cache_globals.ocem_tex_count > 0)
+	{
+		ranges[range_count].offset = COMBINED_OCEM_TEX_BASE;
+		ranges[range_count++].size = COMBINED_OCEM_BSP_BASE - COMBINED_OCEM_TEX_BASE;
 	}
 	if (isolated)
 	{
@@ -1097,6 +1335,336 @@ static boolean custom_edition_cache_tags_validate(
 	return custom_edition_file_set_tags_validate(&custom_edition_cache_globals.files, tag_cache, report, FALSE);
 }
 
+static uint32_t ocem_floor_log2_u32(uint32_t v)
+{
+	uint32_t r = 0;
+
+	while (v > 1U)
+	{
+		v >>= 1;
+		r++;
+	}
+	return r;
+}
+
+static int ocem_is_power_of_two_u32(uint32_t v)
+{
+	return v > 0U && (v & (v - 1U)) == 0U;
+}
+
+static uint32_t ocem_bgra_mip_chain_bytes(uint32_t w, uint32_t h, uint16_t mipmap_count)
+{
+	uint64_t total = 0;
+	uint16_t m;
+
+	for (m = 0; m <= mipmap_count; m++)
+	{
+		uint32_t mw = w >> m;
+		uint32_t mh = h >> m;
+		if (mw == 0U) mw = 1U;
+		if (mh == 0U) mh = 1U;
+		total += (uint64_t)mw * (uint64_t)mh * 4ULL;
+	}
+	return total <= 0x7FFFFFFFULL ? (uint32_t)total : 0U;
+}
+
+static int custom_edition_ocem_alloc_texture_binding(
+	struct custom_edition_cache_globals *globals,
+	uint32_t page_id,
+	uint16_t target_width,
+	uint16_t target_height,
+	uint16_t mipmap_count,
+	uint32_t pixels_size,
+	uint32_t *out_virtual_offset)
+{
+	uint32_t idx;
+
+	if (!globals || !out_virtual_offset)
+		return 0;
+	if (globals->ocem_tex_count >= (COMBINED_OCEM_BSP_BASE - COMBINED_OCEM_TEX_BASE))
+		return 0;
+	if (globals->ocem_tex_count == globals->ocem_tex_capacity)
+	{
+		uint32_t new_cap = globals->ocem_tex_capacity ? globals->ocem_tex_capacity * 2U : 256U;
+		struct ocem_texture_binding *grown = (struct ocem_texture_binding *)realloc(
+			globals->ocem_tex_bindings, (size_t)new_cap * sizeof(*grown));
+		if (!grown)
+			return 0;
+		globals->ocem_tex_bindings = grown;
+		globals->ocem_tex_capacity = new_cap;
+	}
+	idx = globals->ocem_tex_count++;
+	globals->ocem_tex_bindings[idx].page_id = page_id;
+	globals->ocem_tex_bindings[idx].target_width = target_width;
+	globals->ocem_tex_bindings[idx].target_height = target_height;
+	globals->ocem_tex_bindings[idx].mipmap_count = mipmap_count;
+	globals->ocem_tex_bindings[idx].reserved = 0;
+	globals->ocem_tex_bindings[idx].pixels_size = pixels_size;
+	*out_virtual_offset = COMBINED_OCEM_TEX_BASE + idx;
+	return 1;
+}
+
+static int custom_edition_ocem_verify_dedup_hash(
+	struct custom_edition_file const *res_file,
+	struct ocem_stock_dedup_entry const *entry)
+{
+	int has_hash = 0;
+	uint32_t i;
+	uint8_t *buf;
+	uint8_t digest[32];
+
+	for (i = 0; i < 24U; i++)
+	{
+		if (entry->blake2b_24[i] != 0U)
+		{
+			has_hash = 1;
+			break;
+		}
+	}
+	if (!has_hash)
+		return 1;
+	if (entry->stock_size == 0U || entry->stock_size > 0x10000000U)
+		return 0;
+	buf = (uint8_t *)malloc((size_t)entry->stock_size);
+	if (!buf)
+		return 0;
+	if (!res_file->source.read(res_file->source.context, (uint64_t)entry->stock_offset, entry->stock_size, buf))
+	{
+		free(buf);
+		return 0;
+	}
+	ocem_blake2b_256(buf, (size_t)entry->stock_size, digest);
+	free(buf);
+	return memcmp(digest, entry->blake2b_24, 24) == 0 ? 1 : 0;
+}
+
+static boolean custom_edition_ocem_prepare_resources(
+	uint8_t *tag_cache,
+	uint32_t loaded_bytes)
+{
+	struct custom_edition_cache_globals *globals = &custom_edition_cache_globals;
+	struct bitmap_group *group;
+	struct sound_definition *sound;
+	int32_t tag_index;
+	int max_tex;
+	uint32_t otex_count = 0;
+	uint32_t dedup_bmp_count = 0;
+	uint32_t dedup_snd_count = 0;
+
+	if (!ocem_active_is_open())
+		return TRUE;
+
+	max_tex = ocem_config_max_texture_size();
+	globals->ocem_tex_count = 0;
+
+	tag_index = NONE;
+	while ((group = (struct bitmap_group *)custom_edition_cache_tag_next(
+		tag_cache, loaded_bytes, BITMAP_GROUP_TAG, sizeof(*group), &tag_index)) != NULL)
+	{
+		long bitmap_index;
+
+		for (bitmap_index = 0; bitmap_index < group->bitmaps.count; bitmap_index++)
+		{
+			struct bitmap_data *bitmap = (struct bitmap_data *)custom_edition_cache_block_element(
+				tag_cache, loaded_bytes, &group->bitmaps, bitmap_index, sizeof(*bitmap));
+
+			if (!bitmap)
+				continue;
+
+			if ((bitmap->flags & (1U << OCEM_BITMAP_FLAG_TEXTURE_PAGE_BIT)) != 0U)
+			{
+				uint32_t page_id = (uint32_t)bitmap->pixels_offset;
+				uint32_t w;
+				uint32_t h;
+				uint32_t max_dim;
+				uint16_t mips;
+				uint32_t px_bytes;
+				uint32_t virt_off = 0;
+
+				if (!ocem_active_has_texture_page(page_id))
+				{
+					error(_error_silent, "ocem: missing texture page %lu for '%s'[%ld]",
+						(unsigned long)page_id,
+						custom_edition_cache_tag_name(tag_cache, loaded_bytes, tag_index),
+						bitmap_index);
+					return FALSE;
+				}
+				if (bitmap->width <= 0 || bitmap->height <= 0)
+				{
+					error(_error_silent, "ocem: invalid OTEX dimensions %dx%d for '%s'[%ld]",
+						bitmap->width, bitmap->height,
+						custom_edition_cache_tag_name(tag_cache, loaded_bytes, tag_index),
+						bitmap_index);
+					return FALSE;
+				}
+
+				w = (uint32_t)bitmap->width;
+				h = (uint32_t)bitmap->height;
+				mips = (uint16_t)(bitmap->mipmap_count > 0 ? bitmap->mipmap_count : 0);
+				if (max_tex > 0)
+				{
+					while ((w > (uint32_t)max_tex || h > (uint32_t)max_tex) && w >= 8U && h >= 8U)
+					{
+						w >>= 1;
+						h >>= 1;
+						if (mips > 0U)
+							mips--;
+					}
+				}
+				max_dim = w > h ? w : h;
+				if (!ocem_is_power_of_two_u32(w) || !ocem_is_power_of_two_u32(h))
+				{
+					mips = 0U;
+				}
+				else
+				{
+					uint16_t max_mips = (uint16_t)ocem_floor_log2_u32(max_dim);
+					if (mips > max_mips)
+						mips = max_mips;
+				}
+
+				px_bytes = ocem_bgra_mip_chain_bytes(w, h, mips);
+				if (px_bytes == 0U ||
+					!custom_edition_ocem_alloc_texture_binding(
+						globals, page_id, (uint16_t)w, (uint16_t)h, mips, px_bytes, &virt_off))
+				{
+					error(_error_silent, "ocem: failed to bind OTEX page %lu for '%s'",
+						(unsigned long)page_id,
+						custom_edition_cache_tag_name(tag_cache, loaded_bytes, tag_index));
+					return FALSE;
+				}
+
+				if (bitmap->signature == 0UL)
+					bitmap->signature = BITMAP_GROUP_TAG;
+				bitmap->width = (short)w;
+				bitmap->height = (short)h;
+				bitmap->depth = 1;
+				bitmap->type = 0; /* _bitmap_type_2d */
+				bitmap->format = 11; /* _bitmap_format_a8r8g8b8 */
+				bitmap->mipmap_count = (short)mips;
+				bitmap->flags &= (unsigned short)~((1U << 1) | (1U << 2) | (1U << 3) |
+					(1U << 8) | (1U << OCEM_BITMAP_FLAG_TEXTURE_PAGE_BIT) |
+					(1U << OCEM_BITMAP_FLAG_STOCK_DEDUP_BIT) | (1U << 15));
+				if (ocem_is_power_of_two_u32(w) && ocem_is_power_of_two_u32(h))
+				{
+					bitmap->flags |= (1U << 0);
+					bitmap->flags &= (unsigned short)~(1U << 4);
+				}
+				else
+				{
+					bitmap->flags |= (1U << 4);
+					bitmap->flags &= (unsigned short)~(1U << 0);
+				}
+				bitmap->pixels_offset = (long)virt_off;
+				bitmap->pixels_size = (long)px_bytes;
+				otex_count++;
+			}
+			else if ((bitmap->flags & (1U << OCEM_BITMAP_FLAG_STOCK_DEDUP_BIT)) != 0U)
+			{
+				struct ocem_stock_dedup_entry dedup;
+				struct custom_edition_file const *res_file = NULL;
+
+				if (!ocem_active_lookup_dedup_sub(
+						(uint32_t)tag_index, (uint16_t)_resource_map_bitmaps, (uint16_t)bitmap_index, &dedup))
+				{
+					error(_error_silent, "ocem: missing stock_dedup bitmap record for '%s'[%ld] (tag %ld)",
+						custom_edition_cache_tag_name(tag_cache, loaded_bytes, tag_index),
+						bitmap_index, (long)tag_index);
+					return FALSE;
+				}
+				if (globals->files.resource_files[_resource_map_bitmaps].stream)
+				{
+					res_file = &globals->files.resource_files[_resource_map_bitmaps];
+				}
+				if (!res_file ||
+					(uint64_t)dedup.stock_offset > res_file->source.size ||
+					(uint64_t)dedup.stock_size > res_file->source.size - (uint64_t)dedup.stock_offset ||
+					bitmap->pixels_size < 0 ||
+					(bitmap->pixels_size > 0 && dedup.stock_size < (uint32_t)bitmap->pixels_size) ||
+					!custom_edition_ocem_verify_dedup_hash(res_file, &dedup))
+				{
+					error(_error_silent, "ocem: stock_dedup bitmap verification failed for '%s'[%ld]",
+						custom_edition_cache_tag_name(tag_cache, loaded_bytes, tag_index),
+						bitmap_index);
+					return FALSE;
+				}
+				bitmap->pixels_offset = (long)dedup.stock_offset;
+				bitmap->pixels_size = (long)dedup.stock_size;
+				bitmap->flags &= (unsigned short)~((1U << OCEM_BITMAP_FLAG_STOCK_DEDUP_BIT) | (1U << 15));
+				bitmap->flags |= (1U << 8); /* BITMAP_DATA_IN_RESOURCE_MAP_BIT */
+				dedup_bmp_count++;
+			}
+		}
+	}
+
+	tag_index = NONE;
+	while ((sound = (struct sound_definition *)custom_edition_cache_tag_next(
+		tag_cache, loaded_bytes, SOUND_DEFINITION_TAG, sizeof(*sound), &tag_index)) != NULL)
+	{
+		long range_index;
+		uint16_t flat_perm_index = 0;
+
+		for (range_index = 0; range_index < sound->pitch_ranges.count; range_index++)
+		{
+			struct sound_pitch_range *range = (struct sound_pitch_range *)custom_edition_cache_block_element(
+				tag_cache, loaded_bytes, &sound->pitch_ranges, range_index, sizeof(*range));
+			long perm_index;
+
+			if (!range)
+				continue;
+			for (perm_index = 0; perm_index < range->permutations.count; perm_index++)
+			{
+				struct sound_permutation *perm = (struct sound_permutation *)custom_edition_cache_block_element(
+					tag_cache, loaded_bytes, &range->permutations, perm_index, sizeof(*perm));
+
+				if (perm && (perm->samples.pad & (1UL << OCEM_SOUND_FLAG_STOCK_DEDUP_BIT)) != 0UL)
+				{
+					struct ocem_stock_dedup_entry dedup;
+					struct custom_edition_file const *res_file = NULL;
+
+					if (!ocem_active_lookup_dedup_sub(
+							(uint32_t)tag_index, (uint16_t)_resource_map_sounds, flat_perm_index, &dedup))
+					{
+						error(_error_silent, "ocem: missing stock_dedup sound record for '%s'[%u] (tag %ld)",
+							custom_edition_cache_tag_name(tag_cache, loaded_bytes, tag_index),
+							(unsigned)flat_perm_index, (long)tag_index);
+						return FALSE;
+					}
+					if (globals->files.resource_files[_resource_map_sounds].stream)
+					{
+						res_file = &globals->files.resource_files[_resource_map_sounds];
+					}
+					if (!res_file ||
+						(uint64_t)dedup.stock_offset > res_file->source.size ||
+						(uint64_t)dedup.stock_size > res_file->source.size - (uint64_t)dedup.stock_offset ||
+						!custom_edition_ocem_verify_dedup_hash(res_file, &dedup))
+					{
+						error(_error_silent, "ocem: stock_dedup sound verification failed for '%s'[%u]",
+							custom_edition_cache_tag_name(tag_cache, loaded_bytes, tag_index),
+							(unsigned)flat_perm_index);
+						return FALSE;
+					}
+					perm->samples.file_offset = (long)dedup.stock_offset;
+					perm->samples.size = (long)dedup.stock_size;
+					perm->samples.pad &= ~((1UL << OCEM_SOUND_FLAG_STOCK_DEDUP_BIT) | (1UL << 31));
+					perm->samples.pad |= (1UL << 0); /* SOUND_SAMPLES_IN_RESOURCE_MAP_BIT */
+					dedup_snd_count++;
+				}
+				flat_perm_index++;
+			}
+		}
+	}
+
+	if (otex_count || dedup_bmp_count || dedup_snd_count)
+	{
+		error(_error_silent, "ocem: prepared %lu OTEX texture pages and %lu/%lu stock_dedup bitmaps/sounds",
+			(unsigned long)otex_count,
+			(unsigned long)dedup_bmp_count,
+			(unsigned long)dedup_snd_count);
+	}
+	return TRUE;
+}
+
 /* Makes the tags custom_edition_cache_load loaded into `tag_cache` this
 build's: their resource offsets mapped, their bytes converted, then
 checked as an Xbox map's tags are; then their bitmaps checked, their
@@ -1127,6 +1695,10 @@ static boolean custom_edition_cache_tags_convert(
 			regrouped);
 	}
 
+	if (!custom_edition_ocem_prepare_resources(tag_cache, loaded_bytes))
+	{
+		return FALSE;
+	}
 	globals->files.extent_count = 0;
 	globals->files.extent_virtual_next = COMBINED_TOKEN_BASE;
 	mcc_loading_update(MCC_LOADING_TAGS, 1, 2);
@@ -1231,7 +1803,7 @@ static boolean custom_edition_cache_identify(
 		return FALSE;
 	}
 	if (cache_file_identify(&file.source, identity) == _cache_file_status_ok &&
-		identity->format == _cache_file_format_custom_edition_cache)
+		cache_file_format_uses_ce_loader(identity->format))
 	{
 		identified = TRUE;
 	}
@@ -1284,7 +1856,7 @@ boolean custom_edition_cache_refuse(
 	enum cache_file_status status = _cache_file_status_read_failed;
 	char map_path[MAP_PATH_SIZE];
 
-	if (cache_file_header_format(header) != _cache_file_format_custom_edition_cache)
+	if (!cache_file_format_uses_ce_loader(cache_file_header_format(header)))
 	{
 		return FALSE;
 	}
@@ -1426,41 +1998,49 @@ boolean custom_edition_map_find_version(
 	/* (custom_maps / yelo_maps other versions of the name: the one whose name ends in
 	the version's digits, if its hash is that) */
 	{
+		static char const * const ver_exts[] = { OCEMU_FILE_EXTENSION, OCEM_FILE_EXTENSION, MAP_FILE_EXTENSION };
 		char const *hash_dir = (preferred_dir && !_stricmp(preferred_dir, YELO_MAP_DIRECTORY)) ?
 			YELO_MAP_DIRECTORY : maps_folder(0);
-		char const *hash_ext = (preferred_dir && !_stricmp(preferred_dir, YELO_MAP_DIRECTORY)) ?
-			YELO_FILE_EXTENSION : MAP_FILE_EXTENSION;
 		char const *leaf = tag_name_strip_path(name);
-		size_t ext_len = strlen(hash_ext);
+		short ext_idx;
+		short ext_count = (!strcmp(hash_dir, YELO_MAP_DIRECTORY)) ? 1 : (short)(sizeof(ver_exts) / sizeof(ver_exts[0]));
 
-		if (strlen(hash_dir) + strlen(leaf) + 1 + MAP_SHARE_NAME_DIGITS + ext_len >= MAP_PATH_SIZE)
-			return FALSE;
 		sprintf(digits, "%08lx", version);
-		sprintf(pattern, "%s%s_*%s", hash_dir, leaf, hash_ext);
-		find = FindFirstFileA(pattern, &data);
-		if (find == INVALID_HANDLE_VALUE)
-			return FALSE;
-		do
+		for (ext_idx = 0; !found && ext_idx < ext_count; ext_idx++)
 		{
-			char file_name[sizeof(data.cFileName) + 1];
-			size_t length;
+			char const *hash_ext = (!strcmp(hash_dir, YELO_MAP_DIRECTORY)) ? YELO_FILE_EXTENSION : ver_exts[ext_idx];
+			size_t ext_len = strlen(hash_ext);
 
-			memcpy(file_name, data.cFileName, sizeof(data.cFileName));
-			file_name[sizeof(data.cFileName)] = 0;
-			length = strlen(file_name);
-			if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || length <= ext_len)
+			if (OCEM_BUILD_PROFILE < OCEM_PROFILE_PC_UNLIMITED && !strcmp(hash_ext, OCEMU_FILE_EXTENSION))
 				continue;
-			file_name[length - ext_len] = 0;
-			/* (version 1 is also a hash's of digits 00000000: map_share_hash_version) */
-			if (!map_share_name_hashed(file_name) || (size_t)map_share_name_base_length(file_name) != strlen(leaf) ||
-				_strnicmp(file_name, leaf, strlen(leaf)) || (version != 1 && strcmp(file_name + strlen(leaf) + 1, digits)))
+			if (strlen(hash_dir) + strlen(leaf) + 1 + MAP_SHARE_NAME_DIGITS + ext_len >= MAP_PATH_SIZE)
+				continue;
+			sprintf(pattern, "%s%s_*%s", hash_dir, leaf, hash_ext);
+			find = FindFirstFileA(pattern, &data);
+			if (find == INVALID_HANDLE_VALUE)
+				continue;
+			do
 			{
-				continue;
-			}
-			sprintf(path, "%s%s%s", hash_dir, file_name, hash_ext);
-			found = map_share_map_version(path, &found_version) && found_version == version;
-		} while (!found && FindNextFileA(find, &data));
-		CloseHandle(find);
+				char file_name[sizeof(data.cFileName) + 1];
+				size_t length;
+
+				memcpy(file_name, data.cFileName, sizeof(data.cFileName));
+				file_name[sizeof(data.cFileName)] = 0;
+				length = strlen(file_name);
+				if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || length <= ext_len)
+					continue;
+				file_name[length - ext_len] = 0;
+				/* (version 1 is also a hash's of digits 00000000: map_share_hash_version) */
+				if (!map_share_name_hashed(file_name) || (size_t)map_share_name_base_length(file_name) != strlen(leaf) ||
+					_strnicmp(file_name, leaf, strlen(leaf)) || (version != 1 && strcmp(file_name + strlen(leaf) + 1, digits)))
+				{
+					continue;
+				}
+				sprintf(path, "%s%s%s", hash_dir, file_name, hash_ext);
+				found = map_share_map_version(path, &found_version) && found_version == version;
+			} while (!found && FindNextFileA(find, &data));
+			CloseHandle(find);
+		}
 	}
 
 	return found;
@@ -1521,7 +2101,7 @@ boolean custom_edition_cache_identify_info(
 	if (out_file_bytes)
 		*out_file_bytes = (unsigned long)MIN(file.source.size, 0xFFFFFFFFULL);
 	if (cache_file_identify(&file.source, identity) == _cache_file_status_ok &&
-		identity->format == _cache_file_format_custom_edition_cache)
+		cache_file_format_uses_ce_loader(identity->format))
 	{
 		identified = TRUE;
 	}
@@ -1555,7 +2135,9 @@ static void count_folder_maps_cb(const char *name, void *context)
 	}
 	len = strlen(name);
 	if ((len > 4 && !_stricmp(name + len - 4, ".map")) ||
-		(len > 5 && !_stricmp(name + len - 5, ".yelo")))
+		(len > 5 && !_stricmp(name + len - 5, ".yelo")) ||
+		(len > 5 && !_stricmp(name + len - 5, ".ocem")) ||
+		(OCEM_BUILD_PROFILE >= OCEM_PROFILE_PC_UNLIMITED && len > 6 && !_stricmp(name + len - 6, ".ocemu")))
 	{
 		(*count)++;
 	}
@@ -1601,7 +2183,8 @@ long custom_edition_spv3_map_count(
 char const *custom_edition_cache_loaded_path(
 	void)
 {
-	return custom_edition_cache_globals.files.map.stream ? custom_edition_cache_globals.map_path : NULL;
+	return (custom_edition_cache_globals.files.map.stream ||
+		custom_edition_cache_globals.files.map.memory_buffer) ? custom_edition_cache_globals.map_path : NULL;
 }
 
 boolean custom_edition_map_beside_loaded(
@@ -1716,14 +2299,14 @@ boolean custom_edition_cache_present(
 		status = cache_file_identify(&file.source, &identity);
 		/* (the resource maps the map's tags are read from: those its tag
 		index says it holds tags in) */
-		if (status == _cache_file_status_ok && identity.format == _cache_file_format_custom_edition_cache &&
+		if (status == _cache_file_status_ok && cache_file_format_uses_ce_loader(identity.format) &&
 			cache_file_resource_maps_needed(&file.source, &needed) != _cache_file_status_ok)
 		{
 			needed = (1u << _resource_map_bitmaps) | (1u << _resource_map_sounds) | (1u << _resource_map_locale);
 		}
 		custom_edition_file_close(&file);
 	}
-	if (status != _cache_file_status_ok || identity.format != _cache_file_format_custom_edition_cache)
+	if (status != _cache_file_status_ok || !cache_file_format_uses_ce_loader(identity.format))
 	{
 		error(_error_silent, "custom edition: '%s' cannot be played: %s", path,
 			status != _cache_file_status_ok ? cache_file_status_describe(status) :
@@ -1776,7 +2359,7 @@ short custom_edition_cache_file_scenario_type(
 		return NONE;
 	}
 	if (cache_file_identify(&file.source, &identity) == _cache_file_status_ok &&
-		identity.format == _cache_file_format_custom_edition_cache)
+		cache_file_format_uses_ce_loader(identity.format))
 	{
 		type = (short)identity.scenario_type;
 	}
@@ -1805,7 +2388,7 @@ struct cache_file_tag_header *custom_edition_cache_tags_load(
 			custom_edition_unavailable_reason());
 		return NULL;
 	}
-	if (!custom_edition_map_path(map_name, path) || !custom_edition_file_open(&globals->files.map, path))
+	if (!custom_edition_map_path(map_name, path) || !custom_edition_file_open_mode(&globals->files.map, path, TRUE))
 	{
 		error(_error_silent, "custom edition: cannot open the map '%s' (it is looked for in the custom_maps folder)",
 			map_name);
@@ -1814,7 +2397,7 @@ struct cache_file_tag_header *custom_edition_cache_tags_load(
 	strcpy(globals->map_path, path);
 	status = cache_file_identify(&globals->files.map.source, &identity);
 	if (status != _cache_file_status_ok ||
-		identity.format != _cache_file_format_custom_edition_cache ||
+		!cache_file_format_uses_ce_loader(identity.format) ||
 		identity.file_size > COMBINED_DECODED_OFFSET ||
 		!globals->files.map.source.read(globals->files.map.source.context, 0, CACHE_FILE_HEADER_BYTES, header))
 	{
@@ -1822,23 +2405,37 @@ struct cache_file_tag_header *custom_edition_cache_tags_load(
 		custom_edition_cache_files_close();
 		return NULL;
 	}
+	globals->loaded_format = identity.format;
 	{
 		size_t plen = strlen(path);
 		boolean is_yelo_ext = (plen > 5 && !_stricmp(path + plen - 5, YELO_FILE_EXTENSION));
 		boolean is_spv3_dir = (_strnicmp(path, SPV3_MAP_DIRECTORY, strlen(SPV3_MAP_DIRECTORY)) == 0);
 		unsigned long cap = halo_custom_edition_tag_cache_capacity();
-		unsigned long commit_bytes = ((identity.opensauce_flags & 1U) || is_yelo_ext) ? cap : STOCK_CUSTOM_EDITION_TAG_CACHE_BYTES;
+		unsigned long commit_bytes =
+			((identity.opensauce_flags & 1U) || is_yelo_ext || identity.format == _cache_file_format_ocem_cache)
+				? cap : STOCK_CUSTOM_EDITION_TAG_CACHE_BYTES;
 
 		globals->is_spv3 = (identity.opensauce_flags != 0U) || is_yelo_ext || is_spv3_dir;
-		if (!commit_bytes || commit_bytes > cap || commit_bytes > CUSTOM_EDITION_TAG_CACHE_BYTES)
+		if (!commit_bytes || commit_bytes > cap || commit_bytes > CUSTOM_EDITION_TAG_CACHE_BYTES ||
+			!halo_custom_edition_tag_cache_commit(commit_bytes))
 		{
-			error(_error_silent, "custom edition: tag cache capacity %lu too small for '%s'",
-				(unsigned long)cap, path);
+			error(_error_silent, "custom edition: cannot commit %lu bytes for '%s' tag cache (cap %lu)",
+				(unsigned long)commit_bytes, path, (unsigned long)cap);
 			globals->is_spv3 = FALSE;
+			globals->loaded_format = 0;
 			custom_edition_cache_files_close();
 			return NULL;
 		}
 		globals->tag_cache_bytes = (uint32_t)commit_bytes;
+	}
+	if (identity.format == _cache_file_format_ocem_cache && !ocem_active_open_for_map(path))
+	{
+		error(_error_silent, "ocem: container rejected or incompatible with this profile: '%s'", path);
+		globals->is_spv3 = FALSE;
+		globals->loaded_format = 0;
+		halo_custom_edition_tag_cache_decommit();
+		custom_edition_cache_files_close();
+		return NULL;
 	}
 	/* (the length the loader went by: the whole file's where Invader left 0) */
 	{
@@ -1846,7 +2443,8 @@ struct cache_file_tag_header *custom_edition_cache_tags_load(
 
 		memcpy((byte *)header + CACHE_FILE_HEADER_FILE_LENGTH_OFFSET, &file_length, sizeof(file_length));
 	}
-	error(_error_silent, "custom edition: loading '%s' (build %s)", path, identity.build);
+	error(_error_silent, "custom edition: loading '%s' (%s, build %s)", path,
+		cache_file_format_describe(identity.format), identity.build);
 	mcc_loading_update(MCC_LOADING_RESOURCES, 1, 2);
 	if ((unsigned long)tag_cache != CUSTOM_EDITION_TAG_CACHE_ADDRESS)
 	{
@@ -1857,6 +2455,9 @@ struct cache_file_tag_header *custom_edition_cache_tags_load(
 	if (!custom_edition_file_set_resource_maps_open(&globals->files, path, identity.mod_name))
 	{
 		globals->is_spv3 = FALSE;
+		globals->loaded_format = 0;
+		ocem_active_close();
+		halo_custom_edition_tag_cache_decommit();
 		custom_edition_cache_files_close();
 		return NULL;
 	}
@@ -1879,6 +2480,9 @@ struct cache_file_tag_header *custom_edition_cache_tags_load(
 			(long)report.problem_tag_index,
 			(unsigned long)report.problem_location);
 		globals->is_spv3 = FALSE;
+		globals->loaded_format = 0;
+		ocem_active_close();
+		halo_custom_edition_tag_cache_decommit();
 		custom_edition_cache_files_close();
 		return NULL;
 	}
@@ -1888,10 +2492,13 @@ struct cache_file_tag_header *custom_edition_cache_tags_load(
 	{
 		error(_error_silent, "custom edition: cannot run '%s'", path);
 		globals->is_spv3 = FALSE;
+		globals->loaded_format = 0;
 		opensauce_map_on_load(NULL, 0);
+		ocem_active_close();
 		custom_edition_sounds_dispose();
 		custom_edition_models_dispose();
 		custom_edition_bitmaps_dispose();
+		halo_custom_edition_tag_cache_decommit();
 		custom_edition_cache_files_close();
 		return NULL;
 	}
@@ -1923,14 +2530,20 @@ boolean custom_edition_structure_bsp_reference_valid(
 	there where it is not where the map was linked, PORT_WINDOW_REBASE) */
 	unsigned long base = (unsigned long)globals->tag_cache;
 	unsigned long top = base + globals->tag_cache_bytes;
+	boolean ocem_virtual_bsp =
+		globals->loaded_format == _cache_file_format_ocem_cache &&
+		(unsigned long)reference->file_offset >= COMBINED_OCEM_BSP_BASE &&
+		(unsigned long)reference->file_offset < COMBINED_OFFSET_LIMIT;
 
 	/* (in the map's cache data, read to the top of its tag cache, above its
 	tags, as its loader found them) */
 	if (!globals->tags_loaded ||
-		reference->file_offset < CACHE_FILE_HEADER_BYTES ||
 		reference->file_size < 0x18 ||
-		(unsigned long)reference->file_offset > globals->file_length ||
-		(unsigned long)reference->file_size > globals->file_length - (unsigned long)reference->file_offset ||
+		(ocem_virtual_bsp
+			? ((unsigned long)reference->file_size > COMBINED_OFFSET_LIMIT - (unsigned long)reference->file_offset)
+			: (reference->file_offset < CACHE_FILE_HEADER_BYTES ||
+				(unsigned long)reference->file_offset > globals->file_length ||
+				(unsigned long)reference->file_size > globals->file_length - (unsigned long)reference->file_offset)) ||
 		address < base + globals->loaded_bytes ||
 		address > top ||
 		(unsigned long)reference->file_size > top - address)
@@ -1990,15 +2603,25 @@ void custom_edition_cache_tags_unload(
 	/* the structure BSP goes first, as scenario_structure_bsp_unload would
 	have released it */
 	custom_edition_structure_bsp_unload();
+	ocem_active_close();
 	xgpu_spv3_texture_reset();
 	opensauce_map_dispose();
 	custom_edition_sounds_dispose();
 	custom_edition_models_dispose();
 	custom_edition_bitmaps_dispose();
 	custom_edition_cache_files_close();
+	if (custom_edition_cache_globals.ocem_tex_bindings)
+	{
+		free(custom_edition_cache_globals.ocem_tex_bindings);
+		custom_edition_cache_globals.ocem_tex_bindings = NULL;
+	}
+	custom_edition_cache_globals.ocem_tex_count = 0;
+	custom_edition_cache_globals.ocem_tex_capacity = 0;
+	halo_custom_edition_tag_cache_decommit();
 	custom_edition_cache_globals.tags_loaded = FALSE;
 	custom_edition_cache_globals.is_spv3 = FALSE;
 	custom_edition_cache_globals.behaviours = 0;
+	custom_edition_cache_globals.loaded_format = 0;
 	custom_edition_cache_globals.tag_cache = NULL;
 	custom_edition_cache_globals.loaded_bytes = 0;
 
@@ -2037,6 +2660,16 @@ static boolean custom_edition_file_set_read_bytes(
 	long read_bytes;
 	boolean read;
 
+	if (offset >= COMBINED_OCEM_BSP_BASE && offset < COMBINED_OFFSET_LIMIT)
+	{
+		if (size < 0 || !ocem_active_bsp_meta_read((uint32_t)offset, (uint32_t)size, buffer))
+		{
+			error(_error_silent, "ocem: bsp_meta miss at 0x%08lX (0x%lX bytes)",
+				(unsigned long)offset, (unsigned long)size);
+			return FALSE;
+		}
+		return TRUE;
+	}
 	if (offset >= COMBINED_TOKEN_BASE)
 	{
 		struct custom_edition_virtual_extent const *ext =
@@ -2065,7 +2698,7 @@ static boolean custom_edition_file_set_read_bytes(
 	structure BSP loading, the texture and sound caches, the bundles taken
 	out at the main menu), so the streams and the staging buffer need no
 	lock */
-	read = file->stream && size >= 0;
+	read = (file->stream || file->memory_buffer) && size >= 0;
 	for (read_bytes = 0; read && read_bytes < size; read_bytes += READ_STAGING_BYTES)
 	{
 		long chunk_bytes = MIN(size - read_bytes, READ_STAGING_BYTES);
@@ -2080,6 +2713,242 @@ static boolean custom_edition_file_set_read_bytes(
 	return read;
 }
 
+static uint8_t *ocem_downsample_bgra_2x(
+	uint8_t const *src,
+	uint32_t sw,
+	uint32_t sh,
+	uint32_t *out_dw,
+	uint32_t *out_dh)
+{
+	uint32_t dw = sw > 1U ? (sw >> 1) : 1U;
+	uint32_t dh = sh > 1U ? (sh >> 1) : 1U;
+	uint8_t *dst = (uint8_t *)malloc((size_t)dw * (size_t)dh * 4U);
+	uint32_t y;
+
+	if (!dst)
+		return NULL;
+	for (y = 0; y < dh; y++)
+	{
+		uint32_t y0 = (y * 2U < sh) ? (y * 2U) : (sh - 1U);
+		uint32_t y1 = (y0 + 1U < sh) ? (y0 + 1U) : y0;
+		uint32_t x;
+
+		for (x = 0; x < dw; x++)
+		{
+			uint32_t x0 = (x * 2U < sw) ? (x * 2U) : (sw - 1U);
+			uint32_t x1 = (x0 + 1U < sw) ? (x0 + 1U) : x0;
+			uint8_t const *p00 = src + ((size_t)y0 * sw + x0) * 4U;
+			uint8_t const *p10 = src + ((size_t)y0 * sw + x1) * 4U;
+			uint8_t const *p01 = src + ((size_t)y1 * sw + x0) * 4U;
+			uint8_t const *p11 = src + ((size_t)y1 * sw + x1) * 4U;
+			uint8_t *dp = dst + ((size_t)y * dw + x) * 4U;
+			int c;
+
+			for (c = 0; c < 4; c++)
+				dp[c] = (uint8_t)(((uint32_t)p00[c] + p10[c] + p01[c] + p11[c] + 2U) >> 2);
+		}
+	}
+	*out_dw = dw;
+	*out_dh = dh;
+	return dst;
+}
+
+static uint8_t *ocem_resample_bgra_nearest(
+	uint8_t const *src,
+	uint32_t sw,
+	uint32_t sh,
+	uint32_t dw,
+	uint32_t dh)
+{
+	uint8_t *dst = (uint8_t *)malloc((size_t)dw * (size_t)dh * 4U);
+	uint32_t y;
+
+	if (!dst)
+		return NULL;
+	for (y = 0; y < dh; y++)
+	{
+		uint32_t sy = (uint32_t)(((uint64_t)y * sh) / dh);
+		uint32_t x;
+
+		if (sy >= sh) sy = sh - 1U;
+		for (x = 0; x < dw; x++)
+		{
+			uint32_t sx = (uint32_t)(((uint64_t)x * sw) / dw);
+			uint8_t const *sp;
+			uint8_t *dp;
+
+			if (sx >= sw) sx = sw - 1U;
+			sp = src + ((size_t)sy * sw + sx) * 4U;
+			dp = dst + ((size_t)y * dw + x) * 4U;
+			dp[0] = sp[0];
+			dp[1] = sp[1];
+			dp[2] = sp[2];
+			dp[3] = sp[3];
+		}
+	}
+	return dst;
+}
+
+static void custom_edition_ocem_read_texture_page(
+	struct custom_edition_cache_globals *globals,
+	long tag_index,
+	uint32_t virtual_offset,
+	long size,
+	void *buffer)
+{
+	uint32_t idx = virtual_offset - COMBINED_OCEM_TEX_BASE;
+	struct ocem_texture_binding const *b;
+	uint8_t *src_bgra = NULL;
+	uint32_t src_w = 0;
+	uint32_t src_h = 0;
+	uint8_t *cur = NULL;
+	uint32_t cw = 0;
+	uint32_t ch = 0;
+	long write_pos = 0;
+	uint16_t m;
+
+	if (size <= 0 || !buffer)
+		return;
+	if (!globals || idx >= globals->ocem_tex_count)
+	{
+		csmemset(buffer, 0, size);
+		return;
+	}
+	b = &globals->ocem_tex_bindings[idx];
+	if (!ocem_active_decode_texture_page_bgra(b->page_id, &src_bgra, &src_w, &src_h) || !src_bgra)
+	{
+		error(_error_silent, "ocem: failed to decode OTEX page %lu", (unsigned long)b->page_id);
+		csmemset(buffer, 0, size);
+		return;
+	}
+
+	cur = (uint8_t *)malloc((size_t)src_w * (size_t)src_h * 4U);
+	if (!cur)
+	{
+		ocem_free(src_bgra);
+		csmemset(buffer, 0, size);
+		return;
+	}
+	memcpy(cur, src_bgra, (size_t)src_w * (size_t)src_h * 4U);
+	ocem_free(src_bgra);
+	cw = src_w;
+	ch = src_h;
+
+	while (cw >= (uint32_t)b->target_width * 2U && ch >= (uint32_t)b->target_height * 2U)
+	{
+		uint32_t nw = 0;
+		uint32_t nh = 0;
+		uint8_t *next = ocem_downsample_bgra_2x(cur, cw, ch, &nw, &nh);
+		free(cur);
+		if (!next)
+		{
+			csmemset(buffer, 0, size);
+			return;
+		}
+		cur = next;
+		cw = nw;
+		ch = nh;
+	}
+	if (cw != (uint32_t)b->target_width || ch != (uint32_t)b->target_height)
+	{
+		uint8_t *res = ocem_resample_bgra_nearest(cur, cw, ch, b->target_width, b->target_height);
+		free(cur);
+		if (!res)
+		{
+			csmemset(buffer, 0, size);
+			return;
+		}
+		cur = res;
+		cw = b->target_width;
+		ch = b->target_height;
+	}
+
+	for (m = 0; m <= b->mipmap_count && write_pos < size; m++)
+	{
+		long mip_bytes = (long)((size_t)cw * (size_t)ch * 4U);
+		long copy_bytes = MIN(mip_bytes, size - write_pos);
+		csmemcpy((byte *)buffer + write_pos, cur, copy_bytes);
+		write_pos += copy_bytes;
+		if (m < b->mipmap_count && write_pos < size)
+		{
+			uint32_t nw = 0;
+			uint32_t nh = 0;
+			uint8_t *next = ocem_downsample_bgra_2x(cur, cw, ch, &nw, &nh);
+			free(cur);
+			cur = next;
+			if (!cur)
+				break;
+			cw = nw;
+			ch = nh;
+		}
+	}
+	if (cur)
+		free(cur);
+	if (write_pos < size)
+		csmemset((byte *)buffer + write_pos, 0, size - write_pos);
+
+	if (tag_index != NONE)
+	{
+		custom_edition_bitmap_pixels_arrived(
+			globals->tag_cache, globals->loaded_bytes, tag_index, (long)virtual_offset, buffer);
+	}
+}
+
+unsigned long custom_edition_ocem_tex_base(void)
+{
+	return COMBINED_OCEM_TEX_BASE;
+}
+
+boolean custom_edition_cache_advance_extent(
+	unsigned long virtual_offset,
+	unsigned long skip_bytes)
+{
+	struct custom_edition_cache_globals *globals = &custom_edition_cache_globals;
+	uint32_t idx;
+
+	if (virtual_offset < COMBINED_TOKEN_BASE || virtual_offset >= COMBINED_OCEM_TEX_BASE)
+		return FALSE;
+	idx = (uint32_t)(virtual_offset - COMBINED_TOKEN_BASE);
+	if (idx >= globals->files.extent_count || skip_bytes >= globals->files.extents[idx].size)
+		return FALSE;
+	globals->files.extents[idx].file_offset += (uint64_t)skip_bytes;
+	globals->files.extents[idx].size -= (uint32_t)skip_bytes;
+	return TRUE;
+}
+
+boolean custom_edition_map_is_ocem(
+	char const *level_name)
+{
+	struct custom_edition_cache_globals *globals = &custom_edition_cache_globals;
+	char path[MAP_PATH_SIZE];
+	struct custom_edition_file file;
+	struct cache_file_identity identity;
+	boolean is_ocem = FALSE;
+
+	if (!level_name || !level_name[0])
+		return FALSE;
+	if (!custom_edition_map_path(level_name, path))
+		return FALSE;
+	if (globals->tags_loaded && globals->map_path[0] && !_stricmp(globals->map_path, path))
+		return globals->loaded_format == _cache_file_format_ocem_cache;
+	if (!custom_edition_file_open(&file, path))
+		return FALSE;
+	if (cache_file_identify(&file.source, &identity) == _cache_file_status_ok &&
+		identity.format == _cache_file_format_ocem_cache)
+	{
+		is_ocem = TRUE;
+	}
+	custom_edition_file_close(&file);
+	return is_ocem;
+}
+
+boolean custom_edition_active_map_is_ocem(
+	void)
+{
+	return custom_edition_cache_globals.tags_loaded &&
+		custom_edition_cache_globals.loaded_format == _cache_file_format_ocem_cache;
+}
+
 void custom_edition_cache_read(
 	long tag_index,
 	long offset,
@@ -2088,6 +2957,14 @@ void custom_edition_cache_read(
 {
 	struct custom_edition_cache_globals *globals = &custom_edition_cache_globals;
 	struct custom_edition_file_set *files = globals->bundle_sound_decode ? &globals->bundle.files : &globals->files;
+
+	if (!globals->bundle_sound_decode &&
+		(unsigned long)offset >= COMBINED_OCEM_TEX_BASE &&
+		(unsigned long)offset < COMBINED_OCEM_BSP_BASE)
+	{
+		custom_edition_ocem_read_texture_page(globals, tag_index, (uint32_t)offset, size, buffer);
+		return;
+	}
 
 #ifdef HALO_SWITCH
 	/* (a bitmap's pixels kept by the host: as read, and converted as
@@ -2164,6 +3041,7 @@ void *custom_edition_cache_bundle_open(
 {
 	struct custom_edition_cache_globals *globals = &custom_edition_cache_globals;
 	struct custom_edition_bundle_state *bundle = &globals->bundle;
+	unsigned long bundle_cap = MIN(CUSTOM_EDITION_TAG_CACHE_BYTES, 0x04000000UL);
 	uint8_t *tag_cache;
 	boolean uses_heap = FALSE;
 	struct custom_edition_load_report *report = &bundle->report;
@@ -2183,7 +3061,7 @@ void *custom_edition_cache_bundle_open(
 	}
 	if (globals->tags_loaded)
 	{
-		tag_cache = malloc(CUSTOM_EDITION_TAG_CACHE_BYTES);
+		tag_cache = malloc(bundle_cap);
 		if (!tag_cache)
 		{
 			error(_error_silent, "custom edition: out of memory taking tags out of '%s'", path);
@@ -2193,8 +3071,12 @@ void *custom_edition_cache_bundle_open(
 	}
 	else
 	{
+		unsigned long cap = halo_custom_edition_tag_cache_capacity();
+
 		tag_cache = halo_custom_edition_tag_cache();
-		if (!tag_cache)
+		if (cap && bundle_cap > cap)
+			bundle_cap = cap;
+		if (!tag_cache || !halo_custom_edition_tag_cache_commit(bundle_cap))
 		{
 			error(_error_silent, "custom edition: cannot take tags out of '%s': %s", path, custom_edition_unavailable_reason());
 			return NULL;
@@ -2203,23 +3085,27 @@ void *custom_edition_cache_bundle_open(
 	memset(bundle, 0, sizeof(*bundle));
 	bundle->uses_heap = uses_heap;
 	bundle->tag_cache = tag_cache;
-	if (!custom_edition_file_open(&bundle->files.map, path))
+	if (!custom_edition_file_open_mode(&bundle->files.map, path, TRUE))
 	{
 		error(_error_silent, "custom edition: cannot open '%s'", path);
 		if (uses_heap)
 			free(tag_cache);
+		else
+			halo_custom_edition_tag_cache_decommit();
 		memset(bundle, 0, sizeof(*bundle));
 		return NULL;
 	}
 	status = cache_file_identify(&bundle->files.map.source, &identity);
 	if (status != _cache_file_status_ok ||
-		identity.format != _cache_file_format_custom_edition_cache ||
+		!cache_file_format_uses_ce_loader(identity.format) ||
 		identity.file_size > COMBINED_DECODED_OFFSET)
 	{
 		error(_error_silent, "custom edition: '%s' is not a loadable cache (%s)", path, cache_file_status_describe(status));
 		custom_edition_file_set_close(&bundle->files);
 		if (uses_heap)
 			free(tag_cache);
+		else
+			halo_custom_edition_tag_cache_decommit();
 		memset(bundle, 0, sizeof(*bundle));
 		return NULL;
 	}
@@ -2228,6 +3114,8 @@ void *custom_edition_cache_bundle_open(
 		custom_edition_file_set_close(&bundle->files);
 		if (uses_heap)
 			free(tag_cache);
+		else
+			halo_custom_edition_tag_cache_decommit();
 		memset(bundle, 0, sizeof(*bundle));
 		return NULL;
 	}
@@ -2236,7 +3124,7 @@ void *custom_edition_cache_bundle_open(
 		bundle->files.resource_maps,
 		NULL,
 		tag_cache,
-		CUSTOM_EDITION_TAG_CACHE_BYTES,
+		bundle_cap,
 		report);
 	if (status != _cache_file_status_ok)
 	{
@@ -2245,6 +3133,8 @@ void *custom_edition_cache_bundle_open(
 		custom_edition_file_set_close(&bundle->files);
 		if (uses_heap)
 			free(tag_cache);
+		else
+			halo_custom_edition_tag_cache_decommit();
 		memset(bundle, 0, sizeof(*bundle));
 		return NULL;
 	}
@@ -2265,6 +3155,8 @@ void *custom_edition_cache_bundle_open(
 		custom_edition_file_set_close(&bundle->files);
 		if (uses_heap)
 			free(tag_cache);
+		else
+			halo_custom_edition_tag_cache_decommit();
 		memset(bundle, 0, sizeof(*bundle));
 		return NULL;
 	}
@@ -2288,6 +3180,8 @@ void *custom_edition_cache_bundle_open(
 		custom_edition_file_set_close(&bundle->files);
 		if (uses_heap)
 			free(tag_cache);
+		else
+			halo_custom_edition_tag_cache_decommit();
 		memset(bundle, 0, sizeof(*bundle));
 		return NULL;
 	}
@@ -2321,7 +3215,8 @@ void custom_edition_cache_bundle_source(
 void custom_edition_cache_bundle_close(
 	void)
 {
-	struct custom_edition_bundle_state *bundle = &custom_edition_cache_globals.bundle;
+	struct custom_edition_cache_globals *globals = &custom_edition_cache_globals;
+	struct custom_edition_bundle_state *bundle = &globals->bundle;
 
 	if (!bundle->open)
 	{
@@ -2333,6 +3228,8 @@ void custom_edition_cache_bundle_close(
 	custom_edition_file_set_close(&bundle->files);
 	if (bundle->uses_heap && bundle->tag_cache)
 		free(bundle->tag_cache);
+	else if (!bundle->uses_heap && !globals->tags_loaded)
+		halo_custom_edition_tag_cache_decommit();
 	memset(bundle, 0, sizeof(*bundle));
 
 	return;
@@ -2350,6 +3247,10 @@ boolean custom_edition_cache_read_raw(
 	if (!globals->tags_loaded || !buffer || size < 0)
 		return FALSE;
 
+	if ((unsigned long)offset >= COMBINED_OCEM_BSP_BASE && (unsigned long)offset < COMBINED_OFFSET_LIMIT)
+	{
+		return ocem_active_bsp_meta_read((uint32_t)offset, (uint32_t)size, buffer) != 0;
+	}
 	if ((unsigned long)offset >= COMBINED_TOKEN_BASE)
 	{
 		struct custom_edition_virtual_extent const *ext =
@@ -2370,7 +3271,7 @@ boolean custom_edition_cache_read_raw(
 		file_offset = (uint64_t)(unsigned long)offset;
 	}
 
-	if (!file->stream)
+	if (!file->stream && !file->memory_buffer)
 		return FALSE;
 	if (size == 0)
 		return TRUE;

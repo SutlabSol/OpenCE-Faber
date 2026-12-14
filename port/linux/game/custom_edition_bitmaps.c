@@ -43,6 +43,7 @@ in the loaded map's tags, once the mods' bitmaps are in them.
 #include "cache/cache_files.h"
 #include "cache_file_formats.h"
 #include "custom_edition_cache.h"
+#include "ocem_codecs.h"
 
 extern long bitmap_format_to_d3d_format(short format, word flags);
 #include "mcc_cache.h"
@@ -775,6 +776,33 @@ static boolean reordered_bitmaps_find(
 	return TRUE;
 }
 
+/* A bitmap whose pixels hold fewer mipmaps than it says is clamped to the
+mipmaps its pixel buffer can actually hold instead of failing verification. */
+static short bitmap_mipmaps_fit(
+	struct bitmap_data *bitmap)
+{
+	short said = bitmap->mipmap_count;
+
+	if (said <= 0 || bitmap->pixels_size < 0 ||
+		bitmap->width <= 0 || bitmap->height <= 0 || bitmap->depth <= 0 ||
+		bitmap->type < _bitmap_type_2d || bitmap->type > _bitmap_type_cube_map ||
+		bitmap->format < 0 || bitmap->format > _bitmap_format_p8_bump ||
+		said > floor_log2(MAX(bitmap->width, MAX(bitmap->height, bitmap->depth))) ||
+		bitmap->pixels_size >= bitmap_get_pixel_data_size(bitmap))
+	{
+		return 0;
+	}
+	while (bitmap->mipmap_count > 0 && bitmap->pixels_size < bitmap_get_pixel_data_size(bitmap))
+		bitmap->mipmap_count--;
+	if (bitmap->pixels_size < bitmap_get_pixel_data_size(bitmap))
+	{
+		bitmap->mipmap_count = said;
+		return 0;
+	}
+
+	return (short)(said - bitmap->mipmap_count);
+}
+
 /* ---------- public code */
 
 boolean custom_edition_bitmaps_verify(
@@ -785,6 +813,9 @@ boolean custom_edition_bitmaps_verify(
 	int32_t tag_index = NONE;
 	long bitmap_count = 0;
 	long unswizzled_count = 0;
+	long clamped_count = 0;
+	int max_tex = ocem_config_max_texture_size();
+	unsigned long otex_base = custom_edition_ocem_tex_base();
 
 	while ((group = custom_edition_cache_tag_next(tag_cache, loaded_bytes, BITMAP_GROUP_TAG, sizeof(*group), &tag_index)) != NULL)
 	{
@@ -793,6 +824,51 @@ boolean custom_edition_bitmaps_verify(
 		for (bitmap_index = 0; bitmap_index < group->bitmaps.count; bitmap_index++)
 		{
 			struct bitmap_data *bitmap = TAG_BLOCK_GET_ELEMENT(&group->bitmaps, bitmap_index, struct bitmap_data);
+			short dropped = bitmap_mipmaps_fit(bitmap);
+
+			if (dropped)
+			{
+				error(
+					_error_silent,
+					"custom edition: bitmap %ld of '%s' holds the pixels of %d of its %d mipmaps: drawn with those",
+					bitmap_index,
+					custom_edition_cache_tag_name(tag_cache, loaded_bytes, tag_index),
+					bitmap->mipmap_count + 1,
+					bitmap->mipmap_count + dropped + 1);
+			}
+			if (max_tex > 0 &&
+				(unsigned long)bitmap->pixels_offset < otex_base &&
+				bitmap->type == _bitmap_type_2d &&
+				!TEST_FLAG(bitmap->flags, _bitmap_linear_bit) &&
+				bitmap->mipmap_count > 0 &&
+				(bitmap->width > max_tex || bitmap->height > max_tex) &&
+				bitmap_verify(bitmap, FALSE))
+			{
+				boolean was_clamped = FALSE;
+
+				while ((bitmap->width > max_tex || bitmap->height > max_tex) &&
+					bitmap->mipmap_count > 0 &&
+					bitmap->width >= 8 &&
+					bitmap->height >= 8)
+				{
+					long mip0_bytes = bitmap_mipmap_get_pixel_data_size(bitmap, 0);
+
+					if (mip0_bytes <= 0 || mip0_bytes >= bitmap->pixels_size)
+						break;
+					if (!custom_edition_cache_advance_extent(
+							(unsigned long)bitmap->pixels_offset, (unsigned long)mip0_bytes))
+					{
+						bitmap->pixels_offset += mip0_bytes;
+					}
+					bitmap->pixels_size -= mip0_bytes;
+					bitmap->width >>= 1;
+					bitmap->height >>= 1;
+					bitmap->mipmap_count--;
+					was_clamped = TRUE;
+				}
+				if (was_clamped)
+					clamped_count++;
+			}
 
 			if (!bitmap_readable(bitmap))
 			{
@@ -829,6 +905,10 @@ boolean custom_edition_bitmaps_verify(
 			}
 			bitmap_count++;
 		}
+	}
+	if (clamped_count)
+	{
+		error(_error_silent, "ocem: clamped %ld bitmaps to max_texture_size=%d", clamped_count, max_tex);
 	}
 	if (unswizzled_count)
 	{

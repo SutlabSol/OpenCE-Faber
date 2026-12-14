@@ -34,8 +34,10 @@ Each correction is logged. The retail maps need none (tools/map_validate.c).
 /* ---------- headers */
 
 #include "tag_files/tag_groups.h"
+#include "../include/ocem_profile.h"
 
 #include <stddef.h>
+#include <stdint.h>
 
 /* ---------- constants */
 
@@ -100,10 +102,10 @@ enum
 
 	/* the largest tag cache a map's tags are checked in: a Custom Edition
 	map's (cache_file_formats.h, CUSTOM_EDITION_TAG_CACHE_BYTES) */
-	TAG_VALIDATE_MAXIMUM_TAG_CACHE_SIZE = 0x04000000,
+	TAG_VALIDATE_MAXIMUM_TAG_CACHE_SIZE = OCEM_TAG_CACHE_BYTES,
 	/* the file ranges a Custom Edition map's bitmap pixels and sound samples
 	may be in (tag_validate_custom_edition_tags) */
-	MAXIMUM_TAG_VALIDATE_FILE_RANGES = 4,
+	MAXIMUM_TAG_VALIDATE_FILE_RANGES = 6,
 };
 
 /* ---------- macros */

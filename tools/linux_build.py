@@ -139,6 +139,8 @@ ZLIB_SOURCES = ("adler32.c", "crc32.c", "deflate.c", "inffast.c", "inflate.c", "
 # (its names prefixed, and the one Z_PREFIX leaves, its error messages, which
 # the game's zlib names the same)
 ZLIB_DEFINES = ("-DZ_PREFIX", "-Dz_errmsg=z_port_errmsg")
+ZSTD_DIR = Path("port/third_party/zstd")
+ZSTD_SINGLE_SOURCE = Path("port/linux/src/ocem_zstd.c")
 # sandboxed Lua 5.4.9 runtime with 5.3 back-compat (ce_lua.c)
 LUA_DIR = Path("port/third_party/lua54")
 LUA_DEFINES = ("-DLUA_COMPAT_5_3",)
@@ -342,6 +344,7 @@ def common_third_party_objects(abi: str, expat_sources: Sequence[str] = EXPAT_SO
     plain = " ".join([abi, "-std=gnu11", "-w"])
     expat = " ".join([abi, "-std=gnu11", f"-I{EXPAT_DIR}", "-w"])
     zlib = " ".join([abi, "-std=gnu11", *ZLIB_DEFINES, "-w"])
+    zstd = " ".join([abi, "-std=gnu11", OPTIMISATION, f"-I{ZSTD_DIR}", f"-I{ZSTD_DIR / 'lib'}", "-w"])
     lua = " ".join([abi, "-std=gnu99", *LUA_DEFINES, f"-I{LUA_DIR}", "-w"])
     opus = opus_cflags(abi)
     musl = musl_math_cflags(abi)
@@ -352,6 +355,7 @@ def common_third_party_objects(abi: str, expat_sources: Sequence[str] = EXPAT_SO
         *((source, opus) for source in opus_sources()),
         *((MONOCYPHER_DIR / name, plain) for name in MONOCYPHER_SOURCES),
         *((ZLIB_DIR / name, zlib) for name in ZLIB_SOURCES),
+        (ZSTD_SINGLE_SOURCE, zstd),
         *((source, musl) for source in musl_math_sources()),
         *((LUA_DIR / name, lua) for name in LUA_SOURCES),
     ]
@@ -713,6 +717,8 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
         # once crashed it; the other builds use it on one thread)
         mbedtls_include = f"-I{MBEDTLS_DIR / 'include'} -DMBEDTLS_THREADING_C -DMBEDTLS_THREADING_PTHREAD"
         for source in sorted(platform_dir.glob("*.c")):
+            if source.name == ZSTD_SINGLE_SOURCE.name:
+                continue
             if source.name in ("posix_update.c", "posix_dtls.c"):
                 add_object(source, f"{posix_cflags} {mbedtls_include}", posix=True)
             elif source.name == "posix_upnp.c":

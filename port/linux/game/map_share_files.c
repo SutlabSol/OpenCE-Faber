@@ -801,12 +801,16 @@ void map_share_level_name_choose(
 	if (!source)
 		source = tag_name_strip_path(path);
 
-	/* the map's own name: its file's, without its extension (.yelo or .map),
-	and without a hash it ends in if that is its hash's */
+	/* the map's own name: its file's, without its extension (.ocemu, .ocem,
+	.yelo or .map), and without a hash it ends in if that is its hash's */
 	csstrncpy(name, source, sizeof(name) - 1);
 	name[sizeof(name) - 1] = 0;
 	length = (long)csstrlen(name);
-	if (length > 5 && !_stricmp(name + length - 5, ".yelo"))
+	if (length > 6 && !_stricmp(name + length - 6, ".ocemu"))
+		length -= 6;
+	else if (length > 5 && !_stricmp(name + length - 5, ".ocem"))
+		length -= 5;
+	else if (length > 5 && !_stricmp(name + length - 5, ".yelo"))
 		length -= 5;
 	else if (length > 4 && !_stricmp(name + length - 4, ".map"))
 		length -= 4;

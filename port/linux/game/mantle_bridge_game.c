@@ -43,8 +43,11 @@ Main-thread engine handlers for the Mantle Editor Bridge (Protocol v1):
 #include "scenario/scenario.h"
 #include "scenario/scenario_definitions.h"
 #include "structures/structures.h"
+#include "tag_files/files.h"
 #include "tag_files/tag_groups.h"
 #include "units/units.h"
+#include "custom_edition_cache.h"
+#include "ocem_profile.h"
 
 extern char const *config_string(char const *name);
 extern char const *forge_version_string(void);
@@ -491,17 +494,65 @@ static int mantle_resolve_tag_window(byte **base_out, unsigned long *base_addr_o
 	return 1;
 }
 
+static void mantle_normalize_map_name(
+	char const *input,
+	char *out,
+	size_t cap)
+{
+	size_t i;
+
+	if (!out || !cap)
+		return;
+	out[0] = 0;
+	if (!input || !input[0])
+		return;
+	snprintf(out, cap, "%s", input);
+	for (i = 0; out[i]; i++)
+	{
+		if (out[i] == '/')
+			out[i] = '\\';
+	}
+	if (!strchr(out, '\\'))
+	{
+		char custom_cand[256];
+		char resolved[256];
+
+		snprintf(custom_cand, sizeof(custom_cand), "custom_maps\\%s", out);
+		if (custom_edition_map_file_named(custom_cand, resolved))
+		{
+			size_t rlen = strlen(resolved);
+			boolean is_ocem_file =
+				(rlen > 6 && !_stricmp(resolved + rlen - 6, ".ocemu")) ||
+				(rlen > 5 && !_stricmp(resolved + rlen - 5, ".ocem"));
+			boolean stock_exists = FALSE;
+
+			if (!is_ocem_file)
+			{
+				char stock_path[256];
+				struct file_reference ref;
+
+				snprintf(stock_path, sizeof(stock_path), "d:\\maps\\%s.map", out);
+				stock_exists = file_exists(file_reference_create_from_path(&ref, stock_path, FALSE));
+			}
+			if (is_ocem_file || !stock_exists)
+				snprintf(out, cap, "%s", custom_cand);
+		}
+	}
+}
+
 void mantle_bridge_game_on_startup(void)
 {
 	char const *boot_map = config_string("debug.boot_map");
 	char const *boot_spawn = config_string("debug.boot_spawn");
+	char normalized_map[256];
 
 	memset(&s_pending_pose, 0, sizeof(s_pending_pose));
 	s_pending_pose.bsp_index = -1;
 
 	if (boot_map && boot_map[0])
 	{
-		main_set_map_name(boot_map);
+		mantle_normalize_map_name(boot_map, normalized_map, sizeof(normalized_map));
+		main_set_map_name(normalized_map);
 	}
 	if (boot_spawn && boot_spawn[0])
 	{
@@ -576,13 +627,25 @@ int mantle_bridge_game_handle_request(
 	{
 		char const *ver = forge_version_string();
 		*status_code_out = 200;
+#if OCEM_BUILD_PROFILE >= OCEM_PROFILE_PC_UNLIMITED
 		snprintf(
 			resp_buf, resp_cap,
 			"{\"ok\":true,\"runtime\":\"faber_ce\",\"version\":\"%s\",\"protocol\":1,"
 			"\"capabilities\":{\"inProcessMapReload\":true,\"liveTagMemoryPatch\":true,"
 			"\"liveTextureHotSwap\":true,\"liveCameraSync\":true,\"liveTelemetry\":true,"
-			"\"sdlWindowControl\":true,\"consoleExec\":true}}",
+			"\"sdlWindowControl\":true,\"consoleExec\":true,"
+			"\"ocemSupport\":true,\"ocemMaxProfile\":1}}",
 			(ver && ver[0]) ? ver : "0.0.0");
+#else
+		snprintf(
+			resp_buf, resp_cap,
+			"{\"ok\":true,\"runtime\":\"faber_ce\",\"version\":\"%s\",\"protocol\":1,"
+			"\"capabilities\":{\"inProcessMapReload\":true,\"liveTagMemoryPatch\":true,"
+			"\"liveTextureHotSwap\":true,\"liveCameraSync\":true,\"liveTelemetry\":true,"
+			"\"sdlWindowControl\":true,\"consoleExec\":true,"
+			"\"ocemSupport\":true,\"ocemMaxProfile\":0}}",
+			(ver && ver[0]) ? ver : "0.0.0");
+#endif
 		return 1;
 	}
 
@@ -613,9 +676,11 @@ int mantle_bridge_game_handle_request(
 		return 1;
 	}
 
-	if (strcmp(method, "POST") == 0 && strcmp(path, "/mantle/map/reload") == 0)
+	if (strcmp(method, "POST") == 0 &&
+		(strcmp(path, "/mantle/map/reload") == 0 || strcmp(path, "/mantle/reload-map") == 0))
 	{
 		char map_name[256];
+		char normalized_map[256];
 		char spawn_obj[256];
 		int restore_pose = 0;
 		unsigned int pos = 0;
@@ -626,12 +691,14 @@ int mantle_bridge_game_handle_request(
 			snprintf(resp_buf, resp_cap, "{\"ok\":false,\"error\":\"mp_remote_blocked\"}");
 			return 1;
 		}
-		if (!mantle_json_get_string(json_body, "mapName", map_name, sizeof(map_name)) || !map_name[0])
+		if ((!mantle_json_get_string(json_body, "mapName", map_name, sizeof(map_name)) || !map_name[0]) &&
+			(!mantle_json_get_string(json_body, "map", map_name, sizeof(map_name)) || !map_name[0]))
 		{
 			*status_code_out = 400;
 			snprintf(resp_buf, resp_cap, "{\"ok\":false,\"error\":\"missing_map_name\"}");
 			return 1;
 		}
+		mantle_normalize_map_name(map_name, normalized_map, sizeof(normalized_map));
 
 		memset(&s_pending_pose, 0, sizeof(s_pending_pose));
 		s_pending_pose.bsp_index = -1;
@@ -688,11 +755,11 @@ int mantle_bridge_game_handle_request(
 		}
 
 		mantle_bitmap_override_clear_all();
-		main_set_map_name(map_name);
+		main_set_map_name(normalized_map);
 
 		*status_code_out = 200;
 		pos = (unsigned int)snprintf(resp_buf, resp_cap, "{\"ok\":true,\"queued\":true,\"mapName\":");
-		mantle_json_append_escaped(resp_buf, resp_cap, &pos, map_name);
+		mantle_json_append_escaped(resp_buf, resp_cap, &pos, normalized_map);
 		snprintf(resp_buf + pos, resp_cap - pos, "}");
 		return 1;
 	}

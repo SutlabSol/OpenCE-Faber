@@ -128,6 +128,7 @@ symbols in this file:
 #include "halo_port_window.h"
 #include "halo_port_capacity.h"
 #include "errors.h"
+#include "ocem_cache.h" /* port: port/linux/game/ocem_cache.c */
 #include "tag_files/tag_groups.h"
 #include "tag_files/files.h"
 #include "cache_files.h"
@@ -1882,6 +1883,18 @@ boolean scenario_structure_bsp_load(
 		if (generated)
 			firing_range_structure_bsp_unloaded();
 		return FALSE;
+	}
+
+	/* port: attach OCEM v1/v2 static GPU mesh chunks & 1:1 Quantized BVH2 collision */
+	if (ocem_active_is_open())
+	{
+		struct scenario *sc = global_scenario_try_and_get();
+		long ocem_bsp_index = sc ?
+			(long)scenario_get_structure_reference_index_from_tag_index(
+				sc, reference->structure_bsp.index) : 0;
+		if (ocem_bsp_index < 0)
+			ocem_bsp_index = 0;
+		ocem_active_load_bsp(ocem_bsp_index, (struct structure_bsp *)structure_bsp_header->base_address);
 	}
 
 	cache_file_globals.structure_bsp_header = structure_bsp_header;

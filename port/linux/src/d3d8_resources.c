@@ -134,7 +134,13 @@ ULONG WINAPI D3DResource_Release(D3DResource *resource)
 		}
 #endif
 		if ((fields[0] & D3DCOMMON_TYPE_MASK) == D3DCOMMON_TYPE_INDEXBUFFER)
-			free((void *)fields[1]);
+		{
+			void *ptr = (void *)fields[1];
+			if (ptr && platform_is_contiguous(ptr))
+				platform_contiguous_free(ptr);
+			else
+				free(ptr);
+		}
 		else if (fields[1])
 			platform_contiguous_free(PLATFORM_PHYSICAL_TO_VIRTUAL(fields[1]));
 		free(resource);
@@ -607,15 +613,22 @@ void WINAPI D3DVertexBuffer_Lock(D3DVertexBuffer *buffer, UINT offset, UINT size
 HRESULT WINAPI D3DDevice_CreateIndexBuffer(UINT length, DWORD usage, D3DFORMAT format, D3DPOOL pool, D3DIndexBuffer **result)
 {
 	D3DIndexBuffer *buffer = calloc(1, sizeof(*buffer));
-	void *memory;
+	void *memory = NULL;
+	UINT alloc_len = length ? length : 1;
 
-	(void)usage;
 	(void)format;
 	(void)pool;
 	if (!buffer)
 		return E_OUTOFMEMORY;
-	/* index data stays in ordinary memory on the Xbox too; Data is virtual */
-	memory = calloc(1, length ? length : 1);
+	/* Static write-only index buffers try contiguous memory first so d3d8_gl's
+	   mirror_range caches them in GPU VRAM without per-frame PCIe uploads. */
+	if ((usage & D3DUSAGE_WRITEONLY) && !(usage & D3DUSAGE_DYNAMIC) && alloc_len <= 0x02000000U)
+	{
+		memory = platform_contiguous_alloc(alloc_len, D3DTEXTURE_ALIGNMENT,
+			PLATFORM_ANY_PHYSICAL_ADDRESS, PAGE_READWRITE);
+	}
+	if (!memory)
+		memory = calloc(1, alloc_len);
 	if (!memory)
 	{
 		free(buffer);

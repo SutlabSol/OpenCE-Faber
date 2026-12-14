@@ -44,7 +44,7 @@ from typing import Any, Dict, List, Optional
 from .android_build import VARIADIC_PROTOTYPE_FILES
 from .embed_assets import hud_assets_build, hud_configure_inputs
 from .linux_build import (GAME_FLAGS, NO_BUILTIN_WCS_FLAGS, THIRD_PARTY_INCLUDES, XDK_INCLUDE,
-                          common_third_party_objects, compile_launcher, configuration_defines,
+                          ZSTD_SINGLE_SOURCE, common_third_party_objects, compile_launcher, configuration_defines,
                           game_defines_and_includes, game_sources, quote_path, updater_defines, xdk_headers)
 from .ninja_syntax import Writer
 from . import talking_timer_pack
@@ -246,7 +246,7 @@ def generate_web_build(n: Writer, sln: Any) -> None:
         abi, "-std=gnu11", "-D_GNU_SOURCE", "-D_FILE_OFFSET_BITS=64", "-w", f"-I{platform_dir}",
     ])
     for source in sorted(platform_dir.glob("*.c")):
-        if source.name in WEB_EXCLUDE:
+        if source.name in WEB_EXCLUDE or source.name == ZSTD_SINGLE_SOURCE.name:
             continue
         add_object(source, posix_cflags if source.name.startswith("posix_") else platform_cflags)
     for source in hud_assets_build(n, "web", build_dir / "generated" / "hud_hires_assets.c"):

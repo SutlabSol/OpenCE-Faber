@@ -135,6 +135,7 @@ struct faber_remote_profile
 
 void faber_social_initialize(void);
 void faber_social_update(void);
+void faber_social_poll_lobby_armor(void);
 void faber_social_draw(boolean in_main_menu);
 boolean faber_social_is_enabled(void);
 boolean faber_social_chat_available(void);

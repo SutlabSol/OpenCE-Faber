@@ -24,6 +24,7 @@ evidence.
 /* ---------- headers */
 
 #include "cache_file_formats.h"
+#include "ocem_format.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -816,6 +817,7 @@ static char const *const cache_file_status_descriptions[NUMBER_OF_CACHE_FILE_STA
 	"a tag held by a resource map does not have the documented layout",
 	"bitmap pixels or sound samples lie outside their file",
 	"the tag data and the tags held by resource maps do not fit below the structure BSP",
+	"this OCEM map targets a higher build profile (PC UNLIMITED required)",
 };
 
 static char const *const cache_file_format_descriptions[NUMBER_OF_CACHE_FILE_FORMATS] =
@@ -825,6 +827,7 @@ static char const *const cache_file_format_descriptions[NUMBER_OF_CACHE_FILE_FOR
 	"cache of an unknown version",
 	"Custom Edition cache",
 	"Custom Edition resource map",
+	"OpenCE Extended Map (OCEM v1/v2)",
 };
 
 static char const *const resource_map_type_descriptions[NUMBER_OF_RESOURCE_MAP_TYPES] =
@@ -1035,7 +1038,8 @@ static uint32_t custom_edition_identity_tag_cache_limit(
 	struct cache_file_identity const *identity,
 	uint32_t available_bytes)
 {
-	if (identity->opensauce_flags & OPENSAUCE_FLAG_USES_MEMORY_UPGRADES)
+	if (identity->format == _cache_file_format_ocem_cache ||
+		(identity->opensauce_flags & OPENSAUCE_FLAG_USES_MEMORY_UPGRADES))
 	{
 		uint32_t ceiling = CUSTOM_EDITION_TAG_CACHE_BYTES;
 		if (available_bytes > STOCK_CUSTOM_EDITION_TAG_CACHE_BYTES && available_bytes < ceiling)
@@ -1128,6 +1132,9 @@ static enum cache_file_status cache_header_identify(
 	case CACHE_FILE_VERSION_CUSTOM_EDITION:
 		identity->format = _cache_file_format_custom_edition_cache;
 		break;
+	case CACHE_FILE_VERSION_OCEM:
+		identity->format = _cache_file_format_ocem_cache;
+		break;
 	default:
 		identity->format = _cache_file_format_other_cache;
 		break;
@@ -1145,6 +1152,52 @@ static enum cache_file_status cache_header_identify(
 		return _cache_file_status_ok;
 	case _cache_file_format_custom_edition_cache:
 		return custom_edition_header_verify(bytes, identity);
+	case _cache_file_format_ocem_cache:
+	{
+		uint32_t ocem_magic = read_u32(bytes + OCEM_SUBHEADER_OFFSET);
+		uint16_t ocem_ver = read_u16(bytes + OCEM_SUBHEADER_OFFSET + 4);
+		uint16_t min_prof = read_u16(bytes + OCEM_SUBHEADER_OFFSET + 6);
+		uint32_t feature_flags = read_u32(bytes + OCEM_SUBHEADER_OFFSET + 8);
+		uint32_t ocem_tag_cache = read_u32(bytes + OCEM_SUBHEADER_OFFSET + 40);
+		uint32_t ocem_max_bsp_tris = read_u32(bytes + OCEM_SUBHEADER_OFFSET + 48);
+		uint32_t ocem_max_bvh_tris = read_u32(bytes + OCEM_SUBHEADER_OFFSET + 52);
+
+		if (ocem_magic != OCEM_MAGIC || ocem_ver == 0U || ocem_ver > OCEM_FORMAT_VERSION_MAX)
+			return _cache_file_status_bad_signatures;
+		if (min_prof > (uint16_t)OCEM_BUILD_PROFILE ||
+			((feature_flags & OCEM_FLAG_TAG_EXT_SIM) != 0UL && !OCEM_ALLOW_TAG_EXT_SIM) ||
+			ocem_tag_cache > CUSTOM_EDITION_TAG_CACHE_BYTES ||
+			ocem_max_bsp_tris > OCEM_MAX_BSP_TRIANGLES ||
+			ocem_max_bvh_tris > OCEM_MAX_BVH_TRIANGLES)
+		{
+			return _cache_file_status_unsupported_profile;
+		}
+		if (identity->compressed_file_length)
+			return _cache_file_status_compressed_cache;
+		if (!identity->file_length)
+		{
+			if (identity->file_size > CUSTOM_EDITION_CACHE_FILE_MAXIMUM_BYTES)
+				return _cache_file_status_bad_file_length;
+			identity->file_length = (uint32_t)identity->file_size;
+		}
+		if (identity->file_length < CACHE_FILE_HEADER_BYTES ||
+			identity->file_length > CUSTOM_EDITION_CACHE_FILE_MAXIMUM_BYTES)
+		{
+			return _cache_file_status_bad_file_length;
+		}
+		if (!(feature_flags & 1U) && identity->file_length > identity->file_size)
+			return _cache_file_status_bad_file_length;
+		if (identity->tag_data_offset < CACHE_FILE_HEADER_BYTES ||
+			identity->tag_data_size < TAG_INDEX_BYTES ||
+			identity->tag_data_size > CUSTOM_EDITION_TAG_CACHE_BYTES ||
+			!range_fits(identity->tag_data_offset, identity->tag_data_size, identity->file_length))
+		{
+			return _cache_file_status_bad_tag_data_range;
+		}
+		identity->ocem_min_profile = min_prof;
+		identity->ocem_feature_flags = feature_flags;
+		return _cache_file_status_ok;
+	}
 	default:
 		return _cache_file_status_unsupported_version;
 	}
@@ -1265,13 +1318,22 @@ static enum cache_file_status bitmap_data_check(
 	uint32_t element_offset)
 {
 	uint8_t const *bitmap = state->tag_cache + element_offset;
+	uint16_t flags = read_u16(bitmap + BITMAP_DATA_FLAGS_OFFSET);
 	uint32_t pixels_offset = read_u32(bitmap + BITMAP_DATA_PIXELS_OFFSET_OFFSET);
 	uint32_t pixels_size = read_u32(bitmap + BITMAP_DATA_PIXELS_SIZE_OFFSET);
 	uint64_t limit;
 
+	if (state->report->identity.format == _cache_file_format_ocem_cache &&
+		(flag_is_set(flags, OCEM_BITMAP_FLAG_TEXTURE_PAGE_BIT) ||
+		 flag_is_set(flags, OCEM_BITMAP_FLAG_STOCK_DEDUP_BIT)))
+	{
+		state->report->bitmap_data_ranges_checked++;
+		return _cache_file_status_ok;
+	}
+
 	/* Reclaimer (Halo1/BitmapTag.cs): the pixels are in bitmaps.map when
 	the bitmap says so, else in the map itself */
-	if (flag_is_set(read_u16(bitmap + BITMAP_DATA_FLAGS_OFFSET), BITMAP_DATA_IN_RESOURCE_MAP_BIT))
+	if (flag_is_set(flags, BITMAP_DATA_IN_RESOURCE_MAP_BIT))
 	{
 		struct resource_map const *bitmaps = state->resource_maps[_resource_map_bitmaps];
 
@@ -1298,16 +1360,26 @@ static enum cache_file_status sound_permutation_check(
 	struct load_state *state,
 	uint32_t element_offset)
 {
-	uint8_t const *samples = state->tag_cache + element_offset + SOUND_PERMUTATION_SAMPLES_OFFSET;
+	uint8_t const *perm = state->tag_cache + element_offset;
+	uint8_t const *samples = perm + SOUND_PERMUTATION_SAMPLES_OFFSET;
+	int16_t comp = read_s16(perm + SOUND_PERMUTATION_COMPRESSION_OFFSET);
 	int32_t size = read_s32(samples + TAG_DATA_SIZE_OFFSET);
 	uint32_t file_offset = read_u32(samples + TAG_DATA_FILE_OFFSET_OFFSET);
+	uint32_t sflags = read_u32(samples + TAG_DATA_FLAGS_OFFSET);
 	uint64_t limit;
 
 	if (size < 0)
 	{
 		return load_fail(state, _cache_file_status_bad_resource_data_range, element_offset);
 	}
-	if (flag_is_set(read_u32(samples + TAG_DATA_FLAGS_OFFSET), SOUND_SAMPLES_IN_RESOURCE_MAP_BIT))
+	if (state->report->identity.format == _cache_file_format_ocem_cache &&
+		(comp == OCEM_SOUND_COMPRESSION_OPUS ||
+		 flag_is_set(sflags, OCEM_SOUND_FLAG_STOCK_DEDUP_BIT)))
+	{
+		state->report->sound_sample_ranges_checked++;
+		return _cache_file_status_ok;
+	}
+	if (flag_is_set(sflags, SOUND_SAMPLES_IN_RESOURCE_MAP_BIT))
 	{
 		struct resource_map const *sounds = state->resource_maps[_resource_map_sounds];
 
@@ -1340,11 +1412,29 @@ static enum cache_file_status gbxmodel_part_check(
 	uint32_t element_offset)
 {
 	uint8_t const *part = state->tag_cache + element_offset;
+	uint32_t part_flags = read_u32(part);
 	int32_t strip_triangle_count = read_s32(part + GBXMODEL_PART_STRIP_TRIANGLE_COUNT_OFFSET);
 	uint32_t strip_offset = read_u32(part + GBXMODEL_PART_STRIP_OFFSET_OFFSET);
 	int32_t vertex_count = read_s32(part + GBXMODEL_PART_VERTEX_COUNT_OFFSET);
 	uint32_t vertex_offset = read_u32(part + GBXMODEL_PART_VERTEX_OFFSET_OFFSET);
 	uint32_t index_data_bytes = state->model_data_size - state->model_index_data_offset;
+	int ocem_omdl_part =
+		state->report->identity.format == _cache_file_format_ocem_cache &&
+		(state->report->identity.ocem_feature_flags & OCEM_FLAG_MODEL_GEO) != 0U &&
+		(part_flags & OCEM_MODEL_PART_FLAG_OMDL) != 0UL;
+
+	if (ocem_omdl_part)
+	{
+		if (read_s16(part + GBXMODEL_PART_TRIANGLE_BUFFER_TYPE_OFFSET) != TRIANGLE_BUFFER_TYPE_PRECOMPILED_STRIP ||
+			read_s16(part + GBXMODEL_PART_VERTEX_BUFFER_TYPE_OFFSET) != VERTEX_TYPE_MODEL_UNCOMPRESSED ||
+			strip_triangle_count < 1 ||
+			vertex_count < 1 ||
+			vertex_count > MAXIMUM_VERTICES_PER_BUFFER)
+		{
+			return load_fail(state, _cache_file_status_bad_model_part, element_offset);
+		}
+		return _cache_file_status_ok;
+	}
 
 	if (read_s16(part + GBXMODEL_PART_TRIANGLE_BUFFER_TYPE_OFFSET) != TRIANGLE_BUFFER_TYPE_PRECOMPILED_STRIP ||
 		read_s16(part + GBXMODEL_PART_VERTEX_BUFFER_TYPE_OFFSET) != VERTEX_TYPE_MODEL_UNCOMPRESSED ||
@@ -1893,8 +1983,18 @@ static enum cache_file_status structure_bsp_geometry_verify(
 			/* the counts bound the size, which bounds the counts */
 			if (read_s16(material + STRUCTURE_BSP_MATERIAL_VERTEX_TYPE_OFFSET) != VERTEX_TYPE_ENVIRONMENT_UNCOMPRESSED ||
 				vertex_count < 0 ||
-				vertex_count > MAXIMUM_VERTICES_PER_STRUCTURE_MATERIAL ||
-				(has_bitmap
+				vertex_count > MAXIMUM_VERTICES_PER_STRUCTURE_MATERIAL)
+			{
+				return load_fail(state, _cache_file_status_bad_structure_bsp_geometry, address + material_offset);
+			}
+			if (state->report->identity.format == _cache_file_format_ocem_cache &&
+				(state->report->identity.ocem_feature_flags & OCEM_FLAG_STRIPPED_BSP) != 0U &&
+				vertices_size == 0)
+			{
+				state->report->structure_bsp_materials_checked++;
+				continue;
+			}
+			if ((has_bitmap
 					? lightmap_vertex_count != vertex_count
 					: (lightmap_vertex_count != 0 &&
 						!(state->report->identity.opensauce_flags != 0 &&
@@ -1965,6 +2065,7 @@ static enum cache_file_status structure_bsps_verify(
 		uint8_t *bsp;
 		uint32_t bsp_pointer;
 		enum cache_file_status status;
+		int ocem_virtual_bsp;
 
 		/* port: map protection can rename a structure BSP's group, as it does the
 		scenario's; a tag the scenario names as one, with no address yet (a BSP has
@@ -1991,11 +2092,17 @@ static enum cache_file_status structure_bsps_verify(
 		{
 			return load_fail(state, _cache_file_status_bad_structure_bsp_block, tag_handle);
 		}
-		/* in the file, and at the top of the tag cache above the tag data,
-		where it is loaded when the game switches to it */
-		if (file_offset < CACHE_FILE_HEADER_BYTES ||
-			size < STRUCTURE_BSP_HEADER_BYTES ||
-			!range_fits((uint32_t)file_offset, (uint32_t)size, state->file_length) ||
+		ocem_virtual_bsp =
+			state->report->identity.format == _cache_file_format_ocem_cache &&
+			(uint32_t)file_offset >= COMBINED_OCEM_BSP_BASE &&
+			(uint32_t)file_offset < 0x80000000UL;
+		/* in the file (or OCEM_CHUNK_BSP_META virtual address space), and at the top
+		of the tag cache above the tag data, where it is loaded when the game switches to it */
+		if (size < STRUCTURE_BSP_HEADER_BYTES ||
+			(ocem_virtual_bsp
+				? ((uint32_t)size > 0x80000000UL - (uint32_t)file_offset)
+				: (file_offset < CACHE_FILE_HEADER_BYTES ||
+					!range_fits((uint32_t)file_offset, (uint32_t)size, state->file_length))) ||
 			bsp_address < CUSTOM_EDITION_TAG_CACHE_ADDRESS + state->used_bytes ||
 			!range_fits(bsp_address - CUSTOM_EDITION_TAG_CACHE_ADDRESS, (uint32_t)size, tag_cache_bytes))
 		{
@@ -2036,9 +2143,9 @@ static enum cache_file_status structure_bsps_verify(
 				state->report->identity.name);
 		}
 		status = structure_bsp_geometry_verify(state, bsp, (uint32_t)size, bsp_address);
-		free(bsp);
 		if (status != _cache_file_status_ok)
 		{
+			free(bsp);
 			return status;
 		}
 		if ((uint32_t)size > state->report->largest_structure_bsp_bytes)
@@ -2050,18 +2157,27 @@ static enum cache_file_status structure_bsps_verify(
 			state->usable_bytes = bsp_address - CUSTOM_EDITION_TAG_CACHE_ADDRESS;
 			state->report->lowest_structure_bsp_address = bsp_address;
 		}
-		/* OpenSauce's CalculateChecksum takes the structure BSPs as packed
-		one after another from the end of the header */
-		if (!range_fits(checksum_offset, (uint32_t)size, state->map->size))
+		if (ocem_virtual_bsp)
 		{
-			return load_fail(state, _cache_file_status_bad_structure_bsp_range, checksum_offset);
+			*checksum = crc32_update(*checksum, bsp, (uint32_t)size);
+			free(bsp);
 		}
-		status = crc32_update_from_file(state->map, checksum, checksum_offset, (uint32_t)size);
-		if (status != _cache_file_status_ok)
+		else
 		{
-			return load_fail(state, status, checksum_offset);
+			free(bsp);
+			/* OpenSauce's CalculateChecksum takes the structure BSPs as packed
+			one after another from the end of the header */
+			if (!range_fits64((uint64_t)checksum_offset, (uint64_t)(uint32_t)size, state->map->size))
+			{
+				return load_fail(state, _cache_file_status_bad_structure_bsp_range, checksum_offset);
+			}
+			status = crc32_update_from_file(state->map, checksum, checksum_offset, (uint32_t)size);
+			if (status != _cache_file_status_ok)
+			{
+				return load_fail(state, status, checksum_offset);
+			}
+			checksum_offset += (uint32_t)size;
 		}
-		checksum_offset += (uint32_t)size;
 	}
 
 	return _cache_file_status_ok;
@@ -2091,6 +2207,13 @@ char const *resource_map_type_describe(
 	return type >= 0 && type < NUMBER_OF_RESOURCE_MAP_TYPES ?
 		resource_map_type_descriptions[type] :
 		"unknown";
+}
+
+int cache_file_format_uses_ce_loader(
+	enum cache_file_format format)
+{
+	return format == _cache_file_format_custom_edition_cache ||
+		format == _cache_file_format_ocem_cache;
 }
 
 enum cache_file_status cache_file_identify(
@@ -2136,6 +2259,9 @@ enum cache_file_format cache_file_header_format(
 		break;
 	case CACHE_FILE_VERSION_CUSTOM_EDITION:
 		format = _cache_file_format_custom_edition_cache;
+		break;
+	case CACHE_FILE_VERSION_OCEM:
+		format = _cache_file_format_ocem_cache;
 		break;
 	default:
 		format = _cache_file_format_other_cache;
@@ -2241,7 +2367,7 @@ enum cache_file_status cache_file_resource_maps_needed(
 	enum cache_file_status status = cache_file_identify(source, &identity);
 
 	*types = 0;
-	if (status == _cache_file_status_ok && identity.format != _cache_file_format_custom_edition_cache)
+	if (status == _cache_file_status_ok && !cache_file_format_uses_ce_loader(identity.format))
 	{
 		status = _cache_file_status_unsupported_version;
 	}
@@ -2280,6 +2406,112 @@ enum cache_file_status cache_file_resource_maps_needed(
 	{
 		free(instances);
 		return _cache_file_status_read_failed;
+	}
+	if (identity.format == _cache_file_format_ocem_cache &&
+		(identity.ocem_feature_flags & OCEM_FLAG_DEDUP_STOCK))
+	{
+		/* OCEM stock dedup uses per-element flags (bitmap bit 10, sound bit 1)
+		alongside optional tag-instance resource-map flags. */
+		uint8_t *tag_data = malloc(identity.tag_data_size);
+		if (!tag_data)
+		{
+			free(instances);
+			return _cache_file_status_out_of_memory;
+		}
+		if (!source->read(source->context, identity.tag_data_offset, identity.tag_data_size, tag_data))
+		{
+			free(tag_data);
+			free(instances);
+			return _cache_file_status_read_failed;
+		}
+		for (tag_index_value = 0; tag_index_value < tag_count; tag_index_value++)
+		{
+			uint8_t const *instance = instances + (uint32_t)tag_index_value * TAG_INSTANCE_BYTES;
+			uint32_t group_tag = read_u32(instance + TAG_INSTANCE_GROUP_OFFSET);
+			uint32_t addr = read_u32(instance + TAG_INSTANCE_ADDRESS_OFFSET);
+			if (read_u32(instance + TAG_INSTANCE_IN_RESOURCE_MAP_OFFSET))
+			{
+				switch (group_tag)
+				{
+				case BITMAP_GROUP_TAG:
+					*types |= 1u << _resource_map_bitmaps;
+					break;
+				case SOUND_GROUP_TAG:
+					*types |= 1u << _resource_map_sounds;
+					break;
+				case FONT_GROUP_TAG:
+				case UNICODE_STRING_LIST_GROUP_TAG:
+				case HUD_MESSAGE_TEXT_GROUP_TAG:
+					*types |= 1u << _resource_map_locale;
+					break;
+				}
+			}
+			if (addr < CUSTOM_EDITION_TAG_CACHE_ADDRESS)
+				continue;
+			if (group_tag == BITMAP_GROUP_TAG && !(*types & (1u << _resource_map_bitmaps)))
+			{
+				uint32_t off = addr - CUSTOM_EDITION_TAG_CACHE_ADDRESS;
+				if (range_fits(off, BITMAP_GROUP_BYTES, identity.tag_data_size))
+				{
+					int32_t cnt = read_s32(tag_data + off + BITMAP_GROUP_BITMAPS_OFFSET + TAG_BLOCK_COUNT_OFFSET);
+					uint32_t baddr = read_u32(tag_data + off + BITMAP_GROUP_BITMAPS_OFFSET + TAG_BLOCK_ADDRESS_OFFSET);
+					int32_t bi;
+					if (cnt > 0 && baddr >= CUSTOM_EDITION_TAG_CACHE_ADDRESS &&
+						range_fits(baddr - CUSTOM_EDITION_TAG_CACHE_ADDRESS, (uint32_t)cnt * BITMAP_DATA_BYTES, identity.tag_data_size))
+					{
+						for (bi = 0; bi < cnt; bi++)
+						{
+							uint16_t bflags = read_u16(tag_data + (baddr - CUSTOM_EDITION_TAG_CACHE_ADDRESS) + (uint32_t)bi * BITMAP_DATA_BYTES + BITMAP_DATA_FLAGS_OFFSET);
+							if (flag_is_set(bflags, BITMAP_DATA_IN_RESOURCE_MAP_BIT) ||
+								flag_is_set(bflags, OCEM_BITMAP_FLAG_STOCK_DEDUP_BIT))
+							{
+								*types |= 1u << _resource_map_bitmaps;
+								break;
+							}
+						}
+					}
+				}
+			}
+			else if (group_tag == SOUND_GROUP_TAG && !(*types & (1u << _resource_map_sounds)))
+			{
+				uint32_t off = addr - CUSTOM_EDITION_TAG_CACHE_ADDRESS;
+				if (range_fits(off, SOUND_DEFINITION_BYTES, identity.tag_data_size))
+				{
+					int32_t pr_cnt = read_s32(tag_data + off + SOUND_PITCH_RANGES_OFFSET + TAG_BLOCK_COUNT_OFFSET);
+					uint32_t pr_addr = read_u32(tag_data + off + SOUND_PITCH_RANGES_OFFSET + TAG_BLOCK_ADDRESS_OFFSET);
+					int32_t pri;
+					if (pr_cnt > 0 && pr_addr >= CUSTOM_EDITION_TAG_CACHE_ADDRESS &&
+						range_fits(pr_addr - CUSTOM_EDITION_TAG_CACHE_ADDRESS, (uint32_t)pr_cnt * SOUND_PITCH_RANGE_BYTES, identity.tag_data_size))
+					{
+						for (pri = 0; pri < pr_cnt && !(*types & (1u << _resource_map_sounds)); pri++)
+						{
+							uint8_t const *pr = tag_data + (pr_addr - CUSTOM_EDITION_TAG_CACHE_ADDRESS) + (uint32_t)pri * SOUND_PITCH_RANGE_BYTES;
+							int32_t pm_cnt = read_s32(pr + SOUND_PITCH_RANGE_PERMUTATIONS_OFFSET + TAG_BLOCK_COUNT_OFFSET);
+							uint32_t pm_addr = read_u32(pr + SOUND_PITCH_RANGE_PERMUTATIONS_OFFSET + TAG_BLOCK_ADDRESS_OFFSET);
+							int32_t pmi;
+							if (pm_cnt > 0 && pm_addr >= CUSTOM_EDITION_TAG_CACHE_ADDRESS &&
+								range_fits(pm_addr - CUSTOM_EDITION_TAG_CACHE_ADDRESS, (uint32_t)pm_cnt * SOUND_PERMUTATION_BYTES, identity.tag_data_size))
+							{
+								for (pmi = 0; pmi < pm_cnt; pmi++)
+								{
+									uint8_t const *pm = tag_data + (pm_addr - CUSTOM_EDITION_TAG_CACHE_ADDRESS) + (uint32_t)pmi * SOUND_PERMUTATION_BYTES;
+									uint32_t sf = read_u32(pm + SOUND_PERMUTATION_SAMPLES_OFFSET + TAG_DATA_FLAGS_OFFSET);
+									if (flag_is_set(sf, SOUND_SAMPLES_IN_RESOURCE_MAP_BIT) ||
+										flag_is_set(sf, OCEM_SOUND_FLAG_STOCK_DEDUP_BIT))
+									{
+										*types |= 1u << _resource_map_sounds;
+										break;
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		free(tag_data);
+		free(instances);
+		return _cache_file_status_ok;
 	}
 	for (tag_index_value = 0; tag_index_value < tag_count; tag_index_value++)
 	{
@@ -2489,7 +2721,7 @@ enum cache_file_status custom_edition_cache_load_ex(
 	report->problem_tag_index = NO_TAG_INDEX;
 
 	status = cache_file_identify(map, identity);
-	if (status == _cache_file_status_ok && identity->format != _cache_file_format_custom_edition_cache)
+	if (status == _cache_file_status_ok && !cache_file_format_uses_ce_loader(identity->format))
 	{
 		status = _cache_file_status_unsupported_version;
 	}
@@ -4219,7 +4451,9 @@ static int remap_resource_offsets_internal(
 				uint8_t *bitmap = tag_cache + bitmaps_block_offset + (uint32_t)bitmap_index * BITMAP_DATA_BYTES;
 				uint16_t flags = read_u16(bitmap + BITMAP_DATA_FLAGS_OFFSET);
 
-				if (flag_is_set(flags, BITMAP_DATA_IN_RESOURCE_MAP_BIT))
+				if (flag_is_set(flags, BITMAP_DATA_IN_RESOURCE_MAP_BIT) &&
+					!flag_is_set(flags, OCEM_BITMAP_FLAG_TEXTURE_PAGE_BIT) &&
+					!flag_is_set(flags, OCEM_BITMAP_FLAG_STOCK_DEDUP_BIT))
 				{
 					uint32_t raw_off = read_u32(bitmap + BITMAP_DATA_PIXELS_OFFSET_OFFSET);
 					uint32_t raw_size = read_u32(bitmap + BITMAP_DATA_PIXELS_SIZE_OFFSET);
@@ -4273,11 +4507,15 @@ static int remap_resource_offsets_internal(
 				}
 				for (permutation_index = 0; permutation_index < permutation_count; permutation_index++)
 				{
-					uint8_t *samples = tag_cache + permutations_offset +
-						(uint32_t)permutation_index * SOUND_PERMUTATION_BYTES + SOUND_PERMUTATION_SAMPLES_OFFSET;
+					uint8_t *perm = tag_cache + permutations_offset +
+						(uint32_t)permutation_index * SOUND_PERMUTATION_BYTES;
+					uint8_t *samples = perm + SOUND_PERMUTATION_SAMPLES_OFFSET;
+					int16_t comp = read_s16(perm + SOUND_PERMUTATION_COMPRESSION_OFFSET);
 					uint32_t flags = read_u32(samples + TAG_DATA_FLAGS_OFFSET);
 
-					if (flag_is_set(flags, SOUND_SAMPLES_IN_RESOURCE_MAP_BIT))
+					if (flag_is_set(flags, SOUND_SAMPLES_IN_RESOURCE_MAP_BIT) &&
+						comp != OCEM_SOUND_COMPRESSION_OPUS &&
+						!flag_is_set(flags, OCEM_SOUND_FLAG_STOCK_DEDUP_BIT))
 					{
 						uint32_t raw_off = read_u32(samples + TAG_DATA_FILE_OFFSET_OFFSET);
 						int32_t raw_size = read_s32(samples + TAG_DATA_SIZE_OFFSET);
@@ -4364,7 +4602,9 @@ void custom_edition_cache_combine_resource_offsets(
 				uint8_t *bitmap = tag_cache + bitmaps_block_offset + (uint32_t)bitmap_index * BITMAP_DATA_BYTES;
 				uint16_t flags = read_u16(bitmap + BITMAP_DATA_FLAGS_OFFSET);
 
-				if (flag_is_set(flags, BITMAP_DATA_IN_RESOURCE_MAP_BIT))
+				if (flag_is_set(flags, BITMAP_DATA_IN_RESOURCE_MAP_BIT) &&
+					!flag_is_set(flags, OCEM_BITMAP_FLAG_TEXTURE_PAGE_BIT) &&
+					!flag_is_set(flags, OCEM_BITMAP_FLAG_STOCK_DEDUP_BIT))
 				{
 					write_u32(
 						bitmap + BITMAP_DATA_PIXELS_OFFSET_OFFSET,
@@ -4410,11 +4650,15 @@ void custom_edition_cache_combine_resource_offsets(
 				}
 				for (permutation_index = 0; permutation_index < permutation_count; permutation_index++)
 				{
-					uint8_t *samples = tag_cache + permutations_offset +
-						(uint32_t)permutation_index * SOUND_PERMUTATION_BYTES + SOUND_PERMUTATION_SAMPLES_OFFSET;
+					uint8_t *perm = tag_cache + permutations_offset +
+						(uint32_t)permutation_index * SOUND_PERMUTATION_BYTES;
+					uint8_t *samples = perm + SOUND_PERMUTATION_SAMPLES_OFFSET;
+					int16_t comp = read_s16(perm + SOUND_PERMUTATION_COMPRESSION_OFFSET);
 					uint32_t flags = read_u32(samples + TAG_DATA_FLAGS_OFFSET);
 
-					if (flag_is_set(flags, SOUND_SAMPLES_IN_RESOURCE_MAP_BIT))
+					if (flag_is_set(flags, SOUND_SAMPLES_IN_RESOURCE_MAP_BIT) &&
+						comp != OCEM_SOUND_COMPRESSION_OPUS &&
+						!flag_is_set(flags, OCEM_SOUND_FLAG_STOCK_DEDUP_BIT))
 					{
 						write_u32(
 							samples + TAG_DATA_FILE_OFFSET_OFFSET,

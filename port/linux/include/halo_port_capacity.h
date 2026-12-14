@@ -15,6 +15,8 @@ client's own objects take the upper half of the object array).
 #ifndef __HALO_PORT_CAPACITY_H
 #define __HALO_PORT_CAPACITY_H
 
+#include "ocem_profile.h"
+
 /* ---------- game state
 
 The Xbox game state is 0x345000 bytes at 0x80061000 and ends where the tag
@@ -45,12 +47,12 @@ layout: saved games of builds before it no longer load. */
 extern unsigned long platform_contiguous_size;
 #define HALO_PORT_TEXTURE_CACHE_PAGE_COUNT \
 	(platform_contiguous_size > 0x08000000UL ? platform_contiguous_size / 2 / 0x4000 : 0x580) /* (0x580) */
-#define HALO_PORT_TEXTURE_CACHE_MAXIMUM_PAGE_COUNT 0x4000
+#define HALO_PORT_TEXTURE_CACHE_MAXIMUM_PAGE_COUNT OCEM_TEXTURE_CACHE_PAGES_DESKTOP
 #elif defined(HALO_WEB) || (defined(HALO_GUEST) && defined(__aarch64__)) || defined(HALO_ARM64_GUEST)
 #define HALO_PORT_TEXTURE_CACHE_PAGE_COUNT 0x580 /* (0x580) */
 #define HALO_PORT_TEXTURE_CACHE_MAXIMUM_PAGE_COUNT HALO_PORT_TEXTURE_CACHE_PAGE_COUNT
 #else
-#define HALO_PORT_TEXTURE_CACHE_PAGE_COUNT 0x4000 /* (0x580) */
+#define HALO_PORT_TEXTURE_CACHE_PAGE_COUNT OCEM_TEXTURE_CACHE_PAGES_DESKTOP /* (0x580) */
 #define HALO_PORT_TEXTURE_CACHE_MAXIMUM_PAGE_COUNT HALO_PORT_TEXTURE_CACHE_PAGE_COUNT
 #endif
 #define HALO_PORT_TEXTURE_CACHE_SIZE (HALO_PORT_TEXTURE_CACHE_PAGE_COUNT*0x4000) /* (0x1600000) */
@@ -60,7 +62,7 @@ extern unsigned long platform_contiguous_size;
 #if defined(HALO_WEB) || (defined(HALO_GUEST) && defined(__aarch64__)) || defined(HALO_ARM64_GUEST)
 #define HALO_PORT_SOUND_CACHE_SIZE 0x400000 /* (0x400000) */
 #else
-#define HALO_PORT_SOUND_CACHE_SIZE 0x1000000 /* (0x400000) */
+#define HALO_PORT_SOUND_CACHE_SIZE OCEM_SOUND_CACHE_BYTES_DESKTOP /* (0x400000) */
 #endif
 
 /* sound mods can put weapons, music and speech in the same stereo pool.
@@ -92,8 +94,8 @@ build's keep the Xbox's. (The transparent geometry groups: below.) */
 #define HALO_PORT_MAXIMUM_RENDERED_PARTICLE_GROUPS 512 /* (512) */
 #define HALO_PORT_MAXIMUM_RENDERED_LIGHTS 128 /* (128) */
 #else
-#define HALO_PORT_MAXIMUM_RENDERED_PARTICLE_GROUPS 2048 /* (512) */
-#define HALO_PORT_MAXIMUM_RENDERED_LIGHTS 512 /* (128) */
+#define HALO_PORT_MAXIMUM_RENDERED_PARTICLE_GROUPS OCEM_MAX_RENDERED_PARTICLE_GROUPS_DESKTOP /* (512) */
+#define HALO_PORT_MAXIMUM_RENDERED_LIGHTS OCEM_MAX_RENDERED_LIGHTS_DESKTOP /* (128) */
 #endif
 
 /* ---------- AI */
@@ -108,8 +110,8 @@ build's keep the Xbox's. (The transparent geometry groups: below.) */
 #define HALO_PORT_MAXIMUM_OBJECTS_PER_MAP 8192 /* (2048) */
 #define HALO_PORT_OBJECT_MEMORY_POOL_SIZE 0x800000 /* (0x100000) */
 #define HALO_PORT_MAXIMUM_CLUSTER_REFERENCES 8192 /* (2048) */
-#define HALO_PORT_MAXIMUM_RENDERED_OBJECTS 1024 /* (256) */
-#define HALO_PORT_MAXIMUM_CACHED_OBJECT_RENDER_STATES 1024 /* (256) */
+#define HALO_PORT_MAXIMUM_RENDERED_OBJECTS OCEM_MAX_RENDERED_OBJECTS /* (256) */
+#define HALO_PORT_MAXIMUM_CACHED_OBJECT_RENDER_STATES OCEM_MAX_CACHED_OBJECT_RENDER_STATES /* (256) */
 #define HALO_PORT_MAXIMUM_AREA_OF_EFFECT_OBJECTS 256 /* (64) */
 #define HALO_PORT_MAXIMUM_OBJECT_LISTS_PER_MAP 1024 /* (48) */
 #define HALO_PORT_MAXIMUM_LISTED_OBJECTS_PER_MAP 8192 /* (128) */
@@ -130,6 +132,6 @@ build's keep the Xbox's. (The transparent geometry groups: below.) */
 
 /* ---------- rasterizer */
 
-#define HALO_PORT_MAXIMUM_TRANSPARENT_GEOMETRY_GROUPS 2048 /* (384) */
+#define HALO_PORT_MAXIMUM_TRANSPARENT_GEOMETRY_GROUPS OCEM_MAX_TRANSPARENT_GROUPS
 
 #endif /* __HALO_PORT_CAPACITY_H */

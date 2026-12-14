@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional
 
 from .linux_build import (EXPAT_SOURCES as LINUX_EXPAT_SOURCES, GAME_BASE_FLAGS, LINUX_PROFILE, MBEDTLS_DIR,
                           MINIUPNPC_DIR, OPTIMISATION, PLATFORM_WARNING_FLAGS, THIRD_PARTY_INCLUDES, WINDOWS_PROFILE,
-                          XDK_INCLUDE, ZLIB_DIR, _default_faber_build_number, build_repository,
+                          XDK_INCLUDE, ZLIB_DIR, ZSTD_SINGLE_SOURCE, _default_faber_build_number, build_repository,
                           common_third_party_objects, compile_launcher, configuration_defines,
                           game_defines_and_includes, game_sources, lto_mode, march_flag, mbedtls_sources,
                           miniupnpc_sources, pgo_mode, pgo_profile, profile_use_flags, quote_path, updater_defines,
@@ -625,7 +625,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         replaced = set(config.get("replaced_platform_sources", []))
         mbedtls_include = f"-I{MBEDTLS_DIR / 'include'}"
         for source in sorted(linux_platform.glob("*.c")):
-            if source.name in replaced:
+            if source.name in replaced or source.name == ZSTD_SINGLE_SOURCE.name:
                 continue
             if source.name in ("posix_mcc_preview.c", "posix_mcc_share.c", "faber_migrator.c"):
                 add_object(source, win32_cflags)
@@ -662,7 +662,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         for source, cflags in common_third_party_objects(abi, EXPAT_SOURCES):
             add_object(source, cflags)
         add_object(FABERLITE_DIR / "faber_lite_loader.c", win32_cflags)
-        shared_forge_cflags = f"{win32_cflags} -I{SHARED_FORGE_DIR} -I{ZLIB_DIR} -D_CRT_SECURE_NO_WARNINGS -w"
+        shared_forge_cflags = f"{win32_cflags} -I{SHARED_FORGE_DIR} -I{ZLIB_DIR} -DSHARED_FORGE_EXTERNAL_ZSTD -D_CRT_SECURE_NO_WARNINGS -w"
         for source in sorted(SHARED_FORGE_DIR.glob("*.c")):
             add_object(source, shared_forge_cflags)
 

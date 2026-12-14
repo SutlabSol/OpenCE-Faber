@@ -1,5 +1,20 @@
 # Changelog
 
+## FaberCE v3.10.0
+
+### FaberOnline v5.1.0 Spartan-II vs. Sangheili Elite Biped Sync & Shared Cosmetics
+- **Lite SDK Armor Export Sync (`port/faberlite_sdk/faber_lite_loader.{h,c}`):** Synced frozen ABI v1 loader shim with optional `GetProcAddress` resolution for `faber_lite_fetch_lobby_armor` (`fl_loader_fetch_lobby_armor`) and `faber_lite_set_local_armor` (`fl_loader_set_local_armor`), reading local `ARMOR:<14 ints>` / `armor_line` updates live on `on_cosmetics_updated` and from `%LOCALAPPDATA%\FaberOnline\cosmetics.txt` cleanly outside `render_frame()`.
+- **Team vs. FFA Armor Colors & Shared Elite Donor Extraction (`port/linux/game/faber_armor.c`):** Preserved authoritative Red/Blue primary colors (`out_color_scratch[0]`) in Team Slayer / CTF / Team Oddball / Team King (`game_engine_has_teams() && !firefight_active()`) while applying custom secondary (`[1]`), visor (`[2]`), and Sangheili Elite render-time biped swap + 19->26 bone remapping; allowed full custom primary/secondary/visor colors in FFA/Forge/Co-op/Firefight. Added `HALO_FORGE_SHARED_ROOT` shared `extracted_v1.flag` + `HALO_DATA_ROOT` donor probing (`b40.map`–`c40.map`) and mid-session Elite model pre-resolution in `faber_armor_load_profile_line()`.
+- **Guest & Standalone MP Peer Biped Sync (`port/linux/game/faber_social.c`, `source/main/main.c`):** Added non-blocking background `fl_loader_fetch_lobby_armor()` polling (`faber_social_poll_lobby_armor()`) on lobby roster changes so signed-out/guest standalone clients also render peers' Spartans and Sangheili Elites reliably alongside `action=poll` `lobby_cosmetics[]`.
+
+## FaberCE v3.9.0
+
+### Full OCEM / OCEMU Map Format & Mantle CS Playtest Bridge Integration
+- **OCEM v1/v2 Container & Chimera Zstd/Zlib Support (`port/linux/game/ocem_*`, `port/linux/src/ocem_*`, `custom_edition_*`, `source/`):** Added complete `.ocem` (Universal) and `.ocemu` (Unleashed PC UNLIMITED) map discovery, validation, GPU static BSP mesh rendering (`OMSH` + D3D8 sentinel bypass), 1:1 quantized BVH2 collision (`OBVH` replacing proxy BSPs), BC1–BC7/RGBA embedded texture pages (`OTEX`), Opus/PCM16/OggS embedded audio pages (`OAUD`), BLAKE2b stock deduplication (`STOCK_DEDUP`), skinned model geometry (`OMDL`), visual/sim tag extensions (`OEXT` `SHADER_PBR` + `MODEL_RIG`), stripped BSP metadata (`BSP_META`), and transparent Chimera Zstd/Zlib `.map` decompression (`0x861A0261`).
+- **Map Resolution Precedence & Badges (`custom_edition_cache.c`, `custom_edition_maps.c`):** Unqualified map slots (`HALO_BOOT_MAP`, `init.txt` `map_name`, and Mantle reloads) resolve `.ocemu` -> `.ocem` -> `.map` -> `.yelo`, while explicit extensions are honored directly and maps display `[OCEM]` / `[OCEM-U]` badges.
+- **Dynamic OCEM Lobby Versioning (`144`):** Keeps base `HALO_PORT_NETWORK_VERSION` (`44`) and `FORGE_NETWORK_VERSION` (`0x4631`) intact while dynamically advertising `OCEM_FABER_LOBBY_NETWORK_VERSION` (`144`) for OCEM/OCEMU lobbies.
+- **Mantle CS Playtest Bridge OCEM Signals (`mantle_bridge_game.c`, `ocem_cache.c`):** Advertises `"ocemSupport":true,"ocemMaxProfile":1` in `GET /mantle/capabilities`, aliases `POST /mantle/reload-map`, and logs `ocem: uploaded ` to both `debug.txt` and `stdout` / `halo.log` once `OMSH` GPU mesh and `OBVH` collision bind complete.
+
 ## FaberCE v3.8.2
 
 ### Stable Release Promotion & Main-Branch Updater Channel Fix

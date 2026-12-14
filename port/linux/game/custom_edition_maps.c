@@ -60,6 +60,7 @@ opened again opens only the maps that are new or have changed since.
 #include "custom_edition_cache.h"
 #include "custom_edition_maps.h"
 #include "map_share.h"
+#include "ocem_profile.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -140,8 +141,8 @@ struct custom_edition_map
 	/* saved_game_file_remember_last_used_multiplayer_map writes
 	MAXIMUM_FILENAME_LENGTH+1 characters of a level name */
 	char level_name[MAXIMUM_FILENAME_LENGTH + 1];
-	/* (and room for a version's number, " (2)") */
-	wchar_t display_name[MAXIMUM_MAP_NAME_LENGTH + 8];
+	/* (and room for a version's number, " (2)", plus OCEM badge " [OCEM-U]") */
+	wchar_t display_name[MAXIMUM_MAP_NAME_LENGTH + 20];
 	wchar_t description[MAXIMUM_DESCRIPTION_LENGTH + 1];
 	boolean picture_read;
 	struct bitmap_data *picture;
@@ -196,6 +197,7 @@ struct identity_cache_entry
 	uint64_t time;
 	unsigned long size;
 	short scenario_type;
+	unsigned char ocem_badge;
 	boolean used;
 };
 
@@ -229,10 +231,45 @@ static uint64_t name_hash(
 
 /* the kind of the map file at `path`, `size` bytes and last written at
 `time`: kept, or read and kept */
+static unsigned char detect_ocem_badge(
+	char const *path,
+	char const *extension)
+{
+	FILE *stream;
+	unsigned char hdr[0x80];
+	unsigned long ver;
+	unsigned long ocem_magic;
+	unsigned short min_profile;
+
+	stream = fopen(path, "rb");
+	if (!stream)
+		return 0;
+	if (fread(hdr, 1, sizeof(hdr), stream) != sizeof(hdr))
+	{
+		fclose(stream);
+		return 0;
+	}
+	fclose(stream);
+	ver = (unsigned long)hdr[4] | ((unsigned long)hdr[5] << 8) |
+		((unsigned long)hdr[6] << 16) | ((unsigned long)hdr[7] << 24);
+	if (ver != 0x4F430261UL)
+		return 0;
+	ocem_magic = (unsigned long)hdr[0x70] | ((unsigned long)hdr[0x71] << 8) |
+		((unsigned long)hdr[0x72] << 16) | ((unsigned long)hdr[0x73] << 24);
+	if (ocem_magic != 0x4D45434FUL)
+		return 0;
+	min_profile = (unsigned short)hdr[0x76] | ((unsigned short)hdr[0x77] << 8);
+	if (min_profile >= OCEM_PROFILE_PC_UNLIMITED || (extension && !csstrcasecmp(extension, "ocemu")))
+		return 2;
+	return 1;
+}
+
 static short identity_cached(
 	char const *path,
+	char const *extension,
 	unsigned long size,
-	uint64_t time)
+	uint64_t time,
+	unsigned char *out_badge)
 {
 	uint64_t key = name_hash(path, NULL);
 	long slot = (long)(key % IDENTITY_CACHE_SIZE);
@@ -247,6 +284,8 @@ static short identity_cached(
 	}
 	if (entry->used && entry->size == size && entry->time == time)
 	{
+		if (out_badge)
+			*out_badge = entry->ocem_badge;
 		return entry->scenario_type;
 	}
 	if (!entry->used)
@@ -265,6 +304,10 @@ static short identity_cached(
 	entry->time = time;
 	entry->used = TRUE;
 	entry->scenario_type = custom_edition_cache_file_scenario_type(path);
+	entry->ocem_badge = (entry->scenario_type == _scenario_type_solo ||
+		entry->scenario_type == _scenario_type_multiplayer) ? detect_ocem_badge(path, extension) : 0;
+	if (out_badge)
+		*out_badge = entry->ocem_badge;
 
 	return entry->scenario_type;
 }
@@ -471,9 +514,15 @@ static void custom_edition_map_add(
 	boolean campaign;
 	short map_index;
 	short scenario_type;
+	unsigned char ocem_badge = 0;
 
-	if (csstrcasecmp(extension, "map"))
+	if (csstrcasecmp(extension, "map") && csstrcasecmp(extension, "ocem") && csstrcasecmp(extension, "ocemu"))
 	{
+		return;
+	}
+	if (OCEM_BUILD_PROFILE < OCEM_PROFILE_PC_UNLIMITED && !csstrcasecmp(extension, "ocemu"))
+	{
+		error(_error_silent, "custom edition: '%s.ocemu' requires PC UNLIMITED", name);
 		return;
 	}
 	for (map_index = 0; map_index < globals->map_count; map_index++)
@@ -500,7 +549,7 @@ static void custom_edition_map_add(
 		return;
 	}
 	csprintf(path, "%s%s.%s", directory, name, extension);
-	scenario_type = identity_cached(path, size, time);
+	scenario_type = identity_cached(path, extension, size, time, &ocem_badge);
 	campaign = scenario_type == _scenario_type_solo;
 	if (!campaign && scenario_type != _scenario_type_multiplayer)
 	{
@@ -544,6 +593,18 @@ static void custom_edition_map_add(
 	csstrncpy(map->category, category, sizeof(map->category) - 1);
 	csprintf(map->level_name, "%s%s", CUSTOM_EDITION_LEVEL_NAME_PREFIX, name);
 	display_name_make(name, map->display_name);
+	if (ocem_badge)
+	{
+		wchar_t const *badge = (ocem_badge == 2) ? L" [OCEM-U]" : L" [OCEM]";
+		short end = 0;
+		short b;
+
+		while (map->display_name[end])
+			end++;
+		for (b = 0; badge[b] && end + 1 < NUMBEROF(map->display_name); b++)
+			map->display_name[end++] = badge[b];
+		map->display_name[end] = 0;
+	}
 	custom_edition_map_description_read(map, descriptions);
 	/* (named for its hash by a build of before: its name given back,
 	map_share_files.c; custom_maps' own files alone, not a subfolder's) */
@@ -639,38 +700,49 @@ static void custom_edition_maps_scan_files(
 		if (!csstrcasecmp(files[index].extension, DESCRIPTION_EXTENSION + 1))
 			descriptions[description_count++] = name_hash(files[index].name, NULL);
 	}
-	for (index = 0; index < file_count; index++)
+	/* scan in extension priority order: .ocemu -> .ocem -> .map */
 	{
-		struct listed_file const *file = &files[index];
-		short found = 0;
-		long other;
+		static char const * const scan_exts[] = { "ocemu", "ocem", "map" };
+		short pass;
 
-		if (csstrcasecmp(file->extension, "map"))
-			continue;
-		/* (its description, and for a map named for its hash, the one named
-		without it) */
+		for (pass = 0; pass < (short)(sizeof(scan_exts) / sizeof(scan_exts[0])); pass++)
 		{
-			uint64_t own = name_hash(file->name, NULL);
-			uint64_t base = 0;
-
-			if (map_share_name_hashed(file->name))
+			if (OCEM_BUILD_PROFILE < OCEM_PROFILE_PC_UNLIMITED && pass == 0)
+				continue;
+			for (index = 0; index < file_count; index++)
 			{
-				char base_name[sizeof(file->name)];
-				short length = map_share_name_base_length(file->name);
+				struct listed_file const *file = &files[index];
+				short found = 0;
+				long other;
 
-				csmemcpy(base_name, file->name, length);
-				base_name[length] = 0;
-				base = name_hash(base_name, NULL);
-			}
-			for (other = 0; other < description_count; other++)
-			{
-				if (descriptions[other] == own)
-					found |= DESCRIPTION_OWN_NAME;
-				if (base && descriptions[other] == base)
-					found |= DESCRIPTION_BASE_NAME;
+				if (csstrcasecmp(file->extension, scan_exts[pass]))
+					continue;
+				/* (its description, and for a map named for its hash, the one named
+				without it) */
+				{
+					uint64_t own = name_hash(file->name, NULL);
+					uint64_t base = 0;
+
+					if (map_share_name_hashed(file->name))
+					{
+						char base_name[sizeof(file->name)];
+						short length = map_share_name_base_length(file->name);
+
+						csmemcpy(base_name, file->name, length);
+						base_name[length] = 0;
+						base = name_hash(base_name, NULL);
+					}
+					for (other = 0; other < description_count; other++)
+					{
+						if (descriptions[other] == own)
+							found |= DESCRIPTION_OWN_NAME;
+						if (base && descriptions[other] == base)
+							found |= DESCRIPTION_BASE_NAME;
+					}
+				}
+				custom_edition_map_add(root, directory, category, file->name, file->extension, file->size, file->time, found);
 			}
 		}
-		custom_edition_map_add(root, directory, category, file->name, file->extension, file->size, file->time, found);
 	}
 	free(descriptions);
 	free(files);
@@ -1030,7 +1102,8 @@ short custom_edition_maps_display_index(
 	if (custom_edition_map_file_path(level_name, path))
 	{
 		char const *file_name = tag_name_strip_path(path);
-		short length = (short)csstrlen(file_name) - (short)(sizeof(".map") - 1);
+		char const *dot = strrchr(file_name, '.');
+		short length = dot ? (short)(dot - file_name) : (short)csstrlen(file_name);
 
 		for (map_index = 0; length > 0 && map_index < globals->map_count; map_index++)
 		{

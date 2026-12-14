@@ -1753,9 +1753,23 @@ void firefight_stats_on_cosmetics_updated(void)
 static void sync_lite_profile_cosmetics(void)
 {
 	struct fl_profile_view fv;
-	char vs_buf[32];
+	char vs_buf[160];
 
-	if (fl_loader_is_hub_managed() || !fl_loader_is_ready() || !fl_loader_is_signed_in())
+	if (fl_loader_is_hub_managed() || !fl_loader_is_ready())
+		return;
+
+	vs_buf[0] = '\0';
+	if (fl_loader_get_extra_cosmetic("armor_line", vs_buf, sizeof(vs_buf)) && vs_buf[0])
+	{
+		char armor_line[192];
+		if (strncmp(vs_buf, "ARMOR:", 6) == 0)
+			snprintf(armor_line, sizeof(armor_line), "%s", vs_buf);
+		else
+			snprintf(armor_line, sizeof(armor_line), "ARMOR:%s", vs_buf);
+		faber_armor_load_profile_line(armor_line);
+	}
+
+	if (!fl_loader_is_signed_in())
 		return;
 	if (!fl_loader_get_profile(&fv) || !fv.signed_in)
 		return;
@@ -2459,6 +2473,20 @@ static void resolve_suite_cosmetics_path(char *out_path, size_t out_sz)
 		}
 	}
 	{
+		char const *local_app = getenv("LOCALAPPDATA");
+		if (local_app && local_app[0])
+		{
+			char shared_cos[512];
+			struct posix_file_information cinfo;
+			snprintf(shared_cos, sizeof(shared_cos), "%s/FaberOnline/cosmetics.txt", local_app);
+			if (posix_stat(shared_cos, &cinfo) == 0)
+			{
+				snprintf(out_path, out_sz, "%s", shared_cos);
+				return;
+			}
+		}
+	}
+	{
 		struct posix_file_information info;
 		if (posix_stat("../FaberLive_data", &info) == 0 ||
 			posix_stat("../../FaberOnline.exe", &info) == 0)
@@ -2715,51 +2743,48 @@ static boolean sync_suite_cosmetics_file(void)
 	return TRUE;
 }
 
-short firefight_stats_get_visor_style(void)
+void firefight_stats_poll_cosmetics_live(void)
 {
 	maybe_reload_suite_cosmetics_live(NONE);
+}
+
+short firefight_stats_get_visor_style(void)
+{
 	return faber_armor_get_visor_style(NONE);
 }
 
 short firefight_stats_get_armor_fx(void)
 {
-	maybe_reload_suite_cosmetics_live(NONE);
 	return (short)PIN(s_cos_armor_fx, 0, FABER_ARMOR_FX_COUNT - 1);
 }
 
 boolean firefight_stats_visors_enabled(void)
 {
-	maybe_reload_suite_cosmetics_live(NONE);
 	return config_boolean("display.custom_visors") && s_cos_visor_enabled;
 }
 
 boolean firefight_stats_armor_fx_enabled(void)
 {
-	maybe_reload_suite_cosmetics_live(NONE);
 	return config_boolean("display.armor_effects") && s_cos_armor_fx_enabled;
 }
 
 short firefight_stats_get_weapon_skin(void)
 {
-	maybe_reload_suite_cosmetics_live(NONE);
 	return (short)PIN(s_cos_weapon_skin, 0, 15);
 }
 
 short firefight_stats_get_armor_skin(void)
 {
-	maybe_reload_suite_cosmetics_live(NONE);
 	return (short)PIN(s_cos_armor_skin, 0, 15);
 }
 
 boolean firefight_stats_weapon_skins_enabled(void)
 {
-	maybe_reload_suite_cosmetics_live(NONE);
 	return config_boolean("display.weapon_skins") && s_cos_wskin_enabled;
 }
 
 boolean firefight_stats_armor_skins_enabled(void)
 {
-	maybe_reload_suite_cosmetics_live(NONE);
 	return config_boolean("display.armor_skins") && s_cos_askin_enabled;
 }
 
@@ -3255,7 +3280,7 @@ static char *serialize_telemetry_json_payload(
 			"{\n"
 			"  \"game\": \"FaberCE\",\n"
 			"  \"schema_version\": 4,\n"
-			"  \"client_version\": \"3.8.2\",\n"
+			"  \"client_version\": \"3.10.0\",\n"
 			"  \"category\": \"%s\",\n"
 			"  \"player_id\": \"%s\",\n"
 			"  \"device_id\": \"%s\",\n"

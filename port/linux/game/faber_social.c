@@ -13,6 +13,9 @@
 #include <string.h>
 
 #include "cseries/cseries.h"
+#ifdef _WIN32
+#include <xtl.h>
+#endif
 #include "game/game.h"
 #include "game/players.h"
 #include "input/input.h"
@@ -610,7 +613,7 @@ static void build_local_activity(char *out_act, size_t act_sz, short *out_cur, s
 	*out_max = max_p;
 }
 
-static void get_lobby_player_csv(char *out_csv, size_t csv_sz)
+static void get_lobby_player_csv_ex(char *out_csv, size_t csv_sz, boolean url_encode)
 {
 	struct network_game *ng = NULL;
 	void *srv = global_network_game_server_get();
@@ -618,28 +621,200 @@ static void get_lobby_player_csv(char *out_csv, size_t csv_sz)
 	size_t pos = 0;
 	short i;
 
+	if (!out_csv || csv_sz == 0)
+		return;
 	out_csv[0] = '\0';
 	if (srv) ng = network_game_server_get_game(srv);
 	else if (cli) ng = network_game_client_get_game(cli);
 	if (!ng)
 		return;
 
-	for (i = 0; i < (short)NUMBEROF(ng->players) && pos + 36 < csv_sz; i++)
+	for (i = 0; i < (short)NUMBEROF(ng->players) && pos + 40 < csv_sz; i++)
 	{
 		if (network_player_is_valid(&ng->players[i]))
 		{
-			char pname[24];
-			size_t j = 0;
-			for (; j < 12 && ng->players[i].name[j] && j + 1 < sizeof(pname); j++)
+			char pname[48];
+			size_t j = 0, n = 0;
+			for (; j < 12 && ng->players[i].name[j] && n + 4 < sizeof(pname); j++)
 			{
-				wchar_t ch = ng->players[i].name[j];
-				pname[j] = (isalnum((unsigned char)ch) || ch == '-' || ch == '_') ? (char)ch : '_';
+				unsigned char ch = (unsigned char)(ng->players[i].name[j] & 0x7F);
+				if (ch < 32 || ch == ',')
+					continue;
+				if (!url_encode || isalnum(ch) || ch == '-' || ch == '_' || ch == '.')
+				{
+					pname[n++] = (char)ch;
+				}
+				else
+				{
+					snprintf(pname + n, sizeof(pname) - n, "%%%02X", (unsigned int)ch);
+					n += 3;
+				}
 			}
-			pname[j] = '\0';
-			if (pname[0])
+			pname[n] = '\0';
+			if (pname[0] && pos + n + 2 < csv_sz)
 				pos += (size_t)snprintf(out_csv + pos, csv_sz - pos, "%s%s", (pos > 0) ? "," : "", pname);
 		}
 	}
+}
+
+static void get_lobby_player_csv(char *out_csv, size_t csv_sz)
+{
+	get_lobby_player_csv_ex(out_csv, csv_sz, TRUE);
+}
+
+static void parse_lite_lobby_armor_lines(char const *buf)
+{
+	char const *cur;
+
+	if (!buf || !buf[0])
+		return;
+	cur = buf;
+	while (*cur)
+	{
+		char const *nl = strchr(cur, '\n');
+		size_t line_len = nl ? (size_t)(nl - cur) : strlen(cur);
+		if (line_len > 0 && line_len < 256)
+		{
+			char line[256];
+			char *sep;
+			memcpy(line, cur, line_len);
+			line[line_len] = '\0';
+			while (line_len > 0 && (line[line_len - 1] == '\r' || line[line_len - 1] == ' '))
+				line[--line_len] = '\0';
+			sep = strstr(line, "|ARMOR:");
+			if (sep && sep > line)
+			{
+				char gt[32];
+				size_t gt_len = (size_t)(sep - line);
+				char const *armor_p = sep + 7;
+				char const *extra_p = strchr(armor_p, '|');
+				int v[14] = { 0 };
+				int n;
+
+				if (gt_len >= sizeof(gt)) gt_len = sizeof(gt) - 1;
+				memcpy(gt, line, gt_len);
+				gt[gt_len] = '\0';
+				n = sscanf(armor_p, "%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d",
+					&v[0], &v[1], &v[2], &v[3], &v[4], &v[5],
+					&v[6], &v[7], &v[8], &v[9], &v[10], &v[11], &v[12], &v[13]);
+				if (gt[0] && n >= 6)
+				{
+					struct faber_armor_loadout lo;
+					int k;
+					csmemset(&lo, 0, sizeof(lo));
+					lo.species = (byte)PIN(v[0], 0, 1);
+					lo.elite_preset = (byte)PIN(v[1], 0, FABER_ELITE_PRESET_COUNT - 1);
+					lo.spartan_preset = (byte)PIN(v[2], 0, FABER_SPARTAN_PRESET_COUNT - 1);
+					lo.primary_color = (byte)PIN(v[3], 0, 17);
+					lo.secondary_color = (byte)PIN(v[4], 0, 17);
+					lo.visor_color = (byte)PIN(v[5], 0, 17);
+					for (k = 0; k < FABER_ARMOR_REGION_SLOTS; k++)
+						lo.region_perms[k] = (byte)PIN((6 + k < n) ? v[6 + k] : 0, 0, 15);
+					if (extra_p && extra_p[1])
+					{
+						int vs = 0, fx = 0;
+						if (sscanf(extra_p + 1, "%d:%d", &vs, &fx) >= 1)
+						{
+							lo.visor_style = (byte)PIN(vs, 0, FABER_VISOR_STYLE_COUNT - 1);
+							lo.armor_fx = (byte)PIN(fx, 0, FABER_ARMOR_FX_COUNT - 1);
+						}
+					}
+					faber_armor_set_peer_cosmetics(gt, &lo);
+				}
+			}
+		}
+		if (!nl)
+			break;
+		cur = nl + 1;
+	}
+}
+
+#ifdef _WIN32
+static volatile long s_lite_armor_state = 0; /* 0=idle, 1=running, 2=ready */
+static char s_lite_armor_req_csv[320];
+static char s_lite_armor_resp[8192];
+static char s_lite_armor_last_csv[320];
+static unsigned long s_lite_armor_last_ms = 0;
+
+static DWORD WINAPI lite_lobby_armor_thread_proc(LPVOID param)
+{
+	int rc;
+	(void)param;
+	rc = fl_loader_fetch_lobby_armor(s_lite_armor_req_csv, s_lite_armor_resp, sizeof(s_lite_armor_resp));
+	if (rc <= 0)
+		s_lite_armor_resp[0] = '\0';
+#if defined(__clang__) || defined(__GNUC__)
+	__atomic_store_n(&s_lite_armor_state, 2L, __ATOMIC_RELEASE);
+#else
+	s_lite_armor_state = 2L;
+#endif
+	return 0;
+}
+#endif
+
+void faber_social_poll_lobby_armor(void)
+{
+#ifdef _WIN32
+	long st;
+	unsigned long now_ms;
+	char csv[320];
+	boolean roster_changed;
+	unsigned long interval;
+	HANDLE th;
+
+#if defined(__clang__) || defined(__GNUC__)
+	st = __atomic_load_n(&s_lite_armor_state, __ATOMIC_ACQUIRE);
+#else
+	st = s_lite_armor_state;
+#endif
+	if (st == 2L)
+	{
+		parse_lite_lobby_armor_lines(s_lite_armor_resp);
+#if defined(__clang__) || defined(__GNUC__)
+		__atomic_store_n(&s_lite_armor_state, 0L, __ATOMIC_RELEASE);
+#else
+		s_lite_armor_state = 0L;
+#endif
+		st = 0L;
+	}
+	if (st != 0L)
+		return;
+	if (!faber_social_is_enabled() || !fl_loader_is_ready())
+		return;
+
+	get_lobby_player_csv_ex(csv, sizeof(csv), FALSE);
+	if (!csv[0])
+	{
+		s_lite_armor_last_csv[0] = '\0';
+		return;
+	}
+	now_ms = system_milliseconds();
+	roster_changed = (strcmp(csv, s_lite_armor_last_csv) != 0);
+	interval = roster_changed ? 2000UL : 30000UL;
+	if (s_lite_armor_last_ms != 0 && (now_ms - s_lite_armor_last_ms) < interval)
+		return;
+
+	snprintf(s_lite_armor_last_csv, sizeof(s_lite_armor_last_csv), "%s", csv);
+	snprintf(s_lite_armor_req_csv, sizeof(s_lite_armor_req_csv), "%s", csv);
+	s_lite_armor_resp[0] = '\0';
+	s_lite_armor_last_ms = now_ms ? now_ms : 1UL;
+#if defined(__clang__) || defined(__GNUC__)
+	__atomic_store_n(&s_lite_armor_state, 1L, __ATOMIC_RELEASE);
+#else
+	s_lite_armor_state = 1L;
+#endif
+	th = CreateThread(NULL, 0, lite_lobby_armor_thread_proc, NULL, 0, NULL);
+	if (th)
+		CloseHandle(th);
+	else
+	{
+#if defined(__clang__) || defined(__GNUC__)
+		__atomic_store_n(&s_lite_armor_state, 0L, __ATOMIC_RELEASE);
+#else
+		s_lite_armor_state = 0L;
+#endif
+	}
+#endif
 }
 
 /* ---------- Network sync dispatch & parsing */
@@ -1724,13 +1899,18 @@ void faber_social_update(void)
 			send_heartbeat_now();
 		}
 		{
+			static char s_last_poll_lobby_csv[320] = "";
 			unsigned long poll_iv = (s_drawer_open || s_chat_open) ? SOCIAL_POLL_OPEN_MS : SOCIAL_POLL_IDLE_MS;
+			char lobby_csv[320];
+			get_lobby_player_csv(lobby_csv, sizeof(lobby_csv));
+			if (lobby_csv[0] && strcmp(lobby_csv, s_last_poll_lobby_csv) != 0 && poll_iv > 2000UL)
+				poll_iv = 2000UL;
 			if (s_poll_ticket == 0 && (s_last_poll_ms == 0 || (now_ms - s_last_poll_ms) >= poll_iv))
 			{
-				char pid[24], gt[32], fc[16], ctag[8], lobby_csv[320], api_base[256], url[700];
+				char pid[24], gt[32], fc[16], ctag[8], api_base[256], url[700];
 				s_last_poll_ms = now_ms ? now_ms : 1UL;
+				snprintf(s_last_poll_lobby_csv, sizeof(s_last_poll_lobby_csv), "%s", lobby_csv);
 				get_local_identity(pid, sizeof(pid), gt, sizeof(gt), fc, sizeof(fc));
-				get_lobby_player_csv(lobby_csv, sizeof(lobby_csv));
 				firefight_stats_get_clan_tag(NONE, ctag, sizeof(ctag));
 				firefight_stats_get_api_base_url(api_base, sizeof(api_base));
 				snprintf(url, sizeof(url),

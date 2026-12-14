@@ -42,6 +42,7 @@ data and which the game takes as models (tag_schema_custom_edition_groups).
 /* ---------- headers */
 
 #include "cseries.h"
+#include "../include/ocem_profile.h"
 #include "cache/physical_memory_map.h"
 #include "tag_schema.h"
 #if defined(HALO_ANDROID) || defined(HALO_MOVABLE_WINDOW)
@@ -1895,11 +1896,15 @@ boolean tag_validate_custom_edition_bundle_tags(
 	char const *map_name,
 	long *corrections_out)
 {
-	static unsigned long saved_claims[CLAIM_WORDS];
+	static unsigned long *bundle_claims = NULL;
+	static unsigned long bundle_claims_words = 0;
+	unsigned long *saved_claims = tag_validate_claims;
+	unsigned long saved_words = tag_validate_claims_words;
 	struct tag_validate_globals_state saved_globals = tag_validate_globals;
 	boolean ok;
 
-	memcpy(saved_claims, tag_validate_claims, sizeof(tag_validate_claims));
+	tag_validate_claims = bundle_claims;
+	tag_validate_claims_words = bundle_claims_words;
 	ok = tag_validate_custom_edition_tags(
 		tag_header,
 		loaded_size,
@@ -1909,8 +1914,11 @@ boolean tag_validate_custom_edition_bundle_tags(
 		map_name);
 	if (corrections_out)
 		*corrections_out = tag_validate_globals.corrections;
+	bundle_claims = tag_validate_claims;
+	bundle_claims_words = tag_validate_claims_words;
 	tag_validate_globals = saved_globals;
-	memcpy(tag_validate_claims, saved_claims, sizeof(tag_validate_claims));
+	tag_validate_claims = saved_claims;
+	tag_validate_claims_words = saved_words;
 	return ok;
 }
 

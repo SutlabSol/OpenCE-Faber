@@ -1545,7 +1545,7 @@ short structure_visibility_build_surfaces(
 	short const *cluster_indices)
 {
 	struct structure_bsp *structure = global_structure_bsp_get();
-	unsigned long surface_flags[MAXIMUM_SURFACES_PER_STRUCTURE / LONG_BITS];
+	static unsigned long surface_flags[BIT_VECTOR_SIZE_IN_LONGS(MAXIMUM_SURFACES_PER_STRUCTURE)];
 	real_rectangle3d sphere_bounds;
 	struct location center_location;
 	short found_cluster_indices[MAXIMUM_CLUSTERS_PER_STRUCTURE];

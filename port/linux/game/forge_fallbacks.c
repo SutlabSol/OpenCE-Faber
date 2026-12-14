@@ -76,6 +76,22 @@ int forge_network_version_is_isolated(void)
 	return 0;
 }
 
+int forge_ocem_lobby_is_active(void)
+{
+	return 0;
+}
+
+void forge_set_ocem_lobby_client(int active)
+{
+	(void)active;
+}
+
+int forge_network_version_plays(unsigned int theirs, int mcc)
+{
+	unsigned int oldest = mcc ? 44U : 43U;
+	return theirs >= oldest && theirs <= 44U;
+}
+
 void forge_prespawn_prepare_map(char const *map_name)
 {
 	(void)map_name;

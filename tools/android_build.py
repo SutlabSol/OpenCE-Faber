@@ -29,7 +29,8 @@ from typing import Any, Dict, List, Optional
 from .linux_build import (EXPAT_DIR, EXPAT_SOURCES, GAME_FLAGS, KCP_DIR, LINUX_PROFILE, LUA_DEFINES, LUA_DIR,
                           LUA_SOURCES, MBEDTLS_DIR, MINIUPNPC_DEFINES, MINIUPNPC_DIR, MONOCYPHER_DIR,
                           MONOCYPHER_SOURCES, MUSL_MATH_DIR, NO_BUILTIN_WCS_FLAGS, THIRD_PARTY_INCLUDES, TOML_DIR,
-                          XDK_INCLUDE, ZLIB_DEFINES, ZLIB_DIR, ZLIB_SOURCES, compile_launcher, configuration_defines,
+                          XDK_INCLUDE, ZLIB_DEFINES, ZLIB_DIR, ZLIB_SOURCES, ZSTD_DIR, ZSTD_SINGLE_SOURCE,
+                          compile_launcher, configuration_defines,
                           game_defines_and_includes, game_sources, mbedtls_sources, miniupnpc_sources,
                           musl_math_sources, opus_cflags, opus_sources, pgo_mode, pgo_profile, profile_use_flags,
                           updater_defines, xdk_headers)
@@ -463,8 +464,8 @@ def generate_android_build(n: Writer, sln: Any) -> None:
         f"-I{PORT_DIR}/include", *THIRD_PARTY_INCLUDES, "-Isource -Isource/cseries",
         f"-I{SDL_DIR}/include", f"-I{gl_include}", *libc_includes, f"-idirafter {XDK_INCLUDE}",
     ])
-    # memory_watch.c is replaced by guest_memory_watch.c.
-    guest_excluded = {"memory_watch.c"} | DYNAMIC_LIGHTING_PLATFORM_SOURCES
+    # memory_watch.c is replaced by guest_memory_watch.c; ocem_zstd.c uses standalone Zstd cflags.
+    guest_excluded = {"memory_watch.c", ZSTD_SINGLE_SOURCE.name} | DYNAMIC_LIGHTING_PLATFORM_SOURCES
     for source in sorted((LINUX_DIR / "src").glob("*.c")):
         if source.name.startswith("posix_") or source.name in guest_excluded:
             continue
@@ -494,6 +495,11 @@ def generate_android_build(n: Writer, sln: Any) -> None:
         # is not told it may use)
         objects.append(guest_object(ZLIB_DIR / name, " ".join([platform_cflags, *ZLIB_DEFINES,
                                                                "-U__ARM_FEATURE_CRC32"])))
+    objects.append(guest_object(
+        ZSTD_SINGLE_SOURCE,
+        " ".join([guest_abi, "-std=gnu11", "-O2", f"-I{ZSTD_DIR}", f"-I{ZSTD_DIR / 'lib'}", "-w",
+                  profile_flags, *libc_includes]),
+    ))
     # the game's sin, pow and the rest, the same on every port
     # (port/include/halo_math.h)
     musl_math_cflags = " ".join([

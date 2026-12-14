@@ -40,6 +40,9 @@
 #include "tag_files/tag_groups.h"
 #include "tag_files/tag_files.h"
 #include "cache/cache_files.h"
+#include "main/main.h"
+#include "networking/network_game_globals.h"
+#include "networking/network_game_manager.h"
 #include "custom_edition_cache.h"
 #include "tag_schema.h"
 #include <xtl.h>
@@ -520,12 +523,37 @@ struct forge_cache_file_tag_instance
 
 struct forge_runtime_state g_forge;
 int g_forge_session_enabled = 0;
+static int g_forge_ocem_client_joining = 0;
+
+void forge_set_ocem_lobby_client(int active)
+{
+	g_forge_ocem_client_joining = active ? 1 : 0;
+}
+
+int forge_ocem_lobby_is_active(void)
+{
+	if (g_forge_ocem_client_joining)
+		return 1;
+	if (custom_edition_active_map_is_ocem())
+		return 1;
+	if (game_connection() != _game_connection_local)
+	{
+		struct network_game *game = network_game_get_game();
+		char const *mp_map = (game && game->map.name[0]) ? game->map.name : main_get_multiplayer_map_name();
+
+		if (mp_map && mp_map[0] && custom_edition_map_is_ocem(mp_map))
+			return 1;
+	}
+	return 0;
+}
 
 int forge_network_version_is_isolated(void)
 {
 	if (g_forge_session_enabled)
 		return 1;
 	if (spv3_coop_is_spv3_map(NULL))
+		return 1;
+	if (forge_ocem_lobby_is_active())
 		return 1;
 	return 0;
 }
@@ -536,7 +564,23 @@ long forge_get_network_version(void)
 		return FORGE_NETWORK_VERSION;
 	if (spv3_coop_is_spv3_map(NULL))
 		return (long)SPV3_NET_VERSION;
+	if (forge_ocem_lobby_is_active())
+		return 144L;
 	return HALO_PORT_NETWORK_VERSION;
+}
+
+int forge_network_version_plays(unsigned int theirs, int mcc)
+{
+	unsigned int oldest;
+
+	if (forge_network_version_is_isolated())
+		return theirs == (unsigned int)forge_get_network_version();
+	oldest = mcc ? (unsigned int)HALO_PORT_NETWORK_VERSION_OLDEST_MCC : (unsigned int)HALO_PORT_NETWORK_VERSION_OLDEST;
+	if (theirs >= oldest && theirs <= (unsigned int)HALO_PORT_NETWORK_VERSION)
+		return 1;
+	if (!mcc && game_connection() != _game_connection_network_server && theirs == 144U)
+		return 1;
+	return 0;
 }
 
 void forge_set_status(char const *fmt, ...)

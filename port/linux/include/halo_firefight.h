@@ -1313,6 +1313,7 @@ void firefight_stats_set_clan_tag(long profile_index, char const *tag);
 char const *firefight_stats_country_code_str(short country_idx);
 char const *firefight_stats_country_name_str(short country_idx);
 void firefight_stats_force_save(long profile_index);
+void firefight_stats_poll_cosmetics_live(void);
 short firefight_stats_get_visor_style(void);
 short firefight_stats_get_armor_fx(void);
 short firefight_stats_get_weapon_skin(void);

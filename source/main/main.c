@@ -2995,6 +2995,8 @@ extern void mantle_bridge_initialize(void);
 extern void mantle_bridge_process(void);
 extern void mantle_bridge_dispose(void);
 #include "faber_lite_loader.h"
+extern void firefight_stats_poll_cosmetics_live(void);
+extern void faber_social_poll_lobby_armor(void);
 
 static void main_exit(
 	void)
@@ -3905,6 +3907,8 @@ void main_loop_of_death(
 		overlay_menu_update();
 		link_page_update();
 		fl_loader_poll();
+		firefight_stats_poll_cosmetics_live();
+		faber_social_poll_lobby_armor();
 		/* port: the Theater's replay page (port/linux/game/network_replay_page.c) */
 		network_replay_page_update();
 		process_ui_widgets();
@@ -4249,6 +4253,8 @@ static boolean main_loop_iteration(
 		overlay_menu_update();
 		link_page_update();
 		fl_loader_poll();
+		firefight_stats_poll_cosmetics_live();
+		faber_social_poll_lobby_armor();
 		/* port: the Theater's replay page (port/linux/game/network_replay_page.c) */
 		network_replay_page_update();
 		profile_scope_exit(main_platform_events_section)

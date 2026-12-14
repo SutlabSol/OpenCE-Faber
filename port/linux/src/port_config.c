@@ -13,6 +13,7 @@ player's edits and comments stay.
 */
 
 #include "platform.h"
+#include "ocem_profile.h"
 #include "port_config.h"
 #if !defined(HALO_ANDROID) && !defined(HALO_WEB)
 /* (the command line: --config, --server, --probe...) */
@@ -2411,6 +2412,20 @@ static const struct config_setting config_settings[] =
 		"Persisted SPV3 Customization menu selections bitfield." },
 	{ "spv3.skulls_mask", _config_integer, "0", "HALO_SPV3_SKULLS_MASK", _environment_value, _platform_all,
 		"Persisted SPV3 Skulls selection bitmask." },
+	{ "ocem.enabled", _config_boolean, "true", "HALO_OCEM_ENABLED", _environment_value, _platform_all,
+		"Enable OpenCE Extended Map (OCEM v1/v2) and Chimera Zstd compressed cache\n"
+		"containers (1:1 BVH collision, static GPU chunks, BC1-BC7, Opus audio)." },
+	{ "ocem.lod_bias", _config_integer, "-1", "HALO_OCEM_LOD_BIAS", _environment_value, _platform_all,
+		"OCEM chunk LOD bias (-1 = automatic from build profile, 0 = full LOD0,\n"
+		"1 = medium, 2 = low)." },
+	{ "ocem.max_texture_size", _config_integer, "0", "HALO_OCEM_MAX_TEXTURE_SIZE", _environment_value, _platform_all,
+		"Maximum texture dimension uploaded from OCEM pages (0 = profile default:\n"
+		"1024 on Universal, 4096 on PC UNLIMITED)." },
+	{ "ocem.bvh_collision", _config_boolean, "true", "HALO_OCEM_BVH_COLLISION", _environment_value, _platform_all,
+		"Use OCEM 1:1 pre-baked Quantized BVH2 collision acceleration instead of\n"
+		"stock CollisionBSP trees when present." },
+	{ "ocem.gpu_mesh", _config_boolean, "true", "HALO_OCEM_GPU_MESH", _environment_value, _platform_all,
+		"Render OCEM static GPU chunk meshes directly via hardware static buffers." },
 };
 
 #define NUMBER_OF_CONFIG_SETTINGS (sizeof(config_settings) / sizeof(config_settings[0]))

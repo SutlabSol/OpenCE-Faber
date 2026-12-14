@@ -1506,8 +1506,9 @@ unsynchronized write the ring allows (host_gl_buffer_write). */
 #define INDEX_BUFFER_SIZE (2 * 1024 * 1024)
 #define STREAM_BUFFER_RING 3
 #else
+#include "../include/ocem_profile.h"
 #define STREAM_BUFFER_SIZE (32 * 1024 * 1024)
-#define INDEX_BUFFER_SIZE (8 * 1024 * 1024)
+#define INDEX_BUFFER_SIZE (OCEM_BUILD_PROFILE >= OCEM_PROFILE_PC_UNLIMITED ? (32 * 1024 * 1024) : (8 * 1024 * 1024))
 #endif
 #define VISIBILITY_TEST_SLOTS 4096
 
