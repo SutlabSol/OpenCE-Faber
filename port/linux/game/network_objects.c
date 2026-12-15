@@ -3444,8 +3444,9 @@ static void distributed_client_apply_inventory(
 		is it; not changed in the middle of a throw */
 		if (!own && unit->unit.player_index == NONE &&
 			unit->unit.grenade_throw_state == _unit_grenade_throw_idle &&
-			(unit->unit.current_grenade_index == NONE ||
-				unit->unit.grenade_counts[unit->unit.current_grenade_index] == 0))
+			(unit->unit.current_grenade_index < 0 ||
+				unit->unit.current_grenade_index >= NUMBER_OF_UNIT_GRENADE_TYPES ||
+				unit->unit.grenade_counts[(unsigned char)unit->unit.current_grenade_index] == 0))
 		{
 			for (grenade_type = 0; grenade_type < NUMBER_OF_UNIT_GRENADE_TYPES; grenade_type++)
 			{

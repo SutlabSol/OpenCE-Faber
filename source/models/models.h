@@ -10,6 +10,10 @@ header included in hcex build.
 
 /* ---------- constants */
 
+/* port: the local body posed from the waist down (render_objects.c).
+Bit 5 preserves bit 4 (_render_model_menu_bit / RENDER_MODEL_MENU_FLAG). */
+enum { _render_model_first_person_legs_bit = 5 };
+
 /* ---------- macros */
 
 /* ---------- structures */

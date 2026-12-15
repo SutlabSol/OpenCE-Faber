@@ -3457,7 +3457,8 @@ void network_coop_restore_players(void)
 			csmemcpy(player->name, member->name, sizeof(player->name));
 			player->quit_out_of_game = FALSE;
 			player->quit_out_of_game_time = NONE;
-			machine_get_player_list(member->machine_index)[member->controller_index] = iterator.datum_index;
+			if (VALID_INDEX((int)member->controller_index, MAXIMUM_LOCAL_PLAYERS))
+				machine_get_player_list(member->machine_index)[(unsigned char)member->controller_index] = iterator.datum_index;
 			if (network_game_player_is_local(member))
 				local_player_set_player_index(member->controller_index, iterator.datum_index);
 		}

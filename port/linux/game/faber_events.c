@@ -40,6 +40,8 @@ struct faber_event_prog_entry
 };
 
 static struct faber_live_event s_events[FABER_MAX_LIVE_EVENTS];
+static boolean s_server_active_known[FABER_MAX_LIVE_EVENTS];
+static boolean s_server_active_val[FABER_MAX_LIVE_EVENTS];
 static short s_event_count = 0;
 static struct faber_event_prog_entry s_profile_prog[FABER_MAX_LIVE_EVENTS];
 static short s_profile_prog_count = 0;
@@ -77,8 +79,13 @@ static void get_effective_utc_now(int *out_y, int *out_m, int *out_d, int *out_h
 		return;
 	}
 	{
+#ifdef _WIN32
+		__time64_t now_t = _time64(NULL);
+		struct tm *gmt = _gmtime64(&now_t);
+#else
 		time_t now_t = time(NULL);
 		struct tm *gmt = gmtime(&now_t);
+#endif
 		if (gmt)
 		{
 			*out_y = gmt->tm_year + 1900;
@@ -155,7 +162,10 @@ static void sync_events_with_profile_state(void)
 	for (i = 0; i < s_event_count; i++)
 	{
 		struct faber_event_prog_entry const *p = find_or_create_prog(s_events[i].event_id, FALSE);
-		s_events[i].currently_active = evaluate_window_active(&s_events[i]);
+		if (s_events[i].override_mode == _event_override_auto && s_server_active_known[i])
+			s_events[i].currently_active = s_server_active_val[i];
+		else
+			s_events[i].currently_active = evaluate_window_active(&s_events[i]);
 		if (p)
 		{
 			s_events[i].player_progress = p->progress;
@@ -212,6 +222,8 @@ static void seed_default_seasonal_events(void)
 	short i;
 
 	s_event_count = 0;
+	csmemset(s_server_active_known, 0, sizeof(s_server_active_known));
+	csmemset(s_server_active_val, 0, sizeof(s_server_active_val));
 	for (i = 0; i < 4; i++)
 	{
 		struct faber_live_event *ev = &s_events[s_event_count++];
@@ -310,10 +322,14 @@ static void parse_events_json(char const *json)
 	char const *arr;
 	char const *cur;
 	struct faber_live_event parsed[FABER_MAX_LIVE_EVENTS];
+	boolean parsed_srv_known[FABER_MAX_LIVE_EVENTS];
+	boolean parsed_srv_val[FABER_MAX_LIVE_EVENTS];
 	short count = 0;
 
 	if (!json || !json[0])
 		return;
+	csmemset(parsed_srv_known, 0, sizeof(parsed_srv_known));
+	csmemset(parsed_srv_val, 0, sizeof(parsed_srv_val));
 	json_extract_string(json, NULL, "server_utc", s_server_utc, sizeof(s_server_utc));
 	arr = strstr(json, "\"events\"");
 	if (!arr)
@@ -330,10 +346,32 @@ static void parse_events_json(char const *json)
 		long tmp_l = 0;
 		char ov[24] = "auto";
 		boolean server_active = FALSE;
+		boolean has_srv_active = FALSE;
 
 		if (!obj_s)
 			break;
-		obj_e = strchr(obj_s, '}');
+		{
+			int depth = 0;
+			boolean in_str = FALSE;
+			char const *q = obj_s;
+			obj_e = NULL;
+			while (*q)
+			{
+				if (*q == '"')
+				{
+					size_t bs = 0;
+					char const *b = q;
+					while (b > obj_s && b[-1] == '\\') { bs++; b--; }
+					if ((bs & 1u) == 0u) in_str = !in_str;
+				}
+				else if (!in_str)
+				{
+					if (*q == '{') depth++;
+					else if (*q == '}' && --depth == 0) { obj_e = q; break; }
+				}
+				q++;
+			}
+		}
 		if (!obj_e)
 			break;
 
@@ -358,11 +396,14 @@ static void parse_events_json(char const *json)
 				ev.challenge_target = MAX(1L, tmp_l);
 			else
 				ev.challenge_target = 1L;
-			if (json_extract_bool(obj_s, obj_e, "is_active", &server_active) &&
-				ev.override_mode == _event_override_auto)
+			if (json_extract_bool(obj_s, obj_e, "is_active", &server_active))
 			{
-				ev.currently_active = server_active;
+				has_srv_active = TRUE;
+				if (ev.override_mode == _event_override_auto)
+					ev.currently_active = server_active;
 			}
+			parsed_srv_known[count] = has_srv_active;
+			parsed_srv_val[count] = server_active;
 			parsed[count++] = ev;
 		}
 		cur = obj_e + 1;
@@ -373,7 +414,11 @@ static void parse_events_json(char const *json)
 		short i;
 		s_event_count = count;
 		for (i = 0; i < count; i++)
+		{
 			s_events[i] = parsed[i];
+			s_server_active_known[i] = parsed_srv_known[i];
+			s_server_active_val[i] = parsed_srv_val[i];
+		}
 		sync_events_with_profile_state();
 	}
 }
@@ -585,15 +630,23 @@ void faber_events_load_profile_line(char const *line)
 size_t faber_events_append_profile_lines(char *buf, size_t pos, size_t cap)
 {
 	short i;
+	if (!buf || pos >= cap)
+		return pos;
 	for (i = 0; i < s_profile_prog_count && pos + 80 < cap; i++)
 	{
-		pos += (size_t)snprintf(
+		int n = snprintf(
 			buf + pos,
 			cap - pos,
 			"EVENT_PROG:%s:%ld:%d\n",
 			s_profile_prog[i].event_id,
 			s_profile_prog[i].progress,
 			s_profile_prog[i].unlocked ? 1 : 0);
+		if (n <= 0 || (size_t)n >= cap - pos)
+		{
+			pos = cap - 1;
+			break;
+		}
+		pos += (size_t)n;
 	}
 	return pos;
 }
@@ -602,15 +655,26 @@ size_t faber_events_append_telemetry_json(char *buf, size_t pos, size_t cap)
 {
 	short i;
 	boolean first = TRUE;
-	pos += (size_t)snprintf(buf + pos, cap - pos, "  \"unlocked_events\": [");
+	int n;
+	if (!buf || pos >= cap)
+		return pos;
+	n = snprintf(buf + pos, cap - pos, "  \"unlocked_events\": [");
+	if (n <= 0 || (size_t)n >= cap - pos)
+		return cap - 1;
+	pos += (size_t)n;
 	for (i = 0; i < s_profile_prog_count && pos + 64 < cap; i++)
 	{
 		if (s_profile_prog[i].unlocked)
 		{
-			pos += (size_t)snprintf(buf + pos, cap - pos, "%s\"%s\"", first ? "" : ",", s_profile_prog[i].event_id);
+			n = snprintf(buf + pos, cap - pos, "%s\"%s\"", first ? "" : ",", s_profile_prog[i].event_id);
+			if (n <= 0 || (size_t)n >= cap - pos)
+				return cap - 1;
+			pos += (size_t)n;
 			first = FALSE;
 		}
 	}
-	pos += (size_t)snprintf(buf + pos, cap - pos, "],\n");
-	return pos;
+	n = snprintf(buf + pos, cap - pos, "],\n");
+	if (n <= 0 || (size_t)n >= cap - pos)
+		return cap - 1;
+	return pos + (size_t)n;
 }

@@ -220,6 +220,7 @@ static char g_active_link_code[8] = "";
 static unsigned long g_active_link_expiry_ms = 0;
 static volatile boolean g_pending_link_popup = FALSE;
 static boolean g_loopback_server_started = FALSE;
+static volatile long s_loopback_stop = 0;
 
 static struct firefight_campaign_mission_rec g_camp_missions[FIREFIGHT_CAMPAIGN_MISSION_COUNT];
 static struct firefight_recent_match g_recent_matches[FIREFIGHT_RECENT_MATCH_MAX];
@@ -3280,7 +3281,7 @@ static char *serialize_telemetry_json_payload(
 			"{\n"
 			"  \"game\": \"FaberCE\",\n"
 			"  \"schema_version\": 4,\n"
-			"  \"client_version\": \"3.11.0\",\n"
+			"  \"client_version\": \"3.14.4\",\n"
 			"  \"category\": \"%s\",\n"
 			"  \"player_id\": \"%s\",\n"
 			"  \"device_id\": \"%s\",\n"
@@ -5730,7 +5731,7 @@ static DWORD WINAPI device_link_loopback_thread_proc(LPVOID parameter)
 		return 0;
 	}
 
-	for (;;)
+	while (!s_loopback_stop)
 	{
 		struct genesis_ipv4_sockaddr cli_addr;
 		int cli_len = sizeof(cli_addr);
@@ -5835,6 +5836,7 @@ static DWORD WINAPI device_link_loopback_thread_proc(LPVOID parameter)
 		}
 		posix_socket_close(cli_sock);
 	}
+	posix_socket_close(srv_sock);
 	return 0;
 }
 
@@ -6393,7 +6395,8 @@ void firefight_stats_get_api_base_url(char *out_base, size_t base_sz)
 		snprintf(out_base, base_sz, "https://halostats.cc");
 }
 
-boolean firefight_stats_build_signed_headers(
+boolean firefight_stats_build_signed_headers_ex(
+	char const *method,
 	char const *path,
 	char const *body,
 	char *out_headers,
@@ -6408,8 +6411,10 @@ boolean firefight_stats_build_signed_headers(
 	char ed_sig_hex[129];
 	char canonical[512];
 	long ts;
+	char const *req_method = (method && method[0]) ? method : "POST";
 	char const *req_path = (path && path[0]) ? path : "/api/stats";
 	char const *req_body = body ? body : "";
+	boolean include_ct = (strcmp(req_method, "GET") != 0 && strcmp(req_method, "HEAD") != 0) ? TRUE : FALSE;
 
 	if (!out_headers || headers_sz == 0)
 		return FALSE;
@@ -6425,8 +6430,8 @@ boolean firefight_stats_build_signed_headers(
 	faber_sha256((uint8_t const *)req_body, strlen(req_body), body_digest);
 	faber_bytes_to_hex(body_digest, 32, body_hash_hex);
 
-	snprintf(canonical, sizeof(canonical), "POST\n%s\n%ld\n%s\n%s",
-		req_path, ts, g_player_id, body_hash_hex);
+	snprintf(canonical, sizeof(canonical), "%s\n%s\n%ld\n%s\n%s",
+		req_method, req_path, ts, g_player_id, body_hash_hex);
 	faber_hmac_sha256_hex(
 		enroll_hex,
 		strlen(enroll_hex),
@@ -6440,13 +6445,14 @@ boolean firefight_stats_build_signed_headers(
 	snprintf(
 		out_headers,
 		headers_sz,
-		"Content-Type: application/json; charset=utf-8\r\n"
+		"%s"
 		"X-Faber-Player: %s\r\n"
 		"X-Faber-Ts: %ld\r\n"
 		"X-Faber-Enroll: %s\r\n"
 		"X-Faber-Sig: %s\r\n"
 		"X-Faber-PubKey: %s\r\n"
 		"X-Faber-EdSig: %s\r\n",
+		include_ct ? "Content-Type: application/json; charset=utf-8\r\n" : "",
 		g_player_id,
 		ts,
 		enroll_hex,
@@ -6454,6 +6460,15 @@ boolean firefight_stats_build_signed_headers(
 		ed_pubkey_hex,
 		ed_sig_hex);
 	return TRUE;
+}
+
+boolean firefight_stats_build_signed_headers(
+	char const *path,
+	char const *body,
+	char *out_headers,
+	size_t headers_sz)
+{
+	return firefight_stats_build_signed_headers_ex("POST", path, body, out_headers, headers_sz);
 }
 
 boolean firefight_stats_get_ed25519_pubkey(long profile_index, char *out_buf, size_t out_sz)
@@ -6546,39 +6561,47 @@ boolean firefight_stats_reset_career(long profile_index, char const *scope_in)
 
 	save_profile_records(profile_index);
 
-	if (config_boolean("stats.web_sync") &&
-		(fl_loader_is_hub_managed() || fl_loader_is_signed_in()))
+	if (config_boolean("stats.web_sync"))
 	{
-		char const *api_url = get_stats_telemetry_url();
-		if (api_url && api_url[0])
+		char payload[256];
+		snprintf(payload, sizeof(payload),
+			"{\"action\":\"reset_stats\",\"player_id\":\"%s\",\"scope\":\"%s\",\"reset_epoch\":%ld}",
+			g_player_id, scope, g_career_stats.reset_epoch);
+		if (!fl_loader_is_hub_managed())
 		{
-			struct firefight_telemetry_post_job *job =
-				(struct firefight_telemetry_post_job *)calloc(1, sizeof(*job));
-			if (job)
+			if (fl_loader_is_ready() && fl_loader_is_signed_in())
+				fl_loader_submit_stats(payload);
+		}
+		else
+		{
+			char const *api_url = get_stats_telemetry_url();
+			if (api_url && api_url[0])
 			{
-				char payload[256];
-				HANDLE thread_handle;
-				snprintf(payload, sizeof(payload),
-					"{\"action\":\"reset_stats\",\"player_id\":\"%s\",\"scope\":\"%s\",\"reset_epoch\":%ld}",
-					g_player_id, scope, g_career_stats.reset_epoch);
-				snprintf(job->url, sizeof(job->url), "%s", api_url);
-				job->json_payload = (char *)malloc(strlen(payload) + 1);
-				if (job->json_payload)
+				struct firefight_telemetry_post_job *job =
+					(struct firefight_telemetry_post_job *)calloc(1, sizeof(*job));
+				if (job)
 				{
-					strcpy(job->json_payload, payload);
-					firefight_stats_build_signed_headers("/api/stats", job->json_payload, job->headers, sizeof(job->headers));
-					thread_handle = CreateThread(NULL, 0, stats_telemetry_thread_proc, job, 0, NULL);
-					if (thread_handle)
-						CloseHandle(thread_handle);
+					HANDLE thread_handle;
+					snprintf(job->url, sizeof(job->url), "%s", api_url);
+					job->json_payload = (char *)malloc(strlen(payload) + 1);
+					if (job->json_payload)
+					{
+						strcpy(job->json_payload, payload);
+						if (!firefight_stats_build_signed_headers("/api/stats", job->json_payload, job->headers, sizeof(job->headers)))
+							snprintf(job->headers, sizeof(job->headers), "Content-Type: application/json; charset=utf-8\r\n");
+						thread_handle = CreateThread(NULL, 0, stats_telemetry_thread_proc, job, 0, NULL);
+						if (thread_handle)
+							CloseHandle(thread_handle);
+						else
+						{
+							free(job->json_payload);
+							free(job);
+						}
+					}
 					else
 					{
-						free(job->json_payload);
 						free(job);
 					}
-				}
-				else
-				{
-					free(job);
 				}
 			}
 		}

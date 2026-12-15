@@ -42,6 +42,7 @@ int win32_window_open_web_overlay(SDL_Window *window, const char *url);
 extern char const *forge_version_string(void);
 extern void firefight_hud_invalidate_cosmetics_cache(void);
 extern void firefight_stats_on_cosmetics_updated(void);
+extern void faber_social_shutdown(void);
 
 static void fl_host_on_toast_cb(const char *msg)
 {
@@ -1793,6 +1794,9 @@ void platform_faber_lite_poll(void)
 
 void platform_faber_lite_shutdown(void)
 {
+#ifdef HALO_WINDOWS
+	faber_social_shutdown();
+#endif
 	fl_loader_shutdown();
 }
 
@@ -2993,6 +2997,9 @@ void platform_pump_events(void)
 		{
 		case SDL_EVENT_QUIT:
 			pthread_mutex_unlock(&input_lock);
+#ifdef HALO_WINDOWS
+			faber_social_shutdown();
+#endif
 			fl_loader_shutdown();
 			platform_log("window closed");
 			exit(EXIT_SUCCESS);

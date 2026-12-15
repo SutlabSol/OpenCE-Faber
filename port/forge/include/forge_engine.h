@@ -14,9 +14,9 @@
 extern "C" {
 #endif
 
-/* ---------- Forge Release Version & Network Protocol Isolation (v3.11.0, 0x4631) */
+/* ---------- Forge Release Version & Network Protocol Isolation (v3.14.4, 0x4631) */
 
-#define FORGE_VERSION_STRING "3.11.0"
+#define FORGE_VERSION_STRING "3.14.4"
 #define FORGE_NETWORK_VERSION 0x4631
 /* Standard (non-Forge) sessions use OpenCE's own HALO_PORT_NETWORK_VERSION
  * (port/linux/include/halo_port_limits.h), read in forge_get_network_version(),
@@ -90,7 +90,24 @@ enum forge_ui_modal
 
 	_forge_modal_save_copy_as,
 	_forge_modal_dev_commands,
-	_forge_modal_firefight_config
+	_forge_modal_firefight_config,
+	_forge_modal_monitor_avatar
+};
+
+enum forge_monitor_avatar_id
+{
+	_forge_avatar_guilty_spark = 0,     /* 343 Guilty Spark (characters\monitor\monitor) */
+	_forge_avatar_sentinel = 1,         /* Forerunner Sentinel (characters\sentinel\sentinel) */
+	NUMBER_OF_FORGE_MONITOR_AVATARS
+};
+
+enum forge_monitor_hud_mode
+{
+	_forge_monitor_hud_auto = 0,        /* Blue for 343 Guilty Spark, Yellow for Sentinels */
+	_forge_monitor_hud_blue = 1,
+	_forge_monitor_hud_yellow = 2,
+	_forge_monitor_hud_off = 3,
+	NUMBER_OF_FORGE_MONITOR_HUD_MODES
 };
 
 enum forge_palette_category
@@ -383,6 +400,7 @@ struct forge_runtime_state
 
 	/* Per-Player Multiplayer Monitor vs. Spartan State & Orientation */
 	uint8_t player_is_monitor[128];
+	uint8_t player_monitor_avatar[128];
 	uint8_t player_has_monitor_pos[128];
 	float player_monitor_pos[128][3];
 	float player_monitor_yaw[128];
@@ -436,6 +454,12 @@ struct forge_runtime_state
 	int held_facing_mode;       /* 0=World Locked (default), 1=Follow Monitor Yaw */
 	int map_options_cursor;
 	int clear_stock_confirm_pending;
+
+	/* Monitor Avatar & Optical Visor HUD */
+	int monitor_avatar;           /* enum forge_monitor_avatar_id */
+	int monitor_hud_mode;         /* enum forge_monitor_hud_mode */
+	int avatar_modal_cursor;      /* 0..3 inside _forge_modal_monitor_avatar */
+	int avatar_modal_return_modal;
 	int edit_permission;        /* 0=all players, 1=host only */
 
 	/* Firefight Map Settings & Trigger Manager Modal State ([F8]) */
@@ -535,6 +559,15 @@ void forge_set_status(char const *fmt, ...);
 void forge_draw_screen_rect(short x0, short y0, short x1, short y1, uint32_t argb);
 int forge_monitor_render_player_unit(long object_index, void const *lighting, unsigned long flags);
 void forge_render_world_3d_overlays(void const *lighting);
+int openforge_monitor_mode_active(void);
+char const *forge_monitor_avatar_name(int avatar_id);
+char const *forge_monitor_hud_mode_name(int hud_mode);
+int forge_monitor_avatar_is_available(int avatar_id);
+char const *forge_monitor_avatar_donor_label(int avatar_id);
+void forge_monitor_avatar_invalidate_cache(void);
+void forge_set_player_monitor_avatar(int p_abs, int avatar_id);
+void forge_avatar_preview_get_screen_rect(short win_x0, short win_y0, short win_x1, short win_y1,
+	int modal_mode, short *out_x0, short *out_y0, short *out_x1, short *out_y1);
 
 /* ---------- Prototypes: forge_ai.c */
 

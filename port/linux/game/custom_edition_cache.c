@@ -342,24 +342,26 @@ static boolean custom_edition_file_open_mode(
 	if (is_ocem && decompress_chimera)
 	{
 		struct ocem_container container;
+		uint32_t header_tag_off = ocem_le32(header + 0x10U);
+		uint32_t header_file_len = ocem_le32(header + 0x08U);
+		uint32_t virtual_size = (uint32_t)(size <= CUSTOM_EDITION_CACHE_FILE_MAXIMUM_BYTES ? size : CUSTOM_EDITION_CACHE_FILE_MAXIMUM_BYTES);
+
+		if (header_file_len > virtual_size && header_file_len <= CUSTOM_EDITION_CACHE_FILE_MAXIMUM_BYTES)
+			virtual_size = header_file_len;
 
 		if (ocem_container_open(path, &container))
 		{
 			struct ocem_chunk_descriptor const *tag_desc = ocem_container_find_chunk(
 				&container, OCEM_CHUNK_TAG_META, 0);
-			if (tag_desc && tag_desc->codec != _ocem_codec_raw)
+			if (tag_desc && (tag_desc->codec != _ocem_codec_raw ||
+				(uint64_t)header_tag_off != tag_desc->file_offset ||
+				(uint64_t)header_file_len > size))
 			{
 				uint8_t *tag_buf = NULL;
 				uint32_t tag_bytes = 0;
 
 				if (ocem_container_read_chunk(&container, tag_desc, &tag_buf, &tag_bytes))
 				{
-					uint32_t header_tag_off = ocem_le32(header + 0x10U);
-					uint32_t header_file_len = ocem_le32(header + 0x08U);
-					uint32_t virtual_size = (uint32_t)size;
-
-					if (header_file_len > virtual_size && header_file_len <= COMBINED_DECODED_OFFSET)
-						virtual_size = header_file_len;
 					file->ocem_tag_meta = tag_buf;
 					file->ocem_tag_meta_offset = header_tag_off;
 					file->ocem_tag_meta_size = tag_bytes;
@@ -372,6 +374,10 @@ static boolean custom_edition_file_open_mode(
 			}
 			ocem_container_close(&container);
 		}
+		file->source.context = file;
+		file->source.read = custom_edition_ocem_read;
+		file->source.size = virtual_size;
+		return TRUE;
 	}
 	file->source.context = file->stream;
 	file->source.read = custom_edition_file_read;
@@ -2464,7 +2470,9 @@ struct cache_file_tag_header *custom_edition_cache_tags_load(
 	status = cache_file_identify(&globals->files.map.source, &identity);
 	if (status != _cache_file_status_ok ||
 		!cache_file_format_uses_ce_loader(identity.format) ||
-		identity.file_size > COMBINED_DECODED_OFFSET ||
+		identity.file_size > (identity.format == _cache_file_format_ocem_cache
+			? CUSTOM_EDITION_CACHE_FILE_MAXIMUM_BYTES
+			: COMBINED_DECODED_OFFSET) ||
 		!globals->files.map.source.read(globals->files.map.source.context, 0, CACHE_FILE_HEADER_BYTES, header))
 	{
 		error(_error_silent, "custom edition: '%s' is not a loadable cache (%s)", path, cache_file_status_describe(status));
@@ -3164,7 +3172,9 @@ void *custom_edition_cache_bundle_open(
 	status = cache_file_identify(&bundle->files.map.source, &identity);
 	if (status != _cache_file_status_ok ||
 		!cache_file_format_uses_ce_loader(identity.format) ||
-		identity.file_size > COMBINED_DECODED_OFFSET)
+		identity.file_size > (identity.format == _cache_file_format_ocem_cache
+			? CUSTOM_EDITION_CACHE_FILE_MAXIMUM_BYTES
+			: COMBINED_DECODED_OFFSET))
 	{
 		error(_error_silent, "custom edition: '%s' is not a loadable cache (%s)", path, cache_file_status_describe(status));
 		custom_edition_file_set_close(&bundle->files);

@@ -47,6 +47,11 @@ uint32_t ocem_crc32_update(uint32_t crc, const void *buf, uint32_t len);
 void ocem_blake2b_256(const void *data, size_t size, uint8_t out_hash[32]);
 uint64_t ocem_blake2b_64(const void *data, size_t size);
 
+typedef struct ocem_blake2b_stream ocem_blake2b_stream;
+ocem_blake2b_stream *ocem_blake2b_stream_new(void);
+void ocem_blake2b_stream_update(ocem_blake2b_stream *st, const void *data, size_t size);
+void ocem_blake2b_stream_final(ocem_blake2b_stream *st, uint8_t out_hash[32]);
+
 /* ---------- Opus audio page decode (ocem_codecs.c / opus) */
 
 /* Decodes a length-prefixed Opus stream (u16 packet_len, payload[packet_len]...)

@@ -47,7 +47,8 @@ enum faber_social_chat_channel
 	_faber_chat_friends = 2,
 	_faber_chat_ingame = 3,
 	_faber_chat_team = 4,
-	FABER_CHAT_CHANNEL_COUNT = 5
+	_faber_chat_room = 5,
+	FABER_CHAT_CHANNEL_COUNT = 6
 };
 
 struct faber_social_friend
@@ -87,6 +88,7 @@ struct faber_social_message
 	char body[FABER_SOCIAL_MAX_CHAT_LEN];
 	char join_code[64];
 	char clan_tag[8];
+	char room[24];
 	long timestamp_sec;
 	short country_idx;
 	boolean is_dm;
@@ -134,6 +136,7 @@ struct faber_remote_profile
 };
 
 void faber_social_initialize(void);
+void faber_social_shutdown(void);
 void faber_social_update(void);
 void faber_social_poll_lobby_armor(void);
 void faber_social_draw(boolean in_main_menu);

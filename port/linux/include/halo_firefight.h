@@ -1335,6 +1335,12 @@ void firefight_cosmetics_apply_model_skin(
 	void *parallel_argb);
 void firefight_stats_get_friend_code(long profile_index, char *out_code, size_t code_sz);
 void firefight_stats_get_api_base_url(char *out_base, size_t base_sz);
+boolean firefight_stats_build_signed_headers_ex(
+	char const *method,
+	char const *api_path,
+	char const *body,
+	char *out_headers,
+	size_t out_size);
 boolean firefight_stats_build_signed_headers(
 	char const *api_path,
 	char const *body,

@@ -29,6 +29,8 @@ struct ocem_pbr_eval
 	float para_alpha;
 	float diffuse_energy;
 	float spec_brightness;
+	uint32_t otex_page_ids[8];
+	uint8_t has_otex_slot[8];
 	uint32_t pbr_flags;
 	int active;
 };
@@ -76,6 +78,9 @@ int ocem_pbr_apply_environment_reflection(
 	real *in_out_para_brightness,
 	real_rgb_color *in_out_perp_color,
 	real_rgb_color *in_out_para_color);
+int ocem_pbr_override_texture_stage(
+	void const *shader_ptr,
+	uint32_t pbr_tex_slot,
+	unsigned long d3d_stage);
 #endif
-
 #endif /* __OCEM_PBR_H */

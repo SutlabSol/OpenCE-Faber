@@ -35,8 +35,8 @@ scale (a window made fullscreen) or a full atlas starts it over.
 #include "../../third_party/stb/stb_truetype.h"
 
 /* (the Xbox maps' tags and a Custom Edition loc.map's, which share names,
-each at its oversamples) */
-#define MAXIMUM_FONTS 16
+each at its quantized scales / oversamples) */
+#define MAXIMUM_FONTS 64
 #define ATLAS_SIZE 2048
 /* clear texels around each glyph, so that filtering never reaches the next */
 #define ATLAS_PADDING 2
@@ -368,9 +368,10 @@ long text_hires_font(char const *tag_name, float cap_height, short const *letter
 
 	if (!text_hires_enabled() || !tag_name || cap_height <= 0.0f || !letter_widths)
 		return -1;
-	/* (text is never drawn with fewer pixels than the display's) */
-	if (oversample < 1.0f)
-		oversample = 1.0f;
+	/* (allow native 1:1 rasterization down to 0.25x so non-mipmapped downscaled
+	Forge/HUD text never aliases against 1.0x glyphs) */
+	if (oversample < 0.25f)
+		oversample = 0.25f;
 	for (letter = 0; letter < TEXT_HIRES_FIT_LETTERS; letter++)
 		letters_width += letter_widths[letter] > 0 ? letter_widths[letter] : 0;
 	for (font = 0; font < font_count; font++)

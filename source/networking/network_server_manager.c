@@ -487,6 +487,7 @@ symbols in this file:
 #include "map_share.h" /* port: port/linux/game/map_share.c */
 #include "server_director.h" /* port: port/linux/game/server_director.c */
 #include "bots.h" /* port: port/linux/game/bots.c */
+#include "mcc_cache.h" /* port: identify the map before publishing its title */
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
 #include "spv3_coop.h" /* port: port/linux/game/spv3_coop.h */
 #include "launchpad_mode.h" /* port: port/linux/game/launchpad_mode.h */
@@ -496,12 +497,14 @@ boolean multiplayer_gamemode_is_ranked(void);
 boolean network_game_server_has_joinable_slot(struct network_game_server *server);
 short network_game_server_advertised_player_count(struct network_game_server *server);
 unsigned long network_client_timeout_milliseconds(void);
+boolean pc_menu_restart_game_pending(struct network_game_server const *server);
 
 /* port: internet play's Discord presence (port/linux/src/p2p.c), and the
 server browser's listing of a public game (p2p_lobby.c) */
+unsigned int network_version_advertised(int mcc);
 void p2p_set_game_player_counts(int count, int maximum);
 void p2p_set_game_listing(const char *name, const char *map, const char *gametype, int engine_type, int kind,
-	int open, int in_progress, int has_teams, int randomized, int modded);
+	int open, int in_progress, int has_teams, int randomized, int modded, unsigned int version);
 
 /* ---------- constants */
 
@@ -758,6 +761,9 @@ static void network_game_server_start_late_joiner(
 	struct network_game_server_client_machine *machine);
 static void network_game_server_hold_map_fetcher_players(
 	struct network_game_server *server);
+/* port: the gametype's auto team balance, a player at a time */
+static boolean network_game_server_balance_teams_step(
+	struct network_game_server *server);
 static void network_game_server_restore_held_players(
 	struct network_game_server *server);
 static void network_game_server_discard_held_players(
@@ -831,6 +837,8 @@ static struct network_player network_game_server_start_players[MAXIMUM_NETWORK_P
 a datagram is matched to without asking every connection for its address
 (network_game_server_get_client_machine_at_address) */
 static unsigned long network_game_server_client_machine_addresses[MAXIMUM_NETWORK_MACHINE_COUNT];
+/* port: negotiated on admission, cleared when the machine leaves */
+static word network_game_server_features[MAXIMUM_NETWORK_MACHINE_COUNT];
 
 /* port: the update number up to which a machine that has loaded (at the
 start, or joining the game in progress) gets the host's game update every
@@ -1315,6 +1323,19 @@ char const *network_game_server_machine_hardware_id(
 		network_game_server_hardware_ids[machine_index] : "";
 }
 
+/* port: optional features of a connected machine */
+void network_game_server_set_features(long index, word features)
+{
+	if (index >= 0 && index < MAXIMUM_NETWORK_MACHINE_COUNT)
+		network_game_server_features[index] = features & HALO_PORT_JOIN_MASK;
+}
+
+boolean network_game_server_supports(long index, word feature)
+{
+	return index >= 0 && index < MAXIMUM_NETWORK_MACHINE_COUNT &&
+		(network_game_server_features[index] & feature) != 0;
+}
+
 /* port: a joined client machine's IPv4 address (host byte order; 0 if
 none), for the distributed netcode's log of cheaters */
 unsigned long network_game_server_machine_address(
@@ -1419,6 +1440,7 @@ struct network_game_server *network_game_server_create(
 				server->client_machines[i].flags = 0;
 				network_game_server_mod_versions[i] = 0;
 				network_game_server_client_machine_addresses[i] = 0;
+				network_game_server_features[i] = 0;
 				network_game_invalidate_machine(&server->game, i);
 			}
 
@@ -1615,6 +1637,13 @@ static void listing_text(char *text, int size, wchar_t const *wide, int length)
 	text[index] = 0;
 }
 
+/* port: use the level path for both system link and internet discovery. */
+unsigned int network_game_server_advertised_version(
+	struct network_game_server *server)
+{
+	return network_version_advertised(mcc_level_name(server->game.map.name));
+}
+
 /* port: the server browser's listing of the game (shown only if hosted
 for the internet and public: p2p_lobby.c), as its advertisement has it
 (network_server_message_handler.c) */
@@ -1667,7 +1696,8 @@ static void network_game_server_list(
 		p2p_set_game_listing(name, map_label, gametype, game->variant.game_engine_index,
 			game_modes_kind(&game->variant, &game->variant_options), open, in_progress,
 			game->variant.universal_variant.teams, randomizer_show_prefix(),
-			randomizer_show_prefix() || skulls_hosted() || tag_multiplayer_hosted());
+			randomizer_show_prefix() || skulls_hosted() || tag_multiplayer_hosted(),
+			network_game_server_advertised_version(server));
 	}
 }
 
@@ -2412,6 +2442,16 @@ boolean network_game_server_start_network_game(
 		A machine still downloading the map is left out of this start, and so
 		are its players: they spawn when it joins, not while it is downloading. */
 		network_game_server_hold_map_fetcher_players(server);
+		/* port: with players held, the players who start are evened as the
+		lobby's are: the held could be most of one team, leaving it almost
+		empty. The held join the smaller team when they come
+		(network_game_server_add_player_to_game). */
+		if (network_game_server_held_player_count > 0)
+		{
+			while (network_game_server_balance_teams_step(server))
+			{
+			}
+		}
 		if (network_game_server_send_game_settings_to_all_machines(server, &server->game, sizeof(server->game)) &&
 			((message = create_network_game_message(
 				_message_server_begin_game,
@@ -3584,6 +3624,38 @@ static void network_game_server_hold_map_fetcher_players(
 	}
 }
 
+/* port: the gametype's auto team balance (game_variant_options): with the
+teams more than a player apart, the bigger team's last player is moved to
+the other. TRUE if one was moved. */
+static boolean network_game_server_balance_teams_step(
+	struct network_game_server *server)
+{
+	short count[2] = { 0, 0 };
+	long last[2] = { NONE, NONE };
+	short bigger;
+	long index;
+
+	if (!server->game.variant.universal_variant.teams ||
+		network_game_server_is_pve(server) ||
+		!server->game.variant_options.auto_team_balance)
+		return FALSE;
+	for (index = 0; index < MAXIMUM_NETWORK_PLAYER_COUNT; index++)
+	{
+		struct network_player *player = &server->game.players[index];
+
+		if (network_player_is_valid(player) && VALID_INDEX(player->team_index, 2))
+		{
+			count[player->team_index]++;
+			last[player->team_index] = index;
+		}
+	}
+	if (ABS(count[0] - count[1]) <= 1)
+		return FALSE;
+	bigger = count[0] > count[1] ? 0 : 1;
+	server->game.players[last[bigger]].team_index = 1 - bigger;
+	return TRUE;
+}
+
 static void network_game_server_restore_held_players(
 	struct network_game_server *server)
 {
@@ -4527,6 +4599,7 @@ boolean network_game_server_remove_client_machine_from_game(
 			server->client_machines[i].flags = 0;
 			network_game_server_mod_versions[i] = 0;
 			network_game_server_client_machine_addresses[i] = 0;
+			network_game_server_features[i] = 0;
 			success = TRUE;
 			break;
 		}
@@ -5427,10 +5500,14 @@ static boolean network_game_server_setup_game_from_playlist(
 		network_game_generate_local_machine_name(machine_name);
 		ustrncpy(server->game.name, machine_name, NETWORK_GAME_NAME_LENGTH - 1);
 		server->game.name[NETWORK_GAME_NAME_LENGTH - 1] = L'\0';
-		/* port: by its own name, and its version (port/linux/game/map_share.c) */
-		if (!spv3_coop_is_spv3_map(server->game.map.name))
-			map_share_level_name_choose(server->game.map.name, sizeof(server->game.map.name));
-		server->game.map.version = (long)cache_files_map_version(server->game.map.name);
+		/* port: a CE restart already has the selected version. Looking up
+		the advertised name again can select a different file with that name. */
+		if (!pc_menu_restart_game_pending(server))
+		{
+			if (!spv3_coop_is_spv3_map(server->game.map.name))
+				map_share_level_name_choose(server->game.map.name, sizeof(server->game.map.name));
+			server->game.map.version = (long)cache_files_map_version(server->game.map.name);
+		}
 		server->game.minimum_players = 2;
 		server->game.maximum_players = MAXIMUM_NETWORK_PLAYER_COUNT;
 		network_game_server_port_settings_apply(server);
@@ -5896,36 +5973,10 @@ static boolean network_game_server_idle_pregame_tasks(
 	{
 		long itr;
 
-		/* port: the gametype's auto team balance (game_variant_options):
-		the lobby's teams kept within a player of each other, the bigger
-		team's last player moved */
-		if (server->game.variant.universal_variant.teams &&
-			!network_game_server_is_pve(server) &&
-			server->game.variant_options.auto_team_balance)
-		{
-			for (;;)
-			{
-				short count[2] = { 0, 0 };
-				long last[2] = { NONE, NONE };
-				short bigger;
-
-				for (itr = 0; itr < MAXIMUM_NETWORK_PLAYER_COUNT; itr++)
-				{
-					struct network_player *player = &server->game.players[itr];
-
-					if (network_player_is_valid(player) && VALID_INDEX(player->team_index, 2))
-					{
-						count[player->team_index]++;
-						last[player->team_index] = itr;
-					}
-				}
-				if (ABS(count[0] - count[1]) <= 1)
-					break;
-				bigger = count[0] > count[1] ? 0 : 1;
-				server->game.players[last[bigger]].team_index = 1 - bigger;
-				network_game_server_send_game_data_pregame(server);
-			}
-		}
+		/* port: the gametype's auto team balance: the lobby's teams kept
+		within a player of each other */
+		while (network_game_server_balance_teams_step(server))
+			network_game_server_send_game_data_pregame(server);
 
 		/* send the lobby changes collected since the last settings update */
 		network_game_server_flush_game_data_pregame(server);

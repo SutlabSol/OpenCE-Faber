@@ -21,7 +21,7 @@ static int lp_pre_initial_title = _launchpad_title_opence;
 
 int launchpad_pre_initial_title(void)
 {
-	return _launchpad_title_opence;
+	return lp_pre_initial_title;
 }
 
 #if defined(HALO_ANDROID) || defined(HALO_WEB)

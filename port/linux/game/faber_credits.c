@@ -29,7 +29,7 @@
 #include "ui_live_editor.h"
 #include "../src/platform.h"
 
-#define FABER_CREDITS_VERSION "3.11.0"
+#define FABER_CREDITS_VERSION "3.14.4"
 
 unsigned long system_milliseconds(void);
 long hud_get_font_index(void);
@@ -72,7 +72,7 @@ static struct faber_credit_row const k_credit_rows[] = {
 	{ _credit_subtitle, "SOURCE CODE, LIBRARIES & TRANSITIVE ATTRIBUTION" },
 	{ _credit_spacer,   "" },
 
-	/* 1. FaberCE Original Systems */
+	/* FaberCE Original Systems */
 	{ _credit_section,  "1. FABERCE ORIGINAL SYSTEMS" },
 	{ _credit_title,    "Mota-lev (SutlabSol) -- Creator & Lead Developer" },
 	{ _credit_detail,   "3D Forge Mode, .ftag cross-map injection, SharedForge .ofpack packs, Firefight 2.0, AI Bots," },
@@ -81,7 +81,7 @@ static struct faber_credit_row const k_credit_rows[] = {
 	{ _credit_chain,    "  License: AGPL-3.0-or-later  |  github.com/SutlabSol/OpenCE-Faber" },
 	{ _credit_spacer,   "" },
 
-	/* 2. Direct Upstream & Engine Ancestry */
+	/* Direct Upstream & Engine Ancestry */
 	{ _credit_section,  "2. DIRECT UPSTREAM & ENGINE ANCESTRY" },
 	{ _credit_title,    "OpenCE Contributors -- Direct Upstream Fork Base (build-486)" },
 	{ _credit_detail,   "Native C engine port, P2P/LAN netcode, SDL3/GL/Android/Web layers, Randomizer & HD UI." },
@@ -103,7 +103,7 @@ static struct faber_credit_row const k_credit_rows[] = {
 	{ _credit_chain,    "  Transitive: Embedded inside original Halo Xbox codebase (hcex) <- OpenCE" },
 	{ _credit_spacer,   "" },
 
-	/* 3. Major Fork & Subsystem Contributions */
+	/* Major Fork & Subsystem Contributions */
 	{ _credit_section,  "3. MAJOR FORK & SUBSYSTEM CONTRIBUTIONS" },
 	{ _credit_title,    "GulchCE -- Modern Dynamic Shadows v1.1 & Lighting (build-766)" },
 	{ _credit_detail,   "Emitter/projectile lights, hard/soft silhouette shadows, sun & spot shadows, cutout masks," },
@@ -153,7 +153,7 @@ static struct faber_credit_row const k_credit_rows[] = {
 	{ _credit_chain,    "  Verified via upstream OpenCE merge history  |  github.com/OpenCommunityEdition/OpenCE" },
 	{ _credit_spacer,   "" },
 
-	/* 4. Shaders & Post-Processing */
+	/* Shaders & Post-Processing */
 	{ _credit_section,  "4. SHADERS & POST-PROCESSING (xgpu_post.c)" },
 	{ _credit_title,    "SMAA -- Enhanced Subpixel Morphological Antialiasing" },
 	{ _credit_detail,   "SMAA.hlsl HIGH preset + AreaTex/SearchTex lookup textures compiled into GLSL." },
@@ -171,7 +171,7 @@ static struct faber_credit_row const k_credit_rows[] = {
 	{ _credit_chain,    "  Clean-room GLSL implementations in port/linux/src/xgpu_post.c" },
 	{ _credit_spacer,   "" },
 
-	/* 5. Vendored Third-Party Libraries (All 22) */
+	/* Vendored Third-Party Libraries */
 	{ _credit_section,  "5. VENDORED THIRD-PARTY LIBRARIES (port/third_party/)" },
 	{ _credit_title,    "bcdec & stb / stb_vorbis" },
 	{ _credit_detail,   "bcdec (iOrange, MIT/Unlicense): MCC BC7/multipurpose texture decoding." },
@@ -205,7 +205,7 @@ static struct faber_credit_row const k_credit_rows[] = {
 	{ _credit_detail,   "zlib 1.3.2 (Jean-loup Gailly, Mark Adler, zlib License): PNG, maps, sharing & Forge compression." },
 	{ _credit_spacer,   "" },
 
-	/* 6. External Runtime SDKs & Build Tooling */
+	/* External Runtime SDKs & Build Tooling */
 	{ _credit_section,  "6. EXTERNAL SDKS & BUILD TOOLING" },
 	{ _credit_title,    "SDL 3 (release-3.4.16) & FaberOnline Lite SDK (ABI v1)" },
 	{ _credit_detail,   "SDL3 windowing, audio, HID & file pickers (Sam Lantinga & SDL Contributors, zlib)." },
@@ -217,7 +217,7 @@ static struct faber_credit_row const k_credit_rows[] = {
 	{ _credit_detail,   "ninja_syntax.py (Google Inc., Apache-2.0), and halo_sdl3.py (Emscripten Authors, MIT/NCSA)." },
 	{ _credit_spacer,   "" },
 
-	/* 7. Fonts, Icons, Voice Audio & Community Art */
+	/* Fonts, Icons, Voice Audio & Community Art */
 	{ _credit_section,  "7. FONTS, ICONS, VOICE AUDIO & ART" },
 	{ _credit_title,    "Overpass & OpenCE-Regular (derived from Newtown)" },
 	{ _credit_detail,   "Overpass-900 / 750 (Red Hat & Delve Withrington via Google Fonts, SIL OFL 1.1)." },
@@ -240,7 +240,7 @@ static struct faber_credit_row const k_credit_rows[] = {
 	{ _credit_detail,   "pugzysixtyfour (blue menu cursor), NinjaMilez (Halo logo vector redraw), puginatux (keys.dkk)." },
 	{ _credit_spacer,   "" },
 
-	/* 8. Legal */
+	/* Legal */
 	{ _credit_section,  "8. LICENSING & TRADEMARKS" },
 	{ _credit_title,    "Open Source & Game Data Notice" },
 	{ _credit_detail,   "OpenCE : Faber is Free Software (AGPL-3.0-or-later; GulchCE graphics dual AGPLv3/GPLv3)." },
@@ -622,12 +622,12 @@ void faber_credits_draw(void)
 
 	credits_get_layout(&screen_w, &px0, &py0, &px1, &py1, &vx0, &vy0, &vx1, &vy1, &sbx0, &sbx1);
 
-	/* 1. Dimmed backdrop & outer beveled glass container */
+	/* Dimmed backdrop & outer container */
 	scrim.x0 = 0; scrim.y0 = 0; scrim.x1 = screen_w; scrim.y1 = 480;
 	draw_quad(&scrim, 0xCC030A16UL);
 	firefight_draw_social_box(px0, py0, (short)(px1 - px0), (short)(py1 - py0), TRUE, 0.98f);
 
-	/* 2. Header title, version pill, and interactive controls */
+	/* Header title, version pill, and interactive controls */
 	btn_y0 = (short)(py0 + 11);
 	pause_x0 = (short)(px1 - 154);
 	top_x0   = (short)(px1 - 76);
@@ -657,14 +657,14 @@ void faber_credits_draw(void)
 
 	firefight_draw_social_divider((short)(px0 + 12), (short)(py0 + 39), (short)(px1 - 12), 2, 0.85f);
 
-	/* 3. Scroll viewport recessed well */
+	/* Scroll viewport recessed well */
 	well.x0 = (short)(vx0 - 4);
 	well.y0 = vy0;
 	well.x1 = (short)(vx1 + 4);
 	well.y1 = vy1;
 	draw_quad(&well, 0xB0040D1BUL);
 
-	/* 4. Draw visible credit rows with edge fade inside viewport clip */
+	/* Visible credit rows with edge fade inside viewport clip */
 	cur_y = (real)vy0 + CREDITS_PAD_MARGIN_TOP - s_scroll_y;
 	for (i = 0; i < (long)NUMBEROF(k_credit_rows); i++)
 	{
@@ -729,7 +729,7 @@ void faber_credits_draw(void)
 		cur_y = next_y;
 	}
 
-	/* 5. Scrollbar track and draggable thumb */
+	/* Scrollbar track and draggable thumb */
 	max_scroll = credits_max_scroll();
 	track.x0 = sbx0; track.y0 = vy0; track.x1 = sbx1; track.y1 = vy1;
 	draw_quad(&track, 0xAA09172CUL);
@@ -740,7 +740,7 @@ void faber_credits_draw(void)
 	thumb.y1 = (short)(thumb_y0 + thumb_h);
 	draw_quad(&thumb, s_dragging_thumb ? 0xFFFFD868UL : 0xFF34A8FFUL);
 
-	/* 6. Footer hints & progress */
+	/* Footer hints & progress */
 	firefight_draw_social_divider((short)(px0 + 12), (short)(py1 - 26), (short)(px1 - 12), 1, 0.70f);
 	credits_draw_text_clipped((short)(px0 + 16), (short)(px1 - 150), (real)(py1 - 21),
 		px0, py0, px1, py1, small_font, 0.48f, 0, &muted,

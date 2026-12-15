@@ -1561,7 +1561,7 @@ static boolean main_screen_shell_first_load = TRUE;
 /* port: the row of a map's own list that the pointer rests over: its text is drawn as focused, nothing else changes */
 static struct widget_instance *ui_mouse_hover_row = NULL;
 static void ui_mouse_clear_targets(void); /* port */
-static void ui_mouse_forget_widget(struct widget_instance const *widget); /* port */
+static void ui_mouse_forget_widget(struct widget_instance *widget); /* port */
 
 short dashboard_abort_error = NONE;
 
@@ -3513,6 +3513,9 @@ static void widget_back_left_nothing(
 	return;
 }
 
+/* port: (ui_widget_port_going_back) */
+static boolean widget_going_back = FALSE;
+
 static void widget_instance_go_back_to_previous(
 	struct widget_instance *widget)
 {
@@ -3532,6 +3535,7 @@ static void widget_instance_go_back_to_previous(
 		previous_widget_tag = NONE;
 	}
 	ui_widget_delete(widget_instance_get_topmost_parent(widget));
+	widget_going_back = TRUE; /* port: (ui_widget_port_going_back) */
 	if (previous_widget_tag != NONE)
 	{
 		struct widget_instance *new_widget = ui_widget_load_by_name_or_tag(
@@ -3551,6 +3555,7 @@ static void widget_instance_go_back_to_previous(
 				data.focused_child_index);
 		}
 	}
+	widget_going_back = FALSE; /* port: (ui_widget_port_going_back) */
 	widget_back_left_nothing(widget_stack);
 
 	return;
@@ -4320,6 +4325,13 @@ void ui_widget_port_go_back(
 	struct widget_instance *widget)
 {
 	widget_instance_go_back_to_previous(widget);
+}
+
+/* port: whether the screen being made is one gone back to, not one opened */
+boolean ui_widget_port_going_back(
+	void)
+{
+	return widget_going_back;
 }
 
 struct widget_instance *ui_widget_load_by_name_or_tag(
@@ -5723,6 +5735,8 @@ void network_game_server_start_now(struct network_game_server *server);
 void network_game_reset_to_pregame_ui(
 	void)
 {
+	boolean multiplayer_host;
+
 	ui_widgets_close_all();
 	/* port: An MCC restart retains this round's settings and returns directly to
 	 * the ready lobby. The ordinary host map picker pauses its countdown. */
@@ -5735,6 +5749,19 @@ void network_game_reset_to_pregame_ui(
 				pc_menus_screen("ui\\shell\\main_menu\\multiplayer_type_select\\connected\\pregame\\connected_pregame_screen");
 			if (!ui_widget_load_by_name_or_tag(screen, NONE, NULL, NONE, NONE, NONE, NONE))
 				error(_error_silent, "mcc: failed to load restart pregame screen");
+			return;
+		}
+	}
+	/* port: consume the host's confirmed pause-menu choice before either
+	the split-screen or the connected lobby opens its ordinary map picker. */
+	{
+		extern boolean pc_menu_new_game_apply(void);
+
+		multiplayer_host = global_network_game_server_get() != NULL && !ui_network_server_hosting_cooperative();
+		if (multiplayer_host && pc_menu_new_game_apply())
+		{
+			network_game_server_pause_countdown(global_network_game_server_get(), FALSE);
+			network_game_server_start_now(global_network_game_server_get());
 			return;
 		}
 	}
@@ -5761,26 +5788,15 @@ void network_game_reset_to_pregame_ui(
 	{
 		/* port: network_game_server_port_cooperative_won has already set up a co-op host's next level.
 		The host gets the same lobby as a client, and its START NOW starts that level. */
-		if (global_network_game_server_get() && !ui_network_server_hosting_cooperative())
+		if (multiplayer_host)
 		{
-			extern boolean pc_menu_new_game_apply(void);
-
-			if (pc_menu_new_game_apply())
+			network_game_server_pause_countdown(global_network_game_server_get(), TRUE);
+			/* port: with the PC version's menus, theirs (port/linux/game/menu_tags.c) */
+			if (!ui_widget_load_by_name_or_tag(
+				pc_menus_screen("ui\\shell\\main_menu\\multiplayer_type_select\\connected\\connected_map_select_postgame_wrapper"),
+				NONE, NULL, NONE, NONE, NONE, NONE))
 			{
-				/* port: a game set up from the pause menu starts at once */
-				network_game_server_pause_countdown(global_network_game_server_get(), FALSE);
-				network_game_server_start_now(global_network_game_server_get());
-			}
-			else
-			{
-				network_game_server_pause_countdown(global_network_game_server_get(), TRUE);
-				/* port: with the PC version's menus, theirs (port/linux/game/menu_tags.c) */
-				if (!ui_widget_load_by_name_or_tag(
-					pc_menus_screen("ui\\shell\\main_menu\\multiplayer_type_select\\connected\\connected_map_select_postgame_wrapper"),
-					NONE, NULL, NONE, NONE, NONE, NONE))
-				{
-					error(_error_silent, "failed to load map select postgame screen");
-				}
+				error(_error_silent, "failed to load map select postgame screen");
 			}
 		}
 		else
@@ -6958,7 +6974,8 @@ enum ui_mouse_target_kind
 	_ui_mouse_target_list_back,
 	/* the band right of its last slot: a click steps it forward by one */
 	_ui_mouse_target_list_forward,
-	_ui_mouse_target_scroll_to_row /* port: a setup arrow focuses an offscreen option. */
+	_ui_mouse_target_scroll_to_row, /* port: a setup arrow focuses an offscreen option. */
+	_ui_mouse_target_deleted /* port: blocks input through the old bounds until the next render */
 };
 
 /* port: menu_functions.c: pages the gametype list; FALSE if it cannot go that way */
@@ -7042,9 +7059,9 @@ static void ui_mouse_clear_targets(
 	ui_mouse_press_count = 0;
 }
 
-/* port: drop cached targets if a widget referenced by them is deleted */
+/* port: keep a deleted target's place in draw order so a pending click cannot hit the widget behind it. */
 static void ui_mouse_forget_widget(
-	struct widget_instance const *widget)
+	struct widget_instance *widget)
 {
 	long index;
 
@@ -7052,12 +7069,18 @@ static void ui_mouse_forget_widget(
 		ui_mouse_hover_row = NULL;
 	for (index = 0; index < ui_mouse_target_count; index++)
 	{
-		if (ui_mouse_targets[index].widget == widget || ui_mouse_targets[index].label == widget)
+		struct ui_mouse_target *target = &ui_mouse_targets[index];
+
+		if (target->widget == widget)
 		{
-			ui_mouse_target_count = 0;
-			ui_mouse_dead_count = 0;
-			ui_mouse_targets_settled = FALSE;
-			break;
+			target->widget = NULL;
+			target->label = NULL;
+			target->kind = _ui_mouse_target_deleted;
+		}
+		else if (target->label == widget)
+		{
+			target->label = NULL;
+			target->bounds = target->icon_bounds;
 		}
 	}
 }
@@ -7178,7 +7201,8 @@ static void ui_debug_draw_targets(
 			static pixel32 const colors[] = { 0xc000ff00, 0xc04080ff, 0xc0ffff00, 0xc0ff0000, 0xc0ff8000, 0xc0ff8000 };
 			short kind = ui_mouse_targets[index].kind;
 
-			ui_debug_draw_outline(&ui_mouse_targets[index].bounds, colors[PIN(kind, 0, 5)]);
+			if (kind != _ui_mouse_target_deleted)
+				ui_debug_draw_outline(&ui_mouse_targets[index].bounds, colors[PIN(kind, 0, 5)]);
 		}
 	}
 	ui_debug_draw_mark(&ui_debug_down_mark, 0xffff00ff);
@@ -7894,6 +7918,8 @@ static struct ui_mouse_target *ui_mouse_target_at(
 		{
 			long dead;
 
+			if (ui_mouse_targets[index].kind == _ui_mouse_target_deleted)
+				return NULL;
 			for (dead = 0; dead < ui_mouse_dead_count; dead++)
 			{
 				rectangle2d const *dead_bounds = &ui_mouse_dead_bounds[dead];

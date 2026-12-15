@@ -1081,6 +1081,18 @@ static void set_environment_shader_pixel_shader(
 	return;
 }
 
+/* port: record the posed local body only on its depth-writing path.
+Camouflage queues transparent geometry and alpha-blended decals leave depth alone. */
+static void rasterizer_model_record_leg_depth(
+	boolean depth_write,
+	long triangle_count,
+	struct vertex_buffer const *vertex_buffer)
+{
+	if (depth_write && TEST_FLAG(local_parameters->geometry_flags, _rasterizer_geometry_first_person_legs_bit) &&
+		triangle_count > 0 && vertex_buffer && vertex_buffer->count > 0)
+		render.first_person_legs_unit_index = local_parameters->unique_identifier;
+}
+
 void rasterizer_model_draw_environment_shader(
 	struct shader *shader,
 	short shader_permutation_index,
@@ -1149,6 +1161,7 @@ void rasterizer_model_draw_environment_shader(
 				global_d3d_device,
 				D3DRS_ZWRITEENABLE,
 				TRUE);
+			rasterizer_model_record_leg_depth(TRUE, triangle_count, vertex_buffer);
 			IDirect3DDevice8_SetRenderState(
 				global_d3d_device,
 				D3DRS_ZFUNC,
@@ -1196,12 +1209,14 @@ void rasterizer_model_draw_environment_shader(
 			D3DRS_ALPHAREF,
 			0x7F);
 
-		rasterizer_set_texture(
-			0,
-			0,
-			1,
-			shader_environment->environment.diffuse.base_map.index,
-			shader_permutation_index);
+				rasterizer_set_texture(
+					0,
+					0,
+					1,
+					shader_environment->environment.diffuse.base_map.index,
+					shader_permutation_index);
+				if (ocem_pbr_has_active_shaders())
+					ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_ALBEDO, 0);
 		IDirect3DDevice8_SetTextureStageState(
 			global_d3d_device, 0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 		IDirect3DDevice8_SetTextureStageState(
@@ -1213,12 +1228,14 @@ void rasterizer_model_draw_environment_shader(
 		IDirect3DDevice8_SetTextureStageState(
 			global_d3d_device, 0, D3DTSS_MIPFILTER, D3DTEXF_LINEAR);
 
-		rasterizer_set_texture(
-			1,
-			0,
-			2,
-			shader_environment->environment.diffuse.primary_detail_map.index,
-			shader_permutation_index);
+				rasterizer_set_texture(
+					1,
+					0,
+					2,
+					shader_environment->environment.diffuse.primary_detail_map.index,
+					shader_permutation_index);
+				if (ocem_pbr_has_active_shaders())
+					ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_DETAIL, 1);
 		IDirect3DDevice8_SetTextureStageState(
 			global_d3d_device, 1, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 		IDirect3DDevice8_SetTextureStageState(
@@ -1803,6 +1820,7 @@ void _rasterizer_model_draw(
 						global_d3d_device,
 						D3DRS_ZWRITEENABLE,
 						!alpha_blended_decal);
+					rasterizer_model_record_leg_depth(!alpha_blended_decal, triangle_count, vertex_buffer);
 					IDirect3DDevice8_SetRenderState(
 						global_d3d_device,
 						D3DRS_ZFUNC,
@@ -1859,6 +1877,8 @@ void _rasterizer_model_draw(
 					1,
 					shader_model->model.base_map.index,
 					shader_permutation_index);
+				if (ocem_pbr_has_active_shaders())
+					ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_ALBEDO, 0);
 				IDirect3DDevice8_SetTextureStageState(
 					global_d3d_device, 0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 				IDirect3DDevice8_SetTextureStageState(
@@ -1876,6 +1896,8 @@ void _rasterizer_model_draw(
 					2,
 					shader_model->model.detail_map.index,
 					shader_permutation_index);
+				if (ocem_pbr_has_active_shaders())
+					ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_DETAIL, 1);
 				IDirect3DDevice8_SetTextureStageState(
 					global_d3d_device, 1, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 				IDirect3DDevice8_SetTextureStageState(
@@ -1893,6 +1915,11 @@ void _rasterizer_model_draw(
 					1,
 					shader_model->model.multipurpose_map.index,
 					shader_permutation_index);
+				if (ocem_pbr_has_active_shaders())
+				{
+					if (!ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_ORM, 2))
+						ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_SPECULAR, 2);
+				}
 				SetTextureStageStateSmart(
 					2, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 				SetTextureStageStateSmart(

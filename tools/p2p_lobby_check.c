@@ -78,7 +78,7 @@ void p2p_sign(const void *message, int size, unsigned char *signature)
 }
 void p2p_new_invite_if_listed(void) {}
 void p2p_signal_lobby_topics(int listed, int browsing) { (void)listed; (void)browsing; }
-void p2p_signal_lobby_query(void) {}
+int p2p_signal_lobby_query(void) { return 0; }
 void p2p_signal_lobby_publish(const unsigned char *listing, int size, int closing)
 {
 	memcpy(published, listing, (size_t)size);
@@ -288,7 +288,7 @@ static void lobby_checks(void)
 	hosting_token = token;
 	/* hosting a public game: listed */
 	p2p_set_hosting_public(1);
-	p2p_set_game_listing("Test game", "bloodgulch", "Slayer", 2, 0x81, 1, 0, 1);
+	p2p_set_game_listing("Test game", "bloodgulch", "Slayer", 2, 0x81, 1, 0, 1, 0, 0, 0);
 	lobby_update(token, 3, 16);
 	check(publish_count == 1 && !published_closing && p2p_lobby_listed(), "the host publishes its listing");
 	memcpy(first, published, (size_t)published_size);
@@ -329,7 +329,7 @@ static void lobby_checks(void)
 	lobby_update(token, 3, 16);
 	check(probe_count == count, "a host just timed is not probed again in the same millisecond");
 	/* a change: published again after TRIGGER_INTERVAL */
-	p2p_set_game_listing(NULL, NULL, NULL, 2, 0x81, 1, 1, 1);
+	p2p_set_game_listing(NULL, NULL, NULL, 2, 0x81, 1, 1, 1, 0, 0, 0);
 	clock_now += 1000;
 	lobby_update(token, 3, 16);
 	check(publish_count == 1, "no publish sooner than 5 s after the last");
@@ -487,7 +487,7 @@ static void probe_order_checks(void)
 		p2p_ed25519_public(seed, signing_key, x25519_secret);
 		p2p_x25519(x25519_public, x25519_secret, NULL);
 		p2p_set_hosting_public(1);
-		p2p_set_game_listing(names[index], "bloodgulch", "Slayer", 2, 0, 1, 0, 0);
+		p2p_set_game_listing(names[index], "bloodgulch", "Slayer", 2, 0, 1, 0, 0, 0, 0, 0);
 		clock_now += 6000;
 		lobby_update(token, player_counts[index], 16);
 		memcpy(payloads[index], published, (size_t)published_size);

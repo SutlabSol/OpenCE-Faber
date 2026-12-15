@@ -19,6 +19,7 @@ Main-thread engine handlers for the Mantle Editor Bridge (Protocol v1):
 
 #include <ctype.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -108,6 +109,36 @@ static int mantle_query_param(char const *query, char const *key, char *out, uns
 	return 0;
 }
 
+/* counts preceding backslashes so escaped quotes inside \\ paths work */
+static int mantle_is_escaped_quote(char const *base, char const *p)
+{
+	int bs_count = 0;
+
+	while (p > base && p[-1] == '\\')
+	{
+		bs_count++;
+		p--;
+	}
+	return (bs_count & 1);
+}
+
+static void mantle_buf_appendf(char *dst, unsigned int cap, unsigned int *pos, char const *fmt, ...)
+{
+	va_list ap;
+	int n;
+
+	if (!dst || !pos || cap == 0 || *pos >= cap)
+		return;
+	va_start(ap, fmt);
+	n = vsnprintf(dst + *pos, cap - *pos, fmt, ap);
+	va_end(ap);
+	if (n < 0 || (unsigned int)n >= cap - *pos)
+		*pos = cap - 1U;
+	else
+		*pos += (unsigned int)n;
+	dst[cap - 1U] = '\0';
+}
+
 static char const *mantle_json_find_key(char const *json, char const *key)
 {
 	size_t klen = strlen(key);
@@ -117,13 +148,13 @@ static char const *mantle_json_find_key(char const *json, char const *key)
 
 	while (*p)
 	{
-		if (*p == '"' && (p == json || p[-1] != '\\'))
+		if (*p == '"' && !mantle_is_escaped_quote(json, p))
 		{
 			if (!in_str)
 			{
 				char const *start = p + 1;
 				char const *end = start;
-				while (*end && !(*end == '"' && end[-1] != '\\'))
+				while (*end && !(*end == '"' && !mantle_is_escaped_quote(json, end)))
 					end++;
 				if (depth == 1 && (size_t)(end - start) == klen && strncmp(start, key, klen) == 0)
 				{
@@ -239,9 +270,11 @@ static int mantle_json_get_object(char const *json, char const *key, char *out, 
 		return 0;
 	while (*v && i + 1 < out_sz)
 	{
-		char ch = *v++;
+		char ch = *v;
+		int esc = (ch == '"' && mantle_is_escaped_quote(out, out + i));
+		v++;
 		out[i++] = ch;
-		if (ch == '"' && (i < 2 || out[i - 2] != '\\'))
+		if (ch == '"' && !esc)
 			in_str = !in_str;
 		else if (!in_str)
 		{
@@ -321,21 +354,22 @@ static unsigned int mantle_b64_encode(unsigned char const *in, unsigned int in_l
 		unsigned int b = (i < in_len) ? in[i++] : 0;
 		unsigned int c = (i < in_len) ? in[i++] : 0;
 		unsigned int triple = (a << 16) | (b << 8) | c;
-		int rem = (int)in_len - (int)(i - (i % 3 ? (i % 3) : 3));
-		(void)rem;
 		out[o++] = tbl[(triple >> 18) & 63];
 		out[o++] = tbl[(triple >> 12) & 63];
 		out[o++] = tbl[(triple >> 6) & 63];
 		out[o++] = tbl[triple & 63];
 	}
-	if ((in_len % 3) == 1 && o >= 2)
+	if (i == in_len)
 	{
-		out[o - 1] = '=';
-		out[o - 2] = '=';
-	}
-	else if ((in_len % 3) == 2 && o >= 1)
-	{
-		out[o - 1] = '=';
+		if ((in_len % 3) == 1 && o >= 2)
+		{
+			out[o - 1] = '=';
+			out[o - 2] = '=';
+		}
+		else if ((in_len % 3) == 2 && o >= 1)
+		{
+			out[o - 1] = '=';
+		}
 	}
 	if (o < out_cap) out[o] = '\0';
 	return o;
@@ -393,7 +427,7 @@ static int mantle_is_remote_mp_client(void)
 
 static int mantle_teleport_player0(float x, float y, float z, float yaw_deg)
 {
-	short p_idx = local_player_get_player_index(0);
+	long p_idx = local_player_get_player_index(0);
 	struct player_datum *player;
 	long unit_idx;
 	struct unit_datum *u;
@@ -581,7 +615,7 @@ void mantle_bridge_game_on_map_unload(void)
 
 void mantle_bridge_game_tick(void)
 {
-	short p_idx;
+	long p_idx;
 	struct player_datum *player;
 
 	if (!s_pending_pose.active || s_pending_pose.wait_unload)
@@ -670,9 +704,10 @@ int mantle_bridge_game_handle_request(
 		out[0] = '\0';
 		console_process_command_bridge(cmd, out, sizeof(out));
 		*status_code_out = 200;
-		pos = (unsigned int)snprintf(resp_buf, resp_cap, "{\"ok\":true,\"output\":");
+		pos = 0;
+		mantle_buf_appendf(resp_buf, resp_cap, &pos, "{\"ok\":true,\"output\":");
 		mantle_json_append_escaped(resp_buf, resp_cap, &pos, out);
-		snprintf(resp_buf + pos, resp_cap - pos, "}");
+		mantle_buf_appendf(resp_buf, resp_cap, &pos, "}");
 		return 1;
 	}
 
@@ -722,7 +757,7 @@ int mantle_bridge_game_handle_request(
 		}
 		else if (mantle_json_get_bool(json_body, "restorePose", &restore_pose) && restore_pose)
 		{
-			short p_idx = local_player_get_player_index(0);
+			long p_idx = local_player_get_player_index(0);
 			struct player_datum *player = (p_idx != NONE) ? player_get(p_idx) : NULL;
 			if (player && player->unit_index != NONE)
 			{
@@ -758,9 +793,10 @@ int mantle_bridge_game_handle_request(
 		main_set_map_name(normalized_map);
 
 		*status_code_out = 200;
-		pos = (unsigned int)snprintf(resp_buf, resp_cap, "{\"ok\":true,\"queued\":true,\"mapName\":");
+		pos = 0;
+		mantle_buf_appendf(resp_buf, resp_cap, &pos, "{\"ok\":true,\"queued\":true,\"mapName\":");
 		mantle_json_append_escaped(resp_buf, resp_cap, &pos, normalized_map);
-		snprintf(resp_buf + pos, resp_cap - pos, "}");
+		mantle_buf_appendf(resp_buf, resp_cap, &pos, "}");
 		return 1;
 	}
 
@@ -782,7 +818,7 @@ int mantle_bridge_game_handle_request(
 
 		if (in_game && !in_ui)
 		{
-			short p_idx = local_player_get_player_index(0);
+			long p_idx = local_player_get_player_index(0);
 			struct player_datum *player = (p_idx != NONE) ? player_get(p_idx) : NULL;
 			if (player && player->unit_index != NONE)
 			{
@@ -1049,9 +1085,11 @@ int mantle_bridge_game_handle_request(
 		}
 		offset = addr - base_addr;
 		*status_code_out = 200;
-		pos = (unsigned int)snprintf(resp_buf, resp_cap, "{\"ok\":true,\"dataBase64\":\"");
-		pos += mantle_b64_encode(base + offset, length, resp_buf + pos, resp_cap - pos - 4);
-		snprintf(resp_buf + pos, resp_cap - pos, "\"}");
+		pos = 0;
+		mantle_buf_appendf(resp_buf, resp_cap, &pos, "{\"ok\":true,\"dataBase64\":\"");
+		if (resp_cap > pos + 4U)
+			pos += mantle_b64_encode(base + offset, length, resp_buf + pos, resp_cap - pos - 4U);
+		mantle_buf_appendf(resp_buf, resp_cap, &pos, "\"}");
 		return 1;
 	}
 
@@ -1143,10 +1181,11 @@ int mantle_bridge_game_handle_request(
 		platform_window_get_rect(&win_l, &win_t, &win_w, &win_h);
 
 		*status_code_out = 200;
-		pos = (unsigned int)snprintf(resp_buf, resp_cap, "{\"ok\":true,\"mapName\":");
+		pos = 0;
+		mantle_buf_appendf(resp_buf, resp_cap, &pos, "{\"ok\":true,\"mapName\":");
 		mantle_json_append_escaped(resp_buf, resp_cap, &pos, map_name ? map_name : "");
-		pos += (unsigned int)snprintf(
-			resp_buf + pos, resp_cap - pos,
+		mantle_buf_appendf(
+			resp_buf, resp_cap, &pos,
 			",\"bspIndex\":%d,\"clusterIndex\":%d,"
 			"\"pools\":{\"tagSpaceUsedBytes\":%ld,\"tagSpaceMaxBytes\":%ld,"
 			"\"objectsUsed\":%ld,\"objectsMax\":%ld,"
@@ -1158,43 +1197,43 @@ int mantle_bridge_game_handle_request(
 			actor_used, part_used, decal_used, light_used,
 			hs_used, hs_max);
 
-		for (ti = 0; ti < hs_count && pos + 128 < resp_cap; ti++)
+		for (ti = 0; ti < hs_count && pos + 128U < resp_cap; ti++)
 		{
 			if (ti > 0)
-				pos += (unsigned int)snprintf(resp_buf + pos, resp_cap - pos, ",");
-			pos += (unsigned int)snprintf(resp_buf + pos, resp_cap - pos, "{\"name\":");
+				mantle_buf_appendf(resp_buf, resp_cap, &pos, ",");
+			mantle_buf_appendf(resp_buf, resp_cap, &pos, "{\"name\":");
 			mantle_json_append_escaped(resp_buf, resp_cap, &pos, hs_names[ti]);
-			pos += (unsigned int)snprintf(resp_buf + pos, resp_cap - pos, ",\"state\":");
+			mantle_buf_appendf(resp_buf, resp_cap, &pos, ",\"state\":");
 			mantle_json_append_escaped(resp_buf, resp_cap, &pos, hs_states[ti]);
-			pos += (unsigned int)snprintf(resp_buf + pos, resp_cap - pos, ",\"sleepTicks\":%ld}", hs_sleep[ti]);
+			mantle_buf_appendf(resp_buf, resp_cap, &pos, ",\"sleepTicks\":%ld}", hs_sleep[ti]);
 		}
 
-		pos += (unsigned int)snprintf(resp_buf + pos, resp_cap - pos, "],\"triggeredVolumes\":[");
+		mantle_buf_appendf(resp_buf, resp_cap, &pos, "],\"triggeredVolumes\":[");
 		if (in_game && cache_files_loaded_scenario_type() != _scenario_type_main_menu)
 		{
-			short p_idx = local_player_get_player_index(0);
+			long p_idx = local_player_get_player_index(0);
 			struct player_datum *player = (p_idx != NONE) ? player_get(p_idx) : NULL;
 			struct scenario *scen = global_scenario_try_and_get();
 			if (player && player->unit_index != NONE && scen && scen->trigger_volumes.count > 0)
 			{
 				short vi;
 				int first = 1;
-				for (vi = 0; vi < scen->trigger_volumes.count && pos + 96 < resp_cap; vi++)
+				for (vi = 0; vi < scen->trigger_volumes.count && pos + 96U < resp_cap; vi++)
 				{
 					if (scenario_trigger_volume_test_object(vi, player->unit_index))
 					{
 						struct scenario_trigger_volume *tv = TAG_BLOCK_GET_ELEMENT(
 							&scen->trigger_volumes, vi, struct scenario_trigger_volume);
 						if (!first)
-							pos += (unsigned int)snprintf(resp_buf + pos, resp_cap - pos, ",");
+							mantle_buf_appendf(resp_buf, resp_cap, &pos, ",");
 						first = 0;
 						mantle_json_append_escaped(resp_buf, resp_cap, &pos, tv->name);
 					}
 				}
 			}
 		}
-		snprintf(
-			resp_buf + pos, resp_cap - pos,
+		mantle_buf_appendf(
+			resp_buf, resp_cap, &pos,
 			"],\"windowRect\":{\"left\":%d,\"top\":%d,\"width\":%d,\"height\":%d}}",
 			win_l, win_t, win_w, win_h);
 		return 1;

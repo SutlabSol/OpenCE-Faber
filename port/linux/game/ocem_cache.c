@@ -104,6 +104,15 @@ int ocem_probe_header(
 	ocem_sub_header_parse(header2048 + OCEM_SUBHEADER_OFFSET, &sub);
 	if (sub.magic != OCEM_MAGIC || sub.format_version == 0U || sub.format_version > OCEM_FORMAT_VERSION_MAX)
 		return -1;
+	if (sub.header_crc32 != 0U)
+	{
+		uint32_t expected_crc = ocem_crc32_update(ocem_crc32_update(0U, NULL, 0U),
+			header2048 + OCEM_SUBHEADER_OFFSET, 0x58U);
+		if (expected_crc != sub.header_crc32)
+			return -1;
+	}
+	if (sub.total_file_bytes != 0ULL && sub.total_file_bytes != file_size)
+		return -1;
 
 	if (sub.toc_entry_count == 0 || sub.toc_entry_count > 65536U)
 		return -1;
@@ -717,7 +726,11 @@ int ocem_chimera_decompress_file(
 		return 0;
 	}
 	is_zstd = ocem_zstd_is_frame(probe4, 4U);
+#if OCEM_BUILD_PROFILE == OCEM_PROFILE_PC_UNLIMITED
 	is_zlib = !is_zstd && ocem_zlib_is_stream(probe4, 4U);
+#else
+	is_zlib = 0;
+#endif
 	if (!is_zstd && !is_zlib)
 	{
 		ocem_file_close(fh);
@@ -1028,9 +1041,9 @@ int ocem_active_load_bsp(long bsp_index, struct structure_bsp *bsp)
 		}
 	}
 
-	/* Unpack and bind 1:1 Quantized BVH2 collision if present */
+	/* Unpack and bind 1:1 Quantized BVH2 collision if present (including fully stripped BSPs) */
 	bvh_desc = ocem_container_find_chunk(&ocem_active_state.container, OCEM_CHUNK_BSP_COLL_BVH, (uint32_t)bsp_index);
-	if (bvh_desc && ocem_config_bvh_collision() && bsp->collision_bsp.count > 0)
+	if (bvh_desc && ocem_config_bvh_collision())
 	{
 		uint8_t *raw = NULL;
 		uint32_t raw_bytes = 0;
@@ -1039,8 +1052,9 @@ int ocem_active_load_bsp(long bsp_index, struct structure_bsp *bsp)
 		{
 			if (ocem_bvh_unpack(raw, raw_bytes, &ocem_active_state.active_bvh))
 			{
-				struct collision_bsp const *cbsp = TAG_BLOCK_GET_ELEMENT(
-					&bsp->collision_bsp, 0, struct collision_bsp);
+				struct collision_bsp const *cbsp = (bsp->collision_bsp.count > 0)
+					? TAG_BLOCK_GET_ELEMENT(&bsp->collision_bsp, 0, struct collision_bsp)
+					: NULL;
 				ocem_active_state.bvh_loaded = 1;
 				ocem_bvh_bind_active(cbsp, &ocem_active_state.active_bvh);
 				bvh_tris = ocem_active_state.active_bvh.tri_count;

@@ -539,6 +539,46 @@ static boolean warned = FALSE;
 extern struct pixel_shader_definition pixel_shader;
 static short specular_light_vertex_shader_permutation_index= NONE;
 
+static struct bitmap_data const *s_ocem_active_lightmap_bitmap = NULL;
+static boolean s_ocem_lightmap_stage_overridden = FALSE;
+
+static void ocem_pbr_set_lightmap_stage_states(unsigned long stage)
+{
+	long filter = (rasterizer_debug_options.lightmap_filtering_enabled != FALSE) + 1;
+
+	D3DDevice_SetTextureState_Deferred(stage, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
+	D3DDevice_SetTextureState_Deferred(stage, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
+	D3DDevice_SetTextureState_Deferred(stage, D3DTSS_MAGFILTER, filter);
+	D3DDevice_SetTextureState_Deferred(stage, D3DTSS_MINFILTER, filter);
+	D3DDevice_SetTextureState_Deferred(stage, D3DTSS_MIPFILTER, filter);
+}
+
+static boolean ocem_pbr_sync_lightmap_stage_result(
+	boolean overridden,
+	unsigned long stage)
+{
+	if (overridden)
+	{
+		ocem_pbr_set_lightmap_stage_states(stage);
+		s_ocem_lightmap_stage_overridden = TRUE;
+		return TRUE;
+	}
+	if (s_ocem_lightmap_stage_overridden)
+	{
+		if (s_ocem_active_lightmap_bitmap)
+		{
+			rasterizer_set_texture_bitmap_data((short)stage, s_ocem_active_lightmap_bitmap);
+			ocem_pbr_set_lightmap_stage_states(stage);
+		}
+		else
+		{
+			IDirect3DDevice8_SetTexture(global_d3d_device, stage, NULL);
+		}
+		s_ocem_lightmap_stage_overridden = FALSE;
+	}
+	return !rasterizer_environment_globals.lightmap_missing;
+}
+
 /* ---------- public code */
 
 void _rasterizer_environment_lightmap_draw(
@@ -765,6 +805,8 @@ void _rasterizer_environment_lightmap_draw(
 		real primary_value;
 		real secondary_value;
 		real plasma_value;
+		boolean ocem_lm_overridden = FALSE;
+		boolean effective_lightmap_missing = rasterizer_environment_globals.lightmap_missing;
 
 		match_assert(
 			"c:\\halo\\SOURCE\\rasterizer\\xbox\\rasterizer_xbox_environment.c",
@@ -799,6 +841,8 @@ void _rasterizer_environment_lightmap_draw(
 				? NONE
 				: shader_environment->environment.diffuse.bump_map.index,
 			bitmap_index);
+		if (ocem_pbr_has_active_shaders())
+			ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_NORMAL, 0);
 		IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 		IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
 		IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
@@ -807,6 +851,13 @@ void _rasterizer_environment_lightmap_draw(
 
 		illumination = &shader_environment->environment.self_illumination;
 		rasterizer_set_texture(1, 0, 0, illumination->map.index, bitmap_index);
+		if (ocem_pbr_has_active_shaders())
+		{
+			ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_EMISSIVE, 1);
+			if (ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_LIGHTMAP, 2))
+				ocem_lm_overridden = TRUE;
+		}
+		effective_lightmap_missing = !ocem_pbr_sync_lightmap_stage_result(ocem_lm_overridden, 2);
 		IDirect3DDevice8_SetTextureStageState(global_d3d_device, 1, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 		IDirect3DDevice8_SetTextureStageState(global_d3d_device, 1, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
 		IDirect3DDevice8_SetTextureStageState(global_d3d_device, 1, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
@@ -855,7 +906,7 @@ void _rasterizer_environment_lightmap_draw(
 			csmemset(&pixel_shader, 0, sizeof(pixel_shader));
 			pixel_shader.combiner_count = 2;
 			pixel_shader.texture_modes =
-				rasterizer_environment_globals.lightmap_missing
+				effective_lightmap_missing
 					? 0x00018001
 					: 0x00018401;
 			pixel_shader.rgb_inputs[0] =
@@ -928,7 +979,7 @@ void _rasterizer_environment_lightmap_draw(
 
 			csmemset(&pixel_shader, 0, sizeof(pixel_shader));
 			pixel_shader.texture_modes =
-				rasterizer_environment_globals.lightmap_missing
+				effective_lightmap_missing
 					? 0x00018021
 					: 0x00018421;
 			pixel_shader.combiner_count = 0x00011106;
@@ -1065,7 +1116,7 @@ void _rasterizer_environment_lightmap_draw(
 			first_triangle_index,
 			triangle_count,
 			vertex_buffer,
-			vertex_buffer + !rasterizer_environment_globals.lightmap_missing);
+			vertex_buffer + !effective_lightmap_missing);
 		mcc_environment_shader_end(); /* port: no state inherited by later draws */
 		if (rasterizer_debug_options.statistics_mode == _rasterizer_statistics_mode_enabled)
 		{
@@ -1084,6 +1135,8 @@ void _rasterizer_environment_lightmap_draw(
 void _rasterizer_environment_lightmap_end(
 	void)
 {
+	s_ocem_active_lightmap_bitmap = NULL;
+	s_ocem_lightmap_stage_overridden = FALSE;
 	return;
 }
 
@@ -1154,11 +1207,7 @@ void _rasterizer_environment_lightmap_begin(
 		if (lightmap_bitmap)
 		{
 			rasterizer_set_texture_bitmap_data(2, lightmap_bitmap);
-			D3DDevice_SetTextureState_Deferred(2, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
-			D3DDevice_SetTextureState_Deferred(2, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
-			D3DDevice_SetTextureState_Deferred(2, D3DTSS_MAGFILTER, (rasterizer_debug_options.lightmap_filtering_enabled != FALSE) + 1);
-			D3DDevice_SetTextureState_Deferred(2, D3DTSS_MINFILTER, (rasterizer_debug_options.lightmap_filtering_enabled != FALSE) + 1);
-			D3DDevice_SetTextureState_Deferred(2, D3DTSS_MIPFILTER, (rasterizer_debug_options.lightmap_filtering_enabled != FALSE) + 1);
+			ocem_pbr_set_lightmap_stage_states(2);
 			rasterizer_environment_globals.lightmap_missing = FALSE;
 		}
 		else
@@ -1166,6 +1215,8 @@ void _rasterizer_environment_lightmap_begin(
 			IDirect3DDevice8_SetTexture(global_d3d_device, 2, NULL);
 			rasterizer_environment_globals.lightmap_missing = TRUE;
 		}
+		s_ocem_active_lightmap_bitmap = lightmap_bitmap;
+		s_ocem_lightmap_stage_overridden = FALSE;
 
 		if (rasterizer_globals.lightmap_mode > _rasterizer_lightmap_mode_normal)
 		{
@@ -1580,6 +1631,8 @@ void _rasterizer_environment_diffuse_texture_draw(
 			1,
 			shader_environment->environment.diffuse.base_map.index,
 			bitmap_index);
+		if (ocem_pbr_has_active_shaders())
+			ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_ALBEDO, 0);
 		IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 		IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
 		IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
@@ -1592,6 +1645,8 @@ void _rasterizer_environment_diffuse_texture_draw(
 			2,
 			shader_environment->environment.diffuse.primary_detail_map.index,
 			bitmap_index);
+		if (ocem_pbr_has_active_shaders())
+			ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_DETAIL, 1);
 		IDirect3DDevice8_SetTextureStageState(global_d3d_device, 1, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 		IDirect3DDevice8_SetTextureStageState(global_d3d_device, 1, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
 		IDirect3DDevice8_SetTextureStageState(global_d3d_device, 1, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
@@ -2046,6 +2101,8 @@ void _rasterizer_environment_specular_light_draw(
 				3,
 				shader_environment->environment.diffuse.bump_map.index,
 				bitmap_index);
+			if (ocem_pbr_has_active_shaders())
+				ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_NORMAL, 0);
 			D3DDevice_SetTextureState_Deferred(0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 			D3DDevice_SetTextureState_Deferred(0, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
 			D3DDevice_SetTextureState_Deferred(0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
@@ -2167,6 +2224,8 @@ void _rasterizer_environment_specular_lights_end(
 void _rasterizer_environment_specular_lightmap_end(
 	void)
 {
+	s_ocem_active_lightmap_bitmap = NULL;
+	s_ocem_lightmap_stage_overridden = FALSE;
 	return;
 }
 
@@ -2273,17 +2332,15 @@ void _rasterizer_environment_specular_lightmap_begin(
 		if (lightmap_bitmap)
 		{
 			rasterizer_set_texture_bitmap_data(1, lightmap_bitmap);
-			D3DDevice_SetTextureState_Deferred(1, _d3d_texture_state_address_u, _d3d_texture_address_clamp);
-			D3DDevice_SetTextureState_Deferred(1, _d3d_texture_state_address_v, _d3d_texture_address_clamp);
-			D3DDevice_SetTextureState_Deferred(1, _d3d_texture_state_mag_filter, (rasterizer_debug_options.lightmap_filtering_enabled != FALSE) + 1);
-			D3DDevice_SetTextureState_Deferred(1, _d3d_texture_state_min_filter, (rasterizer_debug_options.lightmap_filtering_enabled != FALSE) + 1);
-			D3DDevice_SetTextureState_Deferred(1, _d3d_texture_state_mip_filter, (rasterizer_debug_options.lightmap_filtering_enabled != FALSE) + 1);
+			ocem_pbr_set_lightmap_stage_states(1);
 			rasterizer_environment_globals.lightmap_missing = FALSE;
 		}
 		else
 		{
 			rasterizer_environment_globals.lightmap_missing = TRUE;
 		}
+		s_ocem_active_lightmap_bitmap = lightmap_bitmap;
+		s_ocem_lightmap_stage_overridden = FALSE;
 	}
 	return;
 }
@@ -2304,12 +2361,13 @@ void _rasterizer_environment_specular_lightmap_draw(
 	if (rasterizer_debug_options.drawing_mode == _rasterizer_drawing_mode_normal &&
 		rasterizer_debug_options.draw_environment_specular_lightmaps &&
 		rasterizer_globals.lightmap_mode == _rasterizer_lightmap_mode_normal &&
-		!rasterizer_environment_globals.lightmap_missing)
+		(!rasterizer_environment_globals.lightmap_missing || ocem_pbr_has_active_shaders()))
 	{
 		struct shader_environment_definition *shader_environment;
 		real spec_brightness;
 		real_rgb_color spec_perp;
 		real_rgb_color spec_para;
+		boolean ocem_lm_overridden = FALSE;
 
 		match_assert(
 			"c:\\halo\\SOURCE\\rasterizer\\xbox\\rasterizer_xbox_environment.c",
@@ -2323,7 +2381,10 @@ void _rasterizer_environment_specular_lightmap_draw(
 		if (ocem_pbr_has_active_shaders())
 		{
 			ocem_pbr_apply_environment_specular(shader, &spec_brightness, &spec_perp, &spec_para);
+			ocem_lm_overridden = ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_LIGHTMAP, 1) ? TRUE : FALSE;
 		}
+		if (!ocem_pbr_sync_lightmap_stage_result(ocem_lm_overridden, 1))
+			return;
 
 		if (spec_brightness > 0.0f &&
 			TEST_FLAG(
@@ -2339,6 +2400,8 @@ void _rasterizer_environment_specular_lightmap_draw(
 				3,
 				shader_environment->environment.diffuse.bump_map.index,
 				bitmap_index);
+			if (ocem_pbr_has_active_shaders())
+				ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_NORMAL, 0);
 			D3DDevice_SetTextureState_Deferred(0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 			D3DDevice_SetTextureState_Deferred(0, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
 			D3DDevice_SetTextureState_Deferred(0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
@@ -2438,6 +2501,8 @@ void _rasterizer_environment_specular_lightmap_draw(
 void _rasterizer_environment_reflection_lightmap_mask_end(
 	void)
 {
+	s_ocem_active_lightmap_bitmap = NULL;
+	s_ocem_lightmap_stage_overridden = FALSE;
 	return;
 }
 
@@ -2505,17 +2570,15 @@ void _rasterizer_environment_reflection_lightmap_mask_begin(
 		if (lightmap_bitmap)
 		{
 			rasterizer_set_texture_bitmap_data(0, lightmap_bitmap);
-			D3DDevice_SetTextureState_Deferred(0, _d3d_texture_state_address_u, _d3d_texture_address_clamp);
-			D3DDevice_SetTextureState_Deferred(0, _d3d_texture_state_address_v, _d3d_texture_address_clamp);
-			D3DDevice_SetTextureState_Deferred(0, _d3d_texture_state_mag_filter, (rasterizer_debug_options.lightmap_filtering_enabled != FALSE) + 1);
-			D3DDevice_SetTextureState_Deferred(0, _d3d_texture_state_min_filter, (rasterizer_debug_options.lightmap_filtering_enabled != FALSE) + 1);
-			D3DDevice_SetTextureState_Deferred(0, _d3d_texture_state_mip_filter, (rasterizer_debug_options.lightmap_filtering_enabled != FALSE) + 1);
+			ocem_pbr_set_lightmap_stage_states(0);
 			rasterizer_environment_globals.lightmap_missing = FALSE;
 		}
 		else
 		{
 			rasterizer_environment_globals.lightmap_missing = TRUE;
 		}
+		s_ocem_active_lightmap_bitmap = lightmap_bitmap;
+		s_ocem_lightmap_stage_overridden = FALSE;
 	}
 	return;
 }
@@ -2537,9 +2600,10 @@ void _rasterizer_environment_reflection_lightmap_mask_draw(
 		rasterizer_debug_options.draw_environment_reflection_lightmap_masks &&
 		rasterizer_debug_options.draw_environment_reflections &&
 		rasterizer_globals.lightmap_mode == _rasterizer_lightmap_mode_normal &&
-		!rasterizer_environment_globals.lightmap_missing)
+		(!rasterizer_environment_globals.lightmap_missing || ocem_pbr_has_active_shaders()))
 	{
 		struct shader_environment_definition *shader_environment;
+		boolean ocem_lm_overridden = FALSE;
 
 		match_assert(
 			"c:\\halo\\SOURCE\\rasterizer\\xbox\\rasterizer_xbox_environment.c",
@@ -2547,6 +2611,11 @@ void _rasterizer_environment_reflection_lightmap_mask_draw(
 			shader);
 		shader_environment = (struct shader_environment_definition *)
 			shader_get_and_verify_type((struct shader *)shader, _shader_type_environment);
+
+		if (ocem_pbr_has_active_shaders())
+			ocem_lm_overridden = ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_LIGHTMAP, 0) ? TRUE : FALSE;
+		if (!ocem_pbr_sync_lightmap_stage_result(ocem_lm_overridden, 0))
+			return;
 
 		if ((shader_environment->environment.reflection.view_perpendicular_brightness > 0.0f ||
 			shader_environment->environment.reflection.view_parallel_brightness > 0.0f) &&
@@ -2667,6 +2736,8 @@ void _rasterizer_environment_reflection_mirror_draw(
 				3,
 				shader_environment->environment.diffuse.bump_map.index,
 				bitmap_index);
+			if (ocem_pbr_has_active_shaders())
+				ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_NORMAL, 0);
 			IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 			IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
 			IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
@@ -2954,6 +3025,8 @@ void _rasterizer_environment_reflection_draw(
 				3,
 				shader_environment->environment.diffuse.bump_map.index,
 				bitmap_index);
+			if (ocem_pbr_has_active_shaders())
+				ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_NORMAL, 0);
 			IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 			IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
 			IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);

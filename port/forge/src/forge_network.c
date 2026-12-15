@@ -125,8 +125,6 @@ struct forge_pending_slot_props
 };
 
 static struct forge_machine_rate_bucket g_host_machine_rates[FORGE_MAX_CLIENT_MACHINES];
-static uint32_t g_host_last_client_save_ms = 0;
-static uint8_t g_host_has_client_save = 0;
 static struct forge_pending_slot_props g_pending_slot_props[FORGE_MAX_LIVE_INSTANCES];
 
 static int forge_net_is_finite_float(float v)
@@ -405,6 +403,7 @@ void forge_network_reset_session(void)
 	memset(g_forge.player_monitor_render_pos, 0, sizeof(g_forge.player_monitor_render_pos));
 	memset(g_forge.player_monitor_render_yaw, 0, sizeof(g_forge.player_monitor_render_yaw));
 	memset(g_forge.player_monitor_render_pitch, 0, sizeof(g_forge.player_monitor_render_pitch));
+	memset(g_forge.player_monitor_avatar, 0, sizeof(g_forge.player_monitor_avatar));
 
 	for (i = 0; i < FORGE_MAX_TRACKED_NET_OBJECTS; i++)
 	{
@@ -420,8 +419,6 @@ void forge_network_reset_session(void)
 		g_host_machine_mon_synced[i] = 0;
 	}
 	memset(g_host_machine_rates, 0, sizeof(g_host_machine_rates));
-	g_host_last_client_save_ms = 0;
-	g_host_has_client_save = 0;
 	memset(g_pending_slot_props, 0, sizeof(g_pending_slot_props));
 }
 
@@ -476,9 +473,18 @@ static void forge_format_host_spawn_packet(
 		(int)team_designator);
 }
 
+void forge_set_player_monitor_avatar(int p_abs, int avatar_id)
+{
+	if (p_abs < 0 || p_abs >= 128)
+		return;
+	if (avatar_id < 0 || avatar_id >= NUMBER_OF_FORGE_MONITOR_AVATARS)
+		avatar_id = _forge_avatar_guilty_spark;
+	g_forge.player_monitor_avatar[p_abs] = (uint8_t)avatar_id;
+}
+
 void forge_network_send_monitor_mode(int is_monitor, float x, float y, float z, float yaw, float pitch)
 {
-	char msg[64];
+	char msg[80];
 	int local_p_abs;
 	int yaw_cr = (int)(yaw * 100.0f);
 	int pitch_cr = (int)(pitch * 100.0f);
@@ -496,15 +502,17 @@ void forge_network_send_monitor_mode(int is_monitor, float x, float y, float z, 
 	g_last_monitor_sent_z = z;
 	g_last_monitor_sent_yaw = yaw;
 	g_last_monitor_sent_pitch = pitch;
+	forge_set_player_monitor_avatar(local_p_abs, g_forge.monitor_avatar);
 
 	snprintf(
 		msg,
 		sizeof(msg),
-		"!FT:%d:%d:%.2f:%.2f:%.2f:%d:%d",
+		"!FT:%d:%d:%.2f:%.2f:%.2f:%d:%d:%d",
 		local_p_abs,
 		is_monitor ? 1 : 0,
 		x, y, z,
-		yaw_cr, pitch_cr);
+		yaw_cr, pitch_cr,
+		(int)g_forge.player_monitor_avatar[local_p_abs]);
 
 	if (game_connection() == _game_connection_network_client)
 	{
@@ -587,7 +595,7 @@ void forge_network_sync_tick(void)
 				continue;
 			}
 
-			/* Step 1: Sync all active Monitor players to newly joined client machine */
+			/* Sync active Monitor players to newly joined client machine */
 			if (!g_host_machine_mon_synced[m])
 			{
 				int p_abs;
@@ -595,17 +603,18 @@ void forge_network_sync_tick(void)
 				{
 					if (g_forge.player_is_monitor[p_abs])
 					{
-						char msg[64];
+						char msg[80];
 						snprintf(
 							msg,
 							sizeof(msg),
-							"!FT:%d:1:%.2f:%.2f:%.2f:%d:%d",
+							"!FT:%d:1:%.2f:%.2f:%.2f:%d:%d:%d",
 							p_abs,
 							g_forge.player_monitor_pos[p_abs][0],
 							g_forge.player_monitor_pos[p_abs][1],
 							g_forge.player_monitor_pos[p_abs][2],
 							(int)(g_forge.player_monitor_yaw[p_abs] * 100.0f),
-							(int)(g_forge.player_monitor_pitch[p_abs] * 100.0f));
+							(int)(g_forge.player_monitor_pitch[p_abs] * 100.0f),
+							(int)g_forge.player_monitor_avatar[p_abs]);
 						forge_send_packet_to_machine(m, msg);
 						packets_sent++;
 					}
@@ -613,7 +622,7 @@ void forge_network_sync_tick(void)
 				g_host_machine_mon_synced[m] = 1;
 			}
 
-			/* Step 2: Drip-feed up to 6 live_instances per tick to newly joined client machine */
+			/* Drip-feed up to 6 live_instances per tick to newly joined client machine */
 			while (g_host_machine_sync_cursor[m] >= 0 &&
 				   g_host_machine_sync_cursor[m] < g_forge.live_instance_count &&
 				   packets_sent < 6)
@@ -1011,7 +1020,7 @@ static void forge_client_handle_host_spawn(
 			}
 		}
 
-		/* 1. If the Client is currently holding a pending/unlinked instance of this exact tag, match it first */
+		/* Match held pending/unlinked instance of this exact tag first */
 		if (g_forge.grabbed_live_index >= 0 && g_forge.grabbed_live_index < g_forge.live_instance_count)
 		{
 			struct forge_live_instance const *cand = &g_forge.live_instances[g_forge.grabbed_live_index];
@@ -1024,7 +1033,7 @@ static void forge_client_handle_host_spawn(
 			}
 		}
 
-		/* 2. Check if host_live_idx points to a pending/unlinked instance of this tag */
+		/* Match host_live_idx if it points to a pending/unlinked instance of this tag */
 		if (match_idx < 0 && host_live_idx >= 0 && host_live_idx < g_forge.live_instance_count)
 		{
 			struct forge_live_instance const *cand = &g_forge.live_instances[host_live_idx];
@@ -1037,7 +1046,7 @@ static void forge_client_handle_host_spawn(
 			}
 		}
 
-		/* 3. Scan for any pending/unlinked Client-created instance of this tag */
+		/* Scan for any pending/unlinked Client-created instance of this tag */
 		if (match_idx < 0)
 		{
 			for (i = g_forge.live_instance_count - 1; i >= 0; i--)
@@ -1056,7 +1065,7 @@ static void forge_client_handle_host_spawn(
 			}
 		}
 
-		/* 4. Check if already at host_live_idx, linked to obj_abs, or at the exact position */
+		/* Fall back to existing live slot matched by host_live_idx, net_obj, or position */
 		if (match_idx < 0)
 		{
 			long existing_obj = is_net_shared ? forge_find_live_object_by_abs_index(obj_abs) : NONE;
@@ -1239,21 +1248,25 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 		}
 	}
 
-	/* 1. Per-Player Monitor Mode & 3D Flight State (!FT:) */
+	/* Monitor state & 3D flight sync (!FT:) */
 	if (strncmp(text, "!FT:", 4) == 0)
 	{
-		int p_abs = -1, is_mon = 0, yaw_cr = 0, pitch_cr = 0;
+		int p_abs = -1, is_mon = 0, yaw_cr = 0, pitch_cr = 0, avatar_id = 0;
 		float x = 0.0f, y = 0.0f, z = 0.0f;
-		if (sscanf(text + 4, "%d:%d:%f:%f:%f:%d:%d", &p_abs, &is_mon, &x, &y, &z, &yaw_cr, &pitch_cr) == 7 &&
+		/* Optional 8th field :<avatar_id> is backwards-compatible (7-field senders -> 343 Guilty Spark) */
+		if (sscanf(text + 4, "%d:%d:%f:%f:%f:%d:%d:%d", &p_abs, &is_mon, &x, &y, &z, &yaw_cr, &pitch_cr, &avatar_id) >= 7 &&
 			forge_net_coords_valid(x, y, z, yaw_cr, pitch_cr, 0))
 		{
+			if (avatar_id < 0 || avatar_id >= NUMBER_OF_FORGE_MONITOR_AVATARS)
+				avatar_id = _forge_avatar_guilty_spark;
 			if (is_from_client_to_host && game_connection() == _game_connection_network_server)
 			{
 				/* Verify or resolve the player index belonging to this client machine */
 				if (p_abs < 0 || p_abs >= 128 || !distributed_machine_has_player(machine_index, (short)p_abs))
 				{
 					short cand;
-					for (cand = 0; cand < 16; cand++)
+					p_abs = -1;
+					for (cand = 0; cand < 128; cand++)
 					{
 						if (distributed_machine_has_player(machine_index, cand))
 						{
@@ -1264,7 +1277,8 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 				}
 				if (p_abs >= 0 && p_abs < 128)
 				{
-					char relay[64];
+					char relay[96];
+					forge_set_player_monitor_avatar(p_abs, avatar_id);
 					forge_apply_host_player_monitor_state(
 						p_abs,
 						is_mon,
@@ -1274,12 +1288,13 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 					snprintf(
 						relay,
 						sizeof(relay),
-						"!FT:%d:%d:%.2f:%.2f:%.2f:%d:%d",
+						"!FT:%d:%d:%.2f:%.2f:%.2f:%d:%d:%d",
 						p_abs,
 						is_mon ? 1 : 0,
 						x, y, z,
 						yaw_cr,
-						pitch_cr);
+						pitch_cr,
+						avatar_id);
 					forge_broadcast_packet_to_clients(relay, machine_index);
 				}
 			}
@@ -1287,6 +1302,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			{
 				if (p_abs >= 0 && p_abs < 128 && p_abs != forge_get_local_player_abs_index())
 				{
+					forge_set_player_monitor_avatar(p_abs, avatar_id);
 					forge_apply_host_player_monitor_state(
 						p_abs,
 						is_mon,
@@ -1299,7 +1315,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 		return 1;
 	}
 
-	/* 2. Client Full-State Sync Request (!FQ) */
+	/* Client full-state sync request (!FQ) */
 	if (strncmp(text, "!FQ", 3) == 0)
 	{
 		if (is_from_client_to_host && game_connection() == _game_connection_network_server)
@@ -1321,7 +1337,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 		return 1;
 	}
 
-	/* 2b. Host -> Client Active .ofpack Manifest (!FP:<csv>) for MP Asset Guard */
+	/* Host -> Client active .ofpack manifest (!FP:<csv>) */
 	if (strncmp(text, "!FP:", 4) == 0)
 	{
 		if (!is_from_client_to_host && game_connection() == _game_connection_network_client)
@@ -1346,7 +1362,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 		return 1;
 	}
 
-	/* 2c. Extended Object Properties Sync (!FOP:<slot>:<team>:<gflags>:<phys>:<respawn>:<group>) */
+	/* Extended object properties sync (!FOP:<slot>:<team>:<gflags>:<phys>:<respawn>:<group>) */
 	if (strncmp(text, "!FOP:", 5) == 0)
 	{
 		unsigned int live_idx_u = 0, gflags = 0, pmode = 0, gid = 0;
@@ -1394,7 +1410,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 		return 1;
 	}
 
-	/* 3. Client -> Host Packets (!FS:, !FM:, !FD:) */
+	/* Client -> Host packets (!FS:, !FM:, !FD:) */
 	if (is_from_client_to_host && game_connection() == _game_connection_network_server)
 	{
 		if (strncmp(text, "!FS:", 4) == 0)
@@ -1438,7 +1454,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 					g_net_obj_is_held[obj_abs] = (n >= 9 && is_held) ? 1 : 0;
 				if (target_idx >= 0)
 				{
-					char relay[64];
+					char relay[96];
 					int host_obj_abs = obj_abs;
 					if (host_obj_abs < 0 &&
 						g_forge.live_instances[target_idx].object_index != NONE &&
@@ -1487,7 +1503,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			return 1;
 		}
 	}
-	/* 4. Host -> Client Packets (!FH:, !FM:, !FD:) */
+	/* Host -> Client packets (!FH:, !FM:, !FD:) */
 	else if (!is_from_client_to_host && game_connection() == _game_connection_network_client)
 	{
 		if (strncmp(text, "!FH:", 4) == 0)
@@ -1503,7 +1519,8 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 					&obj_enc,
 					&x, &y, &z,
 					&yaw_cr, &pitch_cr, &roll_cr,
-					&team) == 10)
+					&team) == 10 &&
+				forge_net_coords_valid(x, y, z, yaw_cr, pitch_cr, roll_cr))
 			{
 				unsigned int base_enc = obj_enc & 0xFFFu;
 				unsigned int weap0_enc = (obj_enc >> 12) & 0xFFFu;
@@ -1529,7 +1546,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			int live_idx = -1, obj_abs = -1, yaw_cr = 0, pitch_cr = 0, roll_cr = 0, is_held = 0;
 			float x = 0.0f, y = 0.0f, z = 0.0f;
 			int n = sscanf(text + 4, "%d:%d:%f:%f:%f:%d:%d:%d:%d", &live_idx, &obj_abs, &x, &y, &z, &yaw_cr, &pitch_cr, &roll_cr, &is_held);
-			if (n >= 8)
+			if (n >= 8 && forge_net_coords_valid(x, y, z, yaw_cr, pitch_cr, roll_cr))
 			{
 				int32_t target_idx = forge_resolve_target_live_idx(live_idx, obj_abs);
 				if (obj_abs >= 0 && obj_abs < FORGE_MAX_TRACKED_NET_OBJECTS)

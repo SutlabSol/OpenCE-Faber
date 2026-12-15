@@ -1804,11 +1804,15 @@ static struct
 {
 	unsigned long data;
 	char *png;
+	unsigned char *rgba;
+	unsigned long rgba_w;
+	unsigned long rgba_h;
 	unsigned int texture;
 	unsigned long levels;
 	int failed;
 } art[MAXIMUM_ART];
 static long art_count;
+static unsigned long art_forget_generation = 0;
 #if defined(HALO_SWITCH) || defined(HALO_ANDROID) || defined(HALO_PS5)
 /* changed whenever the art registered changes (menu_art_serial) */
 static unsigned long art_serial = 1;
@@ -1849,6 +1853,7 @@ void halo_menus_art_register(void const *texture, char const *png)
 	else
 	{
 		free(art[index].png);
+		free(art[index].rgba);
 		if (art[index].texture)
 		{
 			xgpu_gl_texture_deleted(art[index].texture);
@@ -1895,6 +1900,7 @@ void halo_menus_art_register_bytes(void const *texture, char const *png_key,
 	else
 	{
 		free(art[index].png);
+		free(art[index].rgba);
 		if (art[index].texture)
 		{
 			xgpu_gl_texture_deleted(art[index].texture);
@@ -1908,6 +1914,63 @@ void halo_menus_art_register_bytes(void const *texture, char const *png_key,
 	art_serial++;
 #endif
 	art_filter[art_filter_bit(data) >> 3] |= (unsigned char)(1 << (art_filter_bit(data) & 7));
+}
+
+void halo_menus_art_register_rgba(void const *texture, const unsigned char *rgba,
+	unsigned long width, unsigned long height)
+{
+	unsigned long data;
+	long index;
+	size_t bytes;
+
+	if (!texture || !rgba || width == 0 || height == 0)
+		return;
+	data = ((const unsigned long *)texture)[1];
+	for (index = 0; index < art_count; index++)
+	{
+		if (art[index].data == data)
+			break;
+	}
+	if (index == art_count)
+	{
+		if (art_count == MAXIMUM_ART)
+		{
+			platform_log("menus: more than %d bitmaps; rgba art not registered", MAXIMUM_ART);
+			return;
+		}
+		art_count++;
+	}
+	else
+	{
+		free(art[index].png);
+		free(art[index].rgba);
+		if (art[index].texture)
+		{
+			xgpu_gl_texture_deleted(art[index].texture);
+			glDeleteTextures(1, &art[index].texture);
+		}
+	}
+	memset(&art[index], 0, sizeof(art[index]));
+	bytes = (size_t)width * (size_t)height * 4;
+	art[index].rgba = (unsigned char *)malloc(bytes);
+	if (!art[index].rgba)
+	{
+		art[index].failed = 1;
+		return;
+	}
+	memcpy(art[index].rgba, rgba, bytes);
+	art[index].data = data;
+	art[index].rgba_w = width;
+	art[index].rgba_h = height;
+#if defined(HALO_SWITCH) || defined(HALO_ANDROID) || defined(HALO_PS5)
+	art_serial++;
+#endif
+	art_filter[art_filter_bit(data) >> 3] |= (unsigned char)(1 << (art_filter_bit(data) & 7));
+}
+
+unsigned long halo_menus_art_forget_generation(void)
+{
+	return art_forget_generation;
 }
 
 void halo_menus_art_unregister(void const *texture)
@@ -1926,6 +1989,7 @@ void halo_menus_art_unregister(void const *texture)
 	if (index == art_count)
 		return;
 	free(art[index].png);
+	free(art[index].rgba);
 	if (art[index].texture)
 	{
 		xgpu_gl_texture_deleted(art[index].texture);
@@ -2035,6 +2099,7 @@ void halo_menus_art_forget(void)
 	for (index = 0; index < art_count; index++)
 	{
 		free(art[index].png);
+		free(art[index].rgba);
 		if (art[index].texture)
 		{
 			xgpu_gl_texture_deleted(art[index].texture);
@@ -2046,6 +2111,7 @@ void halo_menus_art_forget(void)
 	art_serial++;
 #endif
 	memset(art_filter, 0, sizeof(art_filter));
+	art_forget_generation++;
 }
 
 static int menu_art_is_color_preserved(const char *png)
@@ -2164,12 +2230,26 @@ unsigned int menu_art_texture(unsigned long data, unsigned long *levels)
 		if (art[index].data == data)
 			break;
 	}
-	/* (no png: out of memory registering it) */
-	if (index == art_count || art[index].failed || !art[index].png)
+	/* (no png or rgba: out of memory registering it) */
+	if (index == art_count || art[index].failed || (!art[index].texture && !art[index].png && !art[index].rgba))
 		return 0;
 	if (!art[index].texture)
 	{
-		if (strncmp(art[index].png, "launchpad:", 10) == 0)
+		if (art[index].rgba)
+		{
+			if (!xgpu_gl_ready())
+				return 0;
+			/* hud_hires_rgba_texture frees the pixel buffer internally on success or failure */
+			art[index].texture = hud_hires_rgba_texture(art[index].rgba, art[index].rgba_w,
+				art[index].rgba_h, &art[index].levels);
+			art[index].rgba = NULL;
+			if (!art[index].texture)
+			{
+				art[index].failed = 1;
+				return 0;
+			}
+		}
+		else if (strncmp(art[index].png, "launchpad:", 10) == 0)
 		{
 			art[index].texture = launchpad_art_texture(art[index].png + 10, &art[index].levels);
 		}

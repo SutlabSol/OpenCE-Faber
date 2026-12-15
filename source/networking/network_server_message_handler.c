@@ -282,7 +282,6 @@ void mcc_share_game_handle_message(long machine_index, word const *message, word
 /* port: port/linux/game/mcc_cache.c's (a level of an MCC map) and
 port/linux/src/p2p_lobby.c's (the network version advertised) */
 boolean mcc_level_name(char const *name);
-unsigned int network_version_advertised(int mcc);
 #include "mcc_load_network.h" /* port: MCC send-only loading progress */
 #include "mcc_admission.h" /* port: MCC validation before players and precaching */
 #include "mcc_ui_teams.h" /* port: port/linux/game/mcc_ui_teams.c */
@@ -1920,7 +1919,7 @@ static boolean network_game_server_handle_message_client_broadcast_game_search(
 			lockstep netcode older builds had: network_client_manager.c):
 			the version advertised, network.advertise_version's */
 			{
-				unsigned int version = network_version_advertised(mcc_level_name(game->map.name));
+				unsigned int version = network_game_server_advertised_version(server);
 
 				advertisement.reserved[HALO_PORT_ADVERTISED_VERSION_OFFSET] = (byte)(version & 0xFF);
 				advertisement.reserved[HALO_PORT_ADVERTISED_VERSION_OFFSET + 1] = (byte)(version >> 8);
@@ -1964,7 +1963,7 @@ static boolean network_game_server_handle_message_client_broadcast_game_search(
 				(HALO_PORT_ADVERTISED_RANDOMIZER_FLAG | HALO_PORT_ADVERTISED_SKULLS_FLAG |
 				HALO_PORT_ADVERTISED_TAG_SHARE_FLAG))
 			{
-				unsigned int base_version = network_version_advertised(mcc_level_name(game->map.name));
+				unsigned int base_version = network_game_server_advertised_version(server);
 
 				advertisement.reserved[HALO_PORT_ADVERTISED_VERSION_OFFSET] =
 					(byte)(HALO_PORT_ADVERTISED_MODDED_VERSION & 0xFF);
@@ -1974,6 +1973,13 @@ static boolean network_game_server_handle_message_client_broadcast_game_search(
 					(byte)(base_version & 0xFF);
 				advertisement.reserved[HALO_PORT_ADVERTISED_BASE_VERSION_OFFSET + 1] =
 					(byte)(base_version >> 8);
+			}
+			else if (!forge_network_version_is_isolated())
+			{
+				/* Only set 0x08 capabilities on non-modded, non-isolated hosts so it
+				never collides with HALO_PORT_ADVERTISED_SKULLS_FLAG (also 0x08). */
+				advertisement.reserved[HALO_PORT_ADVERTISED_FLAGS_OFFSET] |=
+					HALO_PORT_ADVERTISED_CAPABILITIES_FLAG;
 			}
 			/* (open to joins: not while the machines load the game, nor
 			once it is over, nor in progress when no player can join it) */
@@ -2147,7 +2153,7 @@ static boolean network_game_server_handle_message_client_join_game_request(
 				struct network_game const *joined = network_game_server_get_game(server);
 				boolean mcc = joined && mcc_level_name(joined->map.name);
 
-				if (!HALO_PORT_NETWORK_VERSION_PLAYS(join_game_request.network_version, mcc))
+				if (!HALO_PORT_NETWORK_VERSION_PLAYS(HALO_PORT_JOIN_VERSION(join_game_request.network_version), mcc))
 				{
 					network_event("join requires OpenCE network version %u to %u (client %u)",
 						mcc ? HALO_PORT_NETWORK_VERSION_OLDEST_MCC : HALO_PORT_NETWORK_VERSION_OLDEST,
@@ -2218,6 +2224,8 @@ static boolean network_game_server_handle_message_client_join_game_request(
 							server,
 							server_client_machine,
 							&machine_index);
+						/* port: retain only this admission's negotiated features */
+						network_game_server_set_features(machine_index, join_game_request.network_version);
 						network_game_server_get_game(server);
 
 						match_assert(

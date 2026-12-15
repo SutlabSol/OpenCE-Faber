@@ -109,9 +109,10 @@ enum
 	HARDWARE_CHARACTER_CACHE_BITMAP_HEIGHT = 128,
 	MAXIMUM_HARDWARE_CHARACTERS = 256,
 	/* port: the high-res text atlas's placeholder (its texels are the units
-	of the atlas's glyphs), and the fonts remembered */
+	of the atlas's glyphs), and the fonts remembered (room for quantized
+	downscale + upsample variants used in Forge & HUD menus) */
 	HIRES_TEXT_ATLAS_BITMAP_SIZE = 256,
-	MAXIMUM_HIRES_TEXT_FONTS = 8,
+	MAXIMUM_HIRES_TEXT_FONTS = 32,
 };
 
 enum
@@ -213,6 +214,8 @@ static void rasterizer_draw_character_with_dropshadow(
 	short y,
 	short dx,
 	short dy);
+static real hires_text_quantize_scale(
+	real scale);
 static long hires_text_font_get(
 	long font_index,
 	real oversample);
@@ -482,7 +485,7 @@ rasterizer_draw_string(
 			}
 
 			/* port: from the font's atlas, when it has every character */
-			hires_text_font = hires_text_atlas ? hires_text_font_get(draw_string_get_font(), MAX(text_scale, 1.0f)) : NONE;
+			hires_text_font = hires_text_atlas ? hires_text_font_get(draw_string_get_font(), hires_text_quantize_scale(text_scale)) : NONE;
 			if (hires_text_font != NONE)
 			{
 				long character_index;
@@ -613,7 +616,7 @@ rasterizer_draw_unicode_string(
 			}
 
 			/* port: from the font's atlas, when it has every character */
-			hires_text_font = hires_text_atlas ? hires_text_font_get(draw_string_get_font(), MAX(text_scale, 1.0f)) : NONE;
+			hires_text_font = hires_text_atlas ? hires_text_font_get(draw_string_get_font(), hires_text_quantize_scale(text_scale)) : NONE;
 			if (hires_text_font != NONE)
 			{
 				long character_index;
@@ -815,9 +818,28 @@ static void rasterizer_text_draw_scaled_character(
 	return;
 }
 
+/* port: snap text_scale to 1/8 steps so downscaled Forge/HUD menus rasterize
+native glyphs at their display pixel size without saturating the font cache */
+static real hires_text_quantize_scale(
+	real scale)
+{
+	real q;
+
+	if (scale <= 0.0f || (scale >= 0.96f && scale <= 1.04f))
+		return 1.0f;
+	q = (real)((long)(scale * 8.0f + 0.5f)) * 0.125f;
+	if (q < 0.375f)
+		q = 0.375f;
+	else if (q > 4.0f)
+		q = 4.0f;
+	return q;
+}
+
 /* port: the high-res text's font for a font tag, sized by the height of its
 capital H (its rows with ink) and fitted to the widths of its letters, its
-glyphs drawn with oversample times the pixels (for text scaled up), or NONE */
+glyphs drawn with oversample times the pixels (for scaled text), or NONE */
+static real hires_text_quantize_scale(
+	real scale);
 static long hires_text_font_get(
 	long font_index,
 	real oversample)

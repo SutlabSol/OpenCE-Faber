@@ -342,7 +342,7 @@ def common_third_party_objects(abi: str, expat_sources: Sequence[str] = EXPAT_SO
     """third-party libraries built directly with the platform layer's ABI
     (tomlc17, expat, kcp, opus, monocypher, zlib, musl-math)"""
     plain = " ".join([abi, "-std=gnu11", "-w"])
-    expat = " ".join([abi, "-std=gnu11", f"-I{EXPAT_DIR}", "-w"])
+    expat = " ".join([abi, "-std=gnu11", "-DXML_STATIC", f"-I{EXPAT_DIR}", "-w"])
     zlib = " ".join([abi, "-std=gnu11", *ZLIB_DEFINES, "-w"])
     zstd = " ".join([abi, "-std=gnu11", OPTIMISATION, f"-I{ZSTD_DIR}", f"-I{ZSTD_DIR / 'lib'}", "-w"])
     lua = " ".join([abi, "-std=gnu99", *LUA_DEFINES, f"-I{LUA_DIR}", "-w"])

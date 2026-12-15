@@ -3,7 +3,7 @@
 import re
 import pytest
 
-from tools.harness import CHECK_FAILED, build, function, mutated, read, run
+from tools.harness import CHECK_FAILED, build, function, mutated, read, run, structure
 
 HEADER = re.sub(
     r"#include\s+.*|struct\s+game_variant\s*;|struct\s+game_variant_options\s*;|extern\s+struct\s+game_variant\s+global_variant\s*;.*",
@@ -30,6 +30,7 @@ CORE_FUNCTIONS = (
     "firefight_enemy_vitality_scale",
     "firefight_announce_banner",
     "firefight_elite_mode_active",
+    "firefight_team_is_hostile_to_players",
     "firefight_setup_faction_allegiances",
     "firefight_resolve_player_biped_tag",
     "firefight_add_shared_lives",
@@ -65,6 +66,9 @@ GEN_FUNCTIONS = (
 )
 
 NET_FUNCTIONS = (
+    "ff_quantize_down_ticks",
+    "ff_sync_countdown_ticks",
+    "ff_sync_countdown_short",
     "firefight_write_network_state",
     "firefight_read_network_state",
     "game_engine_firefight_write_network_state",
@@ -73,7 +77,13 @@ NET_FUNCTIONS = (
 
 
 def extract_all():
-    parts = []
+    magic_line = re.search(r"^#define\s+FIREFIGHT_NET_V2_MAGIC\s+.*$", FF_NET, re.M)
+    assert magic_line, "FIREFIGHT_NET_V2_MAGIC not found in firefight_network.c"
+    parts = [
+        magic_line.group(0),
+        structure(FF_NET, "firefight_net_player_entry"),
+        structure(FF_NET, "firefight_net_packet_v2_header"),
+    ]
     for name in CORE_FUNCTIONS:
         parts.append(function(FF_CORE, name))
     for name in SPAWNER_FUNCTIONS:

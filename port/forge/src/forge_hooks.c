@@ -32,6 +32,8 @@
 
 #include "forge_engine.h"
 #include "forge_loose_tags.h"
+#include "ocem_format.h"
+#include "ocem_cache.h"
 
 #undef fopen
 #undef fclose
@@ -241,6 +243,49 @@ static void fw_text_set_ascii(struct forge_widget_instance *tb, char const *asci
 
 #define FORGE_MAX_EDIT_MAPS 64
 
+static int forge_has_map_ext(char const *filename)
+{
+	char const *dot;
+	if (!filename)
+		return 0;
+	dot = strrchr(filename, '.');
+	if (!dot)
+		return 0;
+	return (_stricmp(dot, ".ocemu") == 0 || _stricmp(dot, ".ocem") == 0 || _stricmp(dot, ".map") == 0) ? 1 : 0;
+}
+
+static int forge_probe_map_ext_path(
+	char const *fmt_no_ext,
+	char const *a,
+	char const *b,
+	char *out_path,
+	size_t out_sz)
+{
+	static char const *const exts[3] = { ".ocemu", ".ocem", ".map" };
+	char stem_path[512];
+	int ei;
+
+	if (!fmt_no_ext || !a || !out_path || out_sz == 0)
+		return 0;
+	if (strstr(fmt_no_ext, "%s/%s") != NULL || strstr(fmt_no_ext, "%s\\%s") != NULL)
+		snprintf(stem_path, sizeof(stem_path), fmt_no_ext, a, b ? b : a);
+	else
+		snprintf(stem_path, sizeof(stem_path), fmt_no_ext, a);
+
+	for (ei = 0; ei < 3; ei++)
+	{
+		FILE *fp;
+		snprintf(out_path, out_sz, "%s%s", stem_path, exts[ei]);
+		fp = fopen(out_path, "rb");
+		if (fp)
+		{
+			fclose(fp);
+			return 1;
+		}
+	}
+	return 0;
+}
+
 static struct
 {
 	int tab; /* 0 = USER CREATED, 1 = DOWNLOADED */
@@ -347,12 +392,14 @@ static int is_custom_map_leaf_forge_made(char const *leaf_no_ext)
 {
 	char check_path[512];
 	FILE *f;
-	static char const *const s_forge_check_fmts[] = {
+	static char const *const s_forge_txt_fmts[] = {
 		"Faber_data/forge_maps/%s/%s.txt",
-		"Faber_data/forge_maps/%s/%s.map",
-		"forge_maps/%s.map",
-		"forge_maps/%s/%s.txt",
-		"forge_maps/%s/%s.map"
+		"forge_maps/%s/%s.txt"
+	};
+	static char const *const s_forge_map_fmts[] = {
+		"Faber_data/forge_maps/%s/%s",
+		"forge_maps/%s",
+		"forge_maps/%s/%s"
 	};
 	int i;
 
@@ -365,12 +412,9 @@ static int is_custom_map_leaf_forge_made(char const *leaf_no_ext)
 		return 1;
 	}
 
-	for (i = 0; i < (int)(sizeof(s_forge_check_fmts) / sizeof(s_forge_check_fmts[0])); i++)
+	for (i = 0; i < 2; i++)
 	{
-		if (strstr(s_forge_check_fmts[i], "%s/%s") != NULL)
-			snprintf(check_path, sizeof(check_path), s_forge_check_fmts[i], leaf_no_ext, leaf_no_ext);
-		else
-			snprintf(check_path, sizeof(check_path), s_forge_check_fmts[i], leaf_no_ext);
+		snprintf(check_path, sizeof(check_path), s_forge_txt_fmts[i], leaf_no_ext, leaf_no_ext);
 		f = fopen(check_path, "rb");
 		if (f)
 		{
@@ -378,12 +422,27 @@ static int is_custom_map_leaf_forge_made(char const *leaf_no_ext)
 			return 1;
 		}
 	}
-
-	/* Also check custom_maps/<name>.map inside data root (or local custom_maps/) for 'FLG1' Forge header marker */
+	for (i = 0; i < 3; i++)
 	{
-		char xbox_custom[300];
-		snprintf(xbox_custom, sizeof(xbox_custom), "d:\\custom_maps\\%s.map", leaf_no_ext);
-		platform_translate_path(xbox_custom, check_path, (unsigned long)sizeof(check_path));
+		if (forge_probe_map_ext_path(s_forge_map_fmts[i], leaf_no_ext, leaf_no_ext, check_path, sizeof(check_path)))
+			return 1;
+	}
+
+	/* Also check custom_maps/<name>.{ocemu,ocem,map} inside data root (or local custom_maps/) for 'FLG1' Forge header marker */
+	{
+		static char const *const exts[3] = { ".ocemu", ".ocem", ".map" };
+		int ei;
+		for (ei = 0; ei < 3; ei++)
+		{
+			char xbox_custom[300];
+			snprintf(xbox_custom, sizeof(xbox_custom), "d:\\custom_maps\\%s%s", leaf_no_ext, exts[ei]);
+			platform_translate_path(xbox_custom, check_path, (unsigned long)sizeof(check_path));
+			if (is_forge_created_map_file(check_path, leaf_no_ext, NULL, NULL, 0))
+				return 1;
+		}
+	}
+	if (forge_probe_map_ext_path("custom_maps/%s", leaf_no_ext, NULL, check_path, sizeof(check_path)))
+	{
 		if (is_forge_created_map_file(check_path, leaf_no_ext, NULL, NULL, 0))
 			return 1;
 	}
@@ -559,9 +618,11 @@ static void scan_forge_edit_maps(int wanted_tab)
 				else
 				{
 					char *dot;
+					if (!forge_has_map_ext(fd.cFileName))
+						continue;
 					snprintf(leaf, sizeof(leaf), "%s", fd.cFileName);
 					dot = strrchr(leaf, '.');
-					if (!dot || _stricmp(dot, ".map") != 0)
+					if (!dot)
 						continue;
 					*dot = 0;
 				}
@@ -577,33 +638,21 @@ static void scan_forge_edit_maps(int wanted_tab)
 				if (already_listed)
 					continue;
 
-				snprintf(full_path, sizeof(full_path), "custom_maps/%s.map", leaf);
-				tf = fopen(full_path, "rb");
-				if (tf)
-				{
-					fclose(tf);
-				}
-				else
+				(void)tf;
+				if (!forge_probe_map_ext_path("custom_maps/%s", leaf, NULL, full_path, sizeof(full_path)))
 				{
 					static char const *const map_cands[] = {
-						"Faber_data/forge_maps/%s.map",
-						"Faber_data/forge_maps/%s/%s.map",
-						"forge_maps/%s.map",
-						"forge_maps/%s/%s.map"
+						"Faber_data/forge_maps/%s",
+						"Faber_data/forge_maps/%s/%s",
+						"forge_maps/%s",
+						"forge_maps/%s/%s"
 					};
 					int ci;
+					full_path[0] = 0;
 					for (ci = 0; ci < 4; ci++)
 					{
-						if (strstr(map_cands[ci], "%s/%s"))
-							snprintf(full_path, sizeof(full_path), map_cands[ci], leaf, leaf);
-						else
-							snprintf(full_path, sizeof(full_path), map_cands[ci], leaf);
-						tf = fopen(full_path, "rb");
-						if (tf)
-						{
-							fclose(tf);
+						if (forge_probe_map_ext_path(map_cands[ci], leaf, leaf, full_path, sizeof(full_path)))
 							break;
-						}
 					}
 				}
 				if (is_forge_created_map_file(full_path, leaf, &is_user, author, sizeof(author)))
@@ -613,8 +662,14 @@ static void scan_forge_edit_maps(int wanted_tab)
 						if (s_forge_menu.count < FORGE_MAX_EDIT_MAPS)
 						{
 							int idx = s_forge_menu.count++;
+							char const *ext = strrchr(full_path, '.');
 							snprintf(s_forge_menu.map_leaves[idx], sizeof(s_forge_menu.map_leaves[0]), "%s", leaf);
-							snprintf(s_forge_menu.map_titles[idx], sizeof(s_forge_menu.map_titles[0]), "%s", leaf);
+							if (ext && _stricmp(ext, ".ocemu") == 0)
+								snprintf(s_forge_menu.map_titles[idx], sizeof(s_forge_menu.map_titles[0]), "%s [OCEM-U]", leaf);
+							else if (ext && _stricmp(ext, ".ocem") == 0)
+								snprintf(s_forge_menu.map_titles[idx], sizeof(s_forge_menu.map_titles[0]), "%s [OCEM]", leaf);
+							else
+								snprintf(s_forge_menu.map_titles[idx], sizeof(s_forge_menu.map_titles[0]), "%s", leaf);
 							snprintf(s_forge_menu.map_authors[idx], sizeof(s_forge_menu.map_authors[0]), "%s",
 								is_user ? "User Created Forge Map" : "Downloaded Forge Map");
 						}
@@ -625,61 +680,77 @@ static void scan_forge_edit_maps(int wanted_tab)
 		}
 	}
 
-	/* Also scan legacy custom_maps\*.map Forge maps */
-	h = FindFirstFileA("custom_maps\\*.map", &fd);
-	if (h == INVALID_HANDLE_VALUE)
-		return;
-	do
+	/* Also scan custom_maps\*.ocemu, *.ocem, and *.map Forge maps */
 	{
-		char full_path[512];
-		char leaf[64];
-		char author[64];
-		char *dot;
-		int is_user = 0;
-		int k, already_listed = 0;
-
-		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-			continue;
-		if (_stricmp(fd.cFileName, "bitmaps.map") == 0 ||
-			_stricmp(fd.cFileName, "sounds.map") == 0 ||
-			_stricmp(fd.cFileName, "loc.map") == 0)
+		static char const *const custom_pats[3] = {
+			"custom_maps\\*.ocemu",
+			"custom_maps\\*.ocem",
+			"custom_maps\\*.map"
+		};
+		int pi;
+		for (pi = 0; pi < 3; pi++)
 		{
-			continue;
-		}
-
-		snprintf(leaf, sizeof(leaf), "%s", fd.cFileName);
-		dot = strrchr(leaf, '.');
-		if (dot)
-			*dot = 0;
-
-		for (k = 0; k < s_forge_menu.count; k++)
-		{
-			if (_stricmp(s_forge_menu.map_leaves[k], leaf) == 0)
+			h = FindFirstFileA(custom_pats[pi], &fd);
+			if (h == INVALID_HANDLE_VALUE)
+				continue;
+			do
 			{
-				already_listed = 1;
-				break;
-			}
-		}
-		if (already_listed)
-			continue;
+				char full_path[512];
+				char leaf[64];
+				char author[64];
+				char *dot;
+				int is_user = 0;
+				int k, already_listed = 0;
 
-		snprintf(full_path, sizeof(full_path), "custom_maps/%s", fd.cFileName);
-		if (is_forge_created_map_file(full_path, leaf, &is_user, author, sizeof(author)))
-		{
-			if ((wanted_tab == 0 && is_user) || (wanted_tab == 1 && !is_user))
-			{
-				if (s_forge_menu.count < FORGE_MAX_EDIT_MAPS)
+				if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+					continue;
+				if (_stricmp(fd.cFileName, "bitmaps.map") == 0 ||
+					_stricmp(fd.cFileName, "sounds.map") == 0 ||
+					_stricmp(fd.cFileName, "loc.map") == 0)
 				{
-					int idx = s_forge_menu.count++;
-					snprintf(s_forge_menu.map_leaves[idx], sizeof(s_forge_menu.map_leaves[0]), "%s", leaf);
-					snprintf(s_forge_menu.map_titles[idx], sizeof(s_forge_menu.map_titles[0]), "%s", leaf);
-					snprintf(s_forge_menu.map_authors[idx], sizeof(s_forge_menu.map_authors[0]), "%s",
-						is_user ? "User Created Forge Map" : "Downloaded Forge Map");
+					continue;
 				}
-			}
+
+				snprintf(leaf, sizeof(leaf), "%s", fd.cFileName);
+				dot = strrchr(leaf, '.');
+				if (dot)
+					*dot = 0;
+
+				for (k = 0; k < s_forge_menu.count; k++)
+				{
+					if (_stricmp(s_forge_menu.map_leaves[k], leaf) == 0)
+					{
+						already_listed = 1;
+						break;
+					}
+				}
+				if (already_listed)
+					continue;
+
+				snprintf(full_path, sizeof(full_path), "custom_maps/%s", fd.cFileName);
+				if (is_forge_created_map_file(full_path, leaf, &is_user, author, sizeof(author)))
+				{
+					if ((wanted_tab == 0 && is_user) || (wanted_tab == 1 && !is_user))
+					{
+						if (s_forge_menu.count < FORGE_MAX_EDIT_MAPS)
+						{
+							int idx = s_forge_menu.count++;
+							snprintf(s_forge_menu.map_leaves[idx], sizeof(s_forge_menu.map_leaves[0]), "%s", leaf);
+							if (pi == 0)
+								snprintf(s_forge_menu.map_titles[idx], sizeof(s_forge_menu.map_titles[0]), "%s [OCEM-U]", leaf);
+							else if (pi == 1)
+								snprintf(s_forge_menu.map_titles[idx], sizeof(s_forge_menu.map_titles[0]), "%s [OCEM]", leaf);
+							else
+								snprintf(s_forge_menu.map_titles[idx], sizeof(s_forge_menu.map_titles[0]), "%s", leaf);
+							snprintf(s_forge_menu.map_authors[idx], sizeof(s_forge_menu.map_authors[0]), "%s",
+								is_user ? "User Created Forge Map" : "Downloaded Forge Map");
+						}
+					}
+				}
+			} while (FindNextFileA(h, &fd));
+			CloseHandle(h);
 		}
-	} while (FindNextFileA(h, &fd));
-	CloseHandle(h);
+	}
 }
 
 static void update_forge_edit_maps_widget(struct forge_widget_instance *list)
@@ -811,13 +882,7 @@ static void update_forge_edit_maps_widget(struct forge_widget_instance *list)
 	}
 }
 
-/* =========================================================================
- * FORGE TAG OPTIONS: 4-OPTION SUBMENU HANDLERS
- *   1. ADD TAGS (Map Picker -> Map Tag Browser -> Custom Name Prompt -> OCEZ Extract)
- *   2. INSTALLED TAGS (5-Category Cache Browser -> 3D Preview -> Delete Dialog)
- *   3. RESET STOCK TAGS (Confirm -> Clear Stock Cache, Keep Custom Tags)
- *   4. RESET CUSTOM TAGS (Confirm -> Clear Custom Tags)
- * ========================================================================= */
+/* ---------- Forge tag options submenu handlers */
 
 #define FORGE_TAG_OPT_MAX_MAPS 512
 #define FORGE_TAG_OPT_MAX_TAGS 1024
@@ -1000,7 +1065,6 @@ static int forge_resolve_donor_map_file_path(char const *level_or_stem, int is_c
 	char cand[512];
 	char xlat[512];
 	char const *leaf = level_or_stem;
-	FILE *fp;
 	if (!level_or_stem || !level_or_stem[0])
 		return 0;
 	{
@@ -1009,44 +1073,49 @@ static int forge_resolve_donor_map_file_path(char const *level_or_stem, int is_c
 		if (bs && (!fs || bs > fs)) leaf = bs + 1;
 		else if (fs) leaf = fs + 1;
 	}
-	snprintf(cand, sizeof(cand), "%s.map", level_or_stem);
-	fp = fopen(cand, "rb");
-	if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", cand); return 1; }
+	if (forge_has_map_ext(level_or_stem))
+	{
+		FILE *fp = fopen(level_or_stem, "rb");
+		if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", level_or_stem); return 1; }
+	}
+	if (forge_probe_map_ext_path("%s", level_or_stem, NULL, out_path, out_sz))
+		return 1;
 	if (is_custom)
 	{
-		snprintf(cand, sizeof(cand), "custom_maps/%s.map", leaf);
-		fp = fopen(cand, "rb");
-		if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", cand); return 1; }
-		snprintf(cand, sizeof(cand), "d:\\custom_maps\\%s.map", leaf);
+		static char const *const exts[3] = { ".ocemu", ".ocem", ".map" };
+		int ei;
+		if (forge_probe_map_ext_path("custom_maps/%s", leaf, NULL, out_path, out_sz))
+			return 1;
+		for (ei = 0; ei < 3; ei++)
+		{
+			FILE *fp;
+			snprintf(cand, sizeof(cand), "d:\\custom_maps\\%s%s", leaf, exts[ei]);
+			platform_translate_path(cand, xlat, sizeof(xlat));
+			fp = fopen(xlat, "rb");
+			if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", xlat); return 1; }
+		}
+		if (forge_probe_map_ext_path("Faber_data/forge_maps/%s/%s", leaf, leaf, out_path, out_sz))
+			return 1;
+		if (forge_probe_map_ext_path("forge_maps/%s/%s", leaf, leaf, out_path, out_sz))
+			return 1;
+	}
+	if (forge_probe_map_ext_path("Faber_data/cached_tags/xbox_cache/%s", leaf, NULL, out_path, out_sz))
+		return 1;
+	if (forge_probe_map_ext_path("maps/%s", leaf, NULL, out_path, out_sz))
+		return 1;
+	{
+		FILE *fp;
+		snprintf(cand, sizeof(cand), "d:\\maps\\%s.map", leaf);
 		platform_translate_path(cand, xlat, sizeof(xlat));
 		fp = fopen(xlat, "rb");
 		if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", xlat); return 1; }
-		snprintf(cand, sizeof(cand), "Faber_data/forge_maps/%s/%s.map", leaf, leaf);
-		fp = fopen(cand, "rb");
-		if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", cand); return 1; }
-		snprintf(cand, sizeof(cand), "forge_maps/%s/%s.map", leaf, leaf);
-		fp = fopen(cand, "rb");
-		if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", cand); return 1; }
 	}
-	snprintf(cand, sizeof(cand), "Faber_data/cached_tags/xbox_cache/%s.map", leaf);
-	fp = fopen(cand, "rb");
-	if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", cand); return 1; }
-	snprintf(cand, sizeof(cand), "maps/%s.map", leaf);
-	fp = fopen(cand, "rb");
-	if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", cand); return 1; }
-	snprintf(cand, sizeof(cand), "d:\\maps\\%s.map", leaf);
-	platform_translate_path(cand, xlat, sizeof(xlat));
-	fp = fopen(xlat, "rb");
-	if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", xlat); return 1; }
-	snprintf(cand, sizeof(cand), "custom_maps/%s.map", leaf);
-	fp = fopen(cand, "rb");
-	if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", cand); return 1; }
-	snprintf(cand, sizeof(cand), "C:/Program Files (x86)/Microsoft Games/Halo Custom Edition/maps/%s.map", leaf);
-	fp = fopen(cand, "rb");
-	if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", cand); return 1; }
-	snprintf(cand, sizeof(cand), "C:/Program Files/Microsoft Games/Halo Custom Edition/maps/%s.map", leaf);
-	fp = fopen(cand, "rb");
-	if (fp) { fclose(fp); snprintf(out_path, out_sz, "%s", cand); return 1; }
+	if (forge_probe_map_ext_path("custom_maps/%s", leaf, NULL, out_path, out_sz))
+		return 1;
+	if (forge_probe_map_ext_path("C:/Program Files (x86)/Microsoft Games/Halo Custom Edition/maps/%s", leaf, NULL, out_path, out_sz))
+		return 1;
+	if (forge_probe_map_ext_path("C:/Program Files/Microsoft Games/Halo Custom Edition/maps/%s", leaf, NULL, out_path, out_sz))
+		return 1;
 	return 0;
 }
 
@@ -1101,7 +1170,7 @@ static void forge_scan_add_tags_maps_by_kind(int kind)
 	s_forge_tag_opt.map_chosen = 0;
 	s_forge_tag_opt.map_prev_row_focus = -1;
 
-	/* 1. Include stock Campaign or Multiplayer maps present in maps/ or xbox_cache/ */
+	/* Campaign or Multiplayer stock maps in maps/ or xbox_cache/ */
 	if (kind == 0)
 	{
 		for (i = 0; i < 10 && s_forge_tag_opt.map_count < FORGE_TAG_OPT_MAX_MAPS; i++)
@@ -1137,7 +1206,7 @@ static void forge_scan_add_tags_maps_by_kind(int kind)
 		}
 	}
 
-	/* 2. Include Custom Edition maps from custom_maps/ and forge_maps/ */
+	/* Custom Edition maps from custom_maps/ and forge_maps/ */
 	is_sp = (kind == 0) ? TRUE : FALSE;
 	custom_edition_maps_look_again();
 	cnt = custom_edition_maps_count(is_sp);
@@ -1429,21 +1498,48 @@ static void forge_scan_donor_map_tags_by_cat(int cat)
 		return;
 	}
 
-	tag_off = *(uint32_t const *)(hdr + 0x10);
-	tag_sz = *(uint32_t const *)(hdr + 0x14);
-	if (tag_off < 2048u || tag_sz < 64u || tag_sz > 128u * 1024u * 1024u)
+	if (map_ver == (uint32_t)OCEM_CACHE_VERSION)
 	{
+		struct ocem_container oc;
+		struct ocem_chunk_descriptor const *td;
+		uint32_t oc_tag_bytes = 0;
+
 		fclose(fp);
-		return;
+		tag_buf = NULL;
+		if (!ocem_container_open(open_path, &oc))
+			return;
+		td = ocem_container_find_chunk(&oc, OCEM_CHUNK_TAG_META, 0U);
+		if (!td || !ocem_container_read_chunk(&oc, td, &tag_buf, &oc_tag_bytes))
+		{
+			ocem_container_close(&oc);
+			return;
+		}
+		ocem_container_close(&oc);
+		tag_sz = oc_tag_bytes;
+		if (tag_sz < 64u)
+		{
+			free(tag_buf);
+			return;
+		}
 	}
-	tag_buf = (uint8_t *)malloc(tag_sz);
-	if (!tag_buf || fseek(fp, (long)tag_off, SEEK_SET) != 0 || fread(tag_buf, 1, tag_sz, fp) != tag_sz)
+	else
 	{
-		free(tag_buf);
+		tag_off = *(uint32_t const *)(hdr + 0x10);
+		tag_sz = *(uint32_t const *)(hdr + 0x14);
+		if (tag_off < 2048u || tag_sz < 64u || tag_sz > 128u * 1024u * 1024u)
+		{
+			fclose(fp);
+			return;
+		}
+		tag_buf = (uint8_t *)malloc(tag_sz);
+		if (!tag_buf || fseek(fp, (long)tag_off, SEEK_SET) != 0 || fread(tag_buf, 1, tag_sz, fp) != tag_sz)
+		{
+			free(tag_buf);
+			fclose(fp);
+			return;
+		}
 		fclose(fp);
-		return;
 	}
-	fclose(fp);
 
 	inst_addr = *(uint32_t const *)(tag_buf + 0x00);
 	tag_count = *(int32_t const *)(tag_buf + 0x0C);
@@ -2875,7 +2971,7 @@ boolean pc_menu_event_function_invoke(
 		return res;
 	}
 
-	/* Point 7: Multiplayer Map Select (FORGE MAPS tab works in Standard/Ranked MP & Forge; Forge skips Gametype Select) */
+	/* Multiplayer map select: skip Gametype Select in Forge mode and open Server Settings directly */
 	if (fn_name && strcmp(fn_name, "mp level select") == 0)
 	{
 		boolean res;
@@ -3475,15 +3571,7 @@ void pc_menu_game_data_function_invoke(
 		return;
 	}
 
-	/* Point 5: Map kind chooser handling with MCC + Forge Maps support:
-	 *   0 = SINGLEPLAYER
-	 *   1 = MULTIPLAYER
-	 *   2 = CUSTOM SINGLEPLAYER
-	 *   3 = CUSTOM MULTIPLAYER
-	 *   4 = MCC SINGLEPLAYER
-	 *   5 = MCC MULTIPLAYER
-	 *   6 = FORGE MAPS (Forge-made/edited maps only)
-	 */
+	/* Map kind chooser with MCC and Forge Maps support (0..6) */
 	if (fn_name &&
 		(strcmp(fn_name, "mp map list update") == 0 ||
 		 (g_forge_session_enabled && strcmp(fn_name, "solo map list update") == 0)))
@@ -3556,7 +3644,7 @@ void pc_menu_game_data_function_invoke(
 
 	orig_pc_menu_game_data_function_invoke(widget_ptr, function);
 
-	/* Point 7: Hide gametype rows on Server Setup screen when hosting a Multiplayer Forge session */
+	/* Hide gametype rows on Server Setup when hosting Multiplayer Forge */
 	if (g_forge_session_enabled && fn_name && strcmp(fn_name, "server settings update") == 0)
 	{
 		static char const *const gt_rows[] = {
@@ -4330,7 +4418,7 @@ boolean hs_compile_and_evaluate(char const *source)
 	return orig_hs_compile_and_evaluate(source);
 }
 
-/* ---------- Point 1: Singleplayer Maps Load Straight In (No Cutscenes, No Script Trigger Points) */
+/* ---------- Singleplayer Forge boot bypass */
 
 void hs_runtime_update(void)
 {
@@ -4361,7 +4449,7 @@ boolean scenario_trigger_volume_test_object(short trigger_volume_index, long obj
 	return orig_scenario_trigger_volume_test_object(trigger_volume_index, object_index);
 }
 
-/* ---------- Point 5: Bypass Multiplayer Gametype Vehicle/Weapon Remapping in Forge Mode */
+/* ---------- Forge vehicle/weapon remap bypass */
 
 extern boolean custom_edition_cache_tags_loaded(void);
 
@@ -4375,7 +4463,7 @@ long game_engine_remap_object_definition(long definition_index)
 	return orig_game_engine_remap_object_definition(definition_index);
 }
 
-/* ---------- Point 2 & 6: In-Game Escape Pause Menu "SAVE FORGE MAP" Patch & Map Unload Cleanup */
+/* ---------- In-game pause menu hooks and map unload cleanup */
 
 struct forge_pause_tag_instance
 {
@@ -4815,7 +4903,7 @@ void menu_tags_loaded(char const *map_name)
 		forge_runtime_init();
 }
 
-/* ---------- Point 11: Redirect custom_maps\<name>.(map|bmp|txt) to forge_maps\<name>\<name>.(map|bmp|txt) */
+/* ---------- forge_maps redirect resolver */
 
 extern void *file_reference_create_from_path(void *reference, char const *full_path, boolean is_directory);
 extern FILE *halo_windows_fopen(char const *filename, char const *mode);
@@ -4999,24 +5087,22 @@ static FILE *try_open_embedded_map_sidecar(char const *filename)
 	memcpy(stem, leaf, stem_len);
 	stem[stem_len] = 0;
 
-	snprintf(map_path, sizeof(map_path), "custom_maps/%s.map", stem);
-	mf = fopen(map_path, "rb");
+	mf = NULL;
+	if (forge_probe_map_ext_path("custom_maps/%s", stem, NULL, map_path, sizeof(map_path)))
+		mf = fopen(map_path, "rb");
 	if (!mf)
 	{
 		static char const *const sidecar_cands[] = {
-			"Faber_data/forge_maps/%s.map",
-			"Faber_data/forge_maps/%s/%s.map",
-			"forge_maps/%s.map",
-			"forge_maps/%s/%s.map"
+			"Faber_data/forge_maps/%s",
+			"Faber_data/forge_maps/%s/%s",
+			"forge_maps/%s",
+			"forge_maps/%s/%s"
 		};
 		int ci;
 		for (ci = 0; ci < 4 && !mf; ci++)
 		{
-			if (strstr(sidecar_cands[ci], "%s/%s"))
-				snprintf(map_path, sizeof(map_path), sidecar_cands[ci], stem, stem);
-			else
-				snprintf(map_path, sizeof(map_path), sidecar_cands[ci], stem);
-			mf = fopen(map_path, "rb");
+			if (forge_probe_map_ext_path(sidecar_cands[ci], stem, stem, map_path, sizeof(map_path)))
+				mf = fopen(map_path, "rb");
 		}
 	}
 	if (!mf)
@@ -5203,9 +5289,14 @@ static BOOL forge_ce_advance_forge_dirs(LPWIN32_FIND_DATAA data)
 				else
 				{
 					char *dot;
+					if (!forge_has_map_ext(dir_data.cFileName))
+					{
+						got_entry = FindNextFileA(s_forge_ce_find.forge_dirs_handle, &dir_data);
+						continue;
+					}
 					snprintf(stem, sizeof(stem), "%s", dir_data.cFileName);
 					dot = strrchr(stem, '.');
-					if (!dot || _stricmp(dot, ".map") != 0)
+					if (!dot)
 					{
 						got_entry = FindNextFileA(s_forge_ce_find.forge_dirs_handle, &dir_data);
 						continue;
@@ -5213,28 +5304,36 @@ static BOOL forge_ce_advance_forge_dirs(LPWIN32_FIND_DATAA data)
 					*dot = 0;
 				}
 
-				/* Skip if custom_maps\<name>.map already exists (already enumerated by primary_handle) */
-				snprintf(map_check, sizeof(map_check), "custom_maps\\%s.map", stem);
-				tf = fopen(map_check, "rb");
-				if (tf)
+				/* Skip if custom_maps\<name>.{ocemu,ocem,map} already exists (already enumerated by primary_handle) */
+				if (forge_probe_map_ext_path("custom_maps\\%s", stem, NULL, map_check, sizeof(map_check)))
 				{
-					fclose(tf);
 					got_entry = FindNextFileA(s_forge_ce_find.forge_dirs_handle, &dir_data);
 					continue;
 				}
 
-				if (dir_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-					snprintf(map_check, sizeof(map_check), "%s\\%s\\%s.map", root, stem, stem);
-				else
-					snprintf(map_check, sizeof(map_check), "%s\\%s.map", root, stem);
-				tf = fopen(map_check, "rb");
-				if (tf)
+				(void)tf;
 				{
-					fclose(tf);
-					memset(data, 0, sizeof(*data));
-					data->dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
-					snprintf(data->cFileName, sizeof(data->cFileName), "%s.map", stem);
-					return TRUE;
+					char dir_fmt[512];
+					int found_ext = 0;
+					if (dir_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+					{
+						snprintf(dir_fmt, sizeof(dir_fmt), "%s\\%s\\%s", root, stem, stem);
+						found_ext = forge_probe_map_ext_path("%s", dir_fmt, NULL, map_check, sizeof(map_check));
+					}
+					else
+					{
+						found_ext = forge_probe_map_ext_path("%s\\%s", root, stem, map_check, sizeof(map_check));
+					}
+					if (found_ext)
+					{
+						char const *bs = strrchr(map_check, '\\');
+						char const *fs = strrchr(map_check, '/');
+						char const *fname = bs > fs ? (bs + 1) : (fs ? fs + 1 : map_check);
+						memset(data, 0, sizeof(*data));
+						data->dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+						snprintf(data->cFileName, sizeof(data->cFileName), "%s", fname);
+						return TRUE;
+					}
 				}
 			}
 			got_entry = FindNextFileA(s_forge_ce_find.forge_dirs_handle, &dir_data);

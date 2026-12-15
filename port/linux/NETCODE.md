@@ -513,6 +513,12 @@ Version 44 unifies MCC offers under Map Sharing and lets a receiver satisfy
 omitted base resources with its own validated local files. Message layouts
 are unchanged; the changed sharing agreement requires matching peers.
 
+In version 45, non-modded hosts announce `HALO_PORT_ADVERTISED_CAPABILITIES_FLAG`
+(`0x08`) so joiners can negotiate optional features in the high bits of
+`join_game_request.network_version` (`HALO_PORT_JOIN_VERSION`). Message layouts
+remain unchanged and compatible with versions 43 and 44 (`OLDEST = 43`,
+`OLDEST_MCC = 44`).
+
 `port/linux/network_format.txt` records the wire format of the current
 version (`tools/network_format.py`): `test_linux_port.py` fails when the
 sources' messages, kinds, bits, structs sent whole or the sizes of their

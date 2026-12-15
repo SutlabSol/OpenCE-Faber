@@ -335,6 +335,7 @@ void p2p_lobby_slot_heard(const char *hash_text, const unsigned char *payload, i
 	(void)hash_text; (void)payload; (void)size; (void)retained;
 }
 void p2p_lobby_query_heard(void) { }
+void p2p_lobby_query_sent(void) { }
 void p2p_lobby_probed(const unsigned char *identifier, int ping) { (void)identifier; (void)ping; }
 void p2p_lobby_quit(void) { }
 void p2p_lobby_slot_topic(const unsigned char *key_hash, char *topic, int size)

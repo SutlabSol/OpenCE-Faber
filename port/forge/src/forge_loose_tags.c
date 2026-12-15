@@ -44,9 +44,7 @@
 
 #include "forge_loose_bswap_tables.inc"
 
-/* =========================================================================
- * CONSTANTS & PATHS
- * ========================================================================= */
+/* ---------- constants and paths */
 
 #ifdef FORGE_LOOSE_TEST_STANDALONE
 #define forge_find_close(h) FindClose(h)
@@ -73,9 +71,7 @@
 #define MAX_LOOSE_SND_PERMS  256
 #define MAX_LOOSE_MOD_PARTS  256
 
-/* =========================================================================
- * HASHING (FNV-1a-64 + C89 SHA-256) & STRING/BUFFER HELPERS
- * ========================================================================= */
+/* ---------- hashing and string/buffer helpers */
 
 static uint64_t loose_fnv1a_64(uint8_t const *data, size_t len)
 {
@@ -374,9 +370,7 @@ static void wr_le32(uint8_t *p, uint32_t v)
 	p[2] = (uint8_t)((v >> 16) & 0xFFu); p[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
-/* =========================================================================
- * LAYER 1: CE RESOURCE MAP INDEX (bitmaps.map, sounds.map, loc.map)
- * ========================================================================= */
+/* ---------- CE resource map index */
 
 struct res_idx_stamp
 {
@@ -707,7 +701,7 @@ int forge_resource_map_match_bytes(
 	if (!g_res_idx.loaded)
 		forge_resource_map_build_index(0);
 
-	/* 1. Fast check exact tag_path payload entry in resource_maps.idx (slice match inside multi-subimage container) */
+	/* Fast slice check by tag_path before scanning all equal-size items */
 	if (forge_resource_map_lookup(fourcc, tag_path, 1, NULL, &item_idx, &item_off, &item_sz) &&
 	    item_sz >= (uint32_t)len && item_sz <= 32u * 1024u * 1024u)
 	{
@@ -750,7 +744,7 @@ int forge_resource_map_match_bytes(
 		}
 	}
 
-	/* 2. Content-exact fallback scan across items of exact equal size */
+	/* Content-exact fallback across equal-size entries */
 	{
 		uint32_t i;
 		mf = fopen(map_path, "rb");
@@ -824,9 +818,7 @@ int forge_resource_map_read_bytes(
 	return 1;
 }
 
-/* =========================================================================
- * LAYER 2: CONTENT-ADDRESSED SHARED ASSET STORE + GC
- * ========================================================================= */
+/* ---------- content-addressed shared asset store */
 
 struct shared_idx_header
 {
@@ -1247,9 +1239,7 @@ int forge_shared_assets_gc(void)
 #endif
 }
 
-/* =========================================================================
- * LAYER 3 JSON ASSET DECODER & MANIFEST HELPERS
- * ========================================================================= */
+/* ---------- JSON asset decoder and manifest helpers */
 
 uint8_t *forge_decode_json_asset_blob(
 	char const *json,
@@ -1267,7 +1257,7 @@ uint8_t *forge_decode_json_asset_blob(
 	if (!json || obj_end <= obj_start)
 		return NULL;
 
-	/* 1. Layer 1 resourceMapRef inside object OR subkey (<primary_key>ResRef) */
+	/* Layer 1: CE resource map slice reference */
 	if (forge_ocetags_json_find_key_range(json, obj_start, obj_end, "resourceMapRef", &rpos) &&
 	    forge_ocetags_json_skip_value(json, rpos, obj_end, &rend))
 	{
@@ -1285,7 +1275,7 @@ uint8_t *forge_decode_json_asset_blob(
 		}
 	}
 
-	/* 2. Layer 2 sharedAssetRef (for "data" OR named subkey for gbxmodel vertices/triangles) */
+	/* Layer 2: shared asset store reference */
 	{
 		char const *skey = "sharedAssetRef";
 		if (primary_key && strncmp(primary_key, "vertex", 6) == 0)
@@ -1310,7 +1300,7 @@ uint8_t *forge_decode_json_asset_blob(
 		}
 	}
 
-	/* 3. Legacy base64 fallback */
+	/* Layer 3: inline base64 fallback */
 	{
 		uint8_t *raw = forge_ocetags_json_decode_base64_key(json, obj_start, obj_end, primary_key, out_len);
 		if (!raw && fallback_key)
@@ -1380,9 +1370,7 @@ void forge_loose_remove_tag_from_cache(uint32_t group_tag, char const *tag_path)
 	forge_shared_assets_gc();
 }
 
-/* =========================================================================
- * HEK / INVADER LOOSE BLAM FILE PARSER & EXTENSION MAP
- * ========================================================================= */
+/* ---------- HEK loose Blam parser and extension map */
 
 static uint32_t hek_ext_to_fourcc(char const *ext)
 {
@@ -1519,7 +1507,7 @@ static void strip_pack_and_tags_prefix(char const *rel_with_no_ext, char *out_ta
 	snprintf(tmp, sizeof(tmp), "%s", rel_with_no_ext);
 	normalize_halo_path_inplace(tmp);
 
-	/* 1. If path contains "\tags\" or starts with "tags\", strip up through "tags\" */
+	/* Strip leading ...\tags\ prefix if present */
 	if (_strnicmp(tmp, "tags\\", 5) == 0)
 	{
 		snprintf(out_tag_path, out_sz, "%s", tmp + 5);
@@ -1532,7 +1520,7 @@ static void strip_pack_and_tags_prefix(char const *rel_with_no_ext, char *out_ta
 		return;
 	}
 
-	/* 2. If user dropped a pack folder e.g. my_mod\weapons\br\br, strip before known root */
+	/* Strip wrapper folder prefix before known Halo tag root */
 	for (k = 0; k < sizeof(known_roots) / sizeof(known_roots[0]); k++)
 	{
 		char const *hit;
@@ -1661,9 +1649,7 @@ int forge_loose_tags_has_pending_sources(void)
 #endif
 }
 
-/* =========================================================================
- * BINARY STREAM READER & ENDIAN CONVERTER FOR HEK LOOSE TAGS
- * ========================================================================= */
+/* ---------- HEK binary reader and endian converter */
 
 static struct forge_loose_bswap_desc const *find_bswap_desc(char const *schema_name)
 {
@@ -2868,7 +2854,7 @@ int forge_loose_tags_sync(int force_rebuild_res_idx, struct forge_loose_sync_sum
 
 	lsb_append_str(&report, "=== FaberCE Loose Tag & .ocetags Sync Report ===\n");
 
-	/* 1. Sync .ocetags files first */
+	/* Sync .ocetags packages before loose Blam tag trees */
 	for (i = 0; i < scan.count; i++)
 	{
 		char err[256];
@@ -2891,7 +2877,7 @@ int forge_loose_tags_sync(int force_rebuild_res_idx, struct forge_loose_sync_sum
 		}
 	}
 
-	/* 2. Sync loose Blam root tags (placeables & AI variants) + recursive dependency closures */
+	/* Sync loose Blam root tags and their dependency closures */
 	for (i = 0; i < scan.count; i++)
 	{
 		struct loose_file_rec *root_rec = &scan.files[i];
@@ -3074,9 +3060,7 @@ int forge_loose_tags_sync(int force_rebuild_res_idx, struct forge_loose_sync_sum
 		free(pkgs);
 	}
 
-	/* 3. Option A selective consume-and-delete:
-	 * Delete ONLY files owned by >=1 succeeded root AND 0 failed roots.
-	 * Preserve failed files/deps AND unreferenced files (README.txt, .png, etc.)! */
+	/* Delete only sources owned by >=1 succeeded root and 0 failed roots; keep unreferenced files intact. */
 	for (i = 0; i < scan.count; i++)
 	{
 		struct loose_file_rec *rec = &scan.files[i];

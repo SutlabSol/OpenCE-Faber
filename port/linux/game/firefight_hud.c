@@ -923,7 +923,7 @@ static void draw_wave_progress_pips_and_skulls(
 	short shown_skulls = 0;
 	real_argb_color skull_txt_col = { 1.0f, 0.85f, 0.94f, 1.0f };
 
-	/* 1. MCC / Halo: Reach 5 Round Boxes + 3 Wave Pips inside active round (Halo CE rounded pill style) */
+	/* Round boxes and wave pips inside active round */
 	for (r = 1; r <= FIREFIGHT_ROUNDS_PER_SET; r++)
 	{
 		boolean is_past = (!ff_state.in_bonus_round && r < cur_round) || ff_state.in_bonus_round;
@@ -976,7 +976,7 @@ static void draw_wave_progress_pips_and_skulls(
 		cur_x += box_w + 2.5f;
 	}
 
-	/* 2. Active Hazard Skull Badges on the right side of the pip strip (Halo CE rounded pill capsules) */
+	/* Active hazard skull badges */
 	{
 		real badge_right = panel_x + panel_w;
 		for (bit = NUMBER_OF_FIREFIGHT_SKULLS - 1; bit >= 0 && shown_skulls < 4; bit--)
@@ -1194,7 +1194,7 @@ void firefight_hud_draw(void)
 
 	prep_phase = (ff_state.phase_state == _ff_phase_pre_set || ff_state.phase_state == _ff_phase_pre_round);
 
-	/* 1. Bottom-Left Firefight Status Panel (placed above the motion sensor, Halo CE objective box style) */
+	/* Bottom-left Firefight status panel above motion sensor */
 	panel_y = 480.0f - 140.0f - panel_h;
 	{
 		struct ui_theme_overlay_override const *ov = ui_theme_overlay_get("firefight_status");
@@ -1284,7 +1284,7 @@ void firefight_hud_draw(void)
 		}
 	}
 
-	/* 2. Pre-Round Preparation Countdown Banner */
+	/* Pre-round preparation countdown banner */
 	if (prep_phase && ff_state.phase_timer_ticks > 0)
 	{
 		real bw = 280.0f;
@@ -1333,7 +1333,7 @@ void firefight_hud_draw(void)
 				0.48f, _ff_text_center, &white);
 		}
 	}
-	/* 3. Wave / Boss / Skull / Ordnance Announcement Banner */
+	/* Wave / Boss / Skull / Ordnance announcement banner */
 	else if (ff_state.banner_timer_ticks > 0 && ff_state.banner_type != _ff_banner_none)
 	{
 		char banner_title[64];
@@ -1374,10 +1374,10 @@ void firefight_hud_draw(void)
 		}
 	}
 
-	/* 4. Generator Defense Status Bars */
+	/* Generator defense status bars */
 	draw_generator_bars(font_index, line_height, vx0, vy0, scale);
 
-	/* 5. 3D->2D World-to-Screen Navpoints for Stragglers (<= 3 enemies left) & Resupply Drops */
+	/* Straggler and resupply world-to-screen navpoints */
 	if (ff_state.straggler_navpoints_active && ff_state.enemies_alive > 0 && ff_state.enemies_alive <= FIREFIGHT_STRAGGLER_THRESHOLD)
 	{
 		static long s_red_arrow_scenario = NONE;
@@ -1474,7 +1474,7 @@ void firefight_hud_draw(void)
 			0xE040E070, &green, TRUE);
 	}
 
-	/* 6. Phase 2: Kill-Streak Combo Pill + Decay Strip (above Firefight panel) */
+	/* Kill-streak combo pill and decay strip */
 	if (ff_state.combo_timer_ticks > 0 && ff_state.combo_multiplier > 1.01f)
 	{
 		real cx0 = panel_x + panel_w + 6.0f;
@@ -1493,7 +1493,7 @@ void firefight_hud_draw(void)
 		ff_draw_quad(vx0, vy0, scale, cx0 + 5.0f, cy0 + ch - 6.0f, cx0 + 5.0f + (cw - 10.0f) * frac, cy0 + ch - 3.0f, FF_HUD_SHIELD_BAR);
 	}
 
-	/* 7. Phase 2: Active Wave Twist Badge */
+	/* Active wave twist badge */
 	if (ff_state.active_wave_twist != _ff_twist_none)
 	{
 		real tx0 = panel_x;
@@ -1509,7 +1509,7 @@ void firefight_hud_draw(void)
 			0.45f, _ff_text_center, &cyan);
 	}
 
-	/* 8. Phase 2: Top-Center HVT Boss Health & Shield Bar */
+	/* HVT boss health and shield bar */
 	if (ff_state.hvt_active)
 	{
 		real hw = 220.0f;
@@ -1531,7 +1531,7 @@ void firefight_hud_draw(void)
 		ff_draw_quad(vx0, vy0, scale, bar_x0, hy0 + 19.5f, bar_x0 + bar_w * PIN(ff_state.hvt_shd_frac, 0.0f, 1.0f), hy0 + 23.0f, FF_HUD_SHIELD_BAR);
 	}
 
-	/* 9. Phase 2: Firefight KOTH Hill Progress Bar + 3D World Navpoint */
+	/* Firefight KOTH hill progress bar and navpoint */
 	if (ff_state.koth_active)
 	{
 		real kx0 = 14.0f;
@@ -1564,7 +1564,7 @@ void firefight_hud_draw(void)
 			TRUE);
 	}
 
-	/* 10. M3: Requisition Credits Badge + Non-Pausing REQ Terminal Overlay */
+	/* Requisition credits badge and non-pausing REQ terminal overlay */
 	{
 		struct game_variant_options const *opts = game_variant_options_get();
 		long local_p = local_player_get_player_index(0);
@@ -1754,7 +1754,7 @@ void firefight_hud_draw(void)
 			}
 		}
 
-		/* 11. M3: Escalation Ladder Tier Progress Pill */
+		/* Escalation ladder tier progress pill */
 		if (opts && opts->firefight_submode == _ff_submode_escalation &&
 			p_slot >= 0 && p_slot < HALO_PORT_MAXIMUM_NETWORK_PLAYERS)
 		{
@@ -1780,7 +1780,7 @@ void firefight_hud_draw(void)
 			ff_draw_quad(vx0, vy0, scale, ex0 + 6.0f, ey0 + 18.0f, ex0 + 6.0f + (ew - 12.0f) * efrac, ey0 + 23.0f, FF_HUD_SHIELD_BAR);
 		}
 
-		/* 12. M4: Versus Raider/Defender HUD Badge */
+		/* Versus Raider/Defender HUD badge */
 		if (opts && opts->firefight_submode == _ff_submode_versus)
 		{
 			struct player_datum *lp = (local_p != NONE) ? player_try_and_get(local_p) : NULL;
@@ -1810,7 +1810,7 @@ void firefight_hud_draw(void)
 				0.45f, _ff_text_center, is_raider ? &red : &cyan);
 		}
 
-		/* 13. M4: AI Director Commander Overlay */
+		/* AI Director commander overlay */
 		if (opts && opts->firefight_submode == _ff_submode_director)
 		{
 			struct player_datum *lp = (local_p != NONE) ? player_try_and_get(local_p) : NULL;
@@ -3592,7 +3592,7 @@ void firefight_draw_player_emblem(
 				unsigned char b0, lum;
 				unsigned char cls, a6;
 
-				/* 1. Beveled background plate tinted smoothly by col_bg */
+				/* Beveled background plate tinted by col_bg */
 				if (have_bg)
 				{
 					unsigned char ba = s_bg_mask[idx * 2];
@@ -3625,7 +3625,7 @@ void firefight_draw_player_emblem(
 					}
 				}
 
-				/* 2. Crisp 2px drop shadow behind visible foreground layers */
+				/* 2px drop shadow behind visible foreground layers */
 				if (px >= 2 && py >= 3)
 				{
 					int sidx = (py - 3) * FF_ICON_HI_DIM + (px - 2);
@@ -3646,7 +3646,7 @@ void firefight_draw_player_emblem(
 					}
 				}
 
-				/* 3. Halo 3 Multi-Layer foreground (Primary, Toggleable Secondary, Crisp Dark Outline) */
+				/* Halo 3 multi-layer foreground */
 				b0 = s_fg_mask[idx * 2];
 				lum = s_fg_mask[idx * 2 + 1];
 				cls = (unsigned char)(b0 >> 6);
@@ -3754,7 +3754,7 @@ static boolean ff_resolve_cosmetic_nameplate_png(short id, char *out_path, size_
 		return FALSE;
 	out_path[0] = '\0';
 
-	/* 1. Hub-mounted cosmetics directory (HALO_FABER_COSMETICS_DIR) when launched from FaberOnline */
+	/* Hub-mounted cosmetics directory (HALO_FABER_COSMETICS_DIR) */
 	cos_dir = getenv("HALO_FABER_COSMETICS_DIR");
 	if (cos_dir && cos_dir[0])
 	{
@@ -3776,7 +3776,7 @@ static boolean ff_resolve_cosmetic_nameplate_png(short id, char *out_path, size_
 		return FALSE;
 	}
 
-	/* 2. On-demand streamed cache via FaberOnlineLite.dll (%LOCALAPPDATA%\FaberOnline\cosmetics_cache\) */
+	/* On-demand streamed cache via FaberOnlineLite.dll */
 	if (!fl_loader_is_hub_managed() && fl_loader_is_ready())
 	{
 		if (fl_loader_get_cosmetic_png((int)id, out_path, cap) && out_path[0])
@@ -4110,7 +4110,7 @@ void firefight_hud_draw_pgcr_extras(
 	}
 	anim_t = PIN((real)(now_ms - s_pgcr_anim_start_ms) / 1800.0f, 0.0f, 1.0f);
 
-	/* 1. Highlight Top Performer Row with Golden [MVP] Badge */
+	/* Top performer [MVP] row highlight */
 	if (mvp_player_index != NONE && mvp_row >= 8)
 	{
 		real ry = (real)(mvp_row * 18);
@@ -4121,7 +4121,7 @@ void firefight_hud_draw_pgcr_extras(
 			"MVP", 7.0f, 39.0f, ry + 1.5f, 0.50f, _ff_text_center, &gold);
 	}
 
-	/* 2. Left PGCR Showcase Box: Local Player Nameplate + Top 3 Medals Earned */
+	/* Left PGCR showcase: local nameplate and top 3 medals */
 	{
 		real lx0 = 45.0f, ly0 = 324.0f, lx1 = 308.0f, ly1 = 404.0f;
 		long target_p = (local_p != NONE) ? local_p : mvp_player_index;
@@ -4201,7 +4201,7 @@ void firefight_hud_draw_pgcr_extras(
 		}
 	}
 
-	/* 3. Right PGCR Showcase Box: MCC Career XP Breakdown & Animated Rank Progression Bar */
+	/* Right PGCR showcase: Career XP breakdown and rank bar */
 	{
 		real rx0 = 316.0f, ry0 = 324.0f, rx1 = 595.0f, ry1 = 404.0f;
 		char hdr_right[48];

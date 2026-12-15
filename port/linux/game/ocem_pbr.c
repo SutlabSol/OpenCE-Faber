@@ -12,6 +12,11 @@ OCEM v2 SHADER_PBR (0x0001) evaluator & fixed-function/combiner shader pass (str
 #else
 #include "cseries.h"
 #include "math/real_math.h"
+#include "rasterizer/rasterizer_swizzle.h"
+#include <xtl.h>
+#include "rasterizer/xbox/rasterizer_xbox.h"
+#include "ocem_cache.h"
+#include "ocem_codecs.h"
 #endif
 
 #include "ocem_pbr.h"
@@ -148,6 +153,12 @@ void ocem_pbr_evaluate(
 	out_eval->para_alpha = ocem_pbr_clamp((0.20f + 0.80f * smoothness) * (0.25f + 0.75f * smoothness) * spec_strength, 0.0f, 1.0f);
 	out_eval->diffuse_energy = ocem_pbr_clamp((1.0f - 0.85f * metallic) * ao_strength, 0.05f, 1.0f);
 	out_eval->spec_brightness = ocem_pbr_clamp((smoothness * smoothness) * (0.35f + 0.65f * metallic) * spec_strength, 0.0f, 1.0f);
+	for (c = 0; c < 8; c++)
+	{
+		uint32_t pid = pbr->otex_page_ids[c];
+		out_eval->otex_page_ids[c] = pid;
+		out_eval->has_otex_slot[c] = (pid != 0U && pid != 0xFFFFFFFFUL) ? 1U : 0U;
+	}
 }
 
 #ifndef OCEM_STANDALONE_TEST
@@ -158,8 +169,19 @@ struct ocem_pbr_binding
 	struct ocem_pbr_eval eval;
 };
 
+struct ocem_pbr_tex_cache_entry
+{
+	uint32_t page_id;
+	IDirect3DTexture8 *tex;
+	int failed;
+};
+
 static struct ocem_pbr_binding *s_pbr_bindings = NULL;
 static uint32_t s_pbr_count = 0U;
+static struct ocem_pbr_tex_cache_entry *s_pbr_textures = NULL;
+static uint32_t s_pbr_tex_count = 0U;
+static uint32_t s_pbr_tex_cap = 0U;
+static IDirect3DDevice8 *s_pbr_tex_device = NULL;
 
 static int ocem_pbr_cmp_binding(void const *a, void const *b)
 {
@@ -170,8 +192,31 @@ static int ocem_pbr_cmp_binding(void const *a, void const *b)
 	return 0;
 }
 
+static void ocem_pbr_dispose_textures(void)
+{
+	uint32_t i;
+	if (s_pbr_textures)
+	{
+		for (i = 0U; i < s_pbr_tex_count; i++)
+		{
+			if (s_pbr_textures[i].tex)
+			{
+				if (s_pbr_tex_device == global_d3d_device)
+					IDirect3DTexture8_Release(s_pbr_textures[i].tex);
+				s_pbr_textures[i].tex = NULL;
+			}
+		}
+		free(s_pbr_textures);
+		s_pbr_textures = NULL;
+	}
+	s_pbr_tex_count = 0U;
+	s_pbr_tex_cap = 0U;
+	s_pbr_tex_device = NULL;
+}
+
 void ocem_pbr_dispose(void)
 {
+	ocem_pbr_dispose_textures();
 	if (s_pbr_bindings)
 	{
 		free(s_pbr_bindings);
@@ -321,17 +366,27 @@ int ocem_pbr_apply_environment_lightmap(
 	real_rgb_color *in_out_primary_illum)
 {
 	struct ocem_pbr_eval const *ev = ocem_pbr_find_for_shader(shader_ptr);
+	real ao_scale;
+	real normal_relief;
+	real energy;
 
 	if (!ev)
 	{
 		return 0;
 	}
 
+	ao_scale = ocem_pbr_clamp(ev->ao_strength, 0.05f, 1.0f);
+	normal_relief = ocem_pbr_clamp(
+		0.85f + 0.15f * ocem_pbr_clamp(ev->normal_scale, 0.0f, 4.0f),
+		0.85f,
+		1.15f);
+	energy = ocem_pbr_clamp((1.0f - 0.85f * ev->metallic) * ao_scale * normal_relief, 0.05f, 1.0f);
+
 	if (in_out_material_color)
 	{
-		in_out_material_color->red = ocem_pbr_clamp(in_out_material_color->red * ev->base_tint[0] * ev->diffuse_energy, 0.0f, 1.0f);
-		in_out_material_color->green = ocem_pbr_clamp(in_out_material_color->green * ev->base_tint[1] * ev->diffuse_energy, 0.0f, 1.0f);
-		in_out_material_color->blue = ocem_pbr_clamp(in_out_material_color->blue * ev->base_tint[2] * ev->diffuse_energy, 0.0f, 1.0f);
+		in_out_material_color->red = ocem_pbr_clamp(in_out_material_color->red * ev->base_tint[0] * energy, 0.0f, 1.0f);
+		in_out_material_color->green = ocem_pbr_clamp(in_out_material_color->green * ev->base_tint[1] * energy, 0.0f, 1.0f);
+		in_out_material_color->blue = ocem_pbr_clamp(in_out_material_color->blue * ev->base_tint[2] * energy, 0.0f, 1.0f);
 	}
 	if (in_out_primary_illum && (ev->pbr_flags & OCEM_PBR_FLAG_HAS_EMISSIVE) != 0UL)
 	{
@@ -409,6 +464,167 @@ int ocem_pbr_apply_environment_reflection(
 		in_out_para_color->green = ocem_pbr_clamp(ev->f0_para[1], 0.0f, 1.0f);
 		in_out_para_color->blue = ocem_pbr_clamp(ev->f0_para[2], 0.0f, 1.0f);
 	}
+	return 1;
+}
+
+static uint32_t ocem_pbr_floor_pow2(uint32_t v)
+{
+	uint32_t p = 1U;
+	if (v == 0U)
+		return 1U;
+	while ((p << 1) != 0U && (p << 1) <= v)
+		p <<= 1;
+	return p;
+}
+
+static uint8_t *ocem_pbr_resample_bgra(
+	uint8_t const *src,
+	uint32_t sw,
+	uint32_t sh,
+	uint32_t dw,
+	uint32_t dh)
+{
+	uint8_t *dst;
+	uint32_t x, y;
+
+	dst = (uint8_t *)malloc((size_t)dw * (size_t)dh * 4U);
+	if (!dst)
+		return NULL;
+	for (y = 0U; y < dh; y++)
+	{
+		uint32_t sy = (uint32_t)(((uint64_t)y * (uint64_t)sh) / (uint64_t)dh);
+		for (x = 0U; x < dw; x++)
+		{
+			uint32_t sx = (uint32_t)(((uint64_t)x * (uint64_t)sw) / (uint64_t)dw);
+			uint8_t const *sp = src + ((size_t)sy * (size_t)sw + (size_t)sx) * 4U;
+			uint8_t *dp = dst + ((size_t)y * (size_t)dw + (size_t)x) * 4U;
+			dp[0] = sp[0];
+			dp[1] = sp[1];
+			dp[2] = sp[2];
+			dp[3] = sp[3];
+		}
+	}
+	return dst;
+}
+
+static IDirect3DTexture8 *ocem_pbr_get_or_create_texture(uint32_t page_id)
+{
+	uint32_t i;
+	struct ocem_pbr_tex_cache_entry *entry = NULL;
+	uint8_t *bgra = NULL;
+	uint32_t src_w = 0U, src_h = 0U;
+	uint32_t dst_w = 0U, dst_h = 0U;
+	int max_tex;
+	uint8_t *upload_buf = NULL;
+	int free_upload_via_ocem = 0;
+	IDirect3DTexture8 *tex = NULL;
+	D3DLOCKED_RECT locked_rect;
+
+	if (!global_d3d_device || !ocem_active_has_texture_page(page_id))
+		return NULL;
+
+	if (s_pbr_tex_device != global_d3d_device)
+	{
+		ocem_pbr_dispose_textures();
+		s_pbr_tex_device = global_d3d_device;
+	}
+
+	for (i = 0U; i < s_pbr_tex_count; i++)
+	{
+		if (s_pbr_textures[i].page_id == page_id)
+			return s_pbr_textures[i].failed ? NULL : s_pbr_textures[i].tex;
+	}
+
+	if (s_pbr_tex_count == s_pbr_tex_cap)
+	{
+		uint32_t new_cap = s_pbr_tex_cap ? s_pbr_tex_cap * 2U : 32U;
+		struct ocem_pbr_tex_cache_entry *grown = (struct ocem_pbr_tex_cache_entry *)realloc(
+			s_pbr_textures, (size_t)new_cap * sizeof(*grown));
+		if (!grown)
+			return NULL;
+		s_pbr_textures = grown;
+		s_pbr_tex_cap = new_cap;
+	}
+	entry = &s_pbr_textures[s_pbr_tex_count++];
+	entry->page_id = page_id;
+	entry->tex = NULL;
+	entry->failed = 1;
+
+	if (!ocem_active_decode_texture_page_bgra(page_id, &bgra, &src_w, &src_h) || !bgra || src_w == 0U || src_h == 0U)
+	{
+		if (bgra) ocem_free(bgra);
+		return NULL;
+	}
+
+	dst_w = ocem_pbr_floor_pow2(src_w);
+	dst_h = ocem_pbr_floor_pow2(src_h);
+	max_tex = ocem_config_max_texture_size();
+	if (max_tex > 0)
+	{
+		while ((dst_w > (uint32_t)max_tex || dst_h > (uint32_t)max_tex) && dst_w >= 8U && dst_h >= 8U)
+		{
+			dst_w >>= 1;
+			dst_h >>= 1;
+		}
+	}
+
+	if (dst_w == src_w && dst_h == src_h)
+	{
+		upload_buf = bgra;
+		free_upload_via_ocem = 1;
+	}
+	else
+	{
+		upload_buf = ocem_pbr_resample_bgra(bgra, src_w, src_h, dst_w, dst_h);
+		ocem_free(bgra);
+		if (!upload_buf)
+			return NULL;
+	}
+
+	if (IDirect3DDevice8_CreateTexture(
+			global_d3d_device, (UINT)dst_w, (UINT)dst_h, 1, 0,
+			D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex) >= 0 && tex)
+	{
+		memset(&locked_rect, 0, sizeof(locked_rect));
+		if (IDirect3DTexture8_LockRect(tex, 0, &locked_rect, NULL, 0) >= 0 && locked_rect.pBits)
+		{
+			rasterizer_xbox_bitmap_swizzle2d_long(locked_rect.pBits, upload_buf, (long)dst_w, (long)dst_h);
+			IDirect3DTexture8_UnlockRect(tex, 0);
+			entry->tex = tex;
+			entry->failed = 0;
+		}
+		else
+		{
+			IDirect3DTexture8_Release(tex);
+			tex = NULL;
+		}
+	}
+
+	if (free_upload_via_ocem)
+		ocem_free(upload_buf);
+	else
+		free(upload_buf);
+
+	return entry->tex;
+}
+
+int ocem_pbr_override_texture_stage(
+	void const *shader_ptr,
+	uint32_t pbr_tex_slot,
+	unsigned long d3d_stage)
+{
+	struct ocem_pbr_eval const *ev;
+	IDirect3DTexture8 *tex;
+
+	if (!global_d3d_device || pbr_tex_slot >= 8U)
+		return 0;
+	ev = ocem_pbr_find_for_shader(shader_ptr);
+	if (!ev || !ev->has_otex_slot[pbr_tex_slot])
+		return 0;
+	tex = ocem_pbr_get_or_create_texture(ev->otex_page_ids[pbr_tex_slot]);
+	if (!tex)
+		return 0;
+	IDirect3DDevice8_SetTexture(global_d3d_device, d3d_stage, (IDirect3DBaseTexture8 *)tex);
 	return 1;
 }
 

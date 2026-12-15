@@ -206,6 +206,7 @@ GAME_FLAGS = list(GAME_BASE_FLAGS)
 PLATFORM_FLAGS = [
     "-std=gnu11",
     "-DHALO_LINUX_PLATFORM_LAYER",
+    "-DXML_STATIC",
     *PLATFORM_WARNING_FLAGS,
     "-Wno-microsoft-enum-forward-reference",
     "-Wno-language-extension-token",

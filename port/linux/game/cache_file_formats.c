@@ -1049,6 +1049,21 @@ static uint32_t custom_edition_identity_tag_cache_limit(
 	return STOCK_CUSTOM_EDITION_TAG_CACHE_BYTES;
 }
 
+static uint32_t ocem_header_crc32(uint8_t const *buf, uint32_t len)
+{
+	uint32_t crc = 0xFFFFFFFFUL;
+	uint32_t i;
+
+	for (i = 0; i < len; i++)
+	{
+		uint32_t b;
+		crc ^= (uint32_t)buf[i];
+		for (b = 0; b < 8U; b++)
+			crc = (crc & 1UL) ? ((crc >> 1) ^ 0xEDB88320UL) : (crc >> 1);
+	}
+	return crc ^ 0xFFFFFFFFUL;
+}
+
 static enum cache_file_status custom_edition_header_verify(
 	uint8_t const *bytes,
 	struct cache_file_identity *identity)
@@ -1161,9 +1176,20 @@ static enum cache_file_status cache_header_identify(
 		uint32_t ocem_tag_cache = read_u32(bytes + OCEM_SUBHEADER_OFFSET + 40);
 		uint32_t ocem_max_bsp_tris = read_u32(bytes + OCEM_SUBHEADER_OFFSET + 48);
 		uint32_t ocem_max_bvh_tris = read_u32(bytes + OCEM_SUBHEADER_OFFSET + 52);
+		uint32_t ocem_total_lo = read_u32(bytes + OCEM_SUBHEADER_OFFSET + 32);
+		uint32_t ocem_total_hi = read_u32(bytes + OCEM_SUBHEADER_OFFSET + 36);
+		uint32_t ocem_hdr_crc32 = read_u32(bytes + OCEM_SUBHEADER_OFFSET + 88);
 
 		if (ocem_magic != OCEM_MAGIC || ocem_ver == 0U || ocem_ver > OCEM_FORMAT_VERSION_MAX)
 			return _cache_file_status_bad_signatures;
+		if (ocem_hdr_crc32 != 0U && ocem_header_crc32(bytes + OCEM_SUBHEADER_OFFSET, 0x58U) != ocem_hdr_crc32)
+			return _cache_file_status_bad_signatures;
+		if (ocem_total_hi != 0U || ocem_total_lo != 0U)
+		{
+			uint64_t expected_total = ((uint64_t)ocem_total_hi << 32) | (uint64_t)ocem_total_lo;
+			if (expected_total != identity->file_size)
+				return _cache_file_status_bad_file_length;
+		}
 		if (min_prof > (uint16_t)OCEM_BUILD_PROFILE ||
 			((feature_flags & OCEM_FLAG_TAG_EXT_SIM) != 0UL && !OCEM_ALLOW_TAG_EXT_SIM) ||
 			ocem_tag_cache > CUSTOM_EDITION_TAG_CACHE_BYTES ||
@@ -2043,7 +2069,7 @@ static enum cache_file_status structure_bsps_verify(
 	uint32_t address = read_u32(block + TAG_BLOCK_ADDRESS_OFFSET);
 	uint32_t tag_cache_bytes = state->report->tag_cache_bytes;
 	uint32_t checksum_offset = CACHE_FILE_HEADER_BYTES;
-	uint32_t block_offset;
+	uint32_t block_offset = 0;
 	int32_t bsp_index;
 
 	state->usable_bytes = tag_cache_bytes;

@@ -88,8 +88,13 @@ void forge_set_ocem_lobby_client(int active)
 
 int forge_network_version_plays(unsigned int theirs, int mcc)
 {
+#ifdef HALO_PORT_NETWORK_VERSION
+	unsigned int oldest = mcc ? (unsigned int)HALO_PORT_NETWORK_VERSION_OLDEST_MCC : (unsigned int)HALO_PORT_NETWORK_VERSION_OLDEST;
+	return theirs >= oldest && theirs <= (unsigned int)HALO_PORT_NETWORK_VERSION;
+#else
 	unsigned int oldest = mcc ? 44U : 43U;
-	return theirs >= oldest && theirs <= 44U;
+	return theirs >= oldest && theirs <= 45U;
+#endif
 }
 
 void forge_prespawn_prepare_map(char const *map_name)
@@ -141,6 +146,17 @@ int forge_server_get_edit_permission(void)
 void forge_server_set_edit_permission(int perm)
 {
 	(void)perm;
+}
+
+int openforge_monitor_mode_active(void)
+{
+	return 0;
+}
+
+void openforge_monitor_hud_render(short width, short height)
+{
+	(void)width;
+	(void)height;
 }
 
 #endif /* HALO_WINDOWS */

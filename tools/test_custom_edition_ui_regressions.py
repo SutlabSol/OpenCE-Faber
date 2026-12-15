@@ -192,9 +192,12 @@ struct widget_instance { long definition_tag_index; };
 struct network_game_server { int unused; } servers[2];
 struct game_variant { int value; };
 struct game_variant_options { int value; };
+struct network_game { struct { char name[64]; } map; struct game_variant variant; struct game_variant_options variant_options; };
+static struct network_game active_game = { { "custom_maps\\alpha" }, { 19 }, { 3 } };
 static struct network_game_server *server = &servers[0];
 static int ce = 1, mcc, running = 1, map_allowed = 1, profile_allowed = 1;
 static int map_changes, variant_changes, ended, selected, variant_value;
+static int override_maps, override_variants, ui_variants, ui_options;
 static const char *maps[2] = { "custom_maps\\alpha", "custom_maps\\beta" };
 static struct { short chosen; } map_list;
 static struct { short gametype_chosen, bank_count, gametype_count, bank[2]; long gametypes[2]; }
@@ -203,12 +206,15 @@ static int custom_edition_cache_tags_loaded(void) { return ce; }
 static int mcc_cache_tags_loaded(void) { return mcc; }
 static int pc_menu_tag(long index) { return index == 99; }
 static struct network_game_server *global_network_game_server_get(void) { return server; }
+static struct network_game *network_game_server_get_game(struct network_game_server *s) { (void)s; return &active_game; }
 static void map_list_update(struct widget_instance *list) {}
 static void gametype_list_update(struct widget_instance *list) {}
 static short ui_widget_port_multiplayer_maps(const char *const **names, short *last)
 { *names = maps; return 2; }
 static int game_engine_running(void) { return running; }
 static void game_engine_end_game(void) { ended++; }
+static void game_engine_override_map_name(const char *name) { assert(!strcmp(name, active_game.map.name)); override_maps++; }
+static void game_engine_override_game_variant(const struct game_variant *v) { assert(v->value == active_game.variant.value); override_variants++; }
 static int playlist_profile_get(long index, struct game_variant *variant)
 { variant->value = 42; return profile_allowed; }
 static int playlist_profile_get_options(long index, struct game_variant_options *options)
@@ -222,6 +228,8 @@ static int ui_widget_port_multiplayer_map_choose(short index)
 { if (!map_allowed) return 0; map_changes++; selected = index; return 1; }
 static int ui_widget_port_game_variant_set(struct game_variant *v, struct game_variant_options *o)
 { variant_changes++; variant_value = v->value; assert(o->value == 7); return 1; }
+static void player_ui_set_game_variant(const struct game_variant *v) { assert(v->value == active_game.variant.value); ui_variants++; }
+static void player_ui_set_game_variant_options(const struct game_variant_options *o) { assert(o->value == active_game.variant_options.value); ui_options++; }
 """
     code += read("port/linux/game/custom_edition_menu_session.inl")
     code += r"""
@@ -260,7 +268,10 @@ int main(void)
     assert(!pc_menu_new_game_apply());
     assert(pc_menu_map_stash(&list));
     assert(pc_menu_restart_game(&deleted));
+    assert(pc_menu_restart_game_pending(server));
+    assert(override_maps == 1 && override_variants == 1 && ui_variants == 1 && ui_options == 1);
     assert(pc_menu_new_game_apply());
+    assert(!pc_menu_restart_game_pending(server));
     assert(map_changes == 1 && variant_changes == 1); /* Restart discards draft. */
     profile_allowed = 1;
     assert(pc_menu_map_stash(&list));

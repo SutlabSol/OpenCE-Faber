@@ -24,6 +24,7 @@ Exercises:
 #include "ocem_bvh.h"
 #include "ocem_model.h"
 #include "ocem_tag_ext.h"
+#include "ocem_pbr.h"
 #include "ocem_cache.h"
 #include "cache_file_formats.h"
 #include "../third_party/opus/include/opus.h"
@@ -473,6 +474,7 @@ static int test_ocem_v2_codecs(void)
 	uint16_t dec_i[6];
 	struct ocem_ext_shader_pbr pbr_in;
 	struct ocem_ext_shader_pbr pbr_out;
+	struct ocem_pbr_eval pbr_ev;
 	uint8_t pbr_payload[108];
 	uint8_t rig_payload[40 + 8 + 6 + 8 + 8];
 	struct ocem_tag_ext_build_record recs[3];
@@ -560,12 +562,39 @@ static int test_ocem_v2_codecs(void)
 
 	/* 2. OEXT pack/unpack + SHADER_PBR + MODEL_RIG + GAMEPLAY_SIM gate */
 	memset(&pbr_in, 0, sizeof(pbr_in));
-	pbr_in.pbr_flags = 0x15U;
+	pbr_in.pbr_flags =
+		OCEM_PBR_FLAG_ENABLED |
+		OCEM_PBR_FLAG_HAS_BASE_COLOR |
+		OCEM_PBR_FLAG_HAS_EMISSIVE |
+		OCEM_PBR_FLAG_HAS_ORM_FACTORS |
+		OCEM_PBR_FLAG_ALPHA_CUTOFF |
+		OCEM_PBR_FLAG_SPECULAR_COLOR |
+		OCEM_PBR_FLAG_HAS_LIGHTMAP;
 	pbr_in.channel_layout = 2U;
-	pbr_in.otex_page_ids[0] = 10U;
-	pbr_in.otex_page_ids[1] = 11U;
-	pbr_in.scalars[0] = 0.85f;
-	pbr_in.scalars[16] = 1.5f;
+	pbr_in.otex_page_ids[OCEM_PBR_TEX_ALBEDO] = 10U;
+	pbr_in.otex_page_ids[OCEM_PBR_TEX_NORMAL] = 11U;
+	pbr_in.otex_page_ids[OCEM_PBR_TEX_ORM] = 22U;
+	pbr_in.otex_page_ids[OCEM_PBR_TEX_EMISSIVE] = 33U;
+	pbr_in.otex_page_ids[OCEM_PBR_TEX_DETAIL] = 44U;
+	pbr_in.otex_page_ids[OCEM_PBR_TEX_SPECULAR] = 55U;
+	pbr_in.otex_page_ids[OCEM_PBR_TEX_LIGHTMAP] = 66U;
+	pbr_in.scalars[OCEM_PBR_SCALAR_ROUGHNESS] = 0.85f;
+	pbr_in.scalars[OCEM_PBR_SCALAR_METALLIC] = 0.25f;
+	pbr_in.scalars[OCEM_PBR_SCALAR_AO_STRENGTH] = 0.90f;
+	pbr_in.scalars[OCEM_PBR_SCALAR_NORMAL_SCALE] = 1.25f;
+	pbr_in.scalars[OCEM_PBR_SCALAR_BASE_R] = 0.80f;
+	pbr_in.scalars[OCEM_PBR_SCALAR_BASE_G] = 0.70f;
+	pbr_in.scalars[OCEM_PBR_SCALAR_BASE_B] = 0.60f;
+	pbr_in.scalars[OCEM_PBR_SCALAR_BASE_A] = 0.95f;
+	pbr_in.scalars[OCEM_PBR_SCALAR_EMISSIVE_R] = 0.40f;
+	pbr_in.scalars[OCEM_PBR_SCALAR_EMISSIVE_G] = 0.20f;
+	pbr_in.scalars[OCEM_PBR_SCALAR_EMISSIVE_B] = 0.10f;
+	pbr_in.scalars[OCEM_PBR_SCALAR_EMISSIVE_INT] = 1.50f;
+	pbr_in.scalars[OCEM_PBR_SCALAR_ALPHA_CUTOFF] = 0.50f;
+	pbr_in.scalars[OCEM_PBR_SCALAR_SPEC_R] = 0.90f;
+	pbr_in.scalars[OCEM_PBR_SCALAR_SPEC_G] = 0.85f;
+	pbr_in.scalars[OCEM_PBR_SCALAR_SPEC_B] = 0.75f;
+	pbr_in.scalars[OCEM_PBR_SCALAR_SPEC_STRENGTH] = 1.5f;
 	if (!ocem_tag_ext_write_shader_pbr(&pbr_in, pbr_payload))
 		return 0;
 
@@ -603,9 +632,47 @@ static int test_ocem_v2_codecs(void)
 
 	rec = ocem_tag_ext_find(&ext_tbl, 9U, OCEM_EXT_TYPE_SHADER_PBR);
 	if (!rec || !ocem_tag_ext_read_shader_pbr(&ext_tbl, rec, &pbr_out) ||
-		pbr_out.pbr_flags != 0x15U || pbr_out.otex_page_ids[1] != 11U ||
-		fabs((double)(pbr_out.scalars[0] - 0.85f)) > 1e-6)
+		pbr_out.pbr_flags != pbr_in.pbr_flags ||
+		(pbr_out.pbr_flags & OCEM_PBR_FLAG_HAS_LIGHTMAP) == 0UL ||
+		pbr_out.otex_page_ids[OCEM_PBR_TEX_ALBEDO] != 10U ||
+		pbr_out.otex_page_ids[OCEM_PBR_TEX_NORMAL] != 11U ||
+		pbr_out.otex_page_ids[OCEM_PBR_TEX_ORM] != 22U ||
+		pbr_out.otex_page_ids[OCEM_PBR_TEX_EMISSIVE] != 33U ||
+		pbr_out.otex_page_ids[OCEM_PBR_TEX_DETAIL] != 44U ||
+		pbr_out.otex_page_ids[OCEM_PBR_TEX_SPECULAR] != 55U ||
+		pbr_out.otex_page_ids[OCEM_PBR_TEX_LIGHTMAP] != 66U ||
+		pbr_out.otex_page_ids[7] != 0U)
 	{
+		ocem_tag_ext_free(&ext_tbl);
+		return 0;
+	}
+	for (k = 0U; k < 17U; k++)
+	{
+		if (fabs((double)(pbr_out.scalars[k] - pbr_in.scalars[k])) > 1e-6)
+		{
+			fprintf(stderr, "SHADER_PBR scalar[%u] round-trip mismatch: got=%f exp=%f\n",
+				(unsigned)k, pbr_out.scalars[k], pbr_in.scalars[k]);
+			ocem_tag_ext_free(&ext_tbl);
+			return 0;
+		}
+	}
+	ocem_pbr_evaluate(&pbr_out, &pbr_ev);
+	if (!pbr_ev.active ||
+		!pbr_ev.has_otex_slot[OCEM_PBR_TEX_LIGHTMAP] ||
+		pbr_ev.otex_page_ids[OCEM_PBR_TEX_LIGHTMAP] != 66U ||
+		pbr_ev.has_otex_slot[7] ||
+		fabs((double)(pbr_ev.ao_strength - 0.90f)) > 1e-6 ||
+		fabs((double)(pbr_ev.normal_scale - 1.25f)) > 1e-6)
+	{
+		fprintf(stderr, "SHADER_PBR evaluate lightmap/scalar mismatch\n");
+		ocem_tag_ext_free(&ext_tbl);
+		return 0;
+	}
+	pbr_out.otex_page_ids[OCEM_PBR_TEX_LIGHTMAP] = 0U;
+	ocem_pbr_evaluate(&pbr_out, &pbr_ev);
+	if (pbr_ev.has_otex_slot[OCEM_PBR_TEX_LIGHTMAP])
+	{
+		fprintf(stderr, "SHADER_PBR zero lightmap slot fallback failed\n");
 		ocem_tag_ext_free(&ext_tbl);
 		return 0;
 	}
@@ -663,6 +730,98 @@ static int test_ocem_v2_codecs(void)
 		fprintf(stderr, "OCEM v2 SIM header gate failed: got=%d exp=%d\n",
 			probe_rc, OCEM_ALLOW_TAG_EXT_SIM ? 1 : -2);
 		return 0;
+	}
+
+	/* Subheader header_crc32, total_file_bytes, streaming BLAKE2b & OMSH HI_RES_LM_UV checks */
+	{
+		struct ocem_sub_header sub_crc;
+		uint8_t sub_bytes[OCEM_SUBHEADER_BYTES];
+		uint32_t computed_crc;
+		uint8_t s_payload[64];
+		uint8_t h_one[32], h_str[32];
+		ocem_blake2b_stream *bst;
+		uint8_t omsh24[180];
+		struct ocem_bsp_mesh hmesh;
+		uint32_t k;
+
+		memset(&sub_crc, 0, sizeof(sub_crc));
+		sub_crc.magic = OCEM_MAGIC;
+		sub_crc.format_version = 2U;
+		sub_crc.min_profile = 0U;
+		sub_crc.feature_flags = OCEM_FLAG_TAG_EXT;
+		sub_crc.toc_entry_count = 1U;
+		sub_crc.toc_offset = 0x800ULL;
+		sub_crc.toc_bytes = OCEM_TOC_ENTRY_BYTES;
+		sub_crc.total_file_bytes = 0x900ULL;
+		sub_crc.tag_cache_bytes = 0x100000U;
+		ocem_sub_header_serialize(&sub_crc, sub_bytes);
+		computed_crc = ocem_crc32_update(ocem_crc32_update(0U, NULL, 0U), sub_bytes, 0x58U);
+		ocem_w32(sub_bytes + 88, computed_crc);
+		memcpy(hdr2 + OCEM_SUBHEADER_OFFSET, sub_bytes, OCEM_SUBHEADER_BYTES);
+
+		if (ocem_probe_header(hdr2, 0x900ULL, NULL, NULL) != 1)
+		{
+			fprintf(stderr, "Valid header_crc32 probe failed\n");
+			return 0;
+		}
+		if (ocem_probe_header(hdr2, 0x880ULL, NULL, NULL) != -1)
+		{
+			fprintf(stderr, "Truncated total_file_bytes was not rejected\n");
+			return 0;
+		}
+		hdr2[OCEM_SUBHEADER_OFFSET + 88] ^= 0x01U;
+		if (ocem_probe_header(hdr2, 0x900ULL, NULL, NULL) != -1)
+		{
+			fprintf(stderr, "Corrupted header_crc32 was not rejected\n");
+			return 0;
+		}
+
+		for (k = 0U; k < sizeof(s_payload); k++)
+			s_payload[k] = (uint8_t)(k * 7U + 3U);
+		ocem_blake2b_256(s_payload, sizeof(s_payload), h_one);
+		bst = ocem_blake2b_stream_new();
+		if (!bst)
+			return 0;
+		ocem_blake2b_stream_update(bst, s_payload, 19U);
+		ocem_blake2b_stream_update(bst, s_payload + 19U, sizeof(s_payload) - 19U);
+		ocem_blake2b_stream_final(bst, h_str);
+		if (memcmp(h_one, h_str, 32) != 0)
+		{
+			fprintf(stderr, "Streaming BLAKE2b mismatch\n");
+			return 0;
+		}
+
+		memset(omsh24, 0, sizeof(omsh24));
+		ocem_w32(omsh24 + 0, OCEM_MESH_CHUNK_MAGIC);
+		ocem_w32(omsh24 + 4, 1U);
+		ocem_w32(omsh24 + 8, 1U);
+		ocem_w32(omsh24 + 12, OCEM_FLAG_HI_RES_LM_UV);
+		ocem_wf32(omsh24 + 24 + 12, 1.0f);
+		ocem_wf32(omsh24 + 24 + 16, 1.0f);
+		ocem_wf32(omsh24 + 24 + 20, 1.0f);
+		ocem_wf32(omsh24 + 24 + 32, 1.0f);
+		ocem_wf32(omsh24 + 24 + 36, 1.0f);
+		ocem_w32(omsh24 + 24 + 44, 3U); /* vertex_count */
+		ocem_w32(omsh24 + 24 + 48, 3U); /* lod0 index_count */
+		ocem_w32(omsh24 + 24 + 60, 100U); /* v_off */
+		ocem_w32(omsh24 + 24 + 64, 72U);  /* v_bytes = 3 * 24 */
+		ocem_w32(omsh24 + 24 + 68, 172U); /* i_off */
+		ocem_w32(omsh24 + 24 + 72, 3U);   /* i_bytes */
+		ocem_w16(omsh24 + 100 + 18, (uint16_t)12345);
+		ocem_w16(omsh24 + 100 + 20, (uint16_t)(-23456));
+		if (!ocem_mesh_unpack_bsp(omsh24, 175U, &hmesh))
+		{
+			fprintf(stderr, "HI_RES_LM_UV OMSH unpack failed\n");
+			return 0;
+		}
+		if (hmesh.chunks[0].lm_vertices[0].u != 12345 || hmesh.chunks[0].lm_vertices[0].v != -23456)
+		{
+			fprintf(stderr, "HI_RES_LM_UV values wrong: (%d, %d)\n",
+				(int)hmesh.chunks[0].lm_vertices[0].u, (int)hmesh.chunks[0].lm_vertices[0].v);
+			ocem_bsp_mesh_dispose(&hmesh);
+			return 0;
+		}
+		ocem_bsp_mesh_dispose(&hmesh);
 	}
 
 	printf("OCEM V2 CODEC SELF-TEST OK (profile=%s, allow_sim=%d)\n",

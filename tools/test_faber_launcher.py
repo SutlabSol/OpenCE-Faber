@@ -21,7 +21,7 @@ def test_direct_boot_without_three_card_launchpad():
     cfg_c = _read("port/linux/src/port_config.c")
 
     assert "lp_active = _launchpad_title_opence;" in mode_c
-    assert "lp_at_screen = FALSE;" in mode_c
+    assert "return FALSE;" in mode_c
     assert "HALO_EXTERNAL_LAUNCHPAD" in mode_c
     assert '"faberce"' in cfg_c
     assert "display.startup_screen" in cfg_c
@@ -51,7 +51,7 @@ def test_launcher_modules_and_version_isolation_present():
     eng_h = _read("port/forge/include/forge_engine.h")
     net_h = _read("port/linux/game/network_distributed.h")
 
-    assert '#define FORGE_VERSION_STRING "3.11.0"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.14.4"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     for rel in (

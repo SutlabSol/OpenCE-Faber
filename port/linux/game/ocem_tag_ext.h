@@ -59,6 +59,7 @@ struct ocem_ext_shader_pbr
 #define OCEM_PBR_FLAG_HAS_ORM_FACTORS  (1UL << 3)
 #define OCEM_PBR_FLAG_ALPHA_CUTOFF     (1UL << 4)
 #define OCEM_PBR_FLAG_SPECULAR_COLOR   (1UL << 5)
+#define OCEM_PBR_FLAG_HAS_LIGHTMAP     (1UL << 6)
 
 /* SHADER_PBR otex_page_ids[] texture slots */
 #define OCEM_PBR_TEX_ALBEDO            0U
@@ -67,6 +68,7 @@ struct ocem_ext_shader_pbr
 #define OCEM_PBR_TEX_EMISSIVE          3U
 #define OCEM_PBR_TEX_DETAIL            4U
 #define OCEM_PBR_TEX_SPECULAR          5U
+#define OCEM_PBR_TEX_LIGHTMAP          6U
 
 /* SHADER_PBR scalars[] parameter slots */
 #define OCEM_PBR_SCALAR_ROUGHNESS      0U

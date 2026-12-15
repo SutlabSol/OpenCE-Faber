@@ -18,7 +18,7 @@ def _png_dims(path: Path) -> tuple[int, int]:
 
 def test_provenance_manifest_valid() -> None:
     prov = json.loads((ROOT / "ASSET_PROVENANCE.json").read_text(encoding="utf-8"))
-    assert prov["version"] == "3.11.0"
+    assert prov["version"] == "3.14.4"
     assert len(prov["assets"]) >= 7
 
 
@@ -84,17 +84,41 @@ def test_medals_skulls_and_procedural_sounds() -> None:
         assert raw[:4] == b"RIFF" and raw[8:12] == b"WAVE", f"Invalid WAV: {wav}"
 
 
-def test_procedural_markers_synced_and_compact() -> None:
-    for d in (
-        ROOT / "Faber_data/cached_tags/markers",
-        ROOT / "port/forge/assets/cached_tags/markers",
-    ):
+def test_custom_markers_synced_and_valid() -> None:
+    expected_sizes = {
+        "player_spawn.ftag": 86424,
+        "spawn_marker.ftag": 86424,
+        "firefight_spawn.ftag": 86424,
+        "teleporter_origin.ftag": 91672,
+        "teleporter_marker.ftag": 91672,
+        "teleporter_destination.ftag": 91672,
+        "teleporter_shield.ftag": 91672,
+        "race_marker.ftag": 572072,
+        "race_flag.ftag": 572072,
+        "oddball_marker.ftag": 760594,
+        "oddball_skull.ftag": 760594,
+        "ctf_flag_marker.ftag": 101168,
+        "ctf_flag_pole.ftag": 101168,
+        "koth_marker.ftag": 1307168,
+        "hill_marker.ftag": 1307168,
+        "koth_beam.ftag": 1576,
+        "spawn_arrow.ftag": 1576,
+    }
+    d_faber = ROOT / "Faber_data/cached_tags/markers"
+    d_forge = ROOT / "port/forge/assets/cached_tags/markers"
+    for d in (d_faber, d_forge):
         files = sorted(d.glob("*.ftag"))
         assert len(files) == 17, f"Expected 17 markers in {d}, got {len(files)}"
         for f in files:
             raw = f.read_bytes()
             assert raw[:4] == b"FTAG", f"Missing FTAG header in {f}"
-            assert f.stat().st_size < 65536, f"Suspicious oversized .ftag (not procedural?): {f}"
+            assert f.name in expected_sizes, f"Unexpected marker file {f.name}"
+            assert len(raw) == expected_sizes[f.name], (
+                f"{f} size mismatch: expected custom marker ({expected_sizes[f.name]}), got {len(raw)}"
+            )
+            assert raw == (d_faber / f.name).read_bytes(), f"Marker mismatch between Faber_data and port/forge/assets: {f.name}"
+    rt_c = (ROOT / "port/forge/src/forge_runtime_tags.c").read_text(encoding="utf-8", errors="ignore")
+    assert "is_legacy_procedural_marker_size(" in rt_c
 
 
 def test_faber_logo_main_menu_only_guard() -> None:

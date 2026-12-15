@@ -41,7 +41,7 @@ typedef struct { real i, j, k; } real_vector3d;
 
 /* data arrays (memory/data.h) of a fixed capacity */
 struct datum_header { short identifier; };
-struct data_array { const char *name; long maximum_count, size, count; short next_identifier; unsigned char *data; };
+struct data_array { const char *name; long maximum_count, size, count; boolean valid; short next_identifier; unsigned char *data; };
 
 static struct data_array *game_state_data_new(const char *name, long maximum_count, long size)
 {
@@ -50,6 +50,7 @@ static struct data_array *game_state_data_new(const char *name, long maximum_cou
 	array->name = name;
 	array->maximum_count = maximum_count;
 	array->size = size;
+	array->valid = TRUE;
 	array->next_identifier = 0x1000;
 	array->data = calloc((size_t)maximum_count, (size_t)size);
 	return array;

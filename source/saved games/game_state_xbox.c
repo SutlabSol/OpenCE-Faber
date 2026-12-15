@@ -146,7 +146,8 @@ static void game_state_header_terminate(
 	void *header,
 	long header_size);
 static HANDLE game_state_open_persistent_storage(
-	const char *directory);
+	const char *directory,
+	boolean writing);
 static void game_state_writer_wait(
 	void);
 static boolean game_state_writer_ready(
@@ -581,7 +582,8 @@ static void delete_persistent_storage(
 }
 
 static HANDLE game_state_open_persistent_storage(
-	const char *directory)
+	const char *directory,
+	boolean writing)
 {
 	char path[256];
 	byte zeroes[16*1024];
@@ -600,6 +602,21 @@ static HANDLE game_state_open_persistent_storage(
 			game_state_get_persistent_storage_path(path);
 		}
 		strcat(path, "savegame.bin");
+
+		/* port: the Load Game list asks about every profile. Only creating
+		a profile or saving over a checkpoint may resize another build's save. */
+		if (!writing)
+		{
+			unsigned long high;
+
+			file = CreateFileA(path, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+			if (file != INVALID_HANDLE_VALUE && (GetFileSize(file, &high) != GAME_STATE_FILE_SIZE || high))
+			{
+				CloseHandle(file);
+				return INVALID_HANDLE_VALUE;
+			}
+			return file;
+		}
 
 		file = CreateFileA(path, GENERIC_READ|GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, 0,
 			NULL);
@@ -672,7 +689,7 @@ boolean game_state_read_header_from_persistent_storage(
 	long read_size;
 	boolean result;
 
-	file = game_state_open_persistent_storage(NULL);
+	file = game_state_open_persistent_storage(NULL, FALSE);
 	result = FALSE;
 	if (corrupted)
 		*corrupted = FALSE;
@@ -691,7 +708,6 @@ boolean game_state_read_header_from_persistent_storage(
 				csprintf(temporary,
 					"couldn't read header from persistent storage (#%d)",
 					GetLastError()));
-			delete_persistent_storage();
 		}
 		else
 		{
@@ -743,7 +759,7 @@ void game_state_write_to_persistent_storage(
 	unsigned long checksum;
 	unsigned long bytes_written;
 
-	file = game_state_open_persistent_storage(NULL);
+	file = game_state_open_persistent_storage(NULL, TRUE);
 	if (file != INVALID_HANDLE_VALUE)
 	{
 		*header_checksum = 0;
@@ -790,7 +806,7 @@ void game_state_read_from_persistent_storage(
 	HANDLE file;
 	unsigned long bytes_read;
 
-	file = game_state_open_persistent_storage(NULL);
+	file = game_state_open_persistent_storage(NULL, FALSE);
 	if (file != INVALID_HANDLE_VALUE)
 	{
 		/* port: read beside the game state, and taken once checked */
@@ -808,7 +824,7 @@ void game_state_read_from_persistent_storage(
 				FALSE,
 				csprintf(temporary, "failed to read from persistent storage (#%d)",
 					GetLastError()));
-			delete_persistent_storage();
+			/* port: a failed read leaves the save in place */
 		}
 		(void)buffer;
 		free(image);
@@ -823,7 +839,7 @@ void game_state_create_persistent_storage(
 {
 	HANDLE handle;
 
-	handle = game_state_open_persistent_storage(path);
+	handle = game_state_open_persistent_storage(path, TRUE);
 	if (handle != INVALID_HANDLE_VALUE)
 		CloseHandle(handle);
 

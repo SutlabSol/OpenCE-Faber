@@ -839,7 +839,7 @@ static void discover_map_spawn_points(void)
 	if (!scen)
 		return;
 
-	/* 1. AI encounter squad starting locations */
+	/* AI encounter squad starting locations */
 	for (i = 0; i < scen->ai_encounters.count && g_spawn_point_count < MAX_SPAWN_POINTS; i++)
 	{
 		struct encounter_definition *enc = TAG_BLOCK_GET_ELEMENT(
@@ -865,7 +865,7 @@ static void discover_map_spawn_points(void)
 		}
 	}
 
-	/* 2. Scenario player starting locations */
+	/* Scenario player starting locations */
 	for (i = 0; i < scen->players.count && g_spawn_point_count < MAX_SPAWN_POINTS; i++)
 	{
 		struct player_starting_location *loc = TAG_BLOCK_GET_ELEMENT(
@@ -874,7 +874,7 @@ static void discover_map_spawn_points(void)
 			add_spawn_point(&loc->position, loc->facing);
 	}
 
-	/* 3. Scenario netgame flags & equipment points (excluding custom Firefight Spawn markers) */
+	/* Scenario netgame flags & equipment points (excluding Firefight Spawn markers) */
 	for (i = 0; i < scen->netgame_flags.count && g_spawn_point_count < MAX_SPAWN_POINTS; i++)
 	{
 		struct scenario_netgame_flag *flag = TAG_BLOCK_GET_ELEMENT(
@@ -1162,6 +1162,8 @@ void firefight_spawner_dispose_map(void)
 	short i;
 	g_roster_count = 0;
 	g_spawn_point_count = 0;
+	for (i = 0; i < MAX_FRIENDLY_UNITS; i++)
+		g_friendly_units[i] = NONE;
 	g_friendly_unit_count = 0;
 	g_queued_reinforcement_enemies = 0;
 	ff_state.enemies_queued = 0;
@@ -2127,7 +2129,7 @@ static long pick_variant_for_subtype(
 	if (wave_faction == _firefight_faction_grunts)
 		target_subtype = _ff_sub_grunt;
 
-	/* 1. Exact subtype match among enabled faction units */
+	/* Exact subtype match among enabled faction units */
 	for (i = 0; i < g_roster_count; i++)
 	{
 		struct firefight_roster_entry const *e = &g_roster[i];
@@ -2152,7 +2154,7 @@ static long pick_variant_for_subtype(
 		return g_roster[idx].variant_tag_index;
 	}
 
-	/* 2. Covenant Elite fallback when a map only has standard minor/major Elite tags loaded */
+	/* Covenant Elite fallback when only standard minor/major Elite tags are loaded */
 	if (target_subtype == _ff_sub_elite_stealth ||
 		target_subtype == _ff_sub_elite_zealot ||
 		target_subtype == _ff_sub_elite_major ||
@@ -2179,7 +2181,7 @@ static long pick_variant_for_subtype(
 		}
 	}
 
-	/* 3. Non-Covenant faction or missing unit tag fallback by matching tier (never upgrading fodder/infantry to boss) */
+	/* Tier-matched fallback when faction/subtype tag is unavailable (never promote fodder to boss) */
 	{
 		byte desired_tier = _ff_tier_infantry;
 		if (target_subtype == _ff_sub_grunt)
@@ -4106,7 +4108,7 @@ void firefight_update_dropships_and_vehicles(void)
 
 		if (elapsed < 90)
 		{
-			/* Phase 1 — Approach (0 .. 90 ticks / 3 seconds): cubic ease-out trajectory to hover_pos */
+			/* Approach (0..90 ticks): cubic ease-out trajectory to hover_pos */
 			real t = PIN((real)elapsed / 90.0f, 0.0f, 1.0f);
 			real inv = 1.0f - t;
 			real ease = 1.0f - (inv * inv * inv);
@@ -4130,7 +4132,7 @@ void firefight_update_dropships_and_vehicles(void)
 		}
 		else if (elapsed < 150)
 		{
-			/* Phase 2 — Hover & Squad/Vehicle Unload (90 .. 150 ticks / 2 seconds) */
+			/* Hover & squad/vehicle unload (90..150 ticks) */
 			pos = ff_state.active_dropship.hover_position;
 			pos.z += 0.08f * (real)sin((double)(elapsed - 90) * 0.15);
 			normalize3d(&forward);
@@ -4194,7 +4196,7 @@ void firefight_update_dropships_and_vehicles(void)
 		}
 		else
 		{
-			/* Phase 3 — Departure & Cleanup (150 .. 240 ticks / 3 seconds): accelerate along exit vector */
+			/* Departure & cleanup (150..240 ticks): accelerate along exit vector */
 			real t = PIN((real)(elapsed - 150) / 90.0f, 0.0f, 1.0f);
 			real ease = t * t * (3.0f - 2.0f * t);
 			real climb_pitch = 0.20f * t;

@@ -1970,7 +1970,7 @@ static void download_piece_had(
 	for (index = 0; index < MAXIMUM_CONNECTIONS; index++)
 	{
 		struct connection *connection = &globals->connections[index];
-		short connection_file;
+		short connection_file = 0;
 
 		if (!connection->used || connection->state != _connection_open || !connection->hello_heard)
 			continue;
@@ -2323,7 +2323,7 @@ static void connection_ask(
 		frame_room(connection, 5))
 	{
 		struct request *request;
-		short connection_file;
+		short connection_file = 0;
 		long piece = NONE;
 		short again;
 

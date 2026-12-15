@@ -73,6 +73,7 @@ static boolean s_bone_map_built[2] = { FALSE, FALSE };
 /* Active visor shader override state (purely visual, frame-local during a Spartan render_model call) */
 static short s_active_visor_style = 0;
 static void const *s_active_visor_shader = NULL;
+static long s_cached_visor_scenario = NONE;
 static long s_cached_visor_model = NONE;
 static void const *s_cached_visor_shader = NULL;
 static boolean s_visor_shader_probed = FALSE;
@@ -436,6 +437,7 @@ void faber_armor_on_map_load(void)
 	s_bone_map_built[1] = FALSE;
 	s_active_visor_style = 0;
 	s_active_visor_shader = NULL;
+	s_cached_visor_scenario = NONE;
 	s_cached_visor_model = NONE;
 	s_cached_visor_shader = NULL;
 	s_visor_shader_probed = FALSE;
@@ -642,6 +644,11 @@ void faber_armor_load_profile_line(char const *line)
 	int rp[8] = { 0 };
 	if (!line || strncmp(line, "ARMOR:", 6) != 0)
 		return;
+	if (!s_armor_initialized)
+	{
+		reset_loadout_defaults(&s_profile_loadout);
+		s_armor_initialized = TRUE;
+	}
 	if (sscanf(line + 6, "%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d",
 			&sp, &ep, &spp, &pc, &sc, &vc,
 			&rp[0], &rp[1], &rp[2], &rp[3], &rp[4], &rp[5], &rp[6], &rp[7]) >= 6)
@@ -664,9 +671,21 @@ void faber_armor_load_profile_line(char const *line)
 	}
 }
 
+static size_t append_clamped(size_t pos, size_t cap, int written)
+{
+	if (written <= 0 || pos >= cap)
+		return (pos < cap) ? pos : (cap > 0 ? cap - 1 : 0);
+	if ((size_t)written >= cap - pos)
+		return cap - 1;
+	return pos + (size_t)written;
+}
+
 size_t faber_armor_append_profile_line(char *buf, size_t pos, size_t cap)
 {
-	pos += (size_t)snprintf(
+	int n;
+	if (!buf || pos >= cap)
+		return pos;
+	n = snprintf(
 		buf + pos,
 		cap - pos,
 		"ARMOR:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d\n",
@@ -684,14 +703,16 @@ size_t faber_armor_append_profile_line(char *buf, size_t pos, size_t cap)
 		(int)s_profile_loadout.region_perms[5],
 		(int)s_profile_loadout.region_perms[6],
 		(int)s_profile_loadout.region_perms[7]);
+	pos = append_clamped(pos, cap, n);
 	if (pos + 40 < cap)
 	{
-		pos += (size_t)snprintf(
+		n = snprintf(
 			buf + pos,
 			cap - pos,
 			"VISOR_STYLE:%d\nFX_ID:%d\n",
 			(int)PIN(s_profile_loadout.visor_style, 0, FABER_VISOR_STYLE_COUNT - 1),
 			(int)PIN(s_profile_loadout.armor_fx, 0, FABER_ARMOR_FX_COUNT - 1));
+		pos = append_clamped(pos, cap, n);
 	}
 	return pos;
 }
@@ -699,7 +720,10 @@ size_t faber_armor_append_profile_line(char *buf, size_t pos, size_t cap)
 size_t faber_armor_append_json(struct faber_armor_loadout const *lo, char *buf, size_t pos, size_t cap)
 {
 	struct faber_armor_loadout const *a = lo ? lo : &s_profile_loadout;
-	return pos + (size_t)snprintf(
+	int n;
+	if (!buf || pos >= cap)
+		return pos;
+	n = snprintf(
 		buf + pos,
 		cap - pos,
 		"  \"armor_loadout\": {\n"
@@ -721,6 +745,7 @@ size_t faber_armor_append_json(struct faber_armor_loadout const *lo, char *buf, 
 		(int)a->region_perms[2], (int)a->region_perms[3],
 		(int)a->region_perms[4], (int)a->region_perms[5],
 		(int)a->region_perms[6], (int)a->region_perms[7]);
+	return append_clamped(pos, cap, n);
 }
 
 /* ---------- Remote peer cosmetics cache */
@@ -1062,6 +1087,13 @@ static void const *find_visor_shader_for_model(long model_tag_index)
 
 	if (model_tag_index == NONE)
 		return NULL;
+	if (s_cached_visor_scenario != global_scenario_index)
+	{
+		s_cached_visor_scenario = global_scenario_index;
+		s_visor_shader_probed = FALSE;
+		s_cached_visor_model = NONE;
+		s_cached_visor_shader = NULL;
+	}
 	if (s_visor_shader_probed && s_cached_visor_model == model_tag_index)
 		return s_cached_visor_shader;
 

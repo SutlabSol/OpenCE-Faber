@@ -141,9 +141,7 @@ static void pack_log_msg(char const *fmt, ...)
 
 #endif /* FORGE_XBOX_PACK_TEST_STANDALONE */
 
-/* =========================================================================
- * PLATFORM 64-BIT SEEK / DIRECTORY / ZLIB HELPERS
- * ========================================================================= */
+/* ---------- platform seek, directory, and zlib helpers */
 
 static int pack_zlib_compress_fast(
 	uint8_t *dest,
@@ -206,9 +204,7 @@ static void pack_ensure_dirs(void)
 #endif
 }
 
-/* =========================================================================
- * HASHING (FNV-1a-64 + C89 SHA-256)
- * ========================================================================= */
+/* ---------- hashing (FNV-1a-64 and SHA-256) */
 
 static uint64_t pack_fnv1a_64(uint8_t const *data, size_t len)
 {
@@ -376,9 +372,7 @@ static void pack_sha256_bytes(uint8_t const *in, size_t len, uint8_t out_hash[32
 	}
 }
 
-/* =========================================================================
- * GROWABLE MINI-BUFFER & BUILDER TABLES
- * ========================================================================= */
+/* ---------- growable mini-buffer and builder tables */
 
 struct pack_mini_buf
 {
@@ -726,9 +720,7 @@ static uint32_t builder_add_blob(
 	return id;
 }
 
-/* =========================================================================
- * MAP PASS 1 & PASS 2 HELPERS
- * ========================================================================= */
+/* ---------- map pass helpers */
 
 struct builder_map_ctx
 {
@@ -1373,9 +1365,7 @@ static void pack_dedup_snd_blobs(
 	}
 }
 
-/* =========================================================================
- * PUBLIC BUILDER API
- * ========================================================================= */
+/* ---------- public builder interface */
 
 struct forge_xbox_pack_builder *forge_xbox_pack_builder_begin(void)
 {
@@ -1705,9 +1695,7 @@ int forge_xbox_pack_builder_finish_and_commit(struct forge_xbox_pack_builder *b)
 	return 1;
 }
 
-/* =========================================================================
- * READER IMPLEMENTATION (RAM HASH INDEX + PERSISTENT BINARY STREAM)
- * ========================================================================= */
+/* ---------- reader implementation */
 
 static struct
 {
@@ -2109,9 +2097,7 @@ int forge_xbox_pack_read_blob(uint32_t blob_id, uint8_t **out_buf, uint32_t *out
 	return 1;
 }
 
-/* =========================================================================
- * MAINTENANCE & LEGACY XBOX_CACHE CLEANUP
- * ========================================================================= */
+/* ---------- maintenance and legacy cache cleanup */
 
 void forge_xbox_pack_delete_files(void)
 {

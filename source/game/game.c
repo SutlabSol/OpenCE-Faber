@@ -409,7 +409,11 @@ void game_tick(
 	/* port: firefight */
 	if (!(network_game_distributed_client() && network_coop_active()) &&
 		!(firefight_active() && global_scenario_get()->type == _scenario_type_solo))
+	{
 		profile_scope(game_tick_hs_section, hs_update();)
+		/* port: what they set of the game's rules a client keeps (cheats.c) */
+		cheats_network_client_scripts_ran();
+	}
 	opensauce_hs_tick();
 	spv3_coop_post_hs_tick();
 	ce_lua_on_tick();

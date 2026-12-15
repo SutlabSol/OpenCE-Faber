@@ -80,6 +80,40 @@ uint64_t ocem_blake2b_64(const void *data, size_t size)
 	return v;
 }
 
+struct ocem_blake2b_stream
+{
+	crypto_blake2b_ctx ctx;
+};
+
+ocem_blake2b_stream *ocem_blake2b_stream_new(void)
+{
+	ocem_blake2b_stream *st = (ocem_blake2b_stream *)malloc(sizeof(*st));
+	if (!st)
+		return NULL;
+	crypto_blake2b_init(&st->ctx, 32);
+	return st;
+}
+
+void ocem_blake2b_stream_update(ocem_blake2b_stream *st, const void *data, size_t size)
+{
+	if (!st || !data || size == 0U)
+		return;
+	crypto_blake2b_update(&st->ctx, (const uint8_t *)data, size);
+}
+
+void ocem_blake2b_stream_final(ocem_blake2b_stream *st, uint8_t out_hash[32])
+{
+	if (!st)
+	{
+		if (out_hash)
+			memset(out_hash, 0, 32);
+		return;
+	}
+	if (out_hash)
+		crypto_blake2b_final(&st->ctx, out_hash);
+	free(st);
+}
+
 /* ---------- Opus audio stream decode */
 
 int ocem_opus_decode_stream(

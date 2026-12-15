@@ -1379,8 +1379,8 @@ void ocem_bvh_clear_active(void)
 
 struct ocem_bvh const *ocem_bvh_get_active(struct collision_bsp const *bsp)
 {
-	if (bsp && bsp == ocem_bvh_active_state.bsp && ocem_bvh_active_state.bvh &&
-		ocem_bvh_active_state.bvh->tri_count > 0)
+	if (ocem_bvh_active_state.bvh && ocem_bvh_active_state.bvh->tri_count > 0 &&
+		((bsp && bsp == ocem_bvh_active_state.bsp) || (!bsp && !ocem_bvh_active_state.bsp)))
 	{
 		return ocem_bvh_active_state.bvh;
 	}

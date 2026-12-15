@@ -440,6 +440,7 @@ static void render_window(
 
 	profile_render_window_start(TRUE);
 	render.scene_index++;
+	render.first_person_legs_unit_index = NONE; /* port: a new view, including mirrors and split screen */
 	memset(&parameters, 0, sizeof(parameters));
 
 	render.local_player_index = local_player_index;
@@ -685,6 +686,13 @@ static void render_window(
 			}
 		}
 		halo_render_marker("screen effect");
+		if (rasterizer_target == _render_target_primary)
+		{
+			extern void openforge_monitor_hud_render(short width, short height);
+			openforge_monitor_hud_render(
+				(short)(rasterizer_camera->viewport_bounds.x1 - rasterizer_camera->viewport_bounds.x0),
+				(short)(rasterizer_camera->viewport_bounds.y1 - rasterizer_camera->viewport_bounds.y0));
+		}
 		interface_draw_screen();
 		halo_render_marker("screen flash");
 		rasterizer_screen_flash();

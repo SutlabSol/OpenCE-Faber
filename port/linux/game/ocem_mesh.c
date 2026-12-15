@@ -318,7 +318,6 @@ int ocem_mesh_unpack_bsp(
 	version = ocem_le32(raw_payload + 4);
 	chunk_count = ocem_le32(raw_payload + 8);
 	flags = ocem_le32(raw_payload + 12);
-	(void)flags;
 
 	if (magic != OCEM_MESH_CHUNK_MAGIC || version != 1U)
 		return 0;
@@ -338,6 +337,8 @@ int ocem_mesh_unpack_bsp(
 		uint8_t const *d = raw_payload + OCEM_MESH_HEADER_BYTES + (size_t)c * OCEM_MESH_DESC_BYTES;
 		struct ocem_mesh_chunk_cpu *ch = &chunks[c];
 		uint32_t vcount;
+		uint32_t v_stride;
+		int hi_res_lm;
 		uint32_t v_off;
 		uint32_t v_bytes;
 		uint32_t i_off;
@@ -374,7 +375,10 @@ int ocem_mesh_unpack_bsp(
 
 		if (vcount == 0 || vcount > 65535U)
 			goto fail;
-		if ((uint64_t)vcount * OCEM_PACKED_VERTEX_BYTES != (uint64_t)v_bytes)
+		hi_res_lm = ((flags & OCEM_FLAG_HI_RES_LM_UV) != 0U) &&
+			((uint64_t)vcount * 24ULL == (uint64_t)v_bytes);
+		v_stride = hi_res_lm ? 24U : OCEM_PACKED_VERTEX_BYTES;
+		if ((uint64_t)vcount * (uint64_t)v_stride != (uint64_t)v_bytes)
 			goto fail;
 		if ((uint64_t)v_off + (uint64_t)v_bytes > (uint64_t)raw_bytes)
 			goto fail;
@@ -415,7 +419,7 @@ int ocem_mesh_unpack_bsp(
 
 		for (v = 0; v < vcount; v++)
 		{
-			uint8_t const *pv = raw_payload + v_off + (size_t)v * OCEM_PACKED_VERTEX_BYTES;
+			uint8_t const *pv = raw_payload + v_off + (size_t)v * v_stride;
 			uint16_t qx = ocem_le16(pv + 0);
 			uint16_t qy = ocem_le16(pv + 2);
 			uint16_t qz = ocem_le16(pv + 4);
@@ -425,8 +429,6 @@ int ocem_mesh_unpack_bsp(
 			int16_t oty = ocem_les16(pv + 12);
 			uint16_t qu = ocem_le16(pv + 14);
 			uint16_t qv = ocem_le16(pv + 16);
-			uint8_t lmu = pv[18];
-			uint8_t lmv = pv[19];
 			float nx, ny, nz;
 			float tx, ty, tz;
 			float bx, by, bz;
@@ -444,8 +446,18 @@ int ocem_mesh_unpack_bsp(
 			ch->vertices[v].v = ch->uv_min[1] + (float)qv * sv;
 
 			ch->lm_vertices[v].incident_11_11_10 = ch->vertices[v].normal_11_11_10;
-			ch->lm_vertices[v].u = (int16_t)((((int32_t)lmu) * 32767) / 255);
-			ch->lm_vertices[v].v = (int16_t)((((int32_t)lmv) * 32767) / 255);
+			if (hi_res_lm)
+			{
+				ch->lm_vertices[v].u = ocem_les16(pv + 18);
+				ch->lm_vertices[v].v = ocem_les16(pv + 20);
+			}
+			else
+			{
+				uint8_t lmu = pv[18];
+				uint8_t lmv = pv[19];
+				ch->lm_vertices[v].u = (int16_t)((((int32_t)lmu) * 32767) / 255);
+				ch->lm_vertices[v].v = (int16_t)((((int32_t)lmv) * 32767) / 255);
+			}
 		}
 
 		if (!ocem_decode_delta_indices(raw_payload + i_off, i_bytes, total_idx, vcount, ch->indices))

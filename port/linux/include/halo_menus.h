@@ -171,6 +171,9 @@ drawn for, until halo_menus_art_forget */
 void halo_menus_art_register(void const *texture, char const *png);
 void halo_menus_art_register_bytes(void const *texture, char const *png_key,
 	unsigned char const *png_data, unsigned long png_size);
+void halo_menus_art_register_rgba(void const *texture, const unsigned char *rgba,
+	unsigned long width, unsigned long height);
+unsigned long halo_menus_art_forget_generation(void);
 void halo_menus_art_unregister(void const *texture);
 unsigned char *halo_menus_art_copy_png_bytes(void const *texture,
 	unsigned long *out_size, char *out_name, unsigned long out_name_cap);

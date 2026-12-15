@@ -18,7 +18,7 @@ and standalone test tools while scaling capacities per build target.
 
 #if OCEM_BUILD_PROFILE == OCEM_PROFILE_PC_UNLIMITED
 
-#define OCEM_BUILD_TAG                            "FaberCE (Unleashed PC UNLIMITED)"
+#define OCEM_BUILD_TAG                            "FaberCE OCEMU (Unleashed PC UNLIMITED)"
 #define OCEM_WINDOW_TITLE                         "FaberCE"
 
 /* geometry and 1:1 BVH2 collision ceilings (per structure BSP) */
@@ -106,12 +106,12 @@ and standalone test tools while scaling capacities per build target.
 #define OCEM_MAX_GAME_LOOPING_SOUNDS              8192
 #else
 /* Stock OpenCE compatible network protocol & live-simulation pools (with OCEM lobby version 144) */
-#define OCEM_NETWORK_VERSION                      44
+#define OCEM_NETWORK_VERSION                      45
 #define OCEM_NETWORK_VERSION_OLDEST               43
 #define OCEM_NETWORK_VERSION_OLDEST_MCC           44
 #define OCEM_FABER_LOBBY_NETWORK_VERSION          144
 
-#define OCEM_GAME_STATE_CPU_SIZE                  0x13C0000
+#define OCEM_GAME_STATE_CPU_SIZE                  0x15C0000
 #define OCEM_MAX_ACTORS                           1024
 #define OCEM_MAX_PROPS                            8192
 #define OCEM_MAX_SWARMS                           128
@@ -137,7 +137,7 @@ and standalone test tools while scaling capacities per build target.
 
 #else /* OCEM_PROFILE_UNIVERSAL */
 
-#define OCEM_BUILD_TAG                            "FaberCE (Unleashed Universal)"
+#define OCEM_BUILD_TAG                            "FaberCE OCEM (Unleashed Universal)"
 #define OCEM_WINDOW_TITLE                         "FaberCE"
 
 /* cross-platform 1:1 ceiling across PC, Android arm64_32, Web wasm32, consoles */
@@ -162,7 +162,7 @@ and standalone test tools while scaling capacities per build target.
 #define OCEM_MAX_MODEL_NODES_EXT                  64
 
 /* upstream OpenCE compatible network protocol */
-#define OCEM_NETWORK_VERSION                      44
+#define OCEM_NETWORK_VERSION                      45
 #define OCEM_NETWORK_VERSION_OLDEST               43
 #define OCEM_NETWORK_VERSION_OLDEST_MCC           44
 #define OCEM_FABER_LOBBY_NETWORK_VERSION          144
@@ -189,7 +189,7 @@ and standalone test tools while scaling capacities per build target.
 #define OCEM_MAX_RENDERED_PARTICLE_GROUPS_DESKTOP 2048
 #define OCEM_MAX_RENDERED_LIGHTS_DESKTOP          512
 #define OCEM_MAX_TRANSPARENT_GROUPS               2048
-#define OCEM_GAME_STATE_CPU_SIZE                  0x13C0000
+#define OCEM_GAME_STATE_CPU_SIZE                  0x15C0000
 #define OCEM_MAX_ACTORS                           1024
 #define OCEM_MAX_PROPS                            8192
 #define OCEM_MAX_SWARMS                           128

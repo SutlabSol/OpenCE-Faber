@@ -1111,13 +1111,21 @@ void network_game_client_countdown_timer_update(
 /* port: whether the advertised game at the place in the client's available
 games is a modded one, its campaign randomized or with skulls (the menus'
 server list shows those first) */
-boolean network_game_client_port_advertised_modded(
-	short game_index)
+static boolean network_game_client_entry_is_modded(
+	long game_index)
 {
 	return game_index >= 0 && game_index < MAXIMUM_NETWORK_ADVERTISED_GAMES &&
+		(network_game_client_advertised_versions[game_index].version & HALO_PORT_MODDED_VERSION_MARK) ==
+			HALO_PORT_MODDED_VERSION_MARK &&
 		(network_game_client_advertised_versions[game_index].flags &
 			(HALO_PORT_ADVERTISED_RANDOMIZER_FLAG | HALO_PORT_ADVERTISED_SKULLS_FLAG |
 			HALO_PORT_ADVERTISED_TAG_SHARE_FLAG)) != 0;
+}
+
+boolean network_game_client_port_advertised_modded(
+	short game_index)
+{
+	return network_game_client_entry_is_modded(game_index);
 }
 
 boolean network_game_client_advertised_game_is_valid(
@@ -2195,12 +2203,26 @@ boolean network_game_client_initiate_join_game(
 		&client->join_parameters,
 		join_parameters,
 		sizeof(*join_parameters));
-	/* port: the version to say (a game not of the list, as a direct
-	join's, this build's) */
+	/* port: a Discord retry uses a temporary game and the version chosen
+	for the original join. A new direct join uses this build's version. */
+	if (!network_game_client_joining_with_link)
 	{
-		long game_index = game - client->available_games;
-		word advertised = game_index >= 0 && game_index < MAXIMUM_NETWORK_ADVERTISED_GAMES ?
-			network_game_client_advertised_versions[game_index].version : 0;
+		long game_index;
+		word advertised = 0;
+		/* port: our own local host has no advertisement. */
+		boolean extensions = !forge_network_version_is_isolated() && global_network_game_server_get() != NULL;
+
+		for (game_index = 0; game_index < MAXIMUM_NETWORK_ADVERTISED_GAMES; game_index++)
+		{
+			if (game == &client->available_games[game_index])
+			{
+				advertised = network_game_client_advertised_versions[game_index].version;
+				extensions = !network_game_client_entry_is_modded(game_index) &&
+					(network_game_client_advertised_versions[game_index].flags &
+						HALO_PORT_ADVERTISED_CAPABILITIES_FLAG) != 0;
+				break;
+			}
+		}
 
 		if ((advertised & HALO_PORT_MODDED_VERSION_MARK) == HALO_PORT_MODDED_VERSION_MARK)
 			advertised = network_game_client_advertised_versions[game_index].base_version;
@@ -2214,6 +2236,11 @@ boolean network_game_client_initiate_join_game(
 			forge_set_ocem_lobby_client(0);
 			network_game_client_join_version = (word)(advertised && advertised < HALO_PORT_NETWORK_VERSION &&
 				HALO_PORT_NETWORK_VERSION_PLAYS(advertised, FALSE) ? advertised : HALO_PORT_NETWORK_VERSION);
+			if (extensions && !forge_network_version_is_isolated() &&
+				network_game_client_join_version == HALO_PORT_NETWORK_VERSION)
+			{
+				network_game_client_join_version = (word)(HALO_PORT_NETWORK_VERSION | HALO_PORT_JOIN_FEATURES);
+			}
 		}
 	}
 
@@ -2240,7 +2267,8 @@ boolean network_game_client_initiate_join_game(
 				network_game_client_advertised_versions[game_index].setup,
 				network_game_client_advertised_versions[game_index].crazy);
 			skulls_set_remote(
-				network_game_client_advertised_versions[game_index].flags,
+				network_game_client_entry_is_modded(game_index) ?
+					network_game_client_advertised_versions[game_index].flags : 0,
 				network_game_client_advertised_versions[game_index].skulls);
 		}
 		network_event(
@@ -2822,7 +2850,8 @@ static boolean add_advertised_game(
 					network_game_client_advertised_versions[game_index].setup,
 					network_game_client_advertised_versions[game_index].crazy);
 				skulls_set_remote(
-					network_game_client_advertised_versions[game_index].flags,
+					network_game_client_entry_is_modded(game_index) ?
+						network_game_client_advertised_versions[game_index].flags : 0,
 					network_game_client_advertised_versions[game_index].skulls);
 			}
 			network_game_client_advertised_versions[game_index].kind =

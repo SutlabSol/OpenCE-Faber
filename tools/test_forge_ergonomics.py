@@ -1,4 +1,4 @@
-"""Forge Ergonomics, Physics, Weld Groups, Undo/Redo, FLG1 v2, and MP Security verification (v3.11.0)."""
+"""Forge Ergonomics, Physics, Weld Groups, Undo/Redo, FLG1 v2, and MP Security verification (v3.14.4)."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def _find_clang() -> str | None:
 
 def test_version_and_protocol_isolation():
     eng_h = _read("port/forge/include/forge_engine.h")
-    assert '#define FORGE_VERSION_STRING "3.11.0"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.14.4"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     net_c = _read("port/forge/src/forge_network.c")
@@ -78,7 +78,7 @@ def test_preservations_intact():
     assert "!cur_undo && !cur_redo && !cur_weld" in mode_c
     clear_fn = _extract_c_block(mode_c, "void forge_clear_all_stock_objects(", "static real_point3d s_last_valid_spartan_pos")
     assert "forge_undo_clear();" in clear_fn
-    assert "int const clear_row = is_host_or_local ? 5 : -1;" in mode_c
+    assert "int const clear_row = is_host_or_local ? 7 : -1;" in mode_c
     unload_fn = _extract_c_block(tags_c, "void forge_runtime_on_map_unload(", "static void build_hw_part_from_arrays(")
     assert "g_forge.edit_state.clear_stock_objects = 0;" in unload_fn
     assert "g_forge.nudge_mode_active = 0;" in unload_fn
@@ -292,3 +292,14 @@ int main(void) {{
     assert comp.returncode == 0, f"clang harness build failed:\n{comp.stdout}\n{comp.stderr}"
     run = subprocess.run([str(exe_path)], capture_output=True, text=True)
     assert run.returncode == 0, f"32-bit Forge logic harness failed with code {run.returncode}"
+
+
+def test_forge_hires_downscale_font_quantization() -> None:
+    rt_src = (ROOT / "source/rasterizer/rasterizer_text.c").read_text(encoding="utf-8")
+    th_src = (ROOT / "port/linux/src/text_hires.c").read_text(encoding="utf-8")
+    fj_src = (ROOT / "port/assets/fonts/fonts.json").read_text(encoding="utf-8")
+    assert "hires_text_quantize_scale(" in rt_src
+    assert "MAXIMUM_HIRES_TEXT_FONTS = 32" in rt_src
+    assert "oversample < 0.25f" in th_src
+    assert "ui\\\\gamespy" in fj_src
+    assert "ui\\\\terminal" in fj_src

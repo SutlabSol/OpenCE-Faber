@@ -72,7 +72,7 @@ def test_strict_exclusions_and_preserved_v230_features():
 
     hooks_c = _read("port/forge/src/forge_hooks.c")
     assert "*(int16_t const *)(hdr + 0x60) == 0" in hooks_c
-    assert r'"d:\\custom_maps\\%s.map"' in hooks_c
+    assert r'"d:\\custom_maps\\%s.map"' in hooks_c or r'"d:\\custom_maps\\%s%s"' in hooks_c
 
 
 def test_xbox_files_standalone_precedence_and_binary_io():
@@ -303,7 +303,7 @@ def test_v301_centralized_lite_cosmetics_and_dll_v320():
     assert b"faber_lite_get_extra_cosmetic" in dll_bytes
     assert b"faber_lite_fetch_lobby_armor" in dll_bytes
     assert b"faber_lite_set_local_armor" in dll_bytes
-    assert b"5.1.0" in dll_bytes
+    assert b"5.2.1" in dll_bytes
     staged_dll = ROOT / "build/windows/FaberOnlineLite.dll"
     if staged_dll.is_file():
         assert dll_bytes == staged_dll.read_bytes()
@@ -313,7 +313,7 @@ def test_v311_startup_join_and_lite_dll_v400(tmp_path):
     dll_path = ROOT / "port/faberlite_sdk/bin/x86/FaberOnlineLite.dll"
     assert (
         hashlib.sha256(dll_path.read_bytes()).hexdigest().upper()
-        == "2CEE7DEB40B47DA57119BA6536D0EEDDFE236ECBA6D44769E1D6C618CA8B4872"
+        == "39A569AE19D81E9658E4E734CAC344140B11BE6348C36D70BCCE50907A3D3672"
     )
 
     p2p_h = _read("port/linux/src/p2p.h")

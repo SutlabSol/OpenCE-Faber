@@ -22,6 +22,10 @@ scenario exporter (.map, 140x114 .bmp, .txt).
 #include "structures/structure_bsp_definitions.h"
 #include "physics/collision_bsp_definitions.h"
 #include "zlib_prefixed.h"
+#include "ocem_format.h"
+#include "ocem_codecs.h"
+#include "ocem_cache.h"
+#include "ocem_bvh.h"
 
 extern int forge_ensure_all_xbox_maps_cached(void);
 extern void platform_translate_path(char const *xbox_path, char *out_path, size_t out_size);
@@ -139,19 +143,25 @@ int forge_is_reserved_map_name(char const *name)
 	return 0;
 }
 
-static void cb_resolve_output_map_path(char const *output_map_name, char *map_path, size_t map_path_sz)
+static void cb_resolve_output_map_path_ext(char const *output_map_name, char const *ext, char *map_path, size_t map_path_sz)
 {
 	char d_dir[64];
 	char d_out[256];
+	char const *use_ext = (ext && ext[0]) ? ext : ".map";
 
 	snprintf(d_dir, sizeof(d_dir), "d:\\custom_maps");
 	platform_translate_path(d_dir, map_path, map_path_sz);
 	if (map_path[0])
 		FORGE_MKDIR(map_path);
-	snprintf(d_out, sizeof(d_out), "d:\\custom_maps\\%s.map", output_map_name);
+	snprintf(d_out, sizeof(d_out), "d:\\custom_maps\\%s%s", output_map_name, use_ext);
 	platform_translate_path(d_out, map_path, map_path_sz);
 	if (!map_path[0])
-		snprintf(map_path, map_path_sz, "custom_maps/%s.map", output_map_name);
+		snprintf(map_path, map_path_sz, "custom_maps/%s%s", output_map_name, use_ext);
+}
+
+static void cb_resolve_output_map_path(char const *output_map_name, char *map_path, size_t map_path_sz)
+{
+	cb_resolve_output_map_path_ext(output_map_name, ".map", map_path, map_path_sz);
 }
 
 int forge_map_file_is_faber_owned(char const *map_path, char const *map_name)
@@ -237,6 +247,84 @@ static uint32_t cb_crc32_skip_cr(void const *data, size_t len)
 	return crc ^ 0xFFFFFFFFu;
 }
 
+static int cb_commit_temp_file_atomic(char const *tmp_path, char const *dest_path)
+{
+	if (!tmp_path || !tmp_path[0] || !dest_path || !dest_path[0])
+	{
+		cb_set_export_error("Invalid temporary or destination path");
+		return 0;
+	}
+	{
+		char prev_path[560];
+		FILE *src_f = fopen(dest_path, "rb");
+		if (src_f)
+		{
+			FILE *prev_f;
+			snprintf(prev_path, sizeof(prev_path), "%s.prev", dest_path);
+			prev_f = fopen(prev_path, "wb");
+			if (prev_f)
+			{
+				uint8_t copy_buf[8192];
+				size_t rd;
+				while ((rd = fread(copy_buf, 1, sizeof(copy_buf), src_f)) > 0)
+					fwrite(copy_buf, 1, rd, prev_f);
+				fflush(prev_f);
+				fclose(prev_f);
+			}
+			fclose(src_f);
+		}
+	}
+#ifdef _WIN32
+	if (MoveFileExA(tmp_path, dest_path, 0x1u | 0x8u)) /* MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH */
+		return 1;
+	/* Streaming overwrite fallback if dest_path is locked open by the game during [F5] quick-save */
+	{
+		FILE *sf = fopen(tmp_path, "rb");
+		FILE *df = fopen(dest_path, "wb");
+		uint8_t copy_buf[65536];
+		size_t rd;
+		int ok = 1;
+		if (!sf || !df)
+		{
+			if (sf) fclose(sf);
+			if (df) fclose(df);
+			cb_set_export_error("Cannot overwrite locked map (temp copy kept at .tmp)");
+			return 0;
+		}
+		while ((rd = fread(copy_buf, 1, sizeof(copy_buf), sf)) > 0)
+		{
+			if (fwrite(copy_buf, 1, rd, df) != rd)
+			{
+				ok = 0;
+				break;
+			}
+		}
+		if (ok && fflush(df) != 0)
+			ok = 0;
+		if (ok)
+			_commit(_fileno(df));
+		if (fclose(df) != 0)
+			ok = 0;
+		fclose(sf);
+		if (!ok)
+		{
+			cb_set_export_error("In-place stream write failed (complete copy kept at .tmp)");
+			return 0;
+		}
+		remove(tmp_path);
+		return 1;
+	}
+#else
+	if (rename(tmp_path, dest_path) != 0)
+	{
+		remove(tmp_path);
+		cb_set_export_error("Failed to rename temporary map into place");
+		return 0;
+	}
+	return 1;
+#endif
+}
+
 static int cb_write_file_atomic(char const *dest_path, uint8_t const *data, uint32_t size)
 {
 	char tmp_path[560];
@@ -270,61 +358,7 @@ static int cb_write_file_atomic(char const *dest_path, uint8_t const *data, uint
 		cb_set_export_error("Failed to close temporary map cleanly");
 		return 0;
 	}
-
-	{
-		char prev_path[560];
-		FILE *src_f = fopen(dest_path, "rb");
-		if (src_f)
-		{
-			FILE *prev_f;
-			snprintf(prev_path, sizeof(prev_path), "%s.prev", dest_path);
-			prev_f = fopen(prev_path, "wb");
-			if (prev_f)
-			{
-				uint8_t copy_buf[8192];
-				size_t rd;
-				while ((rd = fread(copy_buf, 1, sizeof(copy_buf), src_f)) > 0)
-					fwrite(copy_buf, 1, rd, prev_f);
-				fflush(prev_f);
-				fclose(prev_f);
-			}
-			fclose(src_f);
-		}
-	}
-#ifdef _WIN32
-	if (MoveFileExA(tmp_path, dest_path, 0x1u | 0x8u)) /* MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH */
-		return 1;
-	/* On Windows, overwriting an actively open map during [F5] quick-save may fail MoveFileExA;
-	 * tmp_path already holds a verified complete copy on disk before falling back to in-place write. */
-	f = fopen(dest_path, "wb");
-	if (!f)
-	{
-		cb_set_export_error("Cannot overwrite locked map (temp copy kept at .tmp)");
-		return 0;
-	}
-	if (fwrite(data, 1, size, f) != size || fflush(f) != 0)
-	{
-		fclose(f);
-		cb_set_export_error("In-place write failed (complete copy kept at .tmp)");
-		return 0;
-	}
-	_commit(_fileno(f));
-	if (fclose(f) != 0)
-	{
-		cb_set_export_error("In-place close failed (complete copy kept at .tmp)");
-		return 0;
-	}
-	remove(tmp_path);
-	return 1;
-#else
-	if (rename(tmp_path, dest_path) != 0)
-	{
-		remove(tmp_path);
-		cb_set_export_error("Failed to rename temporary map into place");
-		return 0;
-	}
-	return 1;
-#endif
+	return cb_commit_temp_file_atomic(tmp_path, dest_path);
 }
 
 /* ---------- little-endian memory helpers */
@@ -507,6 +541,11 @@ struct forge_source_map
 	uint32_t model_vertex_data_offset;
 	uint32_t model_index_data_offset;
 	uint32_t model_data_size;
+	int is_ocem;
+	char ocem_ext[8];
+	struct ocem_sub_header ocem_sub;
+	uint8_t ocem_orig_header[0x800];
+	uint32_t ocem_blam_body_end;
 };
 
 static void forge_extract_basename(char const *path, char *out_name, size_t max_len)
@@ -554,7 +593,8 @@ static int forge_source_map_open(char const *path, struct forge_source_map *map)
 	map->version = read_s32(hdr_peek + 0x04);
 	if (map->version != CACHE_VERSION_XBOX &&
 		map->version != CACHE_VERSION_PC &&
-		map->version != CACHE_VERSION_CE)
+		map->version != CACHE_VERSION_CE &&
+		map->version != (int32_t)OCEM_CACHE_VERSION)
 	{
 		fclose(f);
 		return 0;
@@ -564,6 +604,101 @@ static int forge_source_map_open(char const *path, struct forge_source_map *map)
 	memcpy(map->map_name, hdr_peek + 0x20, 32);
 	map->map_name[31] = 0;
 	map->scenario_type = read_s16(hdr_peek + 0x60);
+
+	/* Transparently open OCEM v1/v2 (.ocem / .ocemu) without buffering large sidecar chunks into 32-bit RAM */
+	if (map->version == (int32_t)OCEM_CACHE_VERSION)
+	{
+		struct ocem_container container;
+		struct ocem_chunk_descriptor const *tag_desc;
+		uint8_t *tag_buf = NULL;
+		uint32_t tag_bytes = 0U;
+		uint64_t min_chunk_off;
+		uint32_t blam_body_end;
+		uint32_t local_tag_off;
+		uint32_t ci;
+		size_t plen;
+
+		fclose(f);
+		f = NULL;
+
+		if (!ocem_container_open(path, &container))
+			return 0;
+		memcpy(map->ocem_orig_header, hdr_peek, 0x800u);
+		map->ocem_sub = container.sub;
+		map->is_ocem = 1;
+		plen = strlen(path);
+		if (container.sub.min_profile >= 1U ||
+			(plen >= 6u && _stricmp(path + plen - 6u, ".ocemu") == 0))
+		{
+			snprintf(map->ocem_ext, sizeof(map->ocem_ext), ".ocemu");
+		}
+		else
+		{
+			snprintf(map->ocem_ext, sizeof(map->ocem_ext), ".ocem");
+		}
+
+		tag_desc = ocem_container_find_chunk(&container, OCEM_CHUNK_TAG_META, 0U);
+		if (!tag_desc || !ocem_container_read_chunk(&container, tag_desc, &tag_buf, &tag_bytes) || tag_bytes < 0x28u)
+		{
+			free(tag_buf);
+			ocem_container_close(&container);
+			return 0;
+		}
+
+		min_chunk_off = container.sub.toc_offset;
+		for (ci = 0; ci < container.sub.toc_entry_count; ci++)
+		{
+			if (container.toc[ci].file_offset >= 0x800ULL &&
+				container.toc[ci].file_offset < min_chunk_off)
+			{
+				min_chunk_off = container.toc[ci].file_offset;
+			}
+		}
+		if (min_chunk_off < 0x800ULL)
+			min_chunk_off = 0x800ULL;
+		if (min_chunk_off > 0x10000000ULL)
+		{
+			free(tag_buf);
+			ocem_container_close(&container);
+			cb_set_export_error("OCEM Blam body before first chunk exceeds 256 MB buffer safety limit");
+			return 0;
+		}
+		blam_body_end = (uint32_t)min_chunk_off;
+		local_tag_off = (blam_body_end + 0x7FFu) & ~0x7FFu;
+		if ((uint64_t)local_tag_off + (uint64_t)tag_bytes > (uint64_t)CUSTOM_EDITION_CACHE_FILE_MAXIMUM_BYTES)
+		{
+			free(tag_buf);
+			ocem_container_close(&container);
+			return 0;
+		}
+
+		map->data = (uint8_t *)calloc(1u, (size_t)local_tag_off + (size_t)tag_bytes);
+		if (!map->data)
+		{
+			free(tag_buf);
+			ocem_container_close(&container);
+			return 0;
+		}
+		memcpy(map->data, hdr_peek, 0x800u);
+		if (blam_body_end > 0x800u &&
+			!ocem_file_read64(container.file, 0x800ULL, blam_body_end - 0x800u, map->data + 0x800u))
+		{
+			free(map->data);
+			map->data = NULL;
+			free(tag_buf);
+			ocem_container_close(&container);
+			return 0;
+		}
+		memcpy(map->data + local_tag_off, tag_buf, tag_bytes);
+		free(tag_buf);
+		ocem_container_close(&container);
+
+		map->ocem_blam_body_end = blam_body_end;
+		map->tag_data_offset = local_tag_off;
+		map->tag_data_size = tag_bytes;
+		map->file_size = local_tag_off + tag_bytes;
+		goto parse_tag_header;
+	}
 
 	/* Transparently handle zlib-compressed Xbox v5 maps (or compressed CE v609 base maps in Faber_data/forge_maps/) */
 	if ((map->version == CACHE_VERSION_XBOX || map->version == CACHE_VERSION_CE) &&
@@ -793,19 +928,238 @@ int forge_load_map_blueprint(
 	scnr_inst = src_tag_instance(&sm, sm.scenario_tag_index);
 	if (!scnr_inst)
 	{
-		forge_source_map_close(&sm);
+		if (out_blueprint->edge_count == 0 && sm.is_ocem)
+	{
+		struct ocem_container oc;
+		struct ocem_chunk_descriptor const *bvh_desc;
+		uint8_t *raw_bvh = NULL;
+		uint32_t raw_bvh_bytes = 0;
+
+		if (ocem_container_open(map_path, &oc))
+		{
+			bvh_desc = ocem_container_find_chunk(&oc, OCEM_CHUNK_BSP_COLL_BVH, 0U);
+			if (bvh_desc && ocem_container_read_chunk(&oc, bvh_desc, &raw_bvh, &raw_bvh_bytes))
+			{
+				struct ocem_bvh bvh;
+				if (ocem_bvh_unpack(raw_bvh, raw_bvh_bytes, &bvh))
+				{
+					uint32_t max_bp_edges = 16384u;
+					uint32_t step = 1u;
+					uint32_t t;
+					uint32_t cap = bvh.tri_count * 3u;
+
+					out_blueprint->min_x = bvh.world_min[0];
+					out_blueprint->max_x = bvh.world_max[0];
+					out_blueprint->min_y = bvh.world_min[1];
+					out_blueprint->max_y = bvh.world_max[1];
+					out_blueprint->min_z = bvh.world_min[2];
+					out_blueprint->max_z = bvh.world_max[2];
+					if (cap > max_bp_edges)
+					{
+						step = (bvh.tri_count + (max_bp_edges / 3u) - 1u) / (max_bp_edges / 3u);
+						if (step < 1u) step = 1u;
+					}
+					if (bvh.tri_count > 0u)
+					{
+						uint32_t alloc_edges = ((bvh.tri_count + step - 1u) / step) * 3u;
+						out_blueprint->edges = (struct forge_bsp_edge_2d *)malloc(
+							(size_t)alloc_edges * sizeof(struct forge_bsp_edge_2d));
+						if (out_blueprint->edges)
+						{
+							for (t = 0u; t < bvh.tri_count; t += step)
+							{
+								struct ocem_bvh_tri const *tr = &bvh.tris[t];
+								uint32_t vs[3][2];
+								int ei;
+								vs[0][0] = tr->v0; vs[0][1] = tr->v1;
+								vs[1][0] = tr->v1; vs[1][1] = tr->v2;
+								vs[2][0] = tr->v2; vs[2][1] = tr->v0;
+								for (ei = 0; ei < 3; ei++)
+								{
+									uint8_t active_mask = (uint8_t)(1u << ei);
+									if ((tr->active_edges & active_mask) == 0u && step > 1u)
+										continue;
+									if (vs[ei][0] < bvh.vertex_count && vs[ei][1] < bvh.vertex_count &&
+										(uint32_t)out_blueprint->edge_count < alloc_edges)
+									{
+										struct ocem_bvh_vec3 const *va = &bvh.vertices[vs[ei][0]];
+										struct ocem_bvh_vec3 const *vb = &bvh.vertices[vs[ei][1]];
+										struct forge_bsp_edge_2d *ed =
+											&out_blueprint->edges[out_blueprint->edge_count++];
+										ed->x0 = va->x; ed->y0 = va->y; ed->z0 = va->z;
+										ed->x1 = vb->x; ed->y1 = vb->y; ed->z1 = vb->z;
+									}
+								}
+							}
+						}
+					}
+					ocem_bvh_dispose(&bvh);
+				}
+				free(raw_bvh);
+			}
+			ocem_container_close(&oc);
+		}
+	}
+
+	forge_source_map_close(&sm);
 		return 0;
 	}
 	scnr_addr = read_u32(scnr_inst + 0x14);
 	if (scnr_addr < CE_TAG_BASE_ADDR)
 	{
-		forge_source_map_close(&sm);
+		if (out_blueprint->edge_count == 0 && sm.is_ocem)
+	{
+		struct ocem_container oc;
+		struct ocem_chunk_descriptor const *bvh_desc;
+		uint8_t *raw_bvh = NULL;
+		uint32_t raw_bvh_bytes = 0;
+
+		if (ocem_container_open(map_path, &oc))
+		{
+			bvh_desc = ocem_container_find_chunk(&oc, OCEM_CHUNK_BSP_COLL_BVH, 0U);
+			if (bvh_desc && ocem_container_read_chunk(&oc, bvh_desc, &raw_bvh, &raw_bvh_bytes))
+			{
+				struct ocem_bvh bvh;
+				if (ocem_bvh_unpack(raw_bvh, raw_bvh_bytes, &bvh))
+				{
+					uint32_t max_bp_edges = 16384u;
+					uint32_t step = 1u;
+					uint32_t t;
+					uint32_t cap = bvh.tri_count * 3u;
+
+					out_blueprint->min_x = bvh.world_min[0];
+					out_blueprint->max_x = bvh.world_max[0];
+					out_blueprint->min_y = bvh.world_min[1];
+					out_blueprint->max_y = bvh.world_max[1];
+					out_blueprint->min_z = bvh.world_min[2];
+					out_blueprint->max_z = bvh.world_max[2];
+					if (cap > max_bp_edges)
+					{
+						step = (bvh.tri_count + (max_bp_edges / 3u) - 1u) / (max_bp_edges / 3u);
+						if (step < 1u) step = 1u;
+					}
+					if (bvh.tri_count > 0u)
+					{
+						uint32_t alloc_edges = ((bvh.tri_count + step - 1u) / step) * 3u;
+						out_blueprint->edges = (struct forge_bsp_edge_2d *)malloc(
+							(size_t)alloc_edges * sizeof(struct forge_bsp_edge_2d));
+						if (out_blueprint->edges)
+						{
+							for (t = 0u; t < bvh.tri_count; t += step)
+							{
+								struct ocem_bvh_tri const *tr = &bvh.tris[t];
+								uint32_t vs[3][2];
+								int ei;
+								vs[0][0] = tr->v0; vs[0][1] = tr->v1;
+								vs[1][0] = tr->v1; vs[1][1] = tr->v2;
+								vs[2][0] = tr->v2; vs[2][1] = tr->v0;
+								for (ei = 0; ei < 3; ei++)
+								{
+									uint8_t active_mask = (uint8_t)(1u << ei);
+									if ((tr->active_edges & active_mask) == 0u && step > 1u)
+										continue;
+									if (vs[ei][0] < bvh.vertex_count && vs[ei][1] < bvh.vertex_count &&
+										(uint32_t)out_blueprint->edge_count < alloc_edges)
+									{
+										struct ocem_bvh_vec3 const *va = &bvh.vertices[vs[ei][0]];
+										struct ocem_bvh_vec3 const *vb = &bvh.vertices[vs[ei][1]];
+										struct forge_bsp_edge_2d *ed =
+											&out_blueprint->edges[out_blueprint->edge_count++];
+										ed->x0 = va->x; ed->y0 = va->y; ed->z0 = va->z;
+										ed->x1 = vb->x; ed->y1 = vb->y; ed->z1 = vb->z;
+									}
+								}
+							}
+						}
+					}
+					ocem_bvh_dispose(&bvh);
+				}
+				free(raw_bvh);
+			}
+			ocem_container_close(&oc);
+		}
+	}
+
+	forge_source_map_close(&sm);
 		return 0;
 	}
 	scnr_off = scnr_addr - CE_TAG_BASE_ADDR;
 	if (scnr_off + sizeof(struct scenario) > sm.tag_data_size)
 	{
-		forge_source_map_close(&sm);
+		if (out_blueprint->edge_count == 0 && sm.is_ocem)
+	{
+		struct ocem_container oc;
+		struct ocem_chunk_descriptor const *bvh_desc;
+		uint8_t *raw_bvh = NULL;
+		uint32_t raw_bvh_bytes = 0;
+
+		if (ocem_container_open(map_path, &oc))
+		{
+			bvh_desc = ocem_container_find_chunk(&oc, OCEM_CHUNK_BSP_COLL_BVH, 0U);
+			if (bvh_desc && ocem_container_read_chunk(&oc, bvh_desc, &raw_bvh, &raw_bvh_bytes))
+			{
+				struct ocem_bvh bvh;
+				if (ocem_bvh_unpack(raw_bvh, raw_bvh_bytes, &bvh))
+				{
+					uint32_t max_bp_edges = 16384u;
+					uint32_t step = 1u;
+					uint32_t t;
+					uint32_t cap = bvh.tri_count * 3u;
+
+					out_blueprint->min_x = bvh.world_min[0];
+					out_blueprint->max_x = bvh.world_max[0];
+					out_blueprint->min_y = bvh.world_min[1];
+					out_blueprint->max_y = bvh.world_max[1];
+					out_blueprint->min_z = bvh.world_min[2];
+					out_blueprint->max_z = bvh.world_max[2];
+					if (cap > max_bp_edges)
+					{
+						step = (bvh.tri_count + (max_bp_edges / 3u) - 1u) / (max_bp_edges / 3u);
+						if (step < 1u) step = 1u;
+					}
+					if (bvh.tri_count > 0u)
+					{
+						uint32_t alloc_edges = ((bvh.tri_count + step - 1u) / step) * 3u;
+						out_blueprint->edges = (struct forge_bsp_edge_2d *)malloc(
+							(size_t)alloc_edges * sizeof(struct forge_bsp_edge_2d));
+						if (out_blueprint->edges)
+						{
+							for (t = 0u; t < bvh.tri_count; t += step)
+							{
+								struct ocem_bvh_tri const *tr = &bvh.tris[t];
+								uint32_t vs[3][2];
+								int ei;
+								vs[0][0] = tr->v0; vs[0][1] = tr->v1;
+								vs[1][0] = tr->v1; vs[1][1] = tr->v2;
+								vs[2][0] = tr->v2; vs[2][1] = tr->v0;
+								for (ei = 0; ei < 3; ei++)
+								{
+									uint8_t active_mask = (uint8_t)(1u << ei);
+									if ((tr->active_edges & active_mask) == 0u && step > 1u)
+										continue;
+									if (vs[ei][0] < bvh.vertex_count && vs[ei][1] < bvh.vertex_count &&
+										(uint32_t)out_blueprint->edge_count < alloc_edges)
+									{
+										struct ocem_bvh_vec3 const *va = &bvh.vertices[vs[ei][0]];
+										struct ocem_bvh_vec3 const *vb = &bvh.vertices[vs[ei][1]];
+										struct forge_bsp_edge_2d *ed =
+											&out_blueprint->edges[out_blueprint->edge_count++];
+										ed->x0 = va->x; ed->y0 = va->y; ed->z0 = va->z;
+										ed->x1 = vb->x; ed->y1 = vb->y; ed->z1 = vb->z;
+									}
+								}
+							}
+						}
+					}
+					ocem_bvh_dispose(&bvh);
+				}
+				free(raw_bvh);
+			}
+			ocem_container_close(&oc);
+		}
+	}
+
+	forge_source_map_close(&sm);
 		return 0;
 	}
 
@@ -936,6 +1290,79 @@ int forge_load_map_blueprint(
 					}
 				}
 			}
+		}
+	}
+
+	if (out_blueprint->edge_count == 0 && sm.is_ocem)
+	{
+		struct ocem_container oc;
+		struct ocem_chunk_descriptor const *bvh_desc;
+		uint8_t *raw_bvh = NULL;
+		uint32_t raw_bvh_bytes = 0;
+
+		if (ocem_container_open(map_path, &oc))
+		{
+			bvh_desc = ocem_container_find_chunk(&oc, OCEM_CHUNK_BSP_COLL_BVH, 0U);
+			if (bvh_desc && ocem_container_read_chunk(&oc, bvh_desc, &raw_bvh, &raw_bvh_bytes))
+			{
+				struct ocem_bvh bvh;
+				if (ocem_bvh_unpack(raw_bvh, raw_bvh_bytes, &bvh))
+				{
+					uint32_t max_bp_edges = 16384u;
+					uint32_t step = 1u;
+					uint32_t t;
+					uint32_t cap = bvh.tri_count * 3u;
+
+					out_blueprint->min_x = bvh.world_min[0];
+					out_blueprint->max_x = bvh.world_max[0];
+					out_blueprint->min_y = bvh.world_min[1];
+					out_blueprint->max_y = bvh.world_max[1];
+					out_blueprint->min_z = bvh.world_min[2];
+					out_blueprint->max_z = bvh.world_max[2];
+					if (cap > max_bp_edges)
+					{
+						step = (bvh.tri_count + (max_bp_edges / 3u) - 1u) / (max_bp_edges / 3u);
+						if (step < 1u) step = 1u;
+					}
+					if (bvh.tri_count > 0u)
+					{
+						uint32_t alloc_edges = ((bvh.tri_count + step - 1u) / step) * 3u;
+						out_blueprint->edges = (struct forge_bsp_edge_2d *)malloc(
+							(size_t)alloc_edges * sizeof(struct forge_bsp_edge_2d));
+						if (out_blueprint->edges)
+						{
+							for (t = 0u; t < bvh.tri_count; t += step)
+							{
+								struct ocem_bvh_tri const *tr = &bvh.tris[t];
+								uint32_t vs[3][2];
+								int ei;
+								vs[0][0] = tr->v0; vs[0][1] = tr->v1;
+								vs[1][0] = tr->v1; vs[1][1] = tr->v2;
+								vs[2][0] = tr->v2; vs[2][1] = tr->v0;
+								for (ei = 0; ei < 3; ei++)
+								{
+									uint8_t active_mask = (uint8_t)(1u << ei);
+									if ((tr->active_edges & active_mask) == 0u && step > 1u)
+										continue;
+									if (vs[ei][0] < bvh.vertex_count && vs[ei][1] < bvh.vertex_count &&
+										(uint32_t)out_blueprint->edge_count < alloc_edges)
+									{
+										struct ocem_bvh_vec3 const *va = &bvh.vertices[vs[ei][0]];
+										struct ocem_bvh_vec3 const *vb = &bvh.vertices[vs[ei][1]];
+										struct forge_bsp_edge_2d *ed =
+											&out_blueprint->edges[out_blueprint->edge_count++];
+										ed->x0 = va->x; ed->y0 = va->y; ed->z0 = va->z;
+										ed->x1 = vb->x; ed->y1 = vb->y; ed->z1 = vb->z;
+									}
+								}
+							}
+						}
+					}
+					ocem_bvh_dispose(&bvh);
+				}
+				free(raw_bvh);
+			}
+			ocem_container_close(&oc);
 		}
 	}
 
@@ -2432,7 +2859,7 @@ static int cb_load_matching_ocetags_json(
 	if (!req_path || !req_path[0])
 		return 0;
 
-	/* Check synced loose_cache/*.floose O(1) first */
+	/* Check synced loose_cache .floose O(1) first */
 	{
 		char floose_path[512];
 		if (forge_loose_find_floose_path(req_group, req_path, floose_path, sizeof(floose_path)))
@@ -2785,7 +3212,7 @@ static int32_t out_map_bake_ocetags_package(
 	if (!pkg_tags)
 		return -1;
 
-	/* 1. Parse tags[] */
+	/* Parse tags[] */
 	{
 		size_t p = tags_pos + 1;
 		while (p < tags_end && pkg_tag_count < 512)
@@ -2819,7 +3246,7 @@ static int32_t out_map_bake_ocetags_package(
 		return -1;
 	}
 
-	/* 2. Decode embeddedRawDataAssets[] */
+	/* Decode embeddedRawDataAssets[] */
 	{
 		size_t assets_pos = 0, assets_end = 0;
 		if (cb_ocetags_find_key_range(json, 0, json_len, "embeddedRawDataAssets", &assets_pos) &&
@@ -2843,7 +3270,7 @@ static int32_t out_map_bake_ocetags_package(
 		}
 	}
 
-	/* 3. Allocate each tag in out */
+	/* Allocate each tag in out */
 	for (i = 0; i < pkg_tag_count; i++)
 	{
 		struct cb_ocetags_bake_tag *pt = &pkg_tags[i];
@@ -2903,7 +3330,7 @@ static int32_t out_map_bake_ocetags_package(
 			&pt->baked_handle, &pt->baked_name_addr);
 	}
 
-	/* 4. Rebase internal tag_blocks/tag_data and link tag_references */
+	/* Rebase internal tag_blocks/tag_data and link tag_references */
 	for (i = 0; i < pkg_tag_count; i++)
 	{
 		struct cb_ocetags_bake_tag *pt = &pkg_tags[i];
@@ -2925,7 +3352,7 @@ static int32_t out_map_bake_ocetags_package(
 			pkg_tags, pkg_tag_count, 0);
 	}
 
-	/* 5. Embed raw bitmap pixel data from top-level and per-tag embeddedRawDataPatches[] */
+	/* Embed raw bitmap pixel data from top-level and per-tag embeddedRawDataPatches[] */
 	{
 		size_t patches_pos = 0, patches_end = 0;
 		if (raw_asset_count > 0 &&
@@ -3048,7 +3475,7 @@ static int32_t out_map_bake_ocetags_package(
 		}
 	}
 
-	/* 6. Patch gbxmodel ('mod2') part vertex/strip offsets and sanitize coll/antr/vehi */
+	/* Patch gbxmodel ('mod2') part vertex/strip offsets and sanitize coll/antr/vehi */
 	for (i = 0; i < pkg_tag_count; i++)
 	{
 		struct cb_ocetags_bake_tag *pt = &pkg_tags[i];
@@ -3291,9 +3718,7 @@ static int32_t out_map_bake_ocetags_package(
 	return root_baked_idx;
 }
 
-/* =========================================================================
- * Native Xbox (.map v5) Tag Closure Baking into Custom Edition (.map v609)
- * ========================================================================= */
+/* ---------- native Xbox (.map v5) tag closure baking */
 
 struct cb_xbox_bake_tag
 {
@@ -4172,7 +4597,7 @@ static int32_t out_map_bake_xbox_tag_closure(
 		return -1;
 	}
 
-	/* 1. Discover transitive closure of tags starting at root_src_idx */
+	/* Discover transitive closure starting at root_src_idx */
 	memset(visited, 0, sizeof(visited));
 	visited[root_src_idx] = 1;
 	queue[q_tail++] = root_src_idx;
@@ -4302,7 +4727,7 @@ static int32_t out_map_bake_xbox_tag_closure(
 		}
 	}
 
-	/* 2. Allocate root tag definitions (or reuse existing tags in out) */
+	/* Allocate root tag definitions (or reuse existing tags in out) */
 	for (i = 0; i < xtag_count; i++)
 	{
 		struct cb_xbox_bake_tag *xt = &xtags[i];
@@ -4375,15 +4800,14 @@ static int32_t out_map_bake_xbox_tag_closure(
 			&xt->baked_handle, &xt->baked_name_addr);
 	}
 
-	/* 3. Rebase & clone all nested tag_blocks and tag_data, and link tag_references */
+	/* Rebase and clone nested tag_blocks/tag_data and link tag_references */
 	for (i = 0; i < xtag_count; i++)
 	{
 		struct cb_xbox_bake_tag *xt = &xtags[i];
 		struct tag_schema_group const *sgrp;
 		if (!xt->def_foff || xt->is_reused_existing || xt->baked_tag_idx < 0)
 			continue;
-		/* Note: for 'mode', walk the Xbox 'mode' schema first (where parts are 104 bytes),
-		 * then step 4 converts each 104-byte Xbox part block into a 132-byte CE 'mod2' part block! */
+		/* Walk Xbox 'mode' schema (104-byte parts) first; converted to 132-byte CE 'mod2' parts below. */
 		sgrp = forge_schema_group_get(xt->fourcc);
 		if (!sgrp || !sgrp->definition || sgrp->definition->size <= 0)
 			continue;
@@ -4392,7 +4816,7 @@ static int32_t out_map_bake_xbox_tag_closure(
 			xt->def_foff, 1, xtags, xtag_count, 0);
 	}
 
-	/* 4. Convert Xbox 'mode' (104-byte parts) to Custom Edition 'mod2' (132-byte parts) */
+	/* Convert Xbox 'mode' (104-byte parts) to Custom Edition 'mod2' (132-byte parts) */
 	for (i = 0; i < xtag_count; i++)
 	{
 		struct cb_xbox_bake_tag *xt = &xtags[i];
@@ -4505,7 +4929,7 @@ static int32_t out_map_bake_xbox_tag_closure(
 		}
 	}
 
-	/* 5. Convert Xbox 'bitm' raw pixel data into CE format and embed in out */
+	/* Unpack Xbox 'bitm' raw pixel data into CE format */
 	for (i = 0; i < xtag_count; i++)
 	{
 		struct cb_xbox_bake_tag *xt = &xtags[i];
@@ -4587,7 +5011,7 @@ static int32_t out_map_bake_xbox_tag_closure(
 		}
 	}
 
-	/* 6. Copy Xbox 'snd!' raw audio samples (already Xbox ADPCM) and embed in out */
+	/* Copy Xbox 'snd!' ADPCM samples directly into out */
 	for (i = 0; i < xtag_count; i++)
 	{
 		struct cb_xbox_bake_tag *xt = &xtags[i];
@@ -4643,7 +5067,7 @@ static int32_t out_map_bake_xbox_tag_closure(
 		}
 	}
 
-	/* 7. Apply light / door / vehicle patches so baked tags work identically in halo.exe */
+	/* Apply light/door/vehicle patches so baked Xbox tags match runtime behavior */
 	for (i = 0; i < xtag_count; i++)
 	{
 		struct cb_xbox_bake_tag *xt = &xtags[i];
@@ -5027,7 +5451,7 @@ static int32_t out_map_bake_non_native_object(
 	if (pobj->part_count <= 0)
 		return -1;
 
-	/* 1. Choose a valid template object tag in base_map */
+	/* Select a template object tag in base_map */
 	if (pobj->group_tag == 'vehi')
 	{
 		if (strstr(pobj->tag_path, "wraith") || strstr(pobj->tag_path, "ghost") || strstr(pobj->tag_path, "turret"))
@@ -5078,7 +5502,7 @@ static int32_t out_map_bake_non_native_object(
 	if (tmpl_daddr < CE_TAG_BASE_ADDR)
 		return -1;
 
-	/* 2. Bake collision (.fcol) if present (for scenery/weapons/objects or Wraith) */
+	/* Bake .fcol collision if present */
 	if (pobj->group_tag != 'vehi' || strstr(pobj->tag_path, "wraith") != NULL)
 	{
 		coll_tag_idx = out_map_bake_collision_from_fcol(
@@ -5135,7 +5559,7 @@ static int32_t out_map_bake_non_native_object(
 		}
 	}
 
-	/* 3. Synthesize a valid 'mod2' (gbxmodel, 0xE8 bytes) tag with pobj->part_count parts */
+	/* Synthesize a 'mod2' (0xE8 bytes) tag with pobj->part_count parts */
 	mod2_foff = buf_alloc(out, 0xE8u, 4);
 	reg_foff = buf_alloc(out, 76u, 4);
 	perm_foff = buf_alloc(out, 88u, 4);
@@ -5238,7 +5662,7 @@ static int32_t out_map_bake_non_native_object(
 	if (mod2_tag_idx < 0)
 		return -1;
 
-	/* 4. Clone the template object definition and all of its nested tag_blocks/tag_data using OpenCE's official tag_schema */
+	/* Clone template object definition and nested blocks via tag_schema */
 	{
 		struct tag_schema_group const *obj_schema = forge_schema_group_get(tmpl_grp);
 		uint32_t obj_def_bytes = (obj_schema && obj_schema->definition && obj_schema->definition->size > 0)
@@ -5465,11 +5889,12 @@ static int32_t out_map_bake_non_native_object(
 		NULL, NULL);
 }
 
-static int cb_verify_ce_structure_bsps(
+static int cb_verify_ce_structure_bsps_ex(
 	struct forge_byte_buf const *out,
 	uint32_t tag_data_offset,
 	uint32_t tag_data_size,
-	uint32_t scnr_foff)
+	uint32_t scnr_foff,
+	int is_ocem)
 {
 	int32_t bsp_count, i;
 	uint32_t bsp_addr, barr_foff;
@@ -5481,7 +5906,7 @@ static int cb_verify_ce_structure_bsps(
 	}
 	if (tag_data_size < 0x28u || tag_data_size >= CUSTOM_EDITION_TAG_CACHE_BYTES)
 	{
-		cb_set_export_error("Tag data exceeds 23 MB Custom Edition tag cache limit");
+		cb_set_export_error("Tag data exceeds target tag cache limit");
 		return 0;
 	}
 
@@ -5511,13 +5936,17 @@ static int cb_verify_ce_structure_bsps(
 		uint32_t ba = read_u32(out->data + beo + 0x08u);
 		uint64_t bfile_end = (uint64_t)boff + (uint64_t)bsz;
 		uint64_t tfile_end = (uint64_t)tag_data_offset + (uint64_t)tag_data_size;
+		int ocem_virtual_bsp = is_ocem && boff >= 0x78000000UL && boff < 0x80000000UL;
 
-		if (boff < 0x800u || bsz < 0x18u || bfile_end > out->size)
+		if (bsz < 0x18u ||
+			(ocem_virtual_bsp
+				? ((uint64_t)bsz > 0x80000000ULL - (uint64_t)boff)
+				: (boff < 0x800u || bfile_end > out->size)))
 		{
 			cb_set_export_error("Structure BSP %d exceeds exported map bounds", (int)i);
 			return 0;
 		}
-		if ((uint64_t)boff < tfile_end && bfile_end > (uint64_t)tag_data_offset)
+		if (!ocem_virtual_bsp && (uint64_t)boff < tfile_end && bfile_end > (uint64_t)tag_data_offset)
 		{
 			cb_set_export_error("Structure BSP %d file bytes overlap tag data", (int)i);
 			return 0;
@@ -5529,7 +5958,7 @@ static int cb_verify_ce_structure_bsps(
 		}
 		if ((uint64_t)(ba - CE_TAG_BASE_ADDR) + (uint64_t)bsz > CUSTOM_EDITION_TAG_CACHE_BYTES)
 		{
-			cb_set_export_error("Structure BSP %d overflows 23 MB Custom Edition tag cache", (int)i);
+			cb_set_export_error("Structure BSP %d overflows target tag cache", (int)i);
 			return 0;
 		}
 	}
@@ -5855,7 +6284,7 @@ static uint32_t compute_ce_map_checksum(uint8_t const *map_bytes, uint32_t map_s
 	if (!map_bytes || tag_data_offset + 0x28u > map_size)
 		return 0;
 
-	/* 1. Structure BSPs */
+	/* Structure BSPs */
 	if (scnr_foff + 0x5B0u <= map_size)
 	{
 		bsp_count = read_s32(map_bytes + scnr_foff + 0x5A4u);
@@ -5877,13 +6306,13 @@ static uint32_t compute_ce_map_checksum(uint8_t const *map_bytes, uint32_t map_s
 		}
 	}
 
-	/* 2. Model data (vertices + triangles) */
+	/* Model data (vertices + triangles) */
 	vtx_off = read_u32(map_bytes + tag_data_offset + 0x14u);
 	model_sz = read_u32(map_bytes + tag_data_offset + 0x20u);
 	if (vtx_off >= 0x800u && (uint64_t)vtx_off + model_sz <= map_size)
 		crc = forge_crc32_update(crc, map_bytes + vtx_off, model_sz);
 
-	/* 3. Tag data */
+	/* Tag data */
 	tag_data_size = read_u32(map_bytes + 0x14u);
 	if ((uint64_t)tag_data_offset + tag_data_size <= map_size)
 		crc = forge_crc32_update(crc, map_bytes + tag_data_offset, tag_data_size);
@@ -5931,7 +6360,7 @@ static void inplace_apply_default_object_edit(
 	if (!out || !out->data || !de || !de->active)
 		return;
 
-	/* 1. Search standard scenario object placement blocks */
+	/* Search standard scenario object placement blocks */
 	for (b = 0; b < 8; b++)
 	{
 		uint32_t f_off = scnr_foff + obj_blocks[b].blk_off;
@@ -5985,7 +6414,7 @@ static void inplace_apply_default_object_edit(
 		}
 	}
 
-	/* 2. Search multiplayer netgame_equipment block (MP weapons, powerups, grenades, vehicles) */
+	/* Search multiplayer netgame_equipment block (MP weapons, powerups, grenades, vehicles) */
 	{
 		uint32_t ne_field = scnr_foff + (uint32_t)offsetof(struct scenario, netgame_equipment);
 		if (ne_field + 12u <= out->size)
@@ -6261,7 +6690,6 @@ static int forge_build_xbox_flg1_map(
 	char custom_bmp_hint[512];
 	char map_path[512];
 	char desc_buf[512];
-	char line[512];
 	FILE *in_f = NULL;
 	long raw_sz = 0;
 	struct forge_byte_buf out;
@@ -6270,7 +6698,6 @@ static int forge_build_xbox_flg1_map(
 	uint8_t *bmp_mem = NULL;
 	uint32_t bmp_size = 0, desc_len = 0;
 	uint32_t state_foff = 0, state_size = 0, bmp_foff = 0, desc_foff = 0;
-	int line_len, i;
 
 	cb_set_export_error(NULL);
 	if (forge_is_reserved_map_name(output_map_name))
@@ -6433,6 +6860,426 @@ static int forge_build_xbox_flg1_map(
 	return 1;
 }
 
+static int cb_seek64(FILE *f, uint64_t off)
+{
+#ifdef _WIN32
+	return _fseeki64(f, (__int64)off, SEEK_SET) == 0 ? 1 : 0;
+#else
+	return fseeko(f, (off_t)off, SEEK_SET) == 0 ? 1 : 0;
+#endif
+}
+
+static int cb_write_align_pad(FILE *f, uint64_t *io_off, uint64_t align)
+{
+	uint8_t zeros[256];
+	uint64_t rem = (*io_off) % align;
+	uint64_t need = (rem == 0ULL) ? 0ULL : (align - rem);
+	memset(zeros, 0, sizeof(zeros));
+	while (need > 0ULL)
+	{
+		size_t chunk = (size_t)(need < (uint64_t)sizeof(zeros) ? need : (uint64_t)sizeof(zeros));
+		if (fwrite(zeros, 1u, chunk, f) != chunk)
+			return 0;
+		*io_off += (uint64_t)chunk;
+		need -= (uint64_t)chunk;
+	}
+	return 1;
+}
+
+static int cb_write_ocem_repacked_file(
+	struct forge_source_map const *base_map,
+	struct forge_byte_buf *out,
+	uint32_t tag_data_offset,
+	uint32_t tag_data_end_foff,
+	uint32_t scnr_foff,
+	char const *output_map_name,
+	char const *map_path,
+	struct forge_byte_buf const *state_buf,
+	uint8_t const *bmp_mem,
+	uint32_t bmp_size,
+	char const *desc_buf,
+	uint32_t desc_len)
+{
+	char tmp_path[560];
+	FILE *tf = NULL;
+	struct ocem_container src_c;
+	struct ocem_container verify_c;
+	struct ocem_chunk_descriptor *new_toc = NULL;
+	uint8_t *toc_buf = NULL;
+	uint8_t *copy_buf = NULL;
+	uint32_t toc_cap = 0u;
+	uint32_t toc_count = 0u;
+	uint32_t toc_bytes = 0u;
+	uint32_t i;
+	uint64_t cur_off = 0ULL;
+	uint64_t new_tag_meta_foff = 0ULL;
+	uint32_t new_tag_meta_size = tag_data_end_foff - tag_data_offset;
+	uint64_t toc_offset = 0ULL;
+	uint64_t total_file_bytes = 0ULL;
+	uint32_t state_foff = 0u, state_size = 0u;
+	uint32_t bmp_foff = 0u;
+	uint32_t desc_foff = 0u;
+	uint32_t media_base_foff = 0u;
+	uint32_t header_tag_off = 0u;
+	uint32_t header_file_len = 0u;
+	uint32_t ce_checksum = 0u;
+	uint8_t final_hdr[0x800];
+	struct ocem_sub_header out_sub;
+	uint8_t sub144[OCEM_SUBHEADER_BYTES];
+	ocem_blake2b_stream *b2 = NULL;
+	int tag_entry_written = 0;
+
+	memset(&src_c, 0, sizeof(src_c));
+	memset(&verify_c, 0, sizeof(verify_c));
+	if (!base_map || !out || !out->data || !map_path || !map_path[0] ||
+		tag_data_end_foff <= tag_data_offset || new_tag_meta_size < 0x28u ||
+		tag_data_end_foff > out->size)
+	{
+		cb_set_export_error("Invalid OCEM export state");
+		return 0;
+	}
+	if ((uint64_t)new_tag_meta_size > (uint64_t)OCEM_TAG_CACHE_BYTES)
+	{
+		cb_set_export_error("Modified TAG_META exceeds OCEM tag cache capacity");
+		return 0;
+	}
+	if (!ocem_container_open(base_map->path, &src_c))
+	{
+		cb_set_export_error("Failed to reopen source OCEM container for streaming copy");
+		return 0;
+	}
+
+	copy_buf = (uint8_t *)malloc(65536u);
+	toc_cap = src_c.sub.toc_entry_count + 1u;
+	new_toc = (struct ocem_chunk_descriptor *)calloc((size_t)toc_cap, sizeof(*new_toc));
+	snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", map_path);
+	tf = fopen(tmp_path, "wb+");
+	if (!copy_buf || !new_toc || !tf)
+	{
+		cb_set_export_error("Out of memory or unable to open temporary OCEM output");
+		goto fail;
+	}
+
+	/* Reserve 2048-byte Blam/OCEM header */
+	memset(final_hdr, 0, sizeof(final_hdr));
+	if (fwrite(final_hdr, 1u, sizeof(final_hdr), tf) != sizeof(final_hdr))
+	{
+		cb_set_export_error("Failed writing temporary OCEM header space");
+		goto fail;
+	}
+	cur_off = 0x800ULL;
+
+	/* Write Blam raw body [0x800 .. tag_data_offset) at original offsets */
+	if (tag_data_offset > 0x800u)
+	{
+		size_t body_len = (size_t)(tag_data_offset - 0x800u);
+		if (fwrite(out->data + 0x800u, 1u, body_len, tf) != body_len)
+		{
+			cb_set_export_error("Failed writing Blam body into OCEM container");
+			goto fail;
+		}
+		cur_off += (uint64_t)body_len;
+	}
+
+	/* Write deferred Forge media right after Blam body and patch offsets inside out->data TAG_META */
+	if (s_cb_raw_media.data && s_cb_raw_media.size > 0u)
+	{
+		if (!cb_write_align_pad(tf, &cur_off, 32ULL))
+			goto write_fail;
+		if (cur_off + (uint64_t)s_cb_raw_media.size > (uint64_t)0x3FFFFFFFULL)
+		{
+			cb_set_export_error("Deferred media exceeds 32-bit raw offset limit");
+			goto fail;
+		}
+		media_base_foff = (uint32_t)cur_off;
+		if (fwrite(s_cb_raw_media.data, 1u, s_cb_raw_media.size, tf) != s_cb_raw_media.size)
+			goto write_fail;
+		cur_off += (uint64_t)s_cb_raw_media.size;
+		for (i = 0; i < (uint32_t)s_cb_media_patch_count; i++)
+		{
+			uint32_t f_foff = s_cb_media_patches[i].field_foff;
+			if (f_foff + 4u <= tag_data_end_foff)
+				write_u32(out->data + f_foff, media_base_foff + s_cb_media_patches[i].media_rel_off);
+		}
+	}
+	buf_free(&s_cb_raw_media);
+	s_cb_media_patch_count = 0;
+
+	/* Write embedded FLG1 Forge metadata blobs near front (< 4 GiB) */
+	if (state_buf && state_buf->data && state_buf->size > 0u)
+	{
+		uint8_t nul = 0u;
+		if (!cb_write_align_pad(tf, &cur_off, 4ULL))
+			goto write_fail;
+		state_foff = (uint32_t)cur_off;
+		state_size = state_buf->size;
+		if (fwrite(state_buf->data, 1u, state_size, tf) != state_size ||
+			fwrite(&nul, 1u, 1u, tf) != 1u)
+			goto write_fail;
+		cur_off += (uint64_t)state_size + 1ULL;
+	}
+	if (bmp_mem && bmp_size > 0u)
+	{
+		if (!cb_write_align_pad(tf, &cur_off, 4ULL))
+			goto write_fail;
+		bmp_foff = (uint32_t)cur_off;
+		if (fwrite(bmp_mem, 1u, bmp_size, tf) != bmp_size)
+			goto write_fail;
+		cur_off += (uint64_t)bmp_size;
+	}
+	if (desc_buf && desc_len > 0u)
+	{
+		uint8_t nul = 0u;
+		if (!cb_write_align_pad(tf, &cur_off, 4ULL))
+			goto write_fail;
+		desc_foff = (uint32_t)cur_off;
+		if (fwrite(desc_buf, 1u, desc_len, tf) != desc_len ||
+			fwrite(&nul, 1u, 1u, tf) != 1u)
+			goto write_fail;
+		cur_off += (uint64_t)desc_len + 1ULL;
+	}
+
+	/* Finalize scenario_type inside TAG_META before computing checksum and BLAKE2b-64 */
+	if (scnr_foff + 4u <= tag_data_end_foff)
+		write_s16(out->data + scnr_foff + 0x00u, 1); /* _scenario_type_multiplayer */
+	write_u32(out->data + 0x14u, new_tag_meta_size);
+	ce_checksum = compute_ce_map_checksum(out->data, tag_data_end_foff, tag_data_offset, scnr_foff);
+
+	/* Write mutated TAG_META chunk (codec = _ocem_codec_raw, 0x800-aligned before large chunks) */
+	if (!cb_write_align_pad(tf, &cur_off, 0x800ULL))
+		goto write_fail;
+	new_tag_meta_foff = cur_off;
+	if (fwrite(out->data + tag_data_offset, 1u, new_tag_meta_size, tf) != new_tag_meta_size)
+		goto write_fail;
+	cur_off += (uint64_t)new_tag_meta_size;
+
+	/* Copy preserved OCEM sidecar chunks byte-for-byte in 64 KiB blocks */
+	for (i = 0u; i < src_c.sub.toc_entry_count; i++)
+	{
+		struct ocem_chunk_descriptor const *sd = &src_c.toc[i];
+		struct ocem_chunk_descriptor *dd = &new_toc[toc_count++];
+		*dd = *sd;
+		if (sd->chunk_type == OCEM_CHUNK_TAG_META && sd->sub_id == 0U && !tag_entry_written)
+		{
+			dd->file_offset = new_tag_meta_foff;
+			dd->compressed_bytes = (uint64_t)new_tag_meta_size;
+			dd->raw_bytes = (uint64_t)new_tag_meta_size;
+			dd->blake2b_64 = ocem_blake2b_64(out->data + tag_data_offset, (size_t)new_tag_meta_size);
+			dd->codec = _ocem_codec_raw;
+			dd->flags = 0U;
+			dd->reserved = 0U;
+			tag_entry_written = 1;
+		}
+		else
+		{
+			uint64_t rem = sd->compressed_bytes;
+			uint64_t src_off = sd->file_offset;
+			if (!cb_write_align_pad(tf, &cur_off, 16ULL))
+				goto write_fail;
+			dd->file_offset = cur_off;
+			while (rem > 0ULL)
+			{
+				uint32_t blk = (uint32_t)(rem < 65536ULL ? rem : 65536ULL);
+				if (!ocem_file_read64(src_c.file, src_off, blk, copy_buf))
+				{
+					cb_set_export_error("Failed reading OCEM sidecar chunk for preservation");
+					goto fail;
+				}
+				if (fwrite(copy_buf, 1u, blk, tf) != blk)
+					goto write_fail;
+				src_off += (uint64_t)blk;
+				cur_off += (uint64_t)blk;
+				rem -= (uint64_t)blk;
+			}
+		}
+	}
+	if (!tag_entry_written)
+	{
+		struct ocem_chunk_descriptor *dd = &new_toc[toc_count++];
+		dd->chunk_type = OCEM_CHUNK_TAG_META;
+		dd->sub_id = 0U;
+		dd->file_offset = new_tag_meta_foff;
+		dd->compressed_bytes = (uint64_t)new_tag_meta_size;
+		dd->raw_bytes = (uint64_t)new_tag_meta_size;
+		dd->blake2b_64 = ocem_blake2b_64(out->data + tag_data_offset, (size_t)new_tag_meta_size);
+		dd->codec = _ocem_codec_raw;
+		dd->flags = 0U;
+		dd->reserved = 0U;
+	}
+
+	/* Serialize and write 48-byte TOC */
+	if (!cb_write_align_pad(tf, &cur_off, 16ULL))
+		goto write_fail;
+	toc_offset = cur_off;
+	toc_bytes = toc_count * OCEM_TOC_ENTRY_BYTES;
+	toc_buf = (uint8_t *)calloc(1u, (size_t)toc_bytes);
+	if (!toc_buf)
+		goto fail;
+	for (i = 0u; i < toc_count; i++)
+	{
+		uint8_t *e = toc_buf + (size_t)i * OCEM_TOC_ENTRY_BYTES;
+		struct ocem_chunk_descriptor const *d = &new_toc[i];
+		ocem_w32(e + 0, d->chunk_type);
+		ocem_w32(e + 4, d->sub_id);
+		ocem_w64(e + 8, d->file_offset);
+		ocem_w64(e + 16, d->compressed_bytes);
+		ocem_w64(e + 24, d->raw_bytes);
+		ocem_w64(e + 32, d->blake2b_64);
+		ocem_w16(e + 40, d->codec);
+		ocem_w16(e + 42, d->flags);
+		ocem_w32(e + 44, d->reserved);
+	}
+	if (fwrite(toc_buf, 1u, toc_bytes, tf) != toc_bytes || fflush(tf) != 0)
+		goto write_fail;
+	cur_off += (uint64_t)toc_bytes;
+	total_file_bytes = cur_off;
+
+	/* Compute streaming content_blake2b over TOC + chunks */
+	b2 = ocem_blake2b_stream_new();
+	if (!b2)
+		goto fail;
+	ocem_blake2b_stream_update(b2, toc_buf, toc_bytes);
+	for (i = 0u; i < toc_count; i++)
+	{
+		uint64_t rem = new_toc[i].compressed_bytes;
+		if (!cb_seek64(tf, new_toc[i].file_offset))
+		{
+			ocem_blake2b_stream_final(b2, NULL);
+			b2 = NULL;
+			goto fail;
+		}
+		while (rem > 0ULL)
+		{
+			uint32_t blk = (uint32_t)(rem < 65536ULL ? rem : 65536ULL);
+			if (fread(copy_buf, 1u, blk, tf) != blk)
+			{
+				ocem_blake2b_stream_final(b2, NULL);
+				b2 = NULL;
+				goto fail;
+			}
+			ocem_blake2b_stream_update(b2, copy_buf, blk);
+			rem -= (uint64_t)blk;
+		}
+	}
+
+	/* Finalize 2048-byte header and OCEM sub-header */
+	memcpy(final_hdr, base_map->ocem_orig_header, sizeof(final_hdr));
+	if (new_tag_meta_foff + (uint64_t)new_tag_meta_size <= (uint64_t)CUSTOM_EDITION_CACHE_FILE_MAXIMUM_BYTES)
+		header_tag_off = (uint32_t)new_tag_meta_foff;
+	else
+		header_tag_off = (uint32_t)((total_file_bytes + 0x7FFULL) & ~0x7FFULL);
+	{
+		uint64_t logical_end = (uint64_t)header_tag_off + (uint64_t)new_tag_meta_size;
+		if (total_file_bytes >= logical_end && total_file_bytes <= (uint64_t)CUSTOM_EDITION_CACHE_FILE_MAXIMUM_BYTES)
+			header_file_len = (uint32_t)total_file_bytes;
+		else if (logical_end <= (uint64_t)CUSTOM_EDITION_CACHE_FILE_MAXIMUM_BYTES)
+			header_file_len = (uint32_t)logical_end;
+		else
+			header_file_len = (uint32_t)CUSTOM_EDITION_CACHE_FILE_MAXIMUM_BYTES;
+	}
+
+	write_u32(final_hdr + 0x00u, CACHE_HEADER_SIGNATURE);
+	write_u32(final_hdr + 0x04u, OCEM_CACHE_VERSION);
+	write_u32(final_hdr + 0x08u, header_file_len);
+	write_u32(final_hdr + 0x0Cu, 0u);
+	write_u32(final_hdr + 0x10u, header_tag_off);
+	write_u32(final_hdr + 0x14u, new_tag_meta_size);
+	memset(final_hdr + 0x20u, 0, 32u);
+	snprintf((char *)(final_hdr + 0x20u), 32u, "%s", output_map_name);
+	write_s16(final_hdr + 0x60u, 1); /* _scenario_type_multiplayer */
+	write_u32(final_hdr + 0x64u, ce_checksum);
+	write_u32(final_hdr + 0x1E4u, state_foff);
+	write_u32(final_hdr + 0x1E8u, state_size);
+	write_u32(final_hdr + 0x1ECu, bmp_foff);
+	write_u32(final_hdr + 0x1F0u, bmp_size);
+	write_u32(final_hdr + 0x1F4u, desc_foff);
+	write_u32(final_hdr + 0x1F8u, desc_len);
+	write_u32(final_hdr + 0x1FCu, 0x464C4731u); /* 'FLG1' */
+	write_u32(final_hdr + 0x7FCu, CACHE_FOOTER_SIGNATURE);
+
+	memset(&out_sub, 0, sizeof(out_sub));
+	out_sub.magic = OCEM_MAGIC;
+	out_sub.format_version = src_c.sub.format_version;
+	out_sub.min_profile = src_c.sub.min_profile;
+	out_sub.feature_flags = src_c.sub.feature_flags;
+	out_sub.toc_entry_count = toc_count;
+	out_sub.toc_offset = toc_offset;
+	out_sub.toc_bytes = (uint64_t)toc_bytes;
+	out_sub.total_file_bytes = total_file_bytes;
+	out_sub.tag_cache_bytes = (new_tag_meta_size > src_c.sub.tag_cache_bytes) ? new_tag_meta_size : src_c.sub.tag_cache_bytes;
+	out_sub.bsp_count = src_c.sub.bsp_count;
+	out_sub.max_bsp_tris = src_c.sub.max_bsp_tris;
+	out_sub.max_bvh_tris = src_c.sub.max_bvh_tris;
+	ocem_blake2b_stream_final(b2, out_sub.content_blake2b);
+	b2 = NULL;
+
+	ocem_sub_header_serialize(&out_sub, sub144);
+	out_sub.header_crc32 = ocem_crc32_update(ocem_crc32_update(0U, NULL, 0U), sub144, 0x58U);
+	ocem_w32(sub144 + 88, out_sub.header_crc32);
+	memcpy(final_hdr + OCEM_SUBHEADER_OFFSET, sub144, OCEM_SUBHEADER_BYTES);
+
+	if (!cb_seek64(tf, 0ULL) || fwrite(final_hdr, 1u, sizeof(final_hdr), tf) != sizeof(final_hdr) || fflush(tf) != 0)
+		goto write_fail;
+#ifdef _WIN32
+	_commit(_fileno(tf));
+#endif
+	if (fclose(tf) != 0)
+	{
+		tf = NULL;
+		goto write_fail;
+	}
+	tf = NULL;
+
+	ocem_container_close(&src_c);
+	free(toc_buf); toc_buf = NULL;
+	free(new_toc); new_toc = NULL;
+	free(copy_buf); copy_buf = NULL;
+
+	/* Pre-commit container and TAG_META verification before atomic rename */
+	if (!ocem_container_open(tmp_path, &verify_c))
+	{
+		cb_set_export_error("Repacked OCEM failed container verification");
+		remove(tmp_path);
+		return 0;
+	}
+	if (verify_c.sub.toc_entry_count != toc_count || verify_c.sub.header_crc32 != out_sub.header_crc32)
+	{
+		ocem_container_close(&verify_c);
+		cb_set_export_error("Repacked OCEM TOC or CRC32 mismatch");
+		remove(tmp_path);
+		return 0;
+	}
+	{
+		struct ocem_chunk_descriptor const *vtd = ocem_container_find_chunk(&verify_c, OCEM_CHUNK_TAG_META, 0U);
+		uint8_t *vtag = NULL;
+		uint32_t vbytes = 0U;
+		if (!vtd || !ocem_container_read_chunk(&verify_c, vtd, &vtag, &vbytes) ||
+			vbytes < 0x28u || read_u32(vtag + 0x24u) != TAG_INDEX_SIGNATURE)
+		{
+			free(vtag);
+			ocem_container_close(&verify_c);
+			cb_set_export_error("Repacked OCEM TAG_META verification failed");
+			remove(tmp_path);
+			return 0;
+		}
+		free(vtag);
+	}
+	ocem_container_close(&verify_c);
+
+	return cb_commit_temp_file_atomic(tmp_path, map_path);
+
+write_fail:
+	cb_set_export_error("Disk write failed while repacking OCEM container");
+fail:
+	if (tf) { fclose(tf); tf = NULL; }
+	ocem_container_close(&src_c);
+	free(toc_buf);
+	free(new_toc);
+	free(copy_buf);
+	remove(tmp_path);
+	return 0;
+}
+
 int forge_export_scenario_map(
 	char const *base_map_path,
 	struct forge_scenario_edit_state const *edits,
@@ -6469,15 +7316,10 @@ int forge_export_scenario_map(
 #undef _mkdir
 #undef mkdir
 	FORGE_MKDIR("custom_maps");
-	cb_resolve_output_map_path(output_map_name, map_path, sizeof(map_path));
-	if (!forge_map_file_is_faber_owned(map_path, output_map_name))
-	{
-		cb_set_export_error("Refusing to overwrite existing non-Faber map '%s.map'", output_map_name);
-		return 0;
-	}
 
-	/* Ensure we open a Custom Edition (v609) base map container matching the current map (or fall back to OpenCE's Xbox v5 map) */
-	if (!forge_source_map_open(base_map_path, &base_map) || base_map.version != CACHE_VERSION_CE)
+	/* Open base map first (CE v609, OCEM v1/v2, or fallback to stock CE / Xbox v5) */
+	if (!forge_source_map_open(base_map_path, &base_map) ||
+		(base_map.version != CACHE_VERSION_CE && base_map.version != (int32_t)OCEM_CACHE_VERSION))
 	{
 		char want_file[128];
 		char h_xbox[160];
@@ -6490,29 +7332,48 @@ int forge_export_scenario_map(
 
 		snprintf(h_xbox, sizeof(h_xbox), "h:\\maps\\%s", want_file);
 		platform_translate_path(h_xbox, cand_path, sizeof(cand_path));
-		if (!forge_source_map_open(cand_path, &base_map) || base_map.version != CACHE_VERSION_CE)
+		if (!forge_source_map_open(cand_path, &base_map) ||
+			(base_map.version != CACHE_VERSION_CE && base_map.version != (int32_t)OCEM_CACHE_VERSION))
 		{
 			if (base_map.data) forge_source_map_close(&base_map);
 			snprintf(cand_path, sizeof(cand_path), "C:/Program Files (x86)/Microsoft Games/Halo Custom Edition/maps/%s", want_file);
-			if (!forge_source_map_open(cand_path, &base_map) || base_map.version != CACHE_VERSION_CE)
+			if (!forge_source_map_open(cand_path, &base_map) ||
+				(base_map.version != CACHE_VERSION_CE && base_map.version != (int32_t)OCEM_CACHE_VERSION))
 			{
 				if (base_map.data) forge_source_map_close(&base_map);
 				snprintf(cand_path, sizeof(cand_path), "C:/Program Files/Microsoft Games/Halo Custom Edition/maps/%s", want_file);
-				if (!forge_source_map_open(cand_path, &base_map) || base_map.version != CACHE_VERSION_CE)
+				if (!forge_source_map_open(cand_path, &base_map) ||
+					(base_map.version != CACHE_VERSION_CE && base_map.version != (int32_t)OCEM_CACHE_VERSION))
 				{
 					if (base_map.data) forge_source_map_close(&base_map);
 					snprintf(h_xbox, sizeof(h_xbox), "d:\\custom_maps\\%s", want_file);
 					platform_translate_path(h_xbox, cand_path, sizeof(cand_path));
 					if (!cand_path[0])
 						snprintf(cand_path, sizeof(cand_path), "custom_maps/%s", want_file);
-					if (!forge_source_map_open(cand_path, &base_map) || base_map.version != CACHE_VERSION_CE)
+					if (!forge_source_map_open(cand_path, &base_map) ||
+						(base_map.version != CACHE_VERSION_CE && base_map.version != (int32_t)OCEM_CACHE_VERSION))
 					{
 						if (base_map.data) forge_source_map_close(&base_map);
+						cb_resolve_output_map_path(output_map_name, map_path, sizeof(map_path));
+						if (!forge_map_file_is_faber_owned(map_path, output_map_name))
+						{
+							cb_set_export_error("Refusing to overwrite existing non-Faber map '%s.map'", output_map_name);
+							return 0;
+						}
 						return forge_build_xbox_flg1_map(want_file, base_map_path, output_map_name, edits);
 					}
 				}
 			}
 		}
+	}
+
+	cb_resolve_output_map_path_ext(output_map_name, base_map.is_ocem ? base_map.ocem_ext : ".map", map_path, sizeof(map_path));
+	if (!forge_map_file_is_faber_owned(map_path, output_map_name))
+	{
+		cb_set_export_error("Refusing to overwrite existing non-Faber map '%s%s'",
+			output_map_name, base_map.is_ocem ? base_map.ocem_ext : ".map");
+		forge_source_map_close(&base_map);
+		return 0;
 	}
 
 	scnr_inst = src_tag_instance(&base_map, base_map.scenario_tag_index);
@@ -6563,6 +7424,13 @@ int forge_export_scenario_map(
 	orig_vtx_off = read_u32(base_map.data + base_map.tag_data_offset + 0x14u);
 	orig_vtx_size = read_u32(base_map.data + base_map.tag_data_offset + 0x1Cu);
 	orig_model_size = read_u32(base_map.data + base_map.tag_data_offset + 0x20u);
+	if (base_map.is_ocem && orig_vtx_off == 0u)
+	{
+		orig_vtx_off = base_map.tag_data_offset;
+		orig_vtx_size = 0u;
+		orig_model_size = 0u;
+		write_u32(base_map.data + base_map.tag_data_offset + 0x14u, orig_vtx_off);
+	}
 	orig_idx_off = orig_vtx_off + orig_vtx_size;
 	orig_idx_size = (orig_model_size >= orig_vtx_size) ? (orig_model_size - orig_vtx_size) : 0u;
 
@@ -6604,7 +7472,7 @@ int forge_export_scenario_map(
 				if (already)
 					continue;
 
-				/* 1. Try baking from a Custom Edition .ocetags package first (so .ocetags overrides any prior donor tag) */
+				/* Bake from a Custom Edition .ocetags package first so it overrides any prior donor tag */
 				{
 					char *oce_json = NULL;
 					size_t oce_json_len = 0;
@@ -6713,8 +7581,7 @@ int forge_export_scenario_map(
 				if (src_map_find_tag_or_variant(&base_map, g, po->tag_path) >= 0)
 					continue;
 
-				/* 2. Otherwise locate the tag in an Xbox donor map (campaign or other MP map)
-				 * and pre-scan its 'mode' geometry so the full Xbox tag closure is baked into the saved .map! */
+				/* Locate tag in an Xbox donor map and pre-scan its 'mode' geometry for baking */
 				{
 					char xbox_path[512];
 					if (cb_find_xbox_donor_map_for_tag(g, po->tag_path, xbox_path, sizeof(xbox_path)))
@@ -6838,7 +7705,7 @@ int forge_export_scenario_map(
 
 	if (edits)
 	{
-		/* 1. Apply edits/deletions to default scenario objects (or zero stock blocks in Canvas Mode) */
+		/* Apply edits/deletions to default scenario objects (or zero stock blocks in Canvas Mode) */
 		if (edits->clear_stock_objects)
 		{
 			static uint32_t const canvas_blk_offs[8] = {
@@ -6869,7 +7736,7 @@ int forge_export_scenario_map(
 			}
 		}
 
-		/* 2. Apply player spawn and netgame flag additions/replacements */
+		/* Apply player spawn and netgame flag additions/replacements */
 		if (edits->replace_player_spawns)
 		{
 			uint32_t pl_field = (uint32_t)offsetof(struct scenario, players);
@@ -6979,7 +7846,7 @@ int forge_export_scenario_map(
 		if (edits->replace_netgame_equipment)
 			write_s32(out.data + scnr_foff + (uint32_t)offsetof(struct scenario, netgame_equipment), 0);
 
-		/* 3. Append all placed objects (both native base_map tags and newly baked non-native tags) */
+		/* Append all placed objects (both native base_map tags and newly baked non-native tags) */
 		for (i = 0; i < edits->placed_object_count; i++)
 		{
 			struct forge_placed_object_entry const *po = &edits->placed_objects[i];
@@ -7145,12 +8012,10 @@ int forge_export_scenario_map(
 		uint32_t state_foff = 0, state_size = 0;
 		uint32_t bmp_foff = 0, desc_foff = 0;
 		char custom_bmp_hint[512];
-		char line[512];
-		int line_len;
 
 		/* Append deferred raw bitmap pixels and sound samples AFTER tag_data_end_foff so
 		 * tag_data_size never exceeds lowest_structure_bsp_address - CE_TAG_BASE_ADDR */
-		if (!cb_verify_ce_structure_bsps(&out, tag_data_offset, tag_data_end_foff - tag_data_offset, scnr_foff))
+		if (!cb_verify_ce_structure_bsps_ex(&out, tag_data_offset, tag_data_end_foff - tag_data_offset, scnr_foff, base_map.is_ocem))
 		{
 			s_cb_tag_table_limit_off = 0;
 			cb_reset_deferred_media();
@@ -7158,6 +8023,57 @@ int forge_export_scenario_map(
 			buf_free(&out);
 			forge_source_map_close(&base_map);
 			return 0;
+		}
+		if (base_map.is_ocem)
+		{
+			int ocem_ok;
+			if (!cb_verify_ce_export_integrity(&out, tag_data_offset, tag_data_end_foff - tag_data_offset, scnr_foff))
+			{
+				s_cb_tag_table_limit_off = 0;
+				cb_reset_deferred_media();
+				free(pending_objs);
+				buf_free(&out);
+				forge_source_map_close(&base_map);
+				return 0;
+			}
+			cb_build_forge_state_v2_buffer(
+				&state_buf,
+				output_map_name,
+				base_map.map_name,
+				edits,
+				&base_map,
+				pending_objs,
+				pending_count);
+			desc_len = (uint32_t)snprintf(desc_buf, sizeof(desc_buf),
+				"OpenCE : Faber Map: %s\r\n"
+				"Base Map: %s\r\n"
+				"Author: OpenCE : Faber Creator\r\n"
+				"Objects Placed: %d\r\n",
+				output_map_name,
+				base_map.map_name,
+				edits ? (int)edits->placed_object_count : 0);
+			snprintf(custom_bmp_hint, sizeof(custom_bmp_hint), "Faber_data/custom_bmp/%s.bmp", output_map_name);
+			bp = (struct forge_map_blueprint_data *)calloc(1, sizeof(*bp));
+			if (bp)
+			{
+				forge_load_map_blueprint(base_map.path, bp);
+				bmp_mem = build_blueprint_bmp_buffer(custom_bmp_hint, bp, edits, &bmp_size);
+				forge_free_map_blueprint(bp);
+				free(bp);
+				bp = NULL;
+			}
+			ocem_ok = cb_write_ocem_repacked_file(
+				&base_map, &out, tag_data_offset, tag_data_end_foff, scnr_foff,
+				output_map_name, map_path, &state_buf, bmp_mem, bmp_size, desc_buf, desc_len);
+			buf_free(&state_buf);
+			free(bmp_mem);
+			buf_free(&s_cb_raw_media);
+			s_cb_media_patch_count = 0;
+			s_cb_tag_table_limit_off = 0;
+			free(pending_objs);
+			buf_free(&out);
+			forge_source_map_close(&base_map);
+			return ocem_ok;
 		}
 		if (s_cb_raw_media.data && s_cb_raw_media.size > 0)
 		{
