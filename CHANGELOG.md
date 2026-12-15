@@ -1,5 +1,14 @@
 # Changelog
 
+## FaberCE v3.14.5
+
+### Security Hardening Backport (Alert 4), Regression Suite & Housekeeping
+- **Lite Loader Hardening (`port/faberlite_sdk/faber_lite_loader.c`):** Added strict `1..16` ASCII digit validation (`fl_pid_is_digits()`) on `HALO_FABERLIVE_OVERLAY_PID`, switched explicit `FaberOnlineLite.dll` loads to `LoadLibraryExA(..., NULL, LOAD_WITH_ALTERED_SEARCH_PATH)`, and removed the bare CWD `LoadLibraryA("FaberOnlineLite.dll")` hijack fallback.
+- **OCEM BVH, Chimera, BC & Opus Bounds (`ocem_bvh.c`, `ocem_cache.c`, `ocem_codecs.c`):** Rejected cyclic/back-edge BVH2 child indices (`right <= i + 1U || right >= node_count`), rejected NULL `out_pixels` in `ocem_container_decode_texture_page_ex()`, hardened `chimera_write_cb()` against `uint32_t` wrap and decompression bombs (`<= 0x40000000U`), capped Opus PCM decoding at `0x01000000u` frames, and capped BC surface decoding dimensions at `<= 16384u x 16384u`.
+- **HTTPS-Only Network Enforcement (`community_net.c`, `firefight_stats.c`):** Enforced `https://` URLs and `1..262144` `answer_size` bounds in `community_net_start()` (with Android/Web stub guards), and hardened `get_stats_telemetry_url()`, `firefight_stats_get_api_base_url()`, and `stats_telemetry_thread_proc()` to reject non-HTTPS overrides without silent downgrade.
+- **Forge Network, SharedForge Packs & Marker Extraction (`forge_network.c`, `shared_forge_packs.c`, `forge_runtime_tags.c`):** Failed closed when `machine_index` is out of range on client-to-host packets, enforced unsigned `256 MiB` `.ofpack` file caps and NaN-safe float bounds (`!(v >= min && v <= max)`), capped embedded marker extraction at `16 MiB`, and rejected `:` drive letters / `..` / path separators via `forge_marker_name_is_safe()`.
+- **Security Regression Suite & Housekeeping (`tools/test_faber_security.py`, `tools/test_openforge_v123.py`):** Added compiled C security tests with negative controls covering BVH cycles, Chimera overflow, BC dims, PID validation, HTTPS enforcement, NaN clamps, and marker safety; updated `test_monitor_hud_png_assets_and_provenance()` to verify fresh checkouts cleanly; removed stale `dist/release-v2.5.0/`.
+
 ## FaberCE v3.14.4
 
 ### Non-Windows Fallback Integrity (`forge_fallbacks.c`)

@@ -1,6 +1,6 @@
 """Milestone 2, 2B & Season 3 regression tests: Season 2 cosmetics (196 emblems, np_157..180,
 16 custom metallic visor styles, 16 Mythic Armor Effects), Season 3 Weapon/Armor Skins + shader pass,
-opt-out toggles, FaberOnlineLite.dll v5.2.1 sync, SemVer 3.14.4.
+opt-out toggles, FaberOnlineLite.dll v5.2.1 sync, SemVer 3.14.5.
 """
 import hashlib
 import os
@@ -256,7 +256,7 @@ def test_season3_weapon_and_armor_skins_sync_and_shader():
 
     eng_h = _read("port/forge/include/forge_engine.h")
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
-    assert '#define FORGE_VERSION_STRING "3.14.4"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.14.5"' in eng_h
 
 
 def test_lite_dll_v510_32bit_probe(tmp_path):
@@ -310,7 +310,7 @@ int main(void) {
     FreeLibrary(h);
 
     struct fl_host_callbacks cb = { on_toast, on_cos };
-    if (!fl_loader_init(&cb, "faberce", "3.14.4")) return 14;
+    if (!fl_loader_init(&cb, "faberce", "3.14.5")) return 14;
     if (!fl_loader_is_ready()) return 15;
 
     const char *keys[] = {

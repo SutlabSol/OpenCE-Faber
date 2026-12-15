@@ -3132,17 +3132,36 @@ boolean firefight_stats_export_json(
 	return FALSE;
 }
 
+static int stats_url_trim_https(char const *raw, char *out, size_t out_sz)
+{
+	size_t len;
+
+	if (!out || out_sz == 0)
+		return 0;
+	out[0] = '\0';
+	if (!raw)
+		return 0;
+	while (*raw == ' ' || *raw == '\t' || *raw == '\r' || *raw == '\n')
+		raw++;
+	snprintf(out, out_sz, "%s", raw);
+	len = strlen(out);
+	while (len > 0 && (out[len - 1] == ' ' || out[len - 1] == '\t' || out[len - 1] == '\r' || out[len - 1] == '\n'))
+		out[--len] = '\0';
+	return (strncmp(out, "https://", 8) == 0 && out[8] != '\0') ? 1 : 0;
+}
+
 static const char *get_stats_telemetry_url(void)
 {
+	static char s_trimmed_url[256];
 	const char *env_url = getenv("HALO_STATS_URL");
 	const char *cfg_url;
 
-	if (env_url && env_url[0])
-		return env_url;
+	if (stats_url_trim_https(env_url, s_trimmed_url, sizeof(s_trimmed_url)))
+		return s_trimmed_url;
 
 	cfg_url = config_string("stats.api_url");
-	if (cfg_url && cfg_url[0])
-		return cfg_url;
+	if (stats_url_trim_https(cfg_url, s_trimmed_url, sizeof(s_trimmed_url)))
+		return s_trimmed_url;
 
 	return DEFAULT_HALO_STATS_API_URL;
 }
@@ -3281,7 +3300,7 @@ static char *serialize_telemetry_json_payload(
 			"{\n"
 			"  \"game\": \"FaberCE\",\n"
 			"  \"schema_version\": 4,\n"
-			"  \"client_version\": \"3.14.4\",\n"
+			"  \"client_version\": \"3.14.5\",\n"
 			"  \"category\": \"%s\",\n"
 			"  \"player_id\": \"%s\",\n"
 			"  \"device_id\": \"%s\",\n"
@@ -3693,7 +3712,8 @@ static DWORD WINAPI stats_telemetry_thread_proc(LPVOID parameter)
 	if (!job)
 		return 0;
 
-	if (job->url[0] && job->json_payload && job->json_payload[0])
+	if (job->url[0] && strncmp(job->url, "https://", 8) == 0 && job->url[8] != '\0' &&
+		job->json_payload && job->json_payload[0])
 	{
 		response[0] = '\0';
 		error[0] = '\0';
@@ -6375,23 +6395,21 @@ void firefight_stats_get_api_base_url(char *out_base, size_t base_sz)
 {
 	char const *url = get_stats_telemetry_url();
 	char *p;
+	size_t l;
 	if (!out_base || base_sz == 0)
 		return;
-	if (!url || !url[0])
+	if (!stats_url_trim_https(url, out_base, base_sz))
 	{
 		snprintf(out_base, base_sz, "https://halostats.cc");
 		return;
 	}
-	snprintf(out_base, base_sz, "%s", url);
 	p = strstr(out_base, "/api/stats");
 	if (p)
 		*p = '\0';
-	{
-		size_t l = strlen(out_base);
-		while (l > 0 && out_base[l - 1] == '/')
-			out_base[--l] = '\0';
-	}
-	if (!out_base[0])
+	l = strlen(out_base);
+	while (l > 0 && out_base[l - 1] == '/')
+		out_base[--l] = '\0';
+	if (strncmp(out_base, "https://", 8) != 0 || out_base[8] == '\0')
 		snprintf(out_base, base_sz, "https://halostats.cc");
 }
 

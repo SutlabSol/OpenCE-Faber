@@ -10168,6 +10168,16 @@ static int is_legacy_procedural_marker_size(long sz)
 		sz == 13782L || sz == 12270L || sz == 11878L || sz == 6502L) ? 1 : 0;
 }
 
+static int forge_marker_name_is_safe(char const *name)
+{
+	if (!name || !name[0])
+		return 0;
+	if (strstr(name, "..") != NULL || strchr(name, '/') != NULL ||
+		strchr(name, '\\') != NULL || strchr(name, ':') != NULL)
+		return 0;
+	return 1;
+}
+
 static void extract_embedded_marker_ftag_file(
 	char const *dst_path,
 	struct forge_embedded_marker_ftag const *emb)
@@ -10176,6 +10186,9 @@ static void extract_embedded_marker_ftag_file(
 	int need_write = 0;
 
 	if (!dst_path || !emb)
+		return;
+	if (emb->uncompressed_size == 0u || emb->uncompressed_size > 16u * 1024u * 1024u ||
+		emb->compressed_size == 0u)
 		return;
 	chk = fopen(dst_path, "rb");
 	if (!chk)
@@ -10240,9 +10253,13 @@ static void ensure_objective_marker_meshes_loaded(void)
 	for (k = 0; k < (int)(sizeof(g_embedded_marker_ftags) / sizeof(g_embedded_marker_ftags[0])); k++)
 	{
 		char mpath[256];
-		snprintf(mpath, sizeof(mpath), "Faber_data/cached_tags/markers/%s", g_embedded_marker_ftags[k].primary_name);
-		extract_embedded_marker_ftag_file(mpath, &g_embedded_marker_ftags[k]);
-		if (g_embedded_marker_ftags[k].alias_name && g_embedded_marker_ftags[k].alias_name[0])
+		if (forge_marker_name_is_safe(g_embedded_marker_ftags[k].primary_name))
+		{
+			snprintf(mpath, sizeof(mpath), "Faber_data/cached_tags/markers/%s", g_embedded_marker_ftags[k].primary_name);
+			extract_embedded_marker_ftag_file(mpath, &g_embedded_marker_ftags[k]);
+		}
+		if (g_embedded_marker_ftags[k].alias_name && g_embedded_marker_ftags[k].alias_name[0] &&
+			forge_marker_name_is_safe(g_embedded_marker_ftags[k].alias_name))
 		{
 			snprintf(mpath, sizeof(mpath), "Faber_data/cached_tags/markers/%s", g_embedded_marker_ftags[k].alias_name);
 			extract_embedded_marker_ftag_file(mpath, &g_embedded_marker_ftags[k]);

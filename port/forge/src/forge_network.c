@@ -1237,10 +1237,12 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 	if (is_from_client_to_host && game_connection() == _game_connection_network_server)
 	{
 		int rkind;
+		if (machine_index < 0 || machine_index >= FORGE_MAX_CLIENT_MACHINES)
+			return 1;
 		if (!forge_net_client_edit_allowed(forge_server_get_edit_permission(), text))
 			return 1;
 		rkind = forge_net_packet_rate_kind(text);
-		if (rkind >= 0 && machine_index >= 0 && machine_index < FORGE_MAX_CLIENT_MACHINES)
+		if (rkind >= 0)
 		{
 			uint32_t now_ms = (uint32_t)system_milliseconds();
 			if (!forge_net_rate_limit_allow(&g_host_machine_rates[machine_index], now_ms, rkind))

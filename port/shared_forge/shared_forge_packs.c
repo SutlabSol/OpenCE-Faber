@@ -204,7 +204,7 @@ static int sfp_read_file(char const *path, uint8_t **out_buf, uint32_t *out_sz)
 	f = fopen(path, "rb");
 	if (!f)
 		return 0;
-	if (fseek(f, 0, SEEK_END) != 0 || (sz = ftell(f)) <= 0 || sz > 256L * 1024L * 1024L ||
+	if (fseek(f, 0, SEEK_END) != 0 || (sz = ftell(f)) <= 0 || (unsigned long)sz > 256UL * 1024UL * 1024UL ||
 		fseek(f, 0, SEEK_SET) != 0)
 	{
 		fclose(f);
@@ -323,15 +323,15 @@ static int sfp_load_pack_file(char const *path)
 		snprintf(e->source_tag_path, sizeof(e->source_tag_path), "%.255s", (char const *)(ed + 0x188u));
 		e->chunk_index = sfp_r32(ed + 0x288u);
 		e->scale = sfp_rf32(ed + 0x28Cu);
-		if (e->scale < 0.05f || e->scale > 10.0f) e->scale = 1.0f;
+		if (!(e->scale >= 0.05f && e->scale <= 10.0f)) e->scale = 1.0f;
 		e->color_perm = sfp_r16(ed + 0x290u);
 		e->physics_mode = sfp_r16(ed + 0x292u);
 		e->health_mult = sfp_rf32(ed + 0x294u);
-		if (e->health_mult <= 0.0f) e->health_mult = 1.0f;
+		if (!(e->health_mult > 0.0f && e->health_mult <= 100.0f)) e->health_mult = 1.0f;
 		e->shield_mult = sfp_rf32(ed + 0x298u);
-		if (e->shield_mult <= 0.0f) e->shield_mult = 1.0f;
+		if (!(e->shield_mult > 0.0f && e->shield_mult <= 100.0f)) e->shield_mult = 1.0f;
 		e->speed_mult = sfp_rf32(ed + 0x29Cu);
-		if (e->speed_mult <= 0.0f) e->speed_mult = 1.0f;
+		if (!(e->speed_mult > 0.0f && e->speed_mult <= 100.0f)) e->speed_mult = 1.0f;
 	}
 	pk->entry_count = (uint32_t)s_sfp.entry_count - pk->entry_start;
 	s_sfp.pack_count++;

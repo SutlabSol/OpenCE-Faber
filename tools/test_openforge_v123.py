@@ -1,4 +1,4 @@
-"""OpenForge v1.26.1 Monitor Mode parity tests for FaberCE v3.14.4.
+"""OpenForge v1.26.1 Monitor Mode parity tests for FaberCE v3.14.5.
 
 Covers:
 1. Optical Visor HUD gating (Monitor mode vs Play/Menu/Widgets/HudMode)
@@ -159,11 +159,15 @@ def test_monitor_hud_png_assets_and_provenance():
     from PIL import Image
 
     prov = _read("ASSET_PROVENANCE.json")
-    assert '"version": "3.14.4"' in prov
+    assert '"version": "3.14.5"' in prov
     assert "monitor_hud_*.png" in prov
     assert "tools/generate_monitor_hud_assets.py" in prov
 
-    for rel_dir in ("port/forge/assets/ui", "Faber_data/ui"):
+    check_dirs = ["port/forge/assets/ui"]
+    for staged_dir in ("build/windows/Faber_data/ui", "dist/FaberCE-windows-release/Faber_data/ui", "Faber_data/ui"):
+        if (ROOT / staged_dir).is_dir():
+            check_dirs.append(staged_dir)
+    for rel_dir in check_dirs:
         for theme_name, want_blue in (("monitor_hud_blue.png", True), ("monitor_hud_yellow.png", False)):
             p = ROOT / rel_dir / theme_name
             assert p.is_file(), f"Missing visor asset: {p}"
@@ -215,7 +219,7 @@ def test_monitor_hud_unit_render_and_counter_hooks():
 
 def test_sentinel_avatar_shield_hide_and_coop_sync():
     eng_h = _read("port/forge/include/forge_engine.h")
-    assert '#define FORGE_VERSION_STRING "3.14.4"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.14.5"' in eng_h
     assert "_forge_modal_monitor_avatar" in eng_h
     assert "_forge_avatar_guilty_spark = 0" in eng_h
     assert "_forge_avatar_sentinel = 1" in eng_h

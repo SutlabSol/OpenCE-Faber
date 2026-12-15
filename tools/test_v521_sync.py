@@ -1,4 +1,4 @@
-"""Regression tests for FaberCE v3.14.4 (FaberOnline / HaloStats v5.2.1 integration sync)."""
+"""Regression tests for FaberCE v3.14.5 (FaberOnline / HaloStats v5.2.1 integration sync)."""
 
 from __future__ import annotations
 
