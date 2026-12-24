@@ -16,6 +16,7 @@ and the debug keyboard that the game's console reads.
 #include "gl.h"
 #include "launchpad_bridge.h"
 #include "port_config.h"
+#include "driver_threading.h"
 #include "posix.h"
 #include "p2p.h"
 #include "port_mods.h"
@@ -95,6 +96,8 @@ static unsigned char mouse_buttons_pressed[PLATFORM_MOUSE_BUTTON_COUNT];
 static unsigned int ui_editor_keys_pressed;
 static unsigned int guide_keys_pressed;
 static unsigned int credits_keys_pressed;
+static BOOL alt_f1_swallowed;
+static BOOL shift_tab_swallowed;
 #ifndef HALO_ANDROID
 /* the menus' pointer (platform_ui_pointer_set_active), under input_lock */
 static struct platform_ui_pointer ui_pointer;
@@ -150,6 +153,18 @@ static BOOL scoreboard_pointer_active;
 #define KEYSTROKE_QUEUE_SIZE 64
 static struct platform_keystroke keystroke_queue[KEYSTROKE_QUEUE_SIZE];
 static unsigned long keystroke_head, keystroke_count;
+
+#ifdef HALO_WINDOWS
+/* used on the window's thread, like the game's chat editor */
+static BOOL chat_ime_active;
+static char chat_ime_composition[64];
+static struct
+{
+	enum halo_chat_ime_action action;
+	char text[64];
+} chat_ime_queue[KEYSTROKE_QUEUE_SIZE];
+static unsigned int chat_ime_head, chat_ime_count;
+#endif
 
 /* the system's on-screen keyboard shown or hidden as wanted (Steam's, or
 Android's) */
@@ -311,7 +326,22 @@ BOOL platform_sdl_initialize(void)
 			exit(EXIT_SUCCESS);
 	}
 #endif
+#if !defined(HALO_ANDROID) && !defined(HALO_WEB)
+	if (!driver_threading_start())
+	{
+		const char *message = "Another copy of FaberCE is still setting up its graphics driver. Try again shortly.";
+
+		platform_log("%s", message);
+		if (!config_boolean("debug.hidden_window"))
+			SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "FaberCE", message, NULL);
+		exit(EXIT_FAILURE);
+	}
+#endif
 	SDL_SetHint(SDL_HINT_APP_NAME, "FaberCE");
+#ifdef HALO_WINDOWS
+	/* the chat draws the composition; Windows still draws the candidates */
+	SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, "composition");
+#endif
 #if defined(__linux__) && !defined(HALO_ARM64_GUEST) && !defined(HALO_ANDROID)
 	platform_choose_video_driver();
 #endif
@@ -363,6 +393,7 @@ BOOL platform_sdl_initialize(void)
 			snprintf(last_failure, sizeof(last_failure), "%s", error);
 			platform_log("SDL_Init failed: %s", error);
 		}
+		driver_threading_context(NULL);
 		return FALSE;
 	}
 	platform_sdl_started = TRUE;
@@ -398,6 +429,12 @@ BOOL platform_sdl_initialize(void)
 }
 
 static volatile int lp_return_requested = 0;
+
+static int sdl_env_is_one(const char *name)
+{
+	const char *v = getenv(name);
+	return (v && strcmp(v, "1") == 0) ? 1 : 0;
+}
 
 void launchpad_request_return(void)
 {
@@ -769,11 +806,15 @@ BOOL platform_offer_game_data(const char *destination)
 	int chosen = 0;
 
 	/* not for runs nobody is watching */
-	if (config_boolean("debug.hidden_window") || config_real("debug.exit_after") > 0.0 ||
-		!SDL_Init(SDL_INIT_VIDEO))
-	{
+	if (config_boolean("debug.hidden_window") || config_real("debug.exit_after") > 0.0)
 		return FALSE;
-	}
+#ifndef _WIN32
+	/* On Linux even the file picker can load EGL. Windows' file
+	picker needs no OpenGL profile while the player imports data. */
+	driver_threading_start();
+#endif
+	if (!SDL_Init(SDL_INIT_VIDEO))
+		return FALSE;
 	if (!launchpad_pre_run(destination, &chosen))
 	{
 		platform_log("launchpad closed before game data setup: quitting");
@@ -1889,6 +1930,7 @@ BOOL platform_video_initialize(unsigned long width, unsigned long height)
 			return platform_video_initialize(width, height);
 #endif
 		platform_log("SDL_CreateWindow failed: %s", SDL_GetError());
+		driver_threading_context(NULL);
 		return FALSE;
 	}
 #ifndef HALO_ANDROID
@@ -1935,11 +1977,16 @@ BOOL platform_video_initialize(unsigned long width, unsigned long height)
 	if (!platform_gl_context)
 	{
 		platform_log("cannot create an OpenGL context: %s", SDL_GetError());
+		driver_threading_context(NULL);
 		return FALSE;
 	}
 	SDL_GL_MakeCurrent(platform_window, platform_gl_context);
 	if (!gl_functions_load())
+	{
+		driver_threading_context(NULL);
 		return FALSE;
+	}
+	driver_threading_context((const char *)glGetString(GL_VENDOR));
 	platform_swap_interval(config_boolean("display.vsync") ? 1 : 0);
 	platform_event_thread = SDL_GetCurrentThreadID();
 	platform_log("OpenGL %s on %s", (const char *)glGetString(GL_VERSION), (const char *)glGetString(GL_RENDERER));
@@ -2566,6 +2613,84 @@ void platform_clipboard_set(const char *text)
 	SDL_SetClipboardText(text);
 }
 
+#ifdef HALO_WINDOWS
+int platform_chat_ime_set(int show)
+{
+	if (!platform_window || SDL_GetCurrentThreadID() != platform_event_thread)
+		return FALSE;
+	if (show)
+	{
+		if (!chat_ime_active)
+			chat_ime_active = SDL_StartTextInput(platform_window);
+		return chat_ime_active;
+	}
+	if (chat_ime_active)
+	{
+		chat_ime_active = FALSE;
+		SDL_StopTextInput(platform_window);
+		SDL_FlushEvent(SDL_EVENT_TEXT_INPUT);
+		SDL_FlushEvent(SDL_EVENT_TEXT_EDITING);
+		chat_ime_count = 0;
+		chat_ime_composition[0] = 0;
+	}
+	return FALSE;
+}
+
+static void chat_ime_queue_event(enum halo_chat_ime_action action, char const *text)
+{
+	unsigned int tail;
+
+	if (chat_ime_count == KEYSTROKE_QUEUE_SIZE)
+		return;
+	tail = (chat_ime_head + chat_ime_count) % KEYSTROKE_QUEUE_SIZE;
+	chat_ime_queue[tail].action = action;
+	SDL_strlcpy(chat_ime_queue[tail].text, text ? text : "", sizeof(chat_ime_queue[tail].text));
+	chat_ime_count++;
+}
+
+int platform_chat_ime_next(enum halo_chat_ime_action *action, char *text, int size)
+{
+	if (!chat_ime_count)
+		return FALSE;
+	*action = chat_ime_queue[chat_ime_head].action;
+	SDL_strlcpy(text, chat_ime_queue[chat_ime_head].text, (size_t)size);
+	chat_ime_head = (chat_ime_head + 1) % KEYSTROKE_QUEUE_SIZE;
+	chat_ime_count--;
+	return TRUE;
+}
+
+void platform_chat_ime_preview(char *text, int size)
+{
+	SDL_strlcpy(text, chat_ime_composition, (size_t)size);
+}
+
+static BOOL chat_ime_key(SDL_KeyboardEvent const *key, BOOL composing)
+{
+	enum halo_chat_ime_action action;
+
+	switch (key->scancode)
+	{
+	case SDL_SCANCODE_RETURN:
+	case SDL_SCANCODE_KP_ENTER: action = _chat_ime_submit; break;
+	case SDL_SCANCODE_ESCAPE: action = _chat_ime_cancel; break;
+	case SDL_SCANCODE_TAB: action = _chat_ime_channel; break;
+	case SDL_SCANCODE_BACKSPACE: action = _chat_ime_delete; break;
+	case SDL_SCANCODE_PAGEUP: action = _chat_ime_older; break;
+	case SDL_SCANCODE_PAGEDOWN: action = _chat_ime_newer; break;
+	case SDL_SCANCODE_V:
+		if (!(key->mod & SDL_KMOD_CTRL) || (key->mod & SDL_KMOD_ALT))
+			return FALSE;
+		action = _chat_ime_paste;
+		break;
+	default:
+		return composing && key->scancode == SDL_SCANCODE_GRAVE;
+	}
+	if (!composing && !(key->repeat && (action == _chat_ime_submit || action == _chat_ime_cancel)))
+		chat_ime_queue_event(action, NULL);
+	return TRUE;
+}
+#endif
+
 BOOL platform_open_url(const char *url)
 {
 	if (!url || !url[0])
@@ -2777,7 +2902,9 @@ void platform_request_quit(void)
 
 #ifndef HALO_ANDROID
 /* (under input_lock, on the event thread) the scoreboard's pointer on: the
-mouse freed, at the window's middle, and nothing held for the triggers */
+mouse freed, at the middle of the window's bottom edge (below the players'
+names, where a click picks no one), and nothing held for the triggers */
+#define SCOREBOARD_POINTER_START_HEIGHT 0.97f
 static void scoreboard_pointer_start(void)
 {
 	int width, height;
@@ -2789,9 +2916,9 @@ static void scoreboard_pointer_start(void)
 	input_state.mouse_dx = input_state.mouse_dy = 0.0f;
 	platform_mouse_capture(FALSE);
 	SDL_GetWindowSize(platform_window, &width, &height);
-	SDL_WarpMouseInWindow(platform_window, width * 0.5f, height * 0.5f);
+	SDL_WarpMouseInWindow(platform_window, width * 0.5f, height * SCOREBOARD_POINTER_START_HEIGHT);
 	scoreboard_pointer.x = width * 0.5f;
-	scoreboard_pointer.y = height * 0.5f;
+	scoreboard_pointer.y = height * SCOREBOARD_POINTER_START_HEIGHT;
 }
 
 /* ... off: the mouse the aim's again (unless freed: F12, or the menus) */
@@ -2954,6 +3081,10 @@ static void platform_pump_events_headless(void)
 void platform_pump_events(void)
 {
 	SDL_Event event;
+#ifdef HALO_WINDOWS
+	/* the commit can clear the composition before its key is delivered */
+	BOOL chat_was_composing = chat_ime_composition[0] != 0;
+#endif
 	static BOOL looked_at_clipboard;
 	BOOL look_at_clipboard = !looked_at_clipboard;
 #if !defined(HALO_ANDROID) && !defined(HALO_WEB)
@@ -2995,6 +3126,19 @@ void platform_pump_events(void)
 	{
 		switch (event.type)
 		{
+#ifdef HALO_WINDOWS
+		case SDL_EVENT_TEXT_EDITING:
+			if (chat_ime_active && event.edit.windowID == SDL_GetWindowID(platform_window))
+			{
+				SDL_strlcpy(chat_ime_composition, event.edit.text ? event.edit.text : "", sizeof(chat_ime_composition));
+				chat_was_composing |= chat_ime_composition[0] != 0;
+			}
+			break;
+		case SDL_EVENT_TEXT_INPUT:
+			if (chat_ime_active && event.text.windowID == SDL_GetWindowID(platform_window))
+				chat_ime_queue_event(_chat_ime_text, event.text.text);
+			break;
+#endif
 		case SDL_EVENT_QUIT:
 			pthread_mutex_unlock(&input_lock);
 #ifdef HALO_WINDOWS
@@ -3005,11 +3149,78 @@ void platform_pump_events(void)
 			exit(EXIT_SUCCESS);
 		case SDL_EVENT_KEY_DOWN:
 		case SDL_EVENT_KEY_UP:
+			if (binding_capture == _binding_capture_waiting && event.key.down && !event.key.repeat &&
+				event.key.scancode != SDL_SCANCODE_F11 && event.key.scancode != SDL_SCANCODE_F12)
+			{
+				if (event.key.scancode < SDL_SCANCODE_COUNT)
+				{
+					input_state.keys[event.key.scancode] = event.key.down;
+					keys_pressed[event.key.scancode] = 1;
+				}
+				binding_capture = _binding_capture_taken;
+				binding_taken_ms = SDL_GetTicks();
+				binding_capture_result = event.key.scancode == SDL_SCANCODE_ESCAPE ? 3 :
+					event.key.scancode == SDL_SCANCODE_DELETE ? 2 : 1;
+				binding_captured_input = event.key.scancode;
+				break;
+			}
+			/* Swallow Alt+F1 completely so F1 never leaks as XINPUT_GAMEPAD_BACK (main menu Quit dialog). */
+			if (event.key.scancode == SDL_SCANCODE_F1)
+			{
+				if (event.key.down)
+				{
+					BOOL alt_down = ((event.key.mod & SDL_KMOD_ALT) != 0) ||
+						input_state.keys[SDL_SCANCODE_LALT] || input_state.keys[SDL_SCANCODE_RALT];
+					if (alt_down || alt_f1_swallowed)
+					{
+						if (!event.key.repeat && !alt_f1_swallowed)
+							guide_keys_pressed |= PLATFORM_UI_ED_KEY_ALT_F1;
+						alt_f1_swallowed = TRUE;
+						input_state.keys[SDL_SCANCODE_F1] = 0;
+						keys_pressed[SDL_SCANCODE_F1] = 0;
+						break;
+					}
+				}
+				else if (alt_f1_swallowed)
+				{
+					alt_f1_swallowed = FALSE;
+					input_state.keys[SDL_SCANCODE_F1] = 0;
+					break;
+				}
+			}
+			/* Swallow standalone Shift+Tab so Tab never leaks as menu Y or in-game Scoreboard. */
+			if (event.key.scancode == SDL_SCANCODE_TAB)
+			{
+				if (event.key.down)
+				{
+					BOOL shift_down = ((event.key.mod & SDL_KMOD_SHIFT) != 0) ||
+						input_state.keys[SDL_SCANCODE_LSHIFT] || input_state.keys[SDL_SCANCODE_RSHIFT];
+					if (!platform_overlay_host_active() && (shift_down || shift_tab_swallowed))
+					{
+						if (!event.key.repeat && !shift_tab_swallowed)
+							guide_keys_pressed |= PLATFORM_UI_ED_KEY_SHIFT_TAB;
+						shift_tab_swallowed = TRUE;
+						input_state.keys[SDL_SCANCODE_TAB] = 0;
+						keys_pressed[SDL_SCANCODE_TAB] = 0;
+						break;
+					}
+				}
+				else if (shift_tab_swallowed)
+				{
+					shift_tab_swallowed = FALSE;
+					input_state.keys[SDL_SCANCODE_TAB] = 0;
+					break;
+				}
+			}
 			if (event.key.scancode < SDL_SCANCODE_COUNT)
 			{
 				input_state.keys[event.key.scancode] = event.key.down;
 				if (event.key.down)
 					keys_pressed[event.key.scancode] = 1;
+#ifdef HALO_WINDOWS
+				if (chat_ime_active && event.key.down && chat_ime_key(&event.key, chat_was_composing))
+					break;
+#endif
 				if (event.key.down && !event.key.repeat)
 				{
 					switch (event.key.scancode)
@@ -3071,11 +3282,8 @@ void platform_pump_events(void)
 						break;
 					case SDL_SCANCODE_F9:
 						ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_F9;
-						{
-							const char *ext_lp = getenv("HALO_EXTERNAL_LAUNCHPAD");
-							if (!ext_lp || strcmp(ext_lp, "1") != 0)
-								guide_keys_pressed |= PLATFORM_UI_ED_KEY_F9;
-						}
+						if (!(sdl_env_is_one("HALO_EXTERNAL_LAUNCHPAD") && sdl_env_is_one("HALO_FABERLIVE_OVERLAY")))
+							guide_keys_pressed |= PLATFORM_UI_ED_KEY_F9;
 						break;
 					case SDL_SCANCODE_F10:
 						ui_editor_keys_pressed |= PLATFORM_UI_ED_KEY_F10;
@@ -3091,16 +3299,6 @@ void platform_pump_events(void)
 					default: break;
 					}
 				}
-			}
-			if (binding_capture == _binding_capture_waiting && event.key.down && !event.key.repeat &&
-				event.key.scancode != SDL_SCANCODE_F11 && event.key.scancode != SDL_SCANCODE_F12)
-			{
-				binding_capture = _binding_capture_taken;
-				binding_taken_ms = SDL_GetTicks();
-				binding_capture_result = event.key.scancode == SDL_SCANCODE_ESCAPE ? 3 :
-					event.key.scancode == SDL_SCANCODE_DELETE ? 2 : 1;
-				binding_captured_input = event.key.scancode;
-				break;
 			}
 			queue_keystroke(&event.key);
 			/* (Android's back, a gesture or a controller's button too, is no
@@ -3127,13 +3325,22 @@ void platform_pump_events(void)
 				platform_window_set_fullscreen(!platform_window_fullscreen());
 			}
 #endif
-			/* F9 returns to external FaberOnline hub ONLY when HALO_EXTERNAL_LAUNCHPAD=1 (F6 unbound standalone) */
-			if (event.key.down && !event.key.repeat && event.key.scancode == SDL_SCANCODE_F9 &&
-				!halo_server_mode())
+			/* F9 returns to external FaberOnline hub ONLY when HALO_EXTERNAL_LAUNCHPAD=1 AND
+			 * HALO_FABERLIVE_OVERLAY=1; when built-in overlays are active (HALO_FABERLIVE_OVERLAY
+			 * unset), F9 toggles the built-in Guide Blade and F6 returns directly to FaberOnline. */
+			if (event.key.down && !event.key.repeat && !halo_server_mode())
 			{
-				const char *ext_lp = getenv("HALO_EXTERNAL_LAUNCHPAD");
-				if (ext_lp && strcmp(ext_lp, "1") == 0)
+				if (event.key.scancode == SDL_SCANCODE_F9 &&
+					sdl_env_is_one("HALO_EXTERNAL_LAUNCHPAD") &&
+					sdl_env_is_one("HALO_FABERLIVE_OVERLAY"))
+				{
 					launchpad_request_return();
+				}
+				else if (event.key.scancode == SDL_SCANCODE_F6 &&
+					sdl_env_is_one("HALO_EXTERNAL_LAUNCHPAD"))
+				{
+					launchpad_request_return();
+				}
 			}
 			break;
 		case SDL_EVENT_MOUSE_MOTION:
@@ -3286,12 +3493,20 @@ void platform_pump_events(void)
 			input_state.mouse_wheel += event.wheel.y;
 			break;
 		case SDL_EVENT_WINDOW_FOCUS_LOST:
+#ifdef HALO_WINDOWS
+			chat_ime_count = 0;
+			chat_ime_composition[0] = 0;
+#endif
 			memset(input_state.keys, 0, sizeof(input_state.keys));
+			memset(keys_pressed, 0, sizeof(keys_pressed));
 			ui_editor_keys_pressed = 0;
 			guide_keys_pressed = 0;
 			credits_keys_pressed = 0;
+			alt_f1_swallowed = FALSE;
+			shift_tab_swallowed = FALSE;
 			memset(input_state.mouse_buttons, 0, sizeof(input_state.mouse_buttons));
 			memset(mouse_buttons_pressed, 0, sizeof(mouse_buttons_pressed));
+			mouse_buttons_down = 0;
 			input_state.focused = FALSE;
 			/* (the scoreboard's pointer goes; the mouse is taken back for
 			the aim as the window has the focus again) */
@@ -3589,6 +3804,10 @@ static void screen_keyboard_update(void)
 	int requests = SDL_GetAtomicInt(&screen_keyboard_requests);
 	int wanted = SDL_GetAtomicInt(&screen_keyboard_wanted);
 
+#ifdef HALO_WINDOWS
+	if (chat_ime_active)
+		return;
+#endif
 	if (!wanted)
 	{
 		open_time = 0;
@@ -3819,4 +4038,51 @@ BOOL platform_open_web_overlay(const char *url)
 		return TRUE;
 #endif
 	return SDL_OpenURL(url) ? TRUE : FALSE;
+}
+
+unsigned char platform_halo_key_is_down(short halo_key_code)
+{
+	int sc = SDL_SCANCODE_UNKNOWN;
+	unsigned char down = 0;
+
+	switch (halo_key_code)
+	{
+	case 0:  sc = SDL_SCANCODE_ESCAPE; break;
+	case 8:  sc = SDL_SCANCODE_F8; break;
+	case 9:  sc = SDL_SCANCODE_F9; break;
+	case 17: sc = SDL_SCANCODE_1; break;
+	case 18: sc = SDL_SCANCODE_2; break;
+	case 19: sc = SDL_SCANCODE_3; break;
+	case 20: sc = SDL_SCANCODE_4; break;
+	case 21: sc = SDL_SCANCODE_5; break;
+	case 22: sc = SDL_SCANCODE_6; break;
+	case 23: sc = SDL_SCANCODE_7; break;
+	case 24: sc = SDL_SCANCODE_8; break;
+	case 30: sc = SDL_SCANCODE_TAB; break;
+	case 31: sc = SDL_SCANCODE_Q; break;
+	case 32: sc = SDL_SCANCODE_W; break;
+	case 33: sc = SDL_SCANCODE_E; break;
+	case 45: sc = SDL_SCANCODE_A; break;
+	case 46: sc = SDL_SCANCODE_S; break;
+	case 47: sc = SDL_SCANCODE_D; break;
+	case 56: sc = SDL_SCANCODE_RETURN; break;
+	case 60: sc = SDL_SCANCODE_C; break;
+	case 62: sc = SDL_SCANCODE_B; break;
+	case 77: sc = SDL_SCANCODE_UP; break;
+	case 78: sc = SDL_SCANCODE_DOWN; break;
+	case 79: sc = SDL_SCANCODE_LEFT; break;
+	case 80: sc = SDL_SCANCODE_RIGHT; break;
+	default: return 0;
+	}
+#if !defined(HALO_ANDROID) && !defined(HALO_WEB)
+	if (binding_capture == _binding_capture_idle && !binding_settling)
+	{
+		pthread_mutex_lock(&input_lock);
+		down = input_state.keys[sc] ? 1 : 0;
+		pthread_mutex_unlock(&input_lock);
+	}
+#else
+	(void)sc;
+#endif
+	return down;
 }

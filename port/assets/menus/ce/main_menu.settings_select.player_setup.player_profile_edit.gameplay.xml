@@ -18,6 +18,7 @@
 		<child widget="main_menu/settings_select/player_setup/player_profile_edit/gameplay/op_ragdolls" x="54" y="133"/>
 		<child widget="main_menu/settings_select/player_setup/player_profile_edit/gameplay/op_skulls" x="54" y="163"/>
 		<child widget="main_menu/settings_select/player_setup/player_profile_edit/gameplay/op_scoring" x="54" y="193"/>
+		<child widget="main_menu/settings_select/player_setup/player_profile_edit/gameplay/op_tactical_ai" x="54" y="223"/>
 		<child widget="main_menu/settings_select/player_setup/player_profile_edit/gameplay/button_bar" y="414"/>
 	</widget>
 	<widget name="main_menu/settings_select/player_setup/player_profile_edit/gameplay/button_bar" type="column_list" width="640" height="28" flags="pass_unhandled_to_focused_child left_right_tabs_items">
@@ -67,6 +68,14 @@
 	</widget>
 	<widget name="main_menu/settings_select/player_setup/player_profile_edit/gameplay/scoring_label" type="text" controller="1" width="512" height="22" string_list="main_menu/settings_select/player_setup/player_profile_edit/gameplay/labels" string_index="4" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="4">
 	</widget>
+	<widget name="main_menu/settings_select/player_setup/player_profile_edit/gameplay/op_tactical_ai" width="512" height="28" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/option_bkds" color="#FF2896FF">
+		<on event="a" open="main_menu/settings_select/player_setup/player_profile_edit/gameplay/tactical_ai/tactical_ai_settings_screen"/>
+		<on event="start" open="main_menu/settings_select/player_setup/player_profile_edit/gameplay/tactical_ai/tactical_ai_settings_screen"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+		<child widget="main_menu/settings_select/player_setup/player_profile_edit/gameplay/tactical_ai_label"/>
+	</widget>
+	<widget name="main_menu/settings_select/player_setup/player_profile_edit/gameplay/tactical_ai_label" type="text" controller="1" width="512" height="22" string_list="main_menu/settings_select/player_setup/player_profile_edit/gameplay/labels" string_index="5" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="4">
+	</widget>
 	<widget name="main_menu/settings_select/player_setup/player_profile_edit/gameplay/button_defaults" type="text" width="128" height="24" bitmap="bitmaps/text_button_background" string_list="strings/common_button_captions" string_index="3" font="ui\small_ui" color="#FFFFFFFF" align="center" text_y="2">
 		<on event="a" run="port settings defaults"/>
 		<on event="start" run="port settings defaults"/>
@@ -83,6 +92,7 @@
 		<string text="RAGDOLLS"/>
 		<string text="SKULLS"/>
 		<string text="SCORING"/>
+		<string text="TACTICAL AI"/>
 	</strings>
 	<strings name="main_menu/settings_select/player_setup/player_profile_edit/gameplay/help_strings">
 		<string text=""/>
@@ -91,6 +101,7 @@
 		<string text="How the bodies of players and the AI fall."/>
 		<string text="The Master Chief Collection's skulls, and\nhow they are found."/>
 		<string text="Campaign &amp; Firefight scoring, par times,\nand medals."/>
+		<string text="MendicantCE squad tactics, vehicle convoys,\nand per-soldier combat behaviour."/>
 	</strings>
 	<widget name="main_menu/settings_select/player_setup/player_profile_edit/gameplay_profile_item" type="text" left="51" top="270" width="232" height="32" bitmap="bitmaps/list_item_bkd" text="GAMEPLAY" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="5">
 		<on event="a" open="main_menu/settings_select/player_setup/player_profile_edit/gameplay/gameplay_settings_screen"/>

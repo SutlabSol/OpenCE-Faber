@@ -41,6 +41,7 @@ extern int menu_functions_get_selected_map_card_context(
 	char *out_def_desc, unsigned long desc_size,
 	struct widget_instance **out_pic_widget);
 extern void menu_functions_invalidate_map_card_cache(void);
+extern void platform_log(char const *format, ...);
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,6 +56,7 @@ extern void menu_functions_invalidate_map_card_cache(void);
 
 struct widget_instance;
 extern struct widget_instance *ui_widget_port_active_screen(void);
+extern void ui_widget_port_reopen_active_screen(void);
 extern boolean ui_widget_live_info(struct widget_instance *w, long *def_tag, char const **name_out,
 	short *x_off, short *y_off, boolean *visible_out, rectangle2d *bounds_out,
 	real_argb_color *text_color_out, struct widget_instance **child_out, struct widget_instance **next_out);
@@ -177,7 +179,10 @@ enum
 	_ed_act_modal_discard,
 	_ed_act_modal_cancel,
 	_ed_act_toggle_dock,
-	_ed_act_mc_toggle
+	_ed_act_mc_toggle,
+	_ed_act_menu_layout,
+	_ed_act_map_strip,
+	_ed_act_map_thumb
 };
 
 enum
@@ -187,12 +192,17 @@ enum
 	_ed_undo_menu_overlay,
 	_ed_undo_hud,
 	_ed_undo_overlay,
-	_ed_undo_map_card
+	_ed_undo_map_card,
+	_ed_undo_menu_layout,
+	_ed_undo_map_strip,
+	_ed_undo_map_thumb
 };
 
 struct ed_undo_entry
 {
 	int kind;
+	int layout_slot;
+	int prev_layout_mode;
 	char id[160];
 	short x_off, y_off;
 	boolean visible;
@@ -230,9 +240,43 @@ static int s_mc_typing_undo_pushed = 0;
 static unsigned long s_mc_preview_gen = 1;
 static struct widget_instance *s_mc_pic_widget = NULL;
 
+static int ed_screen_layout_slot(struct widget_instance *screen)
+{
+	char const *tag_name = NULL;
+
+	if (!screen || !ui_widget_live_info(screen, NULL, &tag_name, NULL, NULL, NULL, NULL, NULL, NULL, NULL) || !tag_name)
+		return NONE;
+	if (strstr(tag_name, "server_browser_screen") || strstr(tag_name, "join_game_screen"))
+		return UI_THEME_LAYOUT_SERVER_BROWSER;
+	if (strstr(tag_name, "lobby_screen") || strstr(tag_name, "preview_screen"))
+		return UI_THEME_LAYOUT_LOBBY;
+	if (strstr(tag_name, "map_vote_screen"))
+		return UI_THEME_LAYOUT_MAP_VOTE;
+	if (strstr(tag_name, "level_select_screen") || strstr(tag_name, "mp_map_select_screen") ||
+		strstr(tag_name, "map_select_screen") || strstr(tag_name, "gametype_select_screen") ||
+		strstr(tag_name, "gametype_edit_screen"))
+		return UI_THEME_LAYOUT_MAP_SELECTION;
+	if (strstr(tag_name, "video_settings_screen"))
+		return UI_THEME_LAYOUT_VIDEO_SETTINGS;
+	return NONE;
+}
+
+static void ed_toolbar_bounds(int in_menu, struct widget_instance *screen, short scr_h,
+	short *tb_y0_out, short *tb_y1_out, int *layout_slot_out)
+{
+	int slot = in_menu ? ed_screen_layout_slot(screen) : NONE;
+	short tb_h = (slot != NONE) ? 66 : 46;
+	short tb_y0 = s_toolbar_bottom ? (short)(scr_h - 24 - tb_h) : 0;
+
+	if (tb_y0_out) *tb_y0_out = tb_y0;
+	if (tb_y1_out) *tb_y1_out = (short)(tb_y0 + tb_h);
+	if (layout_slot_out) *layout_slot_out = slot;
+}
+
 static void ed_mc_panel_rect(short *x0, short *y0, short *x1, short *y1)
 {
-	short py0 = s_toolbar_bottom ? 266 : 310;
+	int has_strip = (ed_screen_layout_slot(ui_widget_port_active_screen()) != NONE);
+	short py0 = s_toolbar_bottom ? (has_strip ? 246 : 266) : 310;
 	if (x0) *x0 = 12;
 	if (y0) *y0 = py0;
 	if (x1) *x1 = 232;
@@ -282,7 +326,7 @@ static char const *const k_standard_hud_ids[] = {
 };
 static char const *const k_standard_overlay_ids[] = {
 	"firefight_status", "firefight_generators", "medals_popup",
-	"social_tab", "social_chat", "social_feed", "fps_counter", "theater_bar", "armor_showcase",
+	"social_chat", "social_feed", "fps_counter", "theater_bar", "armor_showcase",
 	"menu_nameplate", "faber_logo", "profile_edit_header"
 };
 
@@ -661,6 +705,18 @@ static void ed_undo_push_hud(struct ed_hud_candidate const *c)
 	}
 }
 
+static void ed_undo_push_layout_pref(int kind, int slot, int prev_mode)
+{
+	struct ed_undo_entry *u = ed_undo_alloc_slot();
+
+	if (!u)
+		return;
+	memset(u, 0, sizeof(*u));
+	u->kind = kind;
+	u->layout_slot = slot;
+	u->prev_layout_mode = prev_mode;
+}
+
 static void ed_undo_pop(void)
 {
 	struct ed_undo_entry u;
@@ -672,6 +728,30 @@ static void ed_undo_pop(void)
 		return;
 	}
 	u = s_undo_stack[--s_undo_count];
+	if (u.kind == _ed_undo_menu_layout)
+	{
+		ui_theme_menu_layout_set_override(u.layout_slot, u.prev_layout_mode);
+		ui_widget_port_reopen_active_screen();
+		snprintf(msg, sizeof(msg), "UNDID MENU LAYOUT (%ld LEFT)", s_undo_count);
+		ed_set_status(msg);
+		return;
+	}
+	if (u.kind == _ed_undo_map_strip)
+	{
+		ui_theme_map_strip_set_override(u.prev_layout_mode);
+		ui_widget_port_reopen_active_screen();
+		snprintf(msg, sizeof(msg), "UNDID MAP STRIP (%ld LEFT)", s_undo_count);
+		ed_set_status(msg);
+		return;
+	}
+	if (u.kind == _ed_undo_map_thumb)
+	{
+		ui_theme_map_thumb_set_override(u.prev_layout_mode);
+		ui_widget_port_reopen_active_screen();
+		snprintf(msg, sizeof(msg), "UNDID MAP THUMB (%ld LEFT)", s_undo_count);
+		ed_set_status(msg);
+		return;
+	}
 	if (u.kind == _ed_undo_map_card)
 	{
 		char bkey[160];
@@ -876,7 +956,8 @@ static void ed_append_menu_overlays(void)
 		if (ED_STRCASECMP(id, "menu_nameplate") != 0 &&
 			ED_STRCASECMP(id, "faber_logo") != 0 &&
 			ED_STRCASECMP(id, "profile_edit_header") != 0 &&
-			ED_STRCASECMP(id, "armor_showcase") != 0)
+			ED_STRCASECMP(id, "armor_showcase") != 0 &&
+			strncmp(id, "modern_", 7) != 0)
 			continue;
 		{
 			struct ui_theme_overlay_override const *ov = ui_theme_overlay_get(id);
@@ -1541,6 +1622,7 @@ static void ed_save_all(int in_menu)
 		ui_theme_overlays_save_xml();
 	}
 	ui_theme_map_cards_save_toml();
+	ui_theme_menu_layouts_save_toml();
 	ed_blobs_clear();
 	ui_widget_live_clear_all_previews();
 	menu_functions_invalidate_map_card_cache();
@@ -1605,6 +1687,17 @@ static void ed_request_close(void)
 	}
 }
 
+void ui_live_editor_clear_widget_refs(void)
+{
+	s_widget_count = 0;
+	s_selected_widget = -1;
+	s_dragging = 0;
+	s_drag_undo_pushed = 0;
+	s_mc_pic_widget = NULL;
+	s_mc_id[0] = 0;
+	s_mc_focus = 0;
+}
+
 void ui_live_editor_reset_widgets(void)
 {
 	s_widget_count = 0;
@@ -1624,11 +1717,52 @@ void ui_live_editor_reset_widgets(void)
 	menu_functions_invalidate_map_card_cache();
 }
 
+static int ed_screen_tag_is_modern(struct widget_instance *screen)
+{
+	char const *tag_name = NULL;
+
+	if (!screen || !ui_widget_live_info(screen, NULL, &tag_name, NULL, NULL, NULL, NULL, NULL, NULL, NULL) || !tag_name)
+		return 0;
+	if (strstr(tag_name, "\\modern\\") || strstr(tag_name, "/modern/") ||
+		strstr(tag_name, "server_browser_screen") ||
+		strstr(tag_name, "video_settings\\display\\") || strstr(tag_name, "video_settings/display/") ||
+		strstr(tag_name, "video_settings\\modern_graphics\\") || strstr(tag_name, "video_settings/modern_graphics/") ||
+		strstr(tag_name, "video_settings\\user_interface\\") || strstr(tag_name, "video_settings/user_interface/"))
+		return 1;
+	return 0;
+}
+
+int ui_live_editor_blocked_by_modern_layout(void)
+{
+	struct widget_instance *screen;
+	int slot;
+
+	/* Global display.ui_layout == "modern" disables Live UI Edit Mode [F7] for now. */
+	if (ui_theme_menu_uses_modern(NONE))
+		return 1;
+	/* Also block if a per-menu override currently has a Modern OpenCE screen open. */
+	screen = ui_widget_port_active_screen();
+	if (!screen)
+		return 0;
+	if (ed_screen_tag_is_modern(screen))
+		return 1;
+	slot = ed_screen_layout_slot(screen);
+	if (slot != NONE && ui_theme_menu_uses_modern(slot))
+		return 1;
+	return 0;
+}
+
 void ui_live_editor_toggle(void)
 {
 	if (s_active)
 	{
 		ed_request_close();
+		return;
+	}
+	if (ui_live_editor_blocked_by_modern_layout())
+	{
+		platform_log("ui_editor: Live UI Edit Mode [F7] is disabled on Modern (OpenCE) UI layout; switch UI LAYOUT to CLASSIC to edit menus");
+		ed_set_status("UI EDITOR [F7] REQUIRES CLASSIC UI LAYOUT");
 		return;
 	}
 	s_active = 1;
@@ -1645,6 +1779,11 @@ void ui_live_editor_toggle(void)
 int ui_live_editor_active(void)
 {
 	return s_active;
+}
+
+int ui_live_editor_is_typing(void)
+{
+	return (s_active && s_mc_focus != 0) ? 1 : 0;
 }
 
 int ui_live_editor_key_down(short key_code, short ascii_code)
@@ -1801,7 +1940,7 @@ void ui_live_editor_poll_hotkeys(void)
 
 	if ((pressed & PLATFORM_UI_ED_KEY_F7) && (!g_forge_session_enabled || shift))
 		ui_live_editor_toggle();
-	if (pressed & PLATFORM_UI_ED_KEY_F8)
+	if ((pressed & PLATFORM_UI_ED_KEY_F8) && !faber_social_has_active_invite())
 	{
 		ui_live_editor_reset_widgets();
 		ui_theme_request_reload();
@@ -1810,6 +1949,15 @@ void ui_live_editor_poll_hotkeys(void)
 
 	if (!s_active)
 		return;
+
+	if (ui_live_editor_blocked_by_modern_layout())
+	{
+		s_active = 0;
+		s_dragging = 0;
+		s_confirm_close = 0;
+		ed_set_status("UI EDITOR CLOSED: MODERN UI LAYOUT IS READ-ONLY");
+		return;
+	}
 
 	if (s_confirm_close)
 	{
@@ -1919,6 +2067,53 @@ static void ed_execute_button(int act, int in_menu)
 	{
 		s_mc_panel_open = !s_mc_panel_open;
 		ed_set_status(s_mc_panel_open ? "MAP CARD PANEL SHOWN" : "MAP CARD PANEL HIDDEN");
+	}
+	else if (act == _ed_act_menu_layout && in_menu)
+	{
+		struct widget_instance *screen = ui_widget_port_active_screen();
+		int slot = ed_screen_layout_slot(screen);
+		if (slot != NONE)
+		{
+			static char const *const mode_names[] = { "INHERIT", "CLASSIC", "MODERN" };
+			int cur = ui_theme_menu_layout_get_override(slot);
+			int next = (cur + 1) % 2; /* keep Classic Live Editor open; use Settings > User Interface for Modern */
+			char msg[96];
+
+			ui_theme_ensure_editable_active(NULL, 0);
+			ed_undo_push_layout_pref(_ed_undo_menu_layout, slot, cur);
+			ui_theme_menu_layout_set_override(slot, next);
+			snprintf(msg, sizeof(msg), "MENU LAYOUT: %s (SAVE XML TO PERSIST)", mode_names[next]);
+			ed_set_status(msg);
+			ui_widget_port_reopen_active_screen();
+		}
+	}
+	else if (act == _ed_act_map_strip && in_menu)
+	{
+		static char const *const strip_names[] = { "INHERIT", "ORIGINAL", "FILMSTRIP" };
+		int cur = ui_theme_map_strip_get_override();
+		int next = (cur + 1) % 3;
+		char msg[96];
+
+		ui_theme_ensure_editable_active(NULL, 0);
+		ed_undo_push_layout_pref(_ed_undo_map_strip, 0, cur);
+		ui_theme_map_strip_set_override(next);
+		snprintf(msg, sizeof(msg), "MAP STRIP: %s (SAVE XML TO PERSIST)", strip_names[next]);
+		ed_set_status(msg);
+		ui_widget_port_reopen_active_screen();
+	}
+	else if (act == _ed_act_map_thumb && in_menu)
+	{
+		static char const *const thumb_names[] = { "INHERIT", "DEFAULT", "ORIGINAL" };
+		int cur = ui_theme_map_thumb_get_override();
+		int next = (cur + 1) % 3;
+		char msg[96];
+
+		ui_theme_ensure_editable_active(NULL, 0);
+		ed_undo_push_layout_pref(_ed_undo_map_thumb, 0, cur);
+		ui_theme_map_thumb_set_override(next);
+		snprintf(msg, sizeof(msg), "MAP THUMBNAIL: %s (SAVE XML TO PERSIST)", thumb_names[next]);
+		ed_set_status(msg);
+		ui_widget_port_reopen_active_screen();
 	}
 	else if (act == _ed_act_undo)
 	{
@@ -2586,8 +2781,8 @@ int ui_live_editor_pointer(struct halo_ui_pointer const *pointer)
 
 		{
 			short scr_h_cur = in_menu ? 480 : (short)(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0);
-			short tb_y0 = s_toolbar_bottom ? (short)(scr_h_cur - 70) : 0;
-			short tb_y1 = (short)(tb_y0 + 46);
+			short tb_y0, tb_y1;
+			ed_toolbar_bounds(in_menu, screen, scr_h_cur, &tb_y0, &tb_y1, NULL);
 			if ((cy >= tb_y0 && cy <= tb_y1) || cy >= scr_h_cur - 24)
 				return 1;
 		}
@@ -2772,6 +2967,11 @@ static void ed_add_btn(short x, short y, short w, short h, char const *label, in
 	s_btn_count++;
 }
 
+int ui_live_editor_should_draw(void)
+{
+	return s_active || (s_status_msg[0] && system_milliseconds() < s_status_until);
+}
+
 void ui_live_editor_draw(void)
 {
 	struct widget_instance *screen;
@@ -2793,7 +2993,28 @@ void ui_live_editor_draw(void)
 	int dirty;
 
 	if (!s_active)
+	{
+		if (system_milliseconds() < s_status_until && s_status_msg[0])
+		{
+			short toast_x0 = 12;
+			short toast_x1 = 628;
+			short toast_y0 = 452;
+			short toast_y1 = 474;
+
+			bar.x0 = toast_x0;
+			bar.y0 = toast_y0;
+			bar.x1 = toast_x1;
+			bar.y1 = toast_y1;
+			font_idx = ui_theme_font(FALSE);
+			if (font_idx == NONE)
+				font_idx = tag_loaded(FONT_GROUP_TAG, "ui\\small_ui");
+			draw_quad(&bar, 0xD8071324UL);
+			ed_draw_outline(toast_x0, toast_y0, toast_x1, toast_y1, 1, 0xCC2896FFUL);
+			ed_draw_text_scaled(font_idx, (short)(toast_x0 + 8), (short)(toast_y0 + 3),
+				(short)(toast_x1 - 8), toast_y1, 2, 0.72f, &cyan, s_status_msg);
+		}
 		return;
+	}
 
 	screen = ui_widget_port_active_screen();
 	in_menu = (screen != NULL);
@@ -2804,8 +3025,15 @@ void ui_live_editor_draw(void)
 
 	if (in_menu)
 	{
-		short grid_y0 = s_toolbar_bottom ? 0 : 46;
-		short grid_y1 = s_toolbar_bottom ? 410 : 456;
+		short tb_top, tb_bot;
+		int lslot = NONE;
+		short grid_y0;
+		short grid_y1;
+
+		ed_toolbar_bounds(1, screen, 480, &tb_top, &tb_bot, &lslot);
+		grid_y0 = s_toolbar_bottom ? 0 : tb_bot;
+		grid_y1 = s_toolbar_bottom ? tb_top : 456;
+		(void)lslot;
 
 		scr_w = 640;
 		scr_h = 480;
@@ -2906,13 +3134,17 @@ void ui_live_editor_draw(void)
 		snprintf(align_lbl, sizeof(align_lbl), j == 2 ? "ALIGN: C" : (j == 1 ? "ALIGN: R" : "ALIGN: L"));
 	}
 
-	/* 2-Row Spacious Dockable Toolbar (Top or Bottom above status bar) */
+	/* 2-Row Spacious Dockable Toolbar (+ compact Per-Menu Layout Strip when on a toggleable screen) */
 	{
-		short tb_y0 = s_toolbar_bottom ? (short)(scr_h - 70) : 0;
-		short tb_y1 = (short)(tb_y0 + 46);
-		short r1_y = (short)(tb_y0 + 3);
-		short r2_y = (short)(tb_y0 + 24);
-		short sep_y = s_toolbar_bottom ? tb_y0 : (short)(tb_y1 - 1);
+		short tb_y0, tb_y1;
+		int layout_slot = NONE;
+		short r1_y, r2_y, r3_y, sep_y;
+
+		ed_toolbar_bounds(in_menu, screen, scr_h, &tb_y0, &tb_y1, &layout_slot);
+		r1_y = (short)(tb_y0 + 3);
+		r2_y = (short)(tb_y0 + 24);
+		r3_y = (short)(tb_y0 + 45);
+		sep_y = s_toolbar_bottom ? tb_y0 : (short)(tb_y1 - 1);
 
 		bar.x0 = bar_left; bar.y0 = tb_y0; bar.x1 = bar_right; bar.y1 = tb_y1;
 		draw_quad(&bar, 0xDE060F1CUL);
@@ -2945,6 +3177,30 @@ void ui_live_editor_draw(void)
 			ed_add_btn(444, r2_y, 96,  19, sel_hidden ? "SHOW ITEM" : "HIDE ITEM", _ed_act_hide, font_idx, sel_hidden ? &gold : &white);
 			if (s_mc_id[0])
 				ed_add_btn(544, r2_y, 88, 19, s_mc_panel_open ? "HIDE CARD" : "MAP CARD", _ed_act_mc_toggle, font_idx, &gold);
+
+			/* Row 3 (20px Per-Menu Layout Strip when on a Dual Classic/Modern screen) */
+			if (layout_slot != NONE)
+			{
+				static char const *const slot_titles[] = { "BROWSER", "LOBBY", "MAP VOTE", "MAPS/GT", "VIDEO" };
+				static char const *const mode_lbls[] = { "INHERIT", "CLASSIC", "MODERN" };
+				int mode = ui_theme_menu_layout_get_override(layout_slot);
+				char btn_lbl[40];
+
+				ed_draw_text_scaled(font_idx, 8, (short)(r3_y + 2), 96, (short)(r3_y + 18), 0, 0.65f, &cyan, "MENU LAYOUT:");
+				snprintf(btn_lbl, sizeof(btn_lbl), "%s: %s", slot_titles[layout_slot], mode_lbls[PIN(mode, 0, 2)]);
+				ed_add_btn(100, r3_y, 148, 18, btn_lbl, _ed_act_menu_layout, font_idx,
+					mode == UI_THEME_LAYOUT_MODE_INHERIT ? &white : &gold);
+				if (layout_slot == UI_THEME_LAYOUT_MAP_SELECTION)
+				{
+					static char const *const strip_lbls[] = { "STRIP: INHERIT", "STRIP: ORIG", "STRIP: FILM" };
+					static char const *const thumb_lbls[] = { "THUMB: INHERIT", "THUMB: DEF", "THUMB: ORIG" };
+					int st = ui_theme_map_strip_get_override();
+					int th = ui_theme_map_thumb_get_override();
+
+					ed_add_btn(256, r3_y, 118, 18, strip_lbls[PIN(st, 0, 2)], _ed_act_map_strip, font_idx, st ? &gold : &cyan);
+					ed_add_btn(380, r3_y, 118, 18, thumb_lbls[PIN(th, 0, 2)], _ed_act_map_thumb, font_idx, th ? &gold : &cyan);
+				}
+			}
 		}
 		else
 		{

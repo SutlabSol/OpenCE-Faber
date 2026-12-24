@@ -3061,6 +3061,8 @@ void forge_flyable_sweep(long vehicle_index)
 
 void forge_server_mark_dirty(void)
 {
+	extern void recast_halo_notify_forge_dirty(void);
+	recast_halo_notify_forge_dirty();
 }
 
 void forge_runtime_init(void)

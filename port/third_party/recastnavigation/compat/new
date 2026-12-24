@@ -1,0 +1,9 @@
+#ifndef HALO_RECAST_COMPAT_NEW_H
+#define HALO_RECAST_COMPAT_NEW_H
+
+#include <stddef.h>
+
+inline void *operator new(size_t, void *ptr) throw() { return ptr; }
+inline void operator delete(void *, void *) throw() {}
+
+#endif

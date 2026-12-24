@@ -1076,6 +1076,32 @@ short custom_edition_maps_level_display_index(
 	return map_index >= 0 && map_index < globals->map_count ? FIRST_DISPLAY_INDEX + map_index : level_index;
 }
 
+short custom_edition_maps_find_name(
+	char const *name)
+{
+	struct custom_edition_maps_globals *globals = &custom_edition_maps_globals;
+	short map_index;
+
+	if (!globals->looked_for)
+		custom_edition_maps_look_for();
+	for (map_index = 0; map_index < globals->map_count; map_index++)
+	{
+		if (!csstrcasecmp(globals->maps[map_index].name, name))
+		{
+			return FIRST_DISPLAY_INDEX + map_index;
+		}
+	}
+	for (map_index = 0; map_index < globals->campaign_count; map_index++)
+	{
+		if (!csstrcasecmp(globals->campaigns[map_index].name, name))
+		{
+			return FIRST_CUSTOM_CAMPAIGN_DISPLAY_INDEX + map_index;
+		}
+	}
+
+	return NONE;
+}
+
 short custom_edition_maps_display_index(
 	char const *level_name)
 {
@@ -1097,47 +1123,37 @@ short custom_edition_maps_display_index(
 	{
 		custom_edition_maps_look_for();
 	}
-	/* (the map by its file: a network game's of its version, which may be
-	one of another name, <name>_<hash>.map, shown with its number) */
-	if (custom_edition_map_file_path(level_name, path))
+	/* (the map by its file: only when a network game's map-share version is
+	active; menu name lookups stay purely in-memory with zero disk scans) */
 	{
-		char const *file_name = tag_name_strip_path(path);
-		char const *dot = strrchr(file_name, '.');
-		short length = dot ? (short)(dot - file_name) : (short)csstrlen(file_name);
+		unsigned long version = 0;
 
-		for (map_index = 0; length > 0 && map_index < globals->map_count; map_index++)
+		if (map_share_game_map_version(level_name, &version) && version &&
+			custom_edition_map_file_path(level_name, path))
 		{
-			if ((short)csstrlen(globals->maps[map_index].name) == length &&
-				!_strnicmp(globals->maps[map_index].name, file_name, length))
+			char const *file_name = tag_name_strip_path(path);
+			char const *dot = strrchr(file_name, '.');
+			short length = dot ? (short)(dot - file_name) : (short)csstrlen(file_name);
+
+			for (map_index = 0; length > 0 && map_index < globals->map_count; map_index++)
 			{
-				return FIRST_DISPLAY_INDEX + map_index;
+				if ((short)csstrlen(globals->maps[map_index].name) == length &&
+					!_strnicmp(globals->maps[map_index].name, file_name, length))
+				{
+					return FIRST_DISPLAY_INDEX + map_index;
+				}
+			}
+			for (map_index = 0; length > 0 && map_index < globals->campaign_count; map_index++)
+			{
+				if ((short)csstrlen(globals->campaigns[map_index].name) == length &&
+					!_strnicmp(globals->campaigns[map_index].name, file_name, length))
+				{
+					return FIRST_CUSTOM_CAMPAIGN_DISPLAY_INDEX + map_index;
+				}
 			}
 		}
-		for (map_index = 0; length > 0 && map_index < globals->campaign_count; map_index++)
-		{
-			if ((short)csstrlen(globals->campaigns[map_index].name) == length &&
-				!_strnicmp(globals->campaigns[map_index].name, file_name, length))
-			{
-				return FIRST_CUSTOM_CAMPAIGN_DISPLAY_INDEX + map_index;
-			}
-		}
 	}
-	for (map_index = 0; map_index < globals->map_count; map_index++)
-	{
-		if (!csstrcasecmp(globals->maps[map_index].name, name))
-		{
-			return FIRST_DISPLAY_INDEX + map_index;
-		}
-	}
-	for (map_index = 0; map_index < globals->campaign_count; map_index++)
-	{
-		if (!csstrcasecmp(globals->campaigns[map_index].name, name))
-		{
-			return FIRST_CUSTOM_CAMPAIGN_DISPLAY_INDEX + map_index;
-		}
-	}
-
-	return NONE;
+	return custom_edition_maps_find_name(name);
 }
 
 boolean custom_edition_maps_campaign(
@@ -1178,6 +1194,12 @@ short custom_edition_maps_display_index_of(
 {
 	return index < 0 || index >= custom_edition_maps_count(campaign) ? NONE :
 		(campaign ? FIRST_CUSTOM_CAMPAIGN_DISPLAY_INDEX : FIRST_DISPLAY_INDEX) + index;
+}
+
+boolean custom_edition_maps_sidecar_only(short display_index)
+{
+	(void)display_index;
+	return FALSE;
 }
 
 char const *custom_edition_maps_category(

@@ -682,6 +682,31 @@ static boolean derive_device_linked_identity(char *out_player_id, size_t id_size
 	}
 	g_cached_dev_identity_checked = TRUE;
 
+	{
+		char const *env_id = getenv("HALO_FABER_IDENTITY_FILE");
+		if (env_id && env_id[0])
+		{
+			FILE *env_fp = platform_fopen_host(env_id, "r");
+			if (env_fp)
+			{
+				char saved_id[24] = "";
+				char saved_key[40] = "";
+				if (fscanf(env_fp, "%16[^:\r\n]:%32[^\r\n]", saved_id, saved_key) == 2 &&
+					strlen(saved_id) >= 8 && strlen(saved_key) >= 16)
+				{
+					fclose(env_fp);
+					snprintf(out_player_id, id_size, "%s", saved_id);
+					snprintf(out_stats_key, key_size, "%s", saved_key);
+					snprintf(g_cached_dev_id, sizeof(g_cached_dev_id), "%s", saved_id);
+					snprintf(g_cached_dev_key, sizeof(g_cached_dev_key), "%s", saved_key);
+					g_cached_dev_identity_valid = TRUE;
+					return TRUE;
+				}
+				fclose(env_fp);
+			}
+		}
+	}
+
 	hw_hex[0] = '\0';
 	p2p_hardware_id(hw_hex, sizeof(hw_hex));
 	len = strlen(hw_hex);
@@ -919,13 +944,18 @@ static boolean g_terminal_command_used_in_session = FALSE;
 
 static boolean session_is_tainted_for_competitive(void)
 {
+	struct game_variant_options const *ff_opts = firefight_active() ? game_variant_options_get() : NULL;
+	boolean ff_inf_ammo = ff_opts && ff_opts->firefight_infinite_ammo != _firefight_ammo_normal;
+	boolean ff_bottomless = ff_opts && ff_opts->firefight_infinite_ammo == _firefight_ammo_bottomless_clip;
+
 	if (g_terminal_command_used_in_session || g_forge_session_enabled)
 		return TRUE;
-	if (cheat.deathless_player || cheat.infinite_ammo || cheat.bottomless_clip ||
-		cheat.medusa || cheat.omnipotent || cheat.jetpack)
-	{
+	if (cheat.deathless_player || cheat.medusa || cheat.omnipotent || cheat.jetpack)
 		return TRUE;
-	}
+	if (cheat.infinite_ammo && !ff_inf_ammo)
+		return TRUE;
+	if (cheat.bottomless_clip && !ff_bottomless)
+		return TRUE;
 	return FALSE;
 }
 
@@ -1882,6 +1912,7 @@ static void load_profile_records(long profile_index)
 	g_profile_emblem.secondary_color = 0;
 	g_profile_emblem.background_color = 3;
 	g_profile_emblem.nameplate = 0;
+	boolean saw_ff_stats = FALSE;
 	g_career_loaded = TRUE;
 	g_map_record_count = 0;
 	g_loaded_profile_index = profile_index;
@@ -1906,8 +1937,6 @@ static void load_profile_records(long profile_index)
 		else if (read_xbox_text_file(FIREFIGHT_RECORDS_FILE, &file_buf) && file_buf)
 			needs_identity_save = TRUE;
 	}
-
-	boolean saw_ff_stats = FALSE;
 
 	if (file_buf)
 	{
@@ -3300,7 +3329,7 @@ static char *serialize_telemetry_json_payload(
 			"{\n"
 			"  \"game\": \"FaberCE\",\n"
 			"  \"schema_version\": 4,\n"
-			"  \"client_version\": \"3.14.5\",\n"
+			"  \"client_version\": \"3.21.6\",\n"
 			"  \"category\": \"%s\",\n"
 			"  \"player_id\": \"%s\",\n"
 			"  \"device_id\": \"%s\",\n"
@@ -3879,10 +3908,12 @@ boolean firefight_stats_copy_player_id(
 }
 
 static boolean g_session_stats_recorded = FALSE;
+static long s_session_score_reported_to_challenges = 0;
 
 void firefight_stats_on_map_initialize(void)
 {
 	g_session_stats_recorded = FALSE;
+	s_session_score_reported_to_challenges = 0;
 	g_terminal_command_used_in_session = FALSE;
 	csmemset(s_session_player_medals, 0, sizeof(s_session_player_medals));
 	csmemset(s_session_player_medal_counts, 0, sizeof(s_session_player_medal_counts));
@@ -4910,12 +4941,14 @@ void firefight_stats_record_match_end(char const *map_name)
 	long total_deaths = 0;
 	long total_assists = 0;
 	long best_spree = 0;
+	long local_medals = 0;
 	long waves_cleared = 0;
 	long sets_this_match = 0;
 	long rounds_this_match = 0;
 	struct firefight_stored_map_entry *target_entry = NULL;
 	struct firefight_telemetry_session session;
 	short i;
+	short lp;
 
 	if (g_session_stats_recorded)
 		return;
@@ -4931,33 +4964,45 @@ void firefight_stats_record_match_end(char const *map_name)
 			active_skulls++;
 	}
 
-	for (i = 0; i < HALO_PORT_MAXIMUM_NETWORK_PLAYERS; i++)
+	for (lp = 0; lp < MAXIMUM_NUMBER_OF_LOCAL_PLAYERS; lp++)
 	{
-		total_kills += ff_state.player_stats[i].kills;
-		total_boss_kills += ff_state.player_stats[i].boss_kills;
-		total_deaths += ff_state.player_stats[i].deaths;
-		total_assists += ff_state.player_stats[i].assists;
-		if (ff_state.player_stats[i].best_spree > best_spree)
-			best_spree = ff_state.player_stats[i].best_spree;
+		long p_idx = local_player_get_player_index(lp);
+		if (p_idx != NONE)
+		{
+			short abs_idx = (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(p_idx);
+			if (abs_idx >= 0 && abs_idx < HALO_PORT_MAXIMUM_NETWORK_PLAYERS)
+			{
+				total_kills += ff_state.player_stats[abs_idx].kills;
+				total_boss_kills += ff_state.player_stats[abs_idx].boss_kills;
+				total_deaths += ff_state.player_stats[abs_idx].deaths;
+				total_assists += ff_state.player_stats[abs_idx].assists;
+				local_medals += s_session_player_medals[abs_idx];
+				if (ff_state.player_stats[abs_idx].best_spree > best_spree)
+					best_spree = ff_state.player_stats[abs_idx].best_spree;
+			}
+		}
 	}
 
 	if (total_kills == 0)
 	{
 		short lp;
+		long camp_deaths = 0;
 		for (lp = 0; lp < MAXIMUM_NUMBER_OF_LOCAL_PLAYERS; lp++)
 		{
 			long p_idx = local_player_get_player_index(lp);
 			if (p_idx != NONE)
 			{
 				total_kills += MAX(0L, campaign_score_player_kills(p_idx));
-				total_deaths += MAX(0L, campaign_score_player_deaths(p_idx));
+				camp_deaths += MAX(0L, campaign_score_player_deaths(p_idx));
 			}
 		}
+		if (total_deaths == 0)
+			total_deaths = camp_deaths;
 	}
 
 	waves_cleared = MAX(0, (ff_state.current_set - 1) * (FIREFIGHT_ROUNDS_PER_SET * FIREFIGHT_WAVES_PER_ROUND) +
 		(ff_state.current_round - 1) * FIREFIGHT_WAVES_PER_ROUND +
-		MAX(0, ff_state.current_wave - 1));
+		MAX(0, ff_state.current_wave - 1)) + (ff_state.match_won ? 1 : 0);
 	sets_this_match = MAX(0, ff_state.current_set - 1) + (ff_state.match_won ? 1 : 0);
 	rounds_this_match = MAX(0, (ff_state.current_set - 1) * FIREFIGHT_ROUNDS_PER_SET +
 		MAX(0, ff_state.current_round - 1)) + (ff_state.match_won ? 1 : 0);
@@ -4994,7 +5039,11 @@ void firefight_stats_record_match_end(char const *map_name)
 		if (waves_cleared > 0)
 			advance_challenge_metric(_ff_challenge_cat_firefight, _chal_metric_waves, waves_cleared);
 		if (session_score > 0)
-			advance_challenge_metric(_ff_challenge_cat_firefight, _chal_metric_score, session_score);
+		{
+			long remaining_score = MAX(0L, session_score - s_session_score_reported_to_challenges);
+			if (remaining_score > 0)
+				advance_challenge_metric(_ff_challenge_cat_firefight, _chal_metric_score, remaining_score);
+		}
 
 		for (m = 0; m < (short)NUMBEROF(s_set_milestones); m++)
 		{
@@ -5055,6 +5104,10 @@ void firefight_stats_record_match_end(char const *map_name)
 		{
 			rec->best_seconds = session_seconds;
 		}
+		if (!target_entry->valid || local_medals > rec->best_medals)
+		{
+			rec->best_medals = local_medals;
+		}
 		target_entry->valid = TRUE;
 	}
 
@@ -5067,11 +5120,25 @@ void firefight_stats_record_match_end(char const *map_name)
 		faber_events_notify_progress("ff_sets", sets_this_match);
 	}
 	if (waves_cleared > 0)
-		faber_events_notify_progress("flood_waves", waves_cleared);
+	{
+		byte wf = global_variant.game_engine_variant.firefight.wave_faction;
+		if (wf == _firefight_faction_flood ||
+			wf == _firefight_faction_covenant_flood ||
+			wf == _firefight_faction_flood_sentinels ||
+			wf == _firefight_faction_mixed ||
+			ff_state.active_bonus_style == _ff_bonus_style_flood_frenzy)
+		{
+			faber_events_notify_progress("flood_waves", waves_cleared);
+		}
+	}
 	faber_events_notify_progress("matches", 1);
-	record_recent_match_entry(key, "Firefight", ff_state.match_won ? TRUE : FALSE,
-		(short)MIN(32000L, total_kills), (short)MIN(32000L, total_deaths),
-		(short)MIN(32000L, total_assists), session_score);
+	{
+		long local_p0 = local_player_get_player_index(0);
+		boolean did_win = (local_p0 != NONE) ? (game_engine_did_player_win(local_p0) != 0) : (ff_state.match_won != FALSE);
+		record_recent_match_entry(key, "Firefight", did_win,
+			(short)MIN(32000L, total_kills), (short)MIN(32000L, total_deaths),
+			(short)MIN(32000L, total_assists), session_score);
+	}
 
 	save_profile_records(NONE);
 
@@ -6085,7 +6152,11 @@ void firefight_stats_notify_enemy_kill(
 	if (boss_or_heavy)
 		advance_challenge_metric(category, _chal_metric_heavy_kills, 1);
 	if (points > 0)
+	{
+		if (category == _ff_challenge_cat_firefight)
+			s_session_score_reported_to_challenges += points;
 		advance_challenge_metric(category, _chal_metric_score, points);
+	}
 	g_profile_records_dirty = TRUE;
 }
 

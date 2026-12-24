@@ -72,13 +72,20 @@ void launchpad_select_title(enum launchpad_title title)
 
 void launchpad_return_to_screen(void)
 {
+	extern boolean console_is_active(void);
+	extern boolean network_chat_typing(void);
+	extern int halo_menu_text_typing(void);
+	extern int ui_live_editor_active(void);
 	char const *ext_lp = getenv("HALO_EXTERNAL_LAUNCHPAD");
 
 	launchpad_mode_initialize();
 	if (halo_server_mode())
 		return;
-	/* Only exit back to hub when launched externally by FaberOnline.exe. */
-	if (!ext_lp || strcmp(ext_lp, "1") != 0)
+	/* Only exit back to hub when launched externally by FaberOnline.exe, never mid-match or while typing. */
+	if (!ext_lp || strcmp(ext_lp, "1") != 0 || !main_menu_is_active())
+		return;
+	if (console_is_active() || network_chat_typing() || halo_menu_text_typing() ||
+		faber_social_is_typing() || ui_live_editor_active())
 		return;
 	faber_guide_close();
 	faber_credits_close();

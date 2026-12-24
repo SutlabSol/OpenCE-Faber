@@ -151,6 +151,9 @@ LUA_SOURCES = (
     "lvm.c", "lzio.c", "lauxlib.c", "lbaselib.c", "lmathlib.c", "lstrlib.c",
     "ltablib.c", "lutf8lib.c",
 )
+# Recast & Detour tiled NavMesh runtime (port/third_party/recastnavigation, C++11, zero STL)
+RECAST_DIR = Path("port/third_party/recastnavigation")
+RECAST_WRAPPER_SOURCE = Path("port/linux/game/recast_nav.cpp")
 THIRD_PARTY_INCLUDES = (
     f"-I{TOML_DIR}",
     f"-I{EXPAT_DIR}",
@@ -336,6 +339,32 @@ def musl_math_cflags(abi: str) -> str:
     """their flags: the game's ABI, and the headers standing in for musl's"""
     return " ".join([abi, "-std=gnu11", "-w", f"-I{MUSL_MATH_DIR}/include",
                      f"-include {MUSL_MATH_DIR}/include/libm.h"])
+
+
+def recast_sources() -> List[Path]:
+    """Recast & Detour C++11 units plus Halo's C-ABI wrapper"""
+    return [
+        *sorted((RECAST_DIR / "Recast" / "Source").glob("*.cpp")),
+        *sorted((RECAST_DIR / "Detour" / "Source").glob("*.cpp")),
+        RECAST_WRAPPER_SOURCE,
+    ]
+
+
+def recast_cxxflags(abi: str, extra: Sequence[str] = ()) -> str:
+    """Lean C++14 flags (zero exceptions/RTTI, deterministic FMA off)"""
+    return " ".join([
+        abi, "-x c++", "-std=c++14", "-fno-exceptions", "-fno-rtti",
+        "-fno-threadsafe-statics", "-ffp-contract=off", OPTIMISATION,
+        f"-I{RECAST_DIR / 'Recast' / 'Include'}",
+        f"-I{RECAST_DIR / 'Detour' / 'Include'}",
+        "-Iport/linux/game", "-w", *extra,
+    ])
+
+
+def recast_objects(abi: str, extra: Sequence[str] = ()) -> List[Tuple[Path, str]]:
+    """Recast, Detour, and recast_nav.cpp objects for any target"""
+    flags = recast_cxxflags(abi, extra)
+    return [(source, flags) for source in recast_sources()]
 
 
 def common_third_party_objects(abi: str, expat_sources: Sequence[str] = EXPAT_SOURCES) -> List[Tuple[Path, str]]:
@@ -696,6 +725,8 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
         # sources do (port/linux/game).
         for source in sorted(Path(config["game_sources"]).glob("*.c")):
             add_object(source, game_cflags)
+        for source in sorted((Path(config["game_sources"]) / "mendicant").glob("*.c")):
+            add_object(source, game_cflags)
 
         platform_dir = Path(config["platform_sources"])
         platform_cflags = " ".join([
@@ -748,6 +779,8 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
                                                                 f"-I{MINIUPNPC_DIR / 'src'}",
                                                                 "-fno-builtin-wcslen", "-w"]), posix=True)
         for source, cflags in common_third_party_objects(abi):
+            add_object(source, cflags)
+        for source, cflags in recast_objects(abi, ("-fno-builtin-wcslen",)):
             add_object(source, cflags)
         add_object(Path("port/faberlite_sdk/faber_lite_loader.c"), platform_cflags)
 
@@ -826,6 +859,8 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
     masters = build_dir / "masters.txt"
     n.build(outputs=masters, rule="linux_copy", inputs=Path("port/assets/network/masters.txt"))
     timer = talking_timer_pack.build(n, "linux", build_dir)
+    mendicant_models = build_dir / "mendicant_models.aibw"
+    n.build(outputs=mendicant_models, rule="linux_copy", inputs=Path("port/assets/mendicant/models.aibw"))
     n.build(outputs="linux", rule="phony",
-            inputs=[output, brokers, masters, timer, validator, *sdl_outputs])
+            inputs=[output, brokers, masters, timer, mendicant_models, validator, *sdl_outputs])
     n.newline()

@@ -29,7 +29,7 @@
 #include "ui_live_editor.h"
 #include "../src/platform.h"
 
-#define FABER_CREDITS_VERSION "3.14.5"
+#define FABER_CREDITS_VERSION "3.21.6"
 
 unsigned long system_milliseconds(void);
 long hud_get_font_index(void);
@@ -128,6 +128,12 @@ static struct faber_credit_row const k_credit_rows[] = {
 	{ _credit_chain,    "  Authors: OpenH1 Contributors incl. g0atbutt via OpenCE  |  Informed by XboxDevWiki & NVIDIA GDC 2002" },
 	{ _credit_spacer,   "" },
 
+	{ _credit_title,    "MendicantCE -- Neural Squad AI & Per-Soldier Character Brain" },
+	{ _credit_detail,   "Pure-C tactical inference (models.aibw), squad drills, threat targeting, grenade reactions," },
+	{ _credit_detail,   "convoy autopilot & soldier character traits (port/linux/game/mendicant/)." },
+	{ _credit_chain,    "  Authors: Adam-AtlasSoftware (MendicantCE)  |  AGPL-3.0-or-later" },
+	{ _credit_spacer,   "" },
+
 	{ _credit_title,    "Chimera & Invader -- CE Map Hacks & Tag Definitions" },
 	{ _credit_detail,   "custom_edition_behaviours.inc generated from Chimera map_hacks_config.json (GPL-3.0-only)," },
 	{ _credit_detail,   "CE compatibility rules (cache_file_formats.c), and Chimera Lua virtual memory layout." },
@@ -198,6 +204,7 @@ static struct faber_credit_row const k_credit_rows[] = {
 	{ _credit_detail,   "musl-math 1.2.5 (Rich Felker & musl libc Contributors, MIT): deterministic lockstep math." },
 	{ _credit_detail,   "nanosvg (Mikko Mononen, zlib): Switch SVG UI. opus 1.5.2 (Xiph.Org, Jean-Marc Valin, BSD-3): voice/timer." },
 	{ _credit_detail,   "qrcodegen (Project Nayuki, MIT): invite QR generation." },
+	{ _credit_detail,   "recastnavigation v1.6.0 (Mikko Mononen & Contributors, zlib): Recast/Detour tiled NavMesh." },
 	{ _credit_spacer,   "" },
 
 	{ _credit_title,    "lzma, zlib 1.3.2 & zstd 1.5.7" },

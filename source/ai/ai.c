@@ -237,6 +237,8 @@ symbols in this file:
 #include "scenario/scenario_definitions.h"
 #include "tag_files/tag_files.h"
 #include "tag_files/tag_groups.h"
+#include "mendicant/mendicant.h" /* port: port/linux/game/mendicant/mendicant_main.c */
+#include "recast_halo.h" /* port: port/linux/game/recast_halo.c */
 
 #include <stddef.h>
 
@@ -531,6 +533,10 @@ void ai_dispose(
 void ai_dispose_from_old_map(
 	void)
 {
+	/* port: MENDICANT AI puts the level's own firing positions back before
+	the tags go (port/linux/game/mendicant) */
+	mendicant_dispose_from_old_map();
+	recast_halo_dispose_from_old_map(); /* port: port/linux/game/recast_halo.c */
 	ai_communication_dispose_from_old_map();
 	ai_script_dispose_from_old_map();
 	encounters_dispose_from_old_map();
@@ -1930,6 +1936,10 @@ void ai_initialize_for_new_map(
 	ai_flush_spatial_effects();
 
 	ai_globals->ai_initialized_for_map = TRUE;
+	/* port: MENDICANT AI reads its settings and resets for the map
+	(port/linux/game/mendicant) */
+	mendicant_initialize_for_new_map();
+	recast_halo_initialize_for_new_map(); /* port: port/linux/game/recast_halo.c */
 
 	return;
 }
@@ -2200,6 +2210,36 @@ static short ai_find_line_of_fire_friend_pills(
 			}
 
 			prop = prop_iterator_next(&iterator);
+		}
+	}
+
+	/* port: MENDICANT AI: a friendly vehicle with someone aboard blocks the
+	line of fire as a friend on foot does (port/linux/game/mendicant) */
+	if (pill_count < maximum_pill_count)
+	{
+		real_point3d centers[8];
+		real radii[8];
+		long prop_indices[8];
+		short vehicle_count = mendicant_line_of_fire_vehicles(
+			actor_index,
+			(short)MIN(8, maximum_pill_count - pill_count),
+			centers,
+			radii,
+			prop_indices);
+		short vehicle_index;
+
+		for (vehicle_index = 0; vehicle_index < vehicle_count; vehicle_index++)
+		{
+			struct line_of_fire_pill *pill = &pills[pill_count++];
+
+			pill->base = centers[vehicle_index];
+			pill->spherical = TRUE;
+			set_real_vector3d(&pill->directed_height, 0.0f, 0.0f, 0.0f);
+			pill->width = radii[vehicle_index];
+			pill->prop_index = prop_indices[vehicle_index];
+			pill->unit_index = prop_indices[vehicle_index] != NONE ?
+				prop_get(prop_indices[vehicle_index])->vehicle_index : NONE;
+			pill->hit = FALSE;
 		}
 	}
 

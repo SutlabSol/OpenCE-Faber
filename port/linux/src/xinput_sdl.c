@@ -78,6 +78,7 @@ extern unsigned char network_vote_pad_open(void);
 /* port/linux/game/menu_functions.c: two or more players on this machine
 (co-op, or split screen in a network game) */
 extern unsigned char pc_menu_split_players(void);
+extern unsigned char ui_widget_map_selection_active(void);
 /* port/linux/game/network_test.c: the game's time in seconds while one runs,
 else -1 */
 extern double network_test_game_seconds(void);
@@ -245,6 +246,14 @@ static void touch_used(void)
 
 /* Each controller's buttons, before the on-screen keyboard consumes them. */
 static unsigned long chat_pad[PORT_COUNT], chat_physical_pad[PORT_COUNT];
+static unsigned short s_raw_pad_mask[PORT_COUNT];
+
+unsigned short platform_raw_gamepad_buttons(short local_player_index)
+{
+	if (local_player_index < 0 || local_player_index >= PORT_COUNT)
+		return 0;
+	return s_raw_pad_mask[local_player_index];
+}
 
 static void chat_pad_record(short port, const XINPUT_GAMEPAD *pad)
 {
@@ -873,7 +882,7 @@ static void keyboard_gamepad(const struct platform_input_state *input, XINPUT_GA
 	if (k[SDL_SCANCODE_DOWN]) pad->wButtons |= XINPUT_GAMEPAD_DPAD_DOWN;
 	if (k[SDL_SCANCODE_LEFT]) pad->wButtons |= XINPUT_GAMEPAD_DPAD_LEFT;
 	if (k[SDL_SCANCODE_RIGHT]) pad->wButtons |= XINPUT_GAMEPAD_DPAD_RIGHT;
-	if (k[SDL_SCANCODE_F1]) pad->wButtons |= XINPUT_GAMEPAD_BACK;
+	if (k[SDL_SCANCODE_F1] && !k[SDL_SCANCODE_LALT] && !k[SDL_SCANCODE_RALT]) pad->wButtons |= XINPUT_GAMEPAD_BACK;
 
 	/* (escape backs out, as backspace does: the pause menu's B resumes the
 	game, the main menu's asks to quit; Start would choose, as A does) */
@@ -886,8 +895,18 @@ static void keyboard_gamepad(const struct platform_input_state *input, XINPUT_GA
 	/* the system back key (gesture or button) backs out of menus */
 	pad->bAnalogButtons[XINPUT_GAMEPAD_B] |= analog(k[SDL_SCANCODE_AC_BACK]);
 #endif
-	pad->bAnalogButtons[XINPUT_GAMEPAD_X] |= analog(k[SDL_SCANCODE_DELETE] || k[SDL_SCANCODE_E]);
-	pad->bAnalogButtons[XINPUT_GAMEPAD_Y] |= analog(k[SDL_SCANCODE_TAB]);
+	pad->bAnalogButtons[XINPUT_GAMEPAD_X] |= analog(k[SDL_SCANCODE_DELETE]);
+	if ((k[SDL_SCANCODE_Q] || k[SDL_SCANCODE_E] || k[SDL_SCANCODE_Z] || k[SDL_SCANCODE_C]) &&
+		ui_widget_map_selection_active())
+	{
+		pad->bAnalogButtons[XINPUT_GAMEPAD_WHITE] |= analog(k[SDL_SCANCODE_Q]);
+		pad->bAnalogButtons[XINPUT_GAMEPAD_BLACK] |= analog(k[SDL_SCANCODE_E]);
+		pad->bAnalogButtons[XINPUT_GAMEPAD_LEFT_TRIGGER] |= analog(k[SDL_SCANCODE_Z]);
+		pad->bAnalogButtons[XINPUT_GAMEPAD_RIGHT_TRIGGER] |= analog(k[SDL_SCANCODE_C]);
+	}
+	else
+		pad->bAnalogButtons[XINPUT_GAMEPAD_X] |= analog(k[SDL_SCANCODE_E]);
+	pad->bAnalogButtons[XINPUT_GAMEPAD_Y] |= analog(k[SDL_SCANCODE_TAB] && !k[SDL_SCANCODE_LSHIFT] && !k[SDL_SCANCODE_RSHIFT]);
 }
 
 /* the keys held when the game and the menus switch, or typing or the
@@ -899,8 +918,13 @@ static void keys_held_over_switch(struct platform_input_state *input)
 {
 	static unsigned char held[SDL_SCANCODE_COUNT];
 	static int context = -1;
+	extern int ui_live_editor_active(void);
+	extern unsigned char faber_social_is_chat_open(void);
+	extern unsigned char faber_social_is_typing(void);
 	int next_context = (input->menus != FALSE) | (text_typing ? 2 : 0) | (console_is_active() ? 4 : 0) |
-		(network_chat_typing() ? 8 : 0) | (overlay_menu_typing() ? 16 : 0);
+		(network_chat_typing() ? 8 : 0) | (overlay_menu_typing() ? 16 : 0) |
+		((faber_social_is_chat_open() || faber_social_is_typing()) ? 32 : 0) |
+		(ui_live_editor_active() ? 64 : 0);
 	int scancode;
 
 	if (context != next_context)
@@ -971,6 +995,9 @@ static const struct
 static int bindings[NUMBER_OF_HALO_KEYBOARD_ACTIONS][MAXIMUM_BINDINGS];
 static unsigned long bindings_read_at = (unsigned long)-1;
 static unsigned long keyboard_actions_held;
+/* (the menus) the text chat's keys held, which the menus do not read
+(halo_keyboard_menu_chat_actions) */
+static unsigned long keyboard_menu_chat_held;
 /* port 0's controller's buttons bound (as bindings[] are): to push to talk,
 which the game and the menus never see; to the player's other actions,
 which the game does not see from it but through them (in the menus they
@@ -1214,6 +1241,16 @@ static void keyboard_controls(unsigned long held, XINPUT_GAMEPAD *pad)
 unsigned long halo_keyboard_actions(short controller_index)
 {
 	return controller_index == 0 ? keyboard_actions_held : 0;
+}
+
+unsigned long halo_keyboard_menu_chat_actions(void)
+{
+	return keyboard_menu_chat_held;
+}
+
+int halo_menu_text_typing(void)
+{
+	return text_typing != FALSE;
 }
 
 /* a replay's playback (port/linux/game/network_replay_playback.c), which
@@ -2193,8 +2230,13 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 			extern int ui_live_editor_active(void);
 			extern int faber_guide_is_open(void);
 			extern unsigned char faber_social_is_drawer_open(void);
+			extern unsigned char faber_social_is_chat_open(void);
+			extern unsigned char faber_social_is_typing(void);
+			extern unsigned char faber_social_recently_closed_esc(void);
 			extern int faber_credits_is_blocking_input(void);
-			console_active = console_is_active() || network_chat_typing() || ui_live_editor_active() || faber_guide_is_open() || faber_social_is_drawer_open() || faber_credits_is_blocking_input();
+			extern unsigned char firefight_hud_capturing_input(void);
+			extern unsigned char firefight_hud_recently_closed_esc(void);
+			console_active = console_is_active() || network_chat_typing() || ui_live_editor_active() || faber_guide_is_open() || faber_social_is_drawer_open() || faber_social_is_chat_open() || faber_social_is_typing() || faber_social_recently_closed_esc() || faber_credits_is_blocking_input() || firefight_hud_capturing_input() || firefight_hud_recently_closed_esc();
 		}
 		debug_camera_update(&input, console_active);
 		held = console_active ? 0 : keyboard_bound_actions(&input, gamepad);
@@ -2207,6 +2249,10 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 			keyboard_used_ms = SDL_GetTicks();
 		pthread_mutex_unlock(&mouse_lock);
 		keyboard_screenshot(held);
+		/* (the text chat's keys in the menus: a network game's lobby and its
+		carnage report, network_chat.c; not while a text field types) */
+		keyboard_menu_chat_held = input.menus && !text_typing ?
+			held & ((1UL << HALO_KEYBOARD_CHAT) | (1UL << HALO_KEYBOARD_TEAM_CHAT)) : 0;
 		if (!console_active)
 		{
 			if (input.menus)
@@ -2218,9 +2264,27 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 		}
 		if (network_replay_playing())
 			replay_keyboard_last_update(&input, gamepad);
+		if (gamepad)
+		{
+			unsigned short mask = 0;
+			if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_UP)) mask |= 0x01;
+			if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_DOWN)) mask |= 0x02;
+			if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_LEFT)) mask |= 0x04;
+			if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) mask |= 0x08;
+			if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH)) mask |= 0x10;
+			if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_EAST)) mask |= 0x20;
+			if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) mask |= 0x40;
+			if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) mask |= 0x80;
+			s_raw_pad_mask[0] = mask;
+		}
+		else
+		{
+			s_raw_pad_mask[0] = 0;
+		}
 		if (gamepad && !gamepad_capturing(gamepad))
 		{
 			extern unsigned char network_replay_playing(void);
+			extern unsigned char firefight_hud_capturing_input(void);
 			BOOL held_back[INPUT_GAMEPAD_END - INPUT_GAMEPAD];
 			int index;
 
@@ -2230,17 +2294,20 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 			port/linux/game/network_replay_playback.c) */
 			BOOL replay = network_replay_playing() != 0;
 
-			if (!input.menus && !replay && scoreboard_picking_port != 0 && controller_remap_read(0, remap_buttons))
+			if (!firefight_hud_capturing_input())
 			{
-				controller_remap_merge(&physical, &state->Gamepad);
-			}
-			else
-			{
-				for (index = 0; index < INPUT_GAMEPAD_END - INPUT_GAMEPAD; index++)
-					held_back[index] = !replay &&
-						(gamepad_bound_to_talk[index] || (!input.menus && gamepad_bound_in_game[index]));
-				face_buttons_held_over_swap(gamepad, swap, held_back);
-				sdl_gamepad_state(gamepad, &state->Gamepad, held_back, scoreboard_picking_port == 0, swap);
+				if (!input.menus && !replay && scoreboard_picking_port != 0 && controller_remap_read(0, remap_buttons))
+				{
+					controller_remap_merge(&physical, &state->Gamepad);
+				}
+				else
+				{
+					for (index = 0; index < INPUT_GAMEPAD_END - INPUT_GAMEPAD; index++)
+						held_back[index] = !replay &&
+							(gamepad_bound_to_talk[index] || (!input.menus && gamepad_bound_in_game[index]));
+					face_buttons_held_over_swap(gamepad, swap, held_back);
+					sdl_gamepad_state(gamepad, &state->Gamepad, held_back, scoreboard_picking_port == 0, swap);
+				}
 			}
 		}
 		test_input_gamepad(&state->Gamepad);
@@ -2262,11 +2329,30 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 	}
 	else if (port_gamepad(gamepads, count, port))
 	{
-		if (!menus_up && scoreboard_picking_port != port && controller_remap_read((short)port, remap_buttons))
-			state->Gamepad = physical;
-		else
-			sdl_gamepad_state(port_gamepad(gamepads, count, port), &state->Gamepad, NULL, scoreboard_picking_port == port,
-				menu_buttons_swapped(menus_up));
+		SDL_Gamepad *pg = port_gamepad(gamepads, count, port);
+		extern unsigned char firefight_hud_capturing_input(void);
+		unsigned short mask = 0;
+		if (SDL_GetGamepadButton(pg, SDL_GAMEPAD_BUTTON_DPAD_UP)) mask |= 0x01;
+		if (SDL_GetGamepadButton(pg, SDL_GAMEPAD_BUTTON_DPAD_DOWN)) mask |= 0x02;
+		if (SDL_GetGamepadButton(pg, SDL_GAMEPAD_BUTTON_DPAD_LEFT)) mask |= 0x04;
+		if (SDL_GetGamepadButton(pg, SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) mask |= 0x08;
+		if (SDL_GetGamepadButton(pg, SDL_GAMEPAD_BUTTON_SOUTH)) mask |= 0x10;
+		if (SDL_GetGamepadButton(pg, SDL_GAMEPAD_BUTTON_EAST)) mask |= 0x20;
+		if (SDL_GetGamepadButton(pg, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) mask |= 0x40;
+		if (SDL_GetGamepadButton(pg, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) mask |= 0x80;
+		s_raw_pad_mask[port] = mask;
+		if (!firefight_hud_capturing_input())
+		{
+			if (!menus_up && scoreboard_picking_port != port && controller_remap_read((short)port, remap_buttons))
+				state->Gamepad = physical;
+			else
+				sdl_gamepad_state(pg, &state->Gamepad, NULL, scoreboard_picking_port == port,
+					menu_buttons_swapped(menus_up));
+		}
+	}
+	else
+	{
+		s_raw_pad_mask[port] = 0;
 	}
 	/* (the text chat's on-screen keyboard reads each controller's, and
 	takes its owner's while it is up) */
@@ -2365,14 +2451,18 @@ DWORD WINAPI XInputDebugGetKeystroke(PXINPUT_DEBUG_KEYSTROKE keystroke)
 		/* (and while the overlay menu is open, key ups alone: it reads the
 		keys as the controller's; but a name typed in it, which reads them
 		as typed) */
-		if (key_up || overlay_menu_typing() || (!overlay_menu_open() && (next.virtual_key == VK_OEM_3_BACKQUOTE ||
-			console_is_active() ||
-			network_chat_typing() || (text_typing && next.virtual_key != 0x1B /* escape */))))
 		{
-			keystroke->VirtualKey = next.virtual_key;
-			keystroke->Ascii = next.ascii;
-			keystroke->Flags = next.flags;
-			return ERROR_SUCCESS;
+			extern unsigned char faber_social_is_typing(void);
+			extern int ui_live_editor_is_typing(void);
+			if (key_up || overlay_menu_typing() || (!overlay_menu_open() && (next.virtual_key == VK_OEM_3_BACKQUOTE ||
+				console_is_active() || faber_social_is_typing() || ui_live_editor_is_typing() ||
+				network_chat_typing() || (text_typing && next.virtual_key != 0x1B /* escape */))))
+			{
+				keystroke->VirtualKey = next.virtual_key;
+				keystroke->Ascii = next.ascii;
+				keystroke->Flags = next.flags;
+				return ERROR_SUCCESS;
+			}
 		}
 	}
 	return ERROR_HANDLE_EOF;

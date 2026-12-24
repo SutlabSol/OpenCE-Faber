@@ -59,8 +59,10 @@ on a vehicle rides it (a unit's state carries the deck it stands on, the map's
 riding choice has its own message: port/linux/NETCODE.md).
 Version 44: MCC package offers are automatic under Map Sharing, and a joiner
 may satisfy omitted base resources with its own validated local files.
-Version 45: hosts announce support for optional features in the join. */
-#define HALO_PORT_NETWORK_VERSION 45
+Version 45: hosts announce support for optional features in the join.
+Version 46: optional roster previews, lobby status, ballot level names
+and separate bot counts in signed browser listings. */
+#define HALO_PORT_NETWORK_VERSION 46
 /* The oldest network version this build plays with. A version raised for a
 change that machines of the version before it still play with (what they
 send each other laid out as before, and nothing either side does that the
@@ -79,7 +81,7 @@ there was a range joins only a host that advertises its own version, so
 while a newer version plays with an older one, keep this at the version the
 builds players have are of: theirs still join, and this build's join a host
 of either. */
-#define HALO_PORT_NETWORK_VERSION_ADVERTISED HALO_PORT_NETWORK_VERSION
+#define HALO_PORT_NETWORK_VERSION_ADVERTISED 44
 /* whether a machine of network version theirs plays with this one (mcc: in
 a game on an MCC map) */
 #define HALO_PORT_NETWORK_VERSION_PLAYS(theirs, mcc) \
@@ -97,18 +99,29 @@ netcode was removed; hosts of version 4 built before then may not) */
 #define HALO_PORT_ADVERTISED_IN_PROGRESS_FLAG 0x02
 #define HALO_PORT_ADVERTISED_DEDICATED_FLAG 0x04
 /* Only hosts setting this flag understand the high bits of the join word.
-A plain 43, 44 or 45 promises no extensions. Note: shares bit 0x08 with
-HALO_PORT_ADVERTISED_SKULLS_FLAG on modded hosts (version == HALO_PORT_ADVERTISED_MODDED_VERSION). */
-#define HALO_PORT_ADVERTISED_CAPABILITIES_FLAG 0x08
+A plain version promises no extensions. Bit 0x80 is always set on hosts
+and trusted on both modded and non-modded advertisements. */
+#define HALO_PORT_ADVERTISED_CAPABILITIES_FLAG 0x80
+/* Stock OpenCE 1.1.0 capabilities bit: shares bit 0x08 with
+HALO_PORT_ADVERTISED_SKULLS_FLAG, so it is emitted and parsed ONLY when
+!is_modded (version != HALO_PORT_ADVERTISED_MODDED_VERSION). */
+#define HALO_PORT_ADVERTISED_STOCK_CAPABILITIES_FLAG 0x08
+/* A host of version 46 can list as 44. Only this flag together with
+capabilities distinguishes it from a version 45 host listing the same way.
+Must ONLY be emitted/read on non-modded hosts (version != HALO_PORT_ADVERTISED_MODDED_VERSION),
+never colliding with HALO_PORT_ADVERTISED_SKULL_DROPS_FLAG (also 0x10). */
+#define HALO_PORT_ADVERTISED_PREVIEW_FLAG 0x10
 #define HALO_PORT_JOIN_UTF8 0x4000
-#define HALO_PORT_CHAT_CAPABILITIES 0
+#define HALO_PORT_CHAT_CAPABILITIES HALO_PORT_JOIN_UTF8
 
 #define HALO_PORT_JOIN_ENEMY_ENTRY 0x8000
-#define HALO_PORT_VEHICLE_CAPABILITIES 0
+#define HALO_PORT_VEHICLE_CAPABILITIES HALO_PORT_JOIN_ENEMY_ENTRY
 
 #define HALO_PORT_JOIN_FEATURES (HALO_PORT_CHAT_CAPABILITIES | HALO_PORT_VEHICLE_CAPABILITIES)
-#define HALO_PORT_JOIN_MASK (HALO_PORT_JOIN_UTF8 | HALO_PORT_JOIN_ENEMY_ENTRY)
-#define HALO_PORT_JOIN_VERSION(value) (((value) & ~HALO_PORT_JOIN_MASK) == 45 ? 45 : (value))
+#define HALO_PORT_JOIN_LOBBY 0x2000
+#define HALO_PORT_JOIN_MASK (HALO_PORT_JOIN_UTF8 | HALO_PORT_JOIN_ENEMY_ENTRY | HALO_PORT_JOIN_LOBBY)
+#define HALO_PORT_JOIN_VERSION(value) (((value) & ~HALO_PORT_JOIN_MASK) == 46 ? 46 : \
+	((value) & ~(HALO_PORT_JOIN_UTF8 | HALO_PORT_JOIN_ENEMY_ENTRY)) == 45 ? 45 : (value))
 
 #define HALO_PORT_ADVERTISED_RANDOMIZER_FLAG 0x20
 #define HALO_PORT_ADVERTISED_RANDOMIZER_SETUP_OFFSET 3

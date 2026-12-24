@@ -1186,6 +1186,9 @@ int forge_load_map_blueprint(
 				dst->team_index = read_s16(sm.data + sm.tag_data_offset + eo + 0x10u);
 				dst->bsp_index = read_s16(sm.data + sm.tag_data_offset + eo + 0x12u);
 				dst->type0 = read_s16(sm.data + sm.tag_data_offset + eo + 0x14u);
+				dst->type1 = read_s16(sm.data + sm.tag_data_offset + eo + 0x16u);
+				dst->type2 = read_s16(sm.data + sm.tag_data_offset + eo + 0x18u);
+				dst->type3 = read_s16(sm.data + sm.tag_data_offset + eo + 0x1Au);
 			}
 		}
 	}

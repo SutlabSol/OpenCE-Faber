@@ -362,6 +362,13 @@ int halo_model_detail_stock(void)
 	return model_detail_setting() == _model_detail_stock;
 }
 
+/* menu lines align to the pixels left after the supersampled image is reduced */
+float halo_screen_line_scale(void)
+{
+	halo_screen_width();
+	return screen_scale[1] / screen_supersampling;
+}
+
 float halo_model_detail_scale(int level)
 {
 	float display_scale;
@@ -371,8 +378,7 @@ float halo_model_detail_scale(int level)
 		return 1.0f;
 	if (model_detail == _model_detail_highest && level)
 		return 1.0e6f;
-	halo_screen_width();
-	display_scale = screen_scale[1] / screen_supersampling;
+	display_scale = halo_screen_line_scale();
 	return display_scale > 1.0f ? display_scale : 1.0f;
 }
 
@@ -3424,6 +3430,7 @@ static void gl_initialize(void)
 		config_string("debug.gpu_dump_shaders") : NULL;
 	debug_settings.statistics = config_boolean("debug.gpu_stats");
 #ifndef HALO_GLES
+	modern_shadows_set_renderer((const char *)glGetString(GL_VENDOR), (const char *)glGetString(GL_RENDERER));
 	program_cache_initialize();
 	frame_pacing.limit = config_integer("display.frames_in_flight");
 	if (frame_pacing.limit < 0)

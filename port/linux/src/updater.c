@@ -376,6 +376,8 @@ static int zip_name_allowed(const char *name)
 	/* Never overwrite stock OpenCE executables, user configs, or player data/caches */
 	if (SDL_strcasecmp(name, "halo.exe") == 0 ||
 		SDL_strcasecmp(name, "halo.pdb") == 0 ||
+		SDL_strcasecmp(name, "OpenCE.exe") == 0 ||
+		SDL_strcasecmp(name, "OpenCE.pdb") == 0 ||
 		SDL_strcasecmp(name, "config.toml") == 0 ||
 		SDL_strcasecmp(name, "init.txt") == 0 ||
 		SDL_strcasecmp(name, "Faber_data/device_identity.txt") == 0 ||

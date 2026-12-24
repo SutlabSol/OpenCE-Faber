@@ -235,6 +235,26 @@ def format_map_cards_toml(cards: dict[str, dict]) -> str:
     return "\n".join(lines)
 
 
+MENU_LAYOUT_KEYS: dict[str, tuple[str, ...]] = {
+    "server_browser": ("inherit", "classic", "modern"),
+    "lobby": ("inherit", "classic", "modern"),
+    "map_vote": ("inherit", "classic", "modern"),
+    "map_selection": ("inherit", "classic", "modern"),
+    "video_settings": ("inherit", "classic", "modern"),
+    "map_selection_layout": ("inherit", "original", "filmstrip"),
+    "map_thumbnail_style": ("inherit", "default", "original"),
+}
+
+
+def normalize_menu_layouts(raw: dict | None) -> dict[str, str]:
+    src = raw if isinstance(raw, dict) else {}
+    out: dict[str, str] = {}
+    for key, allowed in MENU_LAYOUT_KEYS.items():
+        val = str(src.get(key, "inherit") or "inherit").strip().lower()
+        out[key] = val if val in allowed else "inherit"
+    return out
+
+
 def parse_simple_toml(text: str) -> dict:
     data: dict = {"name": "", "author": "", "version": "1.0", "inherits": "default", "description": "", "colors": {}, "sections": {}}
     section = ""
@@ -452,7 +472,9 @@ class ThemeStudioService:
 
     def get_manifest(self, tid: str) -> dict:
         if tid.lower() == "default":
-            return self.list_themes()["themes"][0]
+            base = dict(self.list_themes()["themes"][0])
+            base["menu_layouts"] = normalize_menu_layouts(None)
+            return base
         tdir = self.theme_dir(tid)
         if not tdir.is_dir():
             raise ValueError(f"Theme '{tid}' not found")
@@ -461,6 +483,7 @@ class ThemeStudioService:
         if tf.is_file():
             meta.update(parse_simple_toml(tf.read_text(encoding="utf-8", errors="ignore")))
         meta["id"] = tid
+        meta["menu_layouts"] = normalize_menu_layouts(meta.get("sections", {}).get("menu_layouts"))
         return meta
 
     def save_manifest(self, tid: str, payload: dict) -> dict:
@@ -472,9 +495,13 @@ class ThemeStudioService:
         tf = tdir / "theme.toml"
         existing_sections = {}
         if "sections" in payload and isinstance(payload["sections"], dict):
-            existing_sections = payload["sections"]
+            existing_sections = dict(payload["sections"])
         elif tf.is_file():
             existing_sections = parse_simple_toml(tf.read_text(encoding="utf-8", errors="ignore")).get("sections", {})
+        if "menu_layouts" in payload and isinstance(payload["menu_layouts"], dict):
+            existing_sections["menu_layouts"] = normalize_menu_layouts(payload["menu_layouts"])
+        elif "menu_layouts" in existing_sections and isinstance(existing_sections["menu_layouts"], dict):
+            existing_sections["menu_layouts"] = normalize_menu_layouts(existing_sections["menu_layouts"])
         meta = {
             "id": tid,
             "name": payload.get("name", tid),
@@ -486,6 +513,7 @@ class ThemeStudioService:
             "sections": existing_sections,
         }
         tf.write_text(format_theme_toml(meta), encoding="utf-8")
+        meta["menu_layouts"] = normalize_menu_layouts(existing_sections.get("menu_layouts"))
         self.touch_reload_trigger()
         return meta
 

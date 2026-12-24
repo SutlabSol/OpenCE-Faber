@@ -34,6 +34,7 @@ of their own (menu_functions.c's OPENCE).
 #include "units/units.h"
 #include "game_modes.h"
 #include "gun_game.h"
+#include "headhunter.h"
 #include "infection.h"
 
 #include <string.h>
@@ -45,6 +46,21 @@ enum
 	GOAL_RADAR_NAV_POINT = 1,
 	WEAPON_SET_NO_GRENADES = 10,
 	VEHICLE_SET_NONE = 1
+};
+
+/* Headhunter's built-in gametypes: skulls to win, two hills at once (Halo:
+Reach's drop zones), which move each minute (game_engine_king.c's
+HILL_MOVE_TIME) to hills not in play where the map has others, their nav
+points only while in view (game_engine.c's _radar_nav_point_in_view: a build
+without it shows none), and seconds to respawn on either (King's are 5, Team
+King's 10) */
+enum
+{
+	HEADHUNTER_SKULLS_TO_WIN = 25,
+	HEADHUNTER_TEAM_SKULLS_TO_WIN = 50,
+	HEADHUNTER_HILLS_AT_ONCE = 2,
+	HEADHUNTER_GOAL_RADAR = 3,
+	HEADHUNTER_RESPAWN_SECONDS = 5
 };
 
 /* Infection's options when a gametype has none (game_modes_options_sanitize) */
@@ -66,6 +82,8 @@ enum
 	_gametype_hardcore_ctf,
 	_gametype_hardcore_oddball,
 	_gametype_hardcore_king,
+	_gametype_headhunter,
+	_gametype_team_headhunter,
 	/* Halo 3 Ranked Playlists & Gametypes */
 	/* 1. Lone Wolves (FFA, 6-8 players, Top 50% wins) */
 	_gametype_ranked_lw_slayer,
@@ -128,6 +146,8 @@ static struct
 	{ "hardcore_ctf", L"Hardcore CTF", L"HC CTF", _ranked_playlist_none, 0 },
 	{ "hardcore_oddball", L"Hardcore Oddball", L"HC Oddball", _ranked_playlist_none, 0 },
 	{ "hardcore_king", L"Hardcore King", L"HC King", _ranked_playlist_none, 0 },
+	{ "headhunter", L"Headhunter", L"Headhunter", _ranked_playlist_none, 0 },
+	{ "team_headhunter", L"Team Headhunter", L"Team Hunter", _ranked_playlist_none, 0 },
 	/* 1. Lone Wolves (FFA, 8 players) */
 	{ "ranked_lw_slayer", L"LW: Slayer", L"LW Slayer", _ranked_playlist_lone_wolves, 8 },
 	{ "ranked_lw_slayer_pro", L"LW: Slayer Pro", L"LW Pro", _ranked_playlist_lone_wolves, 8 },
@@ -235,6 +255,12 @@ void game_modes_gametype(
 	case _gametype_ranked_lw_crazy_king:
 		*variant = *build_game_variant_crazy_king(&temporary);
 		break;
+	case _gametype_headhunter:
+		*variant = *build_game_variant_king(&temporary);
+		break;
+	case _gametype_team_headhunter:
+		*variant = *build_game_variant_team_king(&temporary);
+		break;
 	case _gametype_gun_game:
 	case _gametype_ranked_lw_slayer:
 	case _gametype_ranked_lw_slayer_pro:
@@ -293,6 +319,22 @@ void game_modes_gametype(
 		variant->universal_variant.respawn_time = 90;
 		variant->universal_variant.suicide_penalty = 0;
 		options->no_map_weapons = TRUE;
+		break;
+	case _gametype_headhunter:
+	case _gametype_team_headhunter:
+		options->mode = _game_mode_headhunter;
+		variant->universal_variant.score_to_win = index == _gametype_team_headhunter ?
+			HEADHUNTER_TEAM_SKULLS_TO_WIN : HEADHUNTER_SKULLS_TO_WIN;
+		variant->game_engine_variant.king.moving_hill = TRUE;
+		variant->game_engine_variant.king.multi_hill = HEADHUNTER_HILLS_AT_ONCE;
+		variant->universal_variant.goal_radar = HEADHUNTER_GOAL_RADAR;
+		variant->universal_variant.respawn_time = HEADHUNTER_RESPAWN_SECONDS * TICKS_PER_SECOND;
+		/* everyone starts with an assault rifle and a pistol, whatever the map
+		gives in King of the Hill */
+		options->loadout = _loadout_custom;
+		options->primary_weapon = _loadout_weapon_assault_rifle;
+		options->secondary_weapon = _loadout_weapon_pistol;
+		options->time_limit = 10;
 		break;
 	/* 1. Lone Wolves (FFA) */
 	case _gametype_ranked_lw_slayer:
@@ -608,7 +650,6 @@ void game_modes_options_sanitize(
 	if (options->mode >= NUMBER_OF_GAME_MODES)
 		options->mode = _game_mode_none;
 	options->hardcore = options->hardcore != FALSE;
-	options->force_team_spawns = options->force_team_spawns != FALSE;
 	options->infection_initial_zombies = game_modes_option(options->infection_initial_zombies, 1, 16,
 		INFECTION_DEFAULT_INITIAL_ZOMBIES);
 	options->infection_zombie_speed = game_modes_option(options->infection_zombie_speed, 100, 200,
@@ -623,6 +664,10 @@ void game_modes_options_sanitize(
 	if (options->gun_game_order >= NUMBER_OF_GUN_GAME_ORDERS)
 		options->gun_game_order = _gun_game_order_strongest_first;
 	options->gun_game_melee_demotes = options->gun_game_melee_demotes != FALSE;
+	if (options->starting_fragmentation_grenades >= NUMBER_OF_STARTING_GRENADES_VALUES)
+		options->starting_fragmentation_grenades = _starting_grenades_game;
+	if (options->starting_plasma_grenades >= NUMBER_OF_STARTING_GRENADES_VALUES)
+		options->starting_plasma_grenades = _starting_grenades_game;
 	if (options->ranked_playlist >= NUMBER_OF_RANKED_PLAYLISTS)
 	{
 		options->ranked_playlist = _ranked_playlist_none;
@@ -640,12 +685,31 @@ void game_modes_options_sanitize(
 	csmemset(options->reserved, 0, sizeof(options->reserved));
 }
 
+/* the game engine a mode is of */
+static long game_modes_mode_engine(
+	short mode)
+{
+	switch (mode)
+	{
+	case _game_mode_swat:
+	case _game_mode_infection:
+	case _game_mode_gun_game:
+		return game_engine_slayer;
+	case _game_mode_headhunter:
+		return game_engine_king;
+	}
+	return game_engine_none;
+}
+
 short game_modes_variant_mode(
 	struct game_variant const *variant,
 	struct game_variant_options const *options)
 {
-	if (!variant || !options || variant->game_engine_index != game_engine_slayer)
+	if (!variant || !options || options->mode == _game_mode_none ||
+		variant->game_engine_index != game_modes_mode_engine(options->mode))
+	{
 		return _game_mode_none;
+	}
 	switch (options->mode)
 	{
 	case _game_mode_swat:
@@ -654,6 +718,8 @@ short game_modes_variant_mode(
 		return variant->universal_variant.teams ? _game_mode_infection : _game_mode_none;
 	case _game_mode_gun_game:
 		return !variant->universal_variant.teams ? _game_mode_gun_game : _game_mode_none;
+	case _game_mode_headhunter:
+		return _game_mode_headhunter;
 	}
 	return _game_mode_none;
 }
@@ -678,6 +744,7 @@ wchar_t const *game_modes_kind_name(
 		{ { L"SWAT", L"SWAT" }, { L"HARDCORE SWAT", L"HC SWAT" } },
 		{ { L"INFECTION", L"INFECTION" }, { L"HARDCORE INFECTION", L"HC INFECTION" } },
 		{ { L"GUN GAME", L"GUN GAME" }, { L"HARDCORE GUN GAME", L"HC GUN GAME" } },
+		{ { L"HEADHUNTER", L"HEADHUNTER" }, { L"HARDCORE HEADHUNTER", L"HC HEADHUNTER" } },
 	};
 	static wchar_t const *const hardcore_names[][2] =
 	{
@@ -691,8 +758,9 @@ wchar_t const *game_modes_kind_name(
 	boolean hardcore = (kind & GAME_MODES_KIND_HARDCORE) != 0;
 	short mode = (short)(kind & ~GAME_MODES_KIND_HARDCORE);
 
-	/* (another machine's: a mode of Slayer only, and one this build knows) */
-	if (game_engine_index == game_engine_slayer && mode > _game_mode_none && mode < NUMBER_OF_GAME_MODES)
+	/* (another machine's: a mode of its own game engine only, and one this
+	build knows) */
+	if (mode > _game_mode_none && mode < NUMBER_OF_GAME_MODES && game_engine_index == game_modes_mode_engine(mode))
 		return mode_names[mode][hardcore][abbreviated != FALSE];
 	if (!hardcore || game_engine_index <= game_engine_none || game_engine_index >= (long)NUMBEROF(hardcore_names))
 		return NULL;
@@ -811,6 +879,8 @@ struct game_engine *game_modes_engine(
 		return infection_engine_get(engine);
 	case _game_mode_gun_game:
 		return gun_game_engine_get(engine);
+	case _game_mode_headhunter:
+		return headhunter_engine_get(engine);
 	}
 	return engine;
 }

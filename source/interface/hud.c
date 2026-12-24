@@ -118,6 +118,7 @@ symbols in this file:
 #include "halo_firefight.h" /* port: port/linux/game/firefight_hud.c */
 #include "network_votekick.h" /* port: port/linux/game/network_votekick.c */
 #include "spv3_coop.h" /* port: port/linux/game/spv3_coop.h */
+#include "headhunter.h" /* port: port/linux/game/headhunter.c */
 #include "text/font_group.h"
 #include "text/text_group.h"
 #include "units/unit_definitions.h"
@@ -1237,7 +1238,8 @@ static void hud_draw_player_name(
 	real_point3d head_position;
 	real_point3d view_position;
 	real_point2d screen_position;
-	wchar_t name[NUMBEROF(player->name) + 1];
+	/* port: and room for Headhunter's skulls after it */
+	wchar_t name[NUMBEROF(player->name) + 1 + 8];
 	real_argb_color color;
 	rectangle2d bounds;
 	struct font_header *font;
@@ -1296,6 +1298,8 @@ static void hud_draw_player_name(
 	for (index = 0; index < (short)NUMBEROF(player->name); index++)
 		name[index] = player->name[index];
 	name[NUMBEROF(player->name)] = 0;
+	/* port: Headhunter's skulls carried after it, "Guven (4)" */
+	headhunter_name_with_skulls(headhunter_player_skulls(player_index), name, NUMBEROF(name));
 	hud_player_name_color(ally, &color);
 	if (ally)
 	{

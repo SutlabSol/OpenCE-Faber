@@ -1,5 +1,145 @@
 # Changelog
 
+## FaberCE v3.21.6
+- Fixed `Alt+F1` opening the main-menu Quit confirmation dialog behind the FaberOnline overlay: `Alt+F1` (and standalone `Shift+Tab`) are now swallowed completely before `input_state.keys`, `keys_pressed`, and `queue_keystroke()`, and `xinput_sdl.c` guards `F1`/`Tab` against `Alt`/`Shift` (`sdl_platform.c`, `platform.h`, `xinput_sdl.c`, `faber_guide.c`).
+- Fixed `SDL_EVENT_WINDOW_FOCUS_LOST` failing to clear `keys_pressed[]` and `mouse_buttons_down`, moved key-rebinding capture ahead of `F7`/`F8`/`F9` hotkeys, and blocked `F6`/`F9` hub return while typing at the main menu (`sdl_platform.c`, `launchpad_mode.c`).
+- Fixed built-in main-menu `CHAT` and `[F7]` Live UI Editor map-card typing lockouts, wired `F8`/`F9`/`Esc` in `platform_halo_key_is_down()` for invite toasts and startup-join cancel, and guarded `[F8]` theme reload while an invite toast is active (`xinput_sdl.c`, `ui_live_editor.{h,c}`, `faber_social.c`, `menu_functions.c`).
+- Fixed Modern LAN/Direct Link row selection, details/preview pane, and row-click joining via `browser_chosen_row(boolean modern)`; cached `p2p_lobby_hidden_games()` in `browser_details()`, cleared `forge_set_ocem_lobby_client(0)` on Modern join failure, and stopped Classic browser `dots_phase` redraw churn when idle (`menu_functions.c`).
+- Fixed `faber_social.c` leaking hosted `map_name`/`gametype` and player counts when Offline/Away/presence-hidden, shifted bottom-left `CHAT`/feed and bottom-right status toast clear of the unified `236x34` corner nameplate, and updated retired `[F10]`/Roster clan prompts (`faber_social.c`).
+- Fixed non-Forge loading of Forge maps with `FF_SPAWN` wiping stock teleporters/CTF/KOTH/Oddball/Race flags, preserved baked `FORGE_NETGAME_FLAG_FIREFIGHT_SPAWN (15)` in `tag_schema_scenario.c`, cleared stale `s_orig_sp_*`/`s_orig_nf_*` and map statics across menu round-trips (`forge_3d_reset_map_statics()`), zeroed skipped forced slots, preserved stock spawn metadata on undo, masked `pad_inst & 0x7Fu` for `bsp_index`, read `type1..type3` in `forge_extract_map_blueprint()`, and fixed `Esc` leaking and frame-0 input on the `Home` Dev Commands modal (`forge_engine.h`, `forge_3d_mode.c`, `forge_hooks.c`, `forge_cache_builder.c`, `tag_schema_scenario.c`).
+- Fixed Firefight REQ menu double-scaled mouse coordinates above 480p, fixed Skulls restart/revert/BSP carrier despawn/loaded-save claim edge cases, preserved dropship squad subtypes with bounds checks and cleared inbound dropships on Bonus Round expiry, smoothed client `downed_ticks` sync, and reset `recast_halo.c` timers on backward checkpoint clock reverts (`firefight_hud.c`, `skulls.c`, `firefight_spawner.c`, `firefight_network.c`, `recast_halo.c`).
+
+## FaberCE v3.21.5
+- Removed the legacy right-edge vertical `S O C I A L` tab and built-in slide-out roster drawer (`faber_social.c`, `ui_live_editor.c`), since the FaberOnline `[Alt+F1]` overlay now handles social features. The `[Alt+F1]` overlay pipeline (both standalone `FaberOnlineLite.dll` v5.4.0 and Hub-hosted `HALO_FABERONLINE_HOST_OVERLAY=1`), bottom-left main-menu `CHAT` button/feed, `[F9]/[F8]` invite toasts, presence heartbeats, lobby metadata sync, and `Edit Profile Settings > SOCIAL` remain completely intact.
+
+## FaberCE v3.21.4
+- Synced bundled `FaberOnlineLite.dll` to `v5.4.0` (frozen ABI `1U`, `690,688` bytes, SHA-256 `032b289b0e50d40f9092d8cb401b9292845e0e8e0def1b795d58d014ab5d20e2`; no SDK loader changes). Automatically yields `[Alt+F1]` to `FaberOnline.exe`'s Guide Blade when `HALO_FABERONLINE_HOST_OVERLAY=1` is set while remaining loaded for cosmetics, armor sync, and stats.
+- Unified the standalone main-menu corner nameplate (`menu_functions.c`) to the canonical single-line `236x34` MCC banner shared with OpenForge and FaberOnline: full-bleed nameplate art, dark readability scrim, crisp `1px` accent/theme outer trim, `24x24` emblem at `(x0+6, y0+5)`, `20x20` MCC rank shield at `(x0+34, y0+7)`, vertically centered single-line bold white `"[CLAN] Gamertag"` (or `"Gamertag"`), and top-right `FABER` watermark snapped cleanly to `card_y1 + 4`.
+- Upgraded `faber_social.c` heartbeat and invite payloads: widened `jaddr` to `240` chars (`e_jaddr` to `320` chars) so long P2P invite URLs never truncate, included `map_name` and `gametype` JSON fields while hosting, and tracked `s_prev_hosting` to immediately reset `s_last_hb_ms = 0` when lobbies open or close.
+
+## FaberCE v3.21.3
+- Fixed players spawning at random locations across the map in standard CTF matches: Forge no longer rewrites scenario player spawns or netgame flags outside Forge mode, and Forge preserves original stock spawn teams and gametype slots verbatim when importing or saving maps (`forge_engine.h`, `forge_3d_mode.c`).
+- Fixed severe lag and freezing in the Classic and Modern server browsers as the server list fills up: throttled browser list polling behind a lock-free lobby revision counter, eliminated redundant per-frame `p2p_lock` acquisitions and row text rewrites, stopped uncached disk scans during custom-map name lookups, pre-warmed the DTLS certificate and read `brokers.txt` outside `p2p_lock`, tore down orphaned host servers when opening the browser, and always stopped browsing on screen close (`p2p.h`, `p2p.c`, `p2p_lobby.c`, `p2p_signal.c`, `menu_functions.c`, `custom_edition_maps.c`, `ui_widget_event_handler_functions.c`).
+
+## FaberCE v3.21.2
+- Fixed Firefight REQ Terminal and AI Director tactical camera input softlocks caused by circular `network_chat_typing()` gating and suppressed gameplay keystrokes, added dedicated raw keyboard/gamepad polling with gameplay suppression while open, per-player gamepad edge state, non-Windows `[Esc]` guard, and PGCR/cinematic/death/map-unload cleanup (`network_chat.{h,c}`, `sdl_platform.c`, `xinput_sdl.c`, `firefight_hud.c`, `forge_hooks.c`).
+- Fixed `F6`/`F9` external launchpad return exiting mid-match or colliding with Forge's `F6` no-HUD toggle (`launchpad_mode.c`).
+- Fixed AI Director Team 1 permanent spawn softlock, split-screen camera override scoping, input/facing inhibition, postgame cleanup, Versus/Director Team 1 kill/betrayal scoring, `game_engine_get_team_score()`, Team 1 scoreboard/PGCR colors, and win stats (`firefight.c`, `source/game/game_engine.c`, `source/camera/director.c`, `firefight_stats.c`).
+- Fixed Downed/Revive combat lockout (weapon/melee/grenade/jump/vehicle ejection/shield regen), negative `body_vitality` corruption, bottomless-pit survival, disconnect leaks, client bleedout timer decrement, and same-team navpoint gating (`firefight.c`, `firefight_hud.c`, `strings.xml`).
+- Fixed untrusted `!FFDIR` `NaN`/`Inf` coordinate bypass and removed the raw unterminated `!FF` chat intercept (`forge_hooks.c`, `firefight_network.c`, `firefight.c`), initialized `esc_ladder_weap_tags`/`hvt_unit_index` to `NONE` with weapon tag-group validation, fixed 128-player assist mask shift UB, shrunk `FFV3` player sync bloat, fixed client straggler/ordnance navpoints & late-join banner, silenced failed-command alert spam, and preserved explicit `starting_lives == 0` (LMS).
+- Fixed Firefight generator damage `short` overflow, post-victory defeat overwrite, Team 1 `player_close` block, and stale scenery index cleanup; fixed `firefight_stats.c` C89 declaration order, 0-kill death double-counting, and victory `waves_cleared` count; fixed `_firefight_shields_none` regeneration.
+- Fixed Firefight spawner occupied/player vehicle deletion & straggler teleporting, passenger driver hijacking, raw-dir cliff step in `direct_actor_toward_unit`, Pelican dropship/friendly-slot lifecycle, and reverse/strafe cliff checks (`firefight_spawner.c`).
+- Fixed Recast navcache bounds/integer-overflow validation, OOM NULL deref, `recast_nav_rebake_bounds_halo`, infantry-only dropdown dirty-tile rebaking, cached teleporter links, teleporter `body_position` sync & identifier-checked timers, Forge dirty-box overflow, openable-machine/offmesh cache hashing, partial path residuals, evasion `max_ledge_drop`, and `forge_server_mark_dirty()` wiring (`recast_nav.cpp`, `recast_halo.{h,c}`, `source/ai/actor_moving.c`, `forge_runtime_tags.c`).
+- Fixed MendicantCE `mendicant_order` / `actor_count` bounds checks and guarded hostile Firefight UNSC Marines across convoy, vehicle autopilot, squads, grenades, spacing, and lanes (`mendicant_*.c`).
+- Fixed split-screen Firefight HUD/navpoint/armor-FX/REQ-pointer coordinates and 4:3 banner overlaps, restored `[F7]` Live UI Editor status toasts and guarded unsaved edits from Modern-layout auto-close, added Firefight rules to Modern Lobby, fixed Modern Gametype Editor description indices, aligned `resolution_scaling_spinner` options, fixed `menu_map_selection_tab` Yelo edge bounds, and fixed `win32_threading.c` mutex/`nvapi.dll` leaks and stale non-NVIDIA receipt recovery.
+- Updated drifted test expectations for Headhunter/Team Headhunter (`test_deploy_gametypes.py`) and Windows CRLF stdout (`test_text_filter.py`).
+
+## FaberCE v3.21.1
+- Synced fallback 32×32 rank badge icons (`mcc_rank_icons_data.h`) with the updated 30 MCC Career Rank and 42 Halo 3 Skill Rank badges live on `halostats.cc`.
+- Updated bundled `FaberOnlineLite.dll` to `v5.3.2` (frozen ABI `1U`, `681,984` bytes, SHA-256 `aa963e33384a5a5f05efc4e83ff2d0f8499156b5264e92ff06b096fd2c5881c3`; no loader or game hook changes).
+- Added `display.nvidia_threading` (`HALO_NVIDIA_THREADING`, default `"on"`) adapted for `FaberCE.exe` to request NVIDIA OpenGL threaded optimisation during startup via a temporary self-cleaning profile on Windows and `__GL_THREADED_OPTIMIZATIONS=1` on Linux (`driver_threading.{h,c}`, `win32_threading.c`, `port_config.c`, `sdl_platform.c`).
+
+## FaberCE v3.21.0
+- Fixed Firefight preset options (`Gruntpocalypse`, `Low-G Chaos`, `FF Escalation`) so progression skulls stay off as configured, and added Loadout Preset & Downed/Revive selectors in Firefight Options.
+- Fixed Firefight `30s` prep countdown, wave-limit spinner order, map-config difficulty sync, and lobby rules summary so configured rules match what plays.
+- Fixed Versus and AI Director teams: Team 1 players keep their team color and win on Defender defeat, don't trigger Last Man Standing or generator lockdown, and respect per-team lives on late join.
+- Upgraded Firefight network sync (`FFV3`) with audio cues, generator positions and under-attack state, ordnance, HVT & straggler navpoints, Escalation weapon ladder, deaths/sprees/boss kills, and downed/revive progress.
+- Added optional co-op Downed/Revive (`20s` bleedout, hold `E` for `3s` near a downed teammate to revive at 65% HP for `+100` score), unified assists/sprees/scoreboard totals, and real multiplayer audio cues.
+- Added mouse and gamepad support for the REQ terminal, removed the `[F3]` REQ conflict, added AI Director `[C]` overhead tactical camera with ground drop reticle, fixed HUD gold color & ASCII dashes, shifted right-edge badges clear of medal toasts, and added a `+N` skull overflow badge.
+- Fixed ODST Pelican dropship to deploy allied units aimed at enemies (never swept as driverless), honored boss vehicle choices, fixed AI ground/ceiling raycasts on Forge geometry, routed enemy ground vehicles via Recast with cliff/LOS checks, and extended MendicantCE to handle hostile UNSC waves and Recast-backed `encounter_index == NONE` actors cleanly.
+- Fixed competitive integrity so variant-enabled infinite ammo/bottomless clip don't taint Firefight stats, fixed local-only career/challenge tracking and score deduplication, gated `flood_waves` event progress on Flood waves, and populated `best_medals`.
+
+## FaberCE v3.20.4
+
+### Disable Live UI Edit Mode (`[F7]`) on Modern (OpenCE) UI Layout
+- Disabled Live UI Edit Mode (`[F7]` and **LIVE UI EDIT MODE [F7]**) while the Modern (OpenCE) UI layout is active — either globally (`display.ui_layout = "modern"`) or on a per-menu Modern screen — with clear on-screen feedback (`ui_live_editor.{h,c}`, `menu_functions.c`).
+- Leaving the Classic (FaberCE) layout as the editable UI mode for now while keeping all Modern layout and editor code intact for future reactivation.
+
+## FaberCE v3.20.3
+
+### OpenCE `build-633` (`7cacd0850`) Hotfix Sync
+- **MCC Settings ownership (`PR #926`):** Closing another map's pause menu no longer blocks opening Settings on an MCC map, and saving Gamepads inside MCC Settings keeps pause ownership tied to its controller (`mcc_ui.{h,c}`, `menu_functions.c`).
+- **Large MCC AI encounter capacity (`PR #929`):** Supports MCC maps exceeding 1,024 squads or 256 platoons via MCC-owned `extended_encounter_limits` inside the CPU arena tail while leaving native limits unchanged (`mcc_cache.c`, `mcc_checkpoint.{h,c}`, `mcc_script_threads.{h,inl}`, `source/ai/encounters.{h,c}`).
+- **MCC BSP tangent frame reconstruction (`PR #930`):** Reconstructs invalid tangent frames on MCC BSP materials instead of rejecting valid maps during conversion (`mcc_geometry.c`, `mcc_geometry_check.c`).
+- **MCC damage flag 15 (`PR #932`):** Honors "does not hurt players" in MCC campaign and co-op area damage and hit reports (`mcc_damage.{h,c}`, `source/objects/damage.c`, `network_damage.c`; fixes Cursed Halo Again kick jumps).
+- **AMD GPU Modern Soft shadow fallback (`PR #934`):** Temporarily hides Modern Soft and falls back to Modern Hard on AMD/Radeon OpenGL renderers without overwriting saved `"soft"` preferences (`modern_shadows.{h,c}`, `d3d8_gl.c`, `menu_functions.c`, `menu_tags.c`, `port_config.c`).
+- **Android `musl` mirror cache & `--android` flag (`PR #936`):** Verifies and caches Android `musl` across 4 HTTPS mirrors with pinned SHA-256 and skips Android setup in non-Android CI builds (`configure.py`, `tools/ci_build.py`, `tools/android_build.py`).
+
+## FaberCE v3.20.2
+
+### OpenCE 1.1.0 / FaberSuite v5.3.0 Netcode v46 Sync & `FaberOnlineLite.dll` v5.3.0
+- Split Netcode v46 advertised capabilities (`HALO_PORT_ADVERTISED_CAPABILITIES_FLAG = 0x80`, always set on hosts and trusted on both modded and non-modded advertisements) from stock OpenCE 1.1.0 capability/preview bits (`HALO_PORT_ADVERTISED_STOCK_CAPABILITIES_FLAG = 0x08` and `HALO_PORT_ADVERTISED_PREVIEW_FLAG = 0x10`, strictly gated on `!is_modded` so modded hosts keep `0x08` = Skulls and `0x10` = Skull Drops).
+- Renumbered mode-isolated SPV3 Co-op distributed messages from `164..165` to `113..114` (`SPV3_NET_VERSION` remains `14U`; `NUMBER_OF_DISTRIBUTED_MESSAGES == 115`, `160..163` continue dispatching early) and updated `port/linux/network_format.txt`.
+- Added compile-time `offsetof` assertions locking `starting_fragmentation_grenades` / `starting_plasma_grenades` at `0x27..0x28` and `ranked_playlist` / `ranked_max_players` at `0x6E..0x6F` (`game_engine.h`), bumped `PLAYLIST_PROFILE_OPTIONS_VERSION` from `3` to `4` with automatic v3→v4 migration (`playlist_profile.c`).
+- Updated bundled `FaberOnlineLite.dll` to `v5.3.0` (frozen ABI `1U`, `681,984` bytes, SHA-256 `fb47d23c5f7598ef30bf20208f873aab8d9fa52c14fac906b48ea757d17058b8`; no loader or game hook changes).
+
+## FaberCE v3.20.1
+
+### FaberOnline Launchpad Hotkey Guard (`F9` / `F6`) & Standalone Overlay Cosmetics/Identity Fallback
+- Guarded `F9` return-to-FaberOnline and Guide suppression in `sdl_platform.c` on both `HALO_EXTERNAL_LAUNCHPAD=1` and `HALO_FABERLIVE_OVERLAY=1` so launching with built-in overlays active (`HALO_FABERLIVE_OVERLAY` unset) keeps `F9` wired to the built-in Guide Blade while `F6` returns directly to FaberOnline.
+- Updated the main-menu return prompt in `menu_switch.c` to display `F6: FABERONLINE` when built-in overlays are active and `F9: FABERONLINE` when `HALO_FABERLIVE_OVERLAY=1`.
+- Allowed `HALO_FABER_COSMETICS_DIR` cache misses for nameplate PNGs and emblem atlases to fall back to `FaberOnlineLite.dll` when standalone overlays are active (`firefight_hud.c`), and adopted an existing valid `HALO_FABER_IDENTITY_FILE` instead of overwriting it (`firefight_stats.c`).
+- Fixed **PER-MENU LAYOUTS...** in **Edit Profile Settings > USER INTERFACE** failing to open its subscreen (`port_settings.py` now emits `run="port settings keep" open="..."` for screen targets).
+
+## FaberCE v3.20.0
+
+### Live Forge Dirty-Tile NavMesh Rebaking, Smart Follow Sprint, Cliff Safety, Stuck Escape & Off-Mesh Links
+- Moving, placing, rotating, scaling, or deleting a Forge piece now incrementally rebakes only the touched NavMesh tiles (2 tiles per tick) so soldiers and vehicles immediately adapt around base changes without stuttering (`recast_halo.c`, `forge_3d_mode.c`).
+- Friendly squads now use combat-run animations and distance-scaled catch-up speed when following moving players out of combat (`ai.recast.smart_follow`), spreading subtly behind the leader and staying clear of walls.
+- Ground steps and combat dodges are clamped against cliffs, map drops, and unrailed Forge bridge edges (`ai.recast.cliff_guard`), and stalled soldiers or vehicles automatically sidestep or reverse out after 18 ticks without horizontal progress (`recast_halo_guard_actor_step`).
+- One-way ledge drop-down links (`0.35u–1.80u`) and paired Forge teleporter links (`ai.recast.offmesh_links`) let AI drop down from elevated platforms and follow players through map teleporters cleanly.
+
+## FaberCE v3.19.0
+
+### Actor Pathing, MendicantCE Detour Routes, Synthetic Forge Cover & Vehicle NavMesh Autopilot
+- Soldiers and Covenant now navigate through custom Forge doorways, around walls, up ramps, and across elevated bridges even where no static level surface exists beneath them, streaming multi-leg Detour corridors seamlessly without hitting the stock 1,024-surface limit (`source/ai/actor_moving.c`, `recast_halo.c`).
+- MendicantCE tactical drills, free movement, and follow orders query Detour directly, recognize Forge scenery and machines as crouch/stand cover, and generate synthetic Forge cover and flanking positions when an arena has no pre-placed scenario firing positions (`mendicant_move.c`, `recast_nav_sample_cover_candidates_halo`).
+- Marine and Elite vehicle autopilot drivers now steer along the wider Vehicle NavMesh around Forge bases and over bridges (`mendicant_vehicles.c`).
+- Turning on `ai.recast.debug_draw` now also draws active soldier/vehicle Detour routes in green and sampled Forge cover points in orange (`recast_halo_render_debug`).
+
+## FaberCE v3.18.0
+
+### Unified Recast & Detour Tiled NavMesh (`ai.recast.*`) & Forge Scenery Extractor
+- **Vendored Recast & Detour v1.6.0 (`port/third_party/recastnavigation/`, Zlib License):** Added clean C++11 NavMesh builder and query wrapper ([recast_nav.h](port/linux/game/recast_nav.h), [recast_nav.cpp](port/linux/game/recast_nav.cpp)) with pure C ABI, zero STL/exceptions/RTTI, Halo Z-up -> Recast Y-up transforms, incremental per-tile rasterization, dirty-tile AABB rebaking, and binary disk caching under `Faber_data/navcache/`.
+- **Unified Structure BSP + Forge Scenery/Machine Extractor (`recast_halo.{h,c}`):** Extracts walkable and blocking geometry uniformly from `global_structure_bsp->collision_bsp` and placed Forge scenery/machines (`_object_mask_scenery | _object_mask_machine`), honoring `plane_designator` winding, negative-determinant mirrored transforms, `_collision_surface_two_sided_bit` thin ramps/bridges, breakable surfaces, and openable door exclusions, building both an infantry (`0.28u` radius) and wider vehicle (`0.95u` radius) NavMesh on the host.
+- **Settings & `[Home]` Dev Commands Integration:** Added `ai.recast.enabled`, `ai.recast.vehicle_mesh`, `ai.recast.cache`, and `ai.recast.debug_draw` settings, exposed `RECAST NAVMESH` and `NAVMESH DEBUG DRAW` under **Edit Profile Settings > GAMEPLAY > TACTICAL AI**, and added **RECAST NAVMESH OVERLAY** and **REBUILD RECAST NAVMESH** to **Dev Commands > WORLD/AI** (Cyan: static BSP, Gold: Forge scenery, Magenta: off-mesh links).
+- **Bundled `FaberOnlineLite.dll` v5.2.6 Sync:** Updated bundled `FaberOnlineLite.dll` to `v5.2.6` (frozen ABI `1U`, `681,984` bytes, SHA-256 `0b5ca21bf44a40f058e7b36d47758e306e38ae05b98630d9bf8eca4aaceb628a`; no loader or game hook changes).
+
+## FaberCE v3.17.0
+
+### MendicantCE Tactical AI Brain (`ai.mendicant.*`) & `Gameplay > TACTICAL AI`
+- **Tactical Squad & Soldier AI (`port/linux/game/mendicant/`, `mendicant_models.aibw`):** Integrated the native C MendicantCE tactical brain (off by default to preserve stock gameplay until enabled in settings). On the host in Campaign, Co-op, Firefight, and Forge/AI-enabled multiplayer games, Covenant and Marines fight as coordinated squads with neural inference (`models.aibw` + scripted drill fallback), threat-weighted targeting, squad discipline, friendly-fire grenade safety, individual soldier traits & quirks, Marine Warthog convoy following, squad spacing, and early vehicle lane clearing.
+- **Settings Screens (`Edit Profile Settings -> Gameplay -> TACTICAL AI` & `SOLDIER CHARACTER`):** Added dedicated in-game toggles for enabling Mendicant AI, trained models, squad discipline, threat targeting, individual tactics, Marine fire rate, aim scaling, and per-soldier character modules.
+- **Bundled `FaberOnlineLite.dll` v5.2.5 Sync:** Updated bundled `FaberOnlineLite.dll` to `v5.2.5` (frozen ABI `1U`, `681,984` bytes, SHA-256 `2a257d46042c871eec67c40e4a6e70398df5b714033b2df8bad2ce2ccefda6ba`; no loader or game hook changes).
+
+## FaberCE v3.16.2
+
+### OpenCE 1.1.0 Compatibility, `Home` DevTools Hotkey & Single Skull Drops
+- **OpenCE 1.1.0 Advertisement & Mode Compatibility (`network_client_manager.c`, `network_server_message_handler.c`, `game_modes.c`, `updater.c`):** Gated remote randomizer/skulls parsing on `HALO_PORT_MODDED_VERSION_MARK` so stock OpenCE 1.1.0 (`build-616`) capabilities (`0x08`) and preview (`0x10`) flags never collide with skulls or skull drops; included `HALO_PORT_ADVERTISED_SKULL_DROPS_FLAG` in modded advertisement checks; synced Headhunter (`kind = 4` on `game_engine_king`) and starting-grenades sanitization; and preserved co-installed `OpenCE.exe` / `OpenCE.pdb` during self-updates.
+- **In-Game DevTools Hotkey (`forge_3d_mode.c`):** Changed the Dev Commands toggle from `F7` to `Home` (`[HOME] CLOSE`, leaving Live UI Forge Mode on `F7` without conflict) and guarded non-Forge local sessions against active Credits/UI Editor/Social/Guide overlays.
+- **Single Skull Drop per Campaign Mission (`skulls.c`):** Stopped Legendary Super-Elite carrier re-promotion after the first carrier drop in a mission and added per-mission deduplication (`s_dropped_this_mission`) so Thunderstorm (and other skulls) can never drop twice in the same mission.
+
+## FaberCE v3.16.1
+
+### In-Game Scoreboard & Carnage Report Alignment
+- Added a dedicated badge lane between `Place` and `Name` across Standard, Ranked, SPV3 Co-op, Firefight, and Campaign scoreboards so emblems, MCC rank icons, and Halo 3 ranked badges no longer overlap placement text, player names, or voice chat indicators.
+- Widened the `Ping` column and inset nameplate/visor borders around each row so three-digit pings (`267`, `999+`) and two-column layouts stay clear of nameplate borders on 4:3 and widescreen displays.
+- Updated the Post-Game Carnage Report so ranked badges clear the `[MVP]` tag and player rows stop above the Medals & Career XP showcase panels (`tools/test_scoreboard_layout.py`).
+
+## FaberCE v3.16.0
+
+### Dual Classic & Modern UI Layouts, Per-Menu Theme Overrides & Theme Editor Controls
+- **Global Classic/Modern UI Toggle (`display.ui_layout`):** Classic FaberCE / Halo PC menus stay default; switching to Modern UI enables the redesigned Server Browser (favourites stars, bot counts, human-vs-bot totals, ping colors, and LAN Connect-by-IP), two-column Pregame Lobby & Preview (roster pings, team columns, countdown, and split-screen status), visual Map Vote grid ballot, filmstrip/card Map & Gametype Selectors + Gametype Editor (`display.map_selection_layout`, `display.map_thumbnail_style`), and categorized Video Settings (`Display`, `Graphics`, `User Interface`, `Performance`, `HDR Calibration`).
+- **Per-Menu Layout Overrides (`[menu_layouts]`):** Mix and match Classic and Modern screens individually inside any custom UI theme via **Edit Profile Settings -> UI -> Per-Menu Layouts**, the compact Per-Menu Layout Strip inside Live UI Forge Mode (`[F7]`, with full undo and in-place screen reopening), or **UI Theme Studio** (`server.py` & `app.js`), while keeping every panel color, bitmap, overlay, and Map Card editable.
+
+## FaberCE v3.15.0
+
+### OpenCE v46 Server Compatibility, Headhunter, Enemy Vehicle Entry & Parity Sync
+- **Network Protocol v46 & Server Browser Parity (`halo_port_limits.h`, `network_format.txt`, `p2p_lobby.c`, `network_client_manager.c`, `network_server_manager.{h,c}`, `network_server_message_handler.c`, `network_lobby.{h,c}`, `network_preview.{h,c}`, `network_map_vote.{h,c}`):** Upgraded to OpenCE network protocol version `46` (`43–46` crossplay, default advertised `44` with non-modded capability/preview negotiation on bits `0x08`/`0x10`, lobby status bit `0x2000`, UTF-8 chat bit `0x4000`, and enemy vehicle entry bit `0x8000`) while keeping all modded skull flags (`0xFF00`) and OCEM/Forge lobbies cleanly isolated. Added pre-join roster previews (`_message_client_preview`/`_message_server_preview`), separated human and bot counts plus map format flags in P2P/master server listings (`STAMP_SEPARATE_BOTS`), added master `server_id` favourite tracking and browser filter/sort options, and expanded map-vote ballots to distinct level paths.
+- **Headhunter, Enemy Vehicle Entry & Starting Grenades (`headhunter.{h,c}`, `game_modes.{h,c}`, `game_engine*.{h,c}`, `network_coop.{h,c}`, `menu_functions.c`, `server_rotation.{h,c}`, `server_gametypes.c`, `port_config.c`):** Added the **Headhunter** and **Team Headhunter** gametypes (`_game_mode_headhunter`), the **Enemy Vehicle Entry** multiplayer rule (`PR #835`), and configurable **Starting Frag / Plasma Grenades** (`PR #905`) cleanly into `game_variant_options` alongside FaberCE's Ranked Playlists and Firefight modes.
+- **UTF-8 Chat, Lobby & Carnage Report Chat, Dedicated Server OPs & Load Logging (`win32_chat_font.c`, `network_chat.{h,c}`, `server_commands.c`, `server_director.{h,c}`, `network_votekick.{h,c}`, `server_status.c`, `server_http.c`, `app.js`, `game_engine.c`):** Added UTF-8 chat support (with Song typeface fallback on Windows, CJK input handling, chat across lobby/carnage report/co-op cutscenes, and per-player `[G]`/`[C]`/`[F]` Social chat preservation), `ops.txt` authenticated operator sign-in (`!op`, `!kick`, `!ban`, `!mute`, `!unmute`, `!next`, `!map`), host-only `!vote yes`/`!vote no`, scoreboard kick/ban confirmation, kill-streak/spree announcements, and dedicated-server per-machine loading time logs (`PR #876`).
+- **Simulation, Co-op & Map Cache Parity (`cache_file_formats.{h,c}`, `custom_edition_cache.c`, `mcc_tags.c`, `coop_spectate.{h,c}`, `network_coop.c`, `director.c`, `game_engine.c`, `cheats.{h,c}`, `hs.c`):** Fixed Custom Edition and MCC deterministic effect flags (`PR #903`, `PR #914`), preserved CE/MCC flamethrower and gravity rifle map weapons (`PR #913`), showed dead co-op players their own body for four seconds before switching to teammate spectating (`PR #908`), preserved client map-script rules (`rider_ejection`), and allowed team auto-balance before starting when map downloads hold players back.
+
 ## FaberCE v3.14.5
 
 ### Security Hardening Backport (Alert 4), Regression Suite & Housekeeping

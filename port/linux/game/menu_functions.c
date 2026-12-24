@@ -74,7 +74,9 @@ their handlers open opens.
 */
 
 #include "cseries.h"
+#include "memory/byte_swapping.h"
 #include "lighting_menu.h"
+#include "modern_shadows.h"
 #include "cseries/errors.h"
 
 #include "input/input.h"
@@ -125,7 +127,14 @@ their handlers open opens.
 #include "game_modes.h"
 #include "network_voice.h"
 #include "network_replay.h"
+#include "network_preview.h"
+#include "network_lobby.h"
+#include "network_chat.h"
 #include "network_map_vote.h"
+#include "mcc_server.h"
+#include "menu_lobby.h"
+#include "menu_map_vote.h"
+#include "menu_map_selection.h"
 #include "text/draw_string.h"
 /* (internet play's server browser: the platform layer's) */
 #include "../src/p2p.h"
@@ -141,6 +150,8 @@ their handlers open opens.
 #include "halo_skulls.h"
 #include "campaign_score.h"
 #include "bots.h"
+#include "mendicant/mendicant.h" /* port: Campaign AI's settings: mendicant_settings_changed */
+#include "recast_halo.h" /* port: Recast NavMesh settings: recast_halo_settings_changed */
 #include "tag_injector.h"
 #include "../src/port_tag_profiles.h"
 #include "network_replay.h"
@@ -210,9 +221,14 @@ short ui_widget_port_list_index(struct widget_instance *list_widget);
 boolean ui_widget_port_saved_game(char const **map_name, short *level, short *difficulty);
 char const *ui_widget_event_handler_function_name(long function_index);
 short main_get_solo_level_from_name(char const *name);
+char player_name_character_ascii(wchar_t character);
 boolean player_name_clean(wchar_t *name, long count);
 short players_port_local_player_count(void);
+void pc_menu_widget_set_size(long tag, short width, short height);
+static struct widget_instance *screen_of(struct widget_instance *widget);
+static boolean screen_is_modern(struct widget_instance const *screen);
 
+extern char *tag_get_name(long tag_index);
 boolean pc_menu_tag(long tag_index);
 boolean pc_menu_event_function_invoke(struct widget_instance *widget, struct event_record *event,
 	long function_index, boolean *widget_deleted);
@@ -480,6 +496,8 @@ static boolean setting_text(char const *name, char *text, unsigned int size, boo
 		}
 		if (!default_value && !strcmp(name, "display.ui_map"))
 			ui_maps_normalize_id(text, text, (long)size);
+		if (!strcmp(name, "display.modern_shadows") && !strcmp(text, "soft") && !modern_shadows_soft_available())
+			snprintf(text, size, "hard");
 		if (!strcmp(name, "display.shadow_resolution") && !default_value && config_integer(name) > 4096)
 			snprintf(text, size, "4096");
 		/* (display.mode empty: display.fullscreen's, as the window has it:
@@ -859,6 +877,15 @@ static void text_set_length(struct widget_instance *text_box, wchar_t const *tex
 		text_box->parameters.text_box.text = ui_widget_realloc(NULL, length * sizeof(wchar_t),
 			__FILE__, __LINE__);
 	}
+	else
+	{
+		short i;
+
+		for (i = 0; i < length - 1 && text[i] && text_box->parameters.text_box.text[i] == text[i]; i++)
+			;
+		if (text_box->parameters.text_box.text[i] == (i < length - 1 ? text[i] : 0))
+			return;
+	}
 	if (text_box->parameters.text_box.text)
 	{
 		ustrncpy(text_box->parameters.text_box.text, text, length - 1);
@@ -1220,11 +1247,11 @@ int menu_functions_get_selected_map_card_context(
 	if (!screen || !s_active_mc_id[0])
 		return 0;
 	pic = named(screen, "replay_level_right_pic", 0);
-	if (!pic || !pic->visible)
+	if (!pic || (!pic->visible && !pc_menu_map_selection_active(screen)))
 		pic = named(screen, "load_level_right_pic", 0);
-	if (!pic || !pic->visible)
+	if (!pic || (!pic->visible && !pc_menu_map_selection_active(screen)))
 		pic = named(screen, "mp_map_right_pic", 0);
-	if (!pic || !pic->visible)
+	if (!pic || (!pic->visible && !pc_menu_map_selection_active(screen)))
 		return 0;
 
 	/* Refresh live picture binding in case [F7] imported or reverted an image. */
@@ -1581,6 +1608,33 @@ static boolean map_kind_yelo(short kind)
 	return kind == MAP_KIND_YELO_SINGLEPLAYER || kind == MAP_KIND_YELO_MULTIPLAYER;
 }
 
+/* a Custom Edition map's own list keeps its two scroll buttons */
+#define CUSTOM_MAP_LIST_ROWS 9
+
+static boolean map_own_list(struct widget_instance *list)
+{
+	return custom_edition_menu_widget(list) && !strcmp(list->name, "select_screen_list_template");
+}
+
+static short map_kind_tab(short kind, boolean category, short tab)
+{
+	short formats = yelo_maps_count() > 0 ? 4 : 3;
+	short format = kind / 2, mode = kind % 2;
+
+	if (category)
+		mode = tab < 0 || tab >= 2 ? 1 - mode : tab;
+	else
+		format = tab < 0 ? (format + formats - 1) % formats : tab >= formats ? (format + 1) % formats : tab;
+	return 2 * format + mode;
+}
+
+static short map_kind_scroll(short first, short chosen, short count)
+{
+	short rows = menu_map_selection_rows();
+
+	return (short)PIN(first, MAX(chosen - rows + 1, 0), MIN(chosen, MAX(count - rows, 0)));
+}
+
 /* The kind the chooser shows, kept to the multiplayer kinds unless
 `singleplayer`: a singleplayer kind it was turned to becomes the next
 multiplayer one the way it turned from `previous`. */
@@ -1620,7 +1674,9 @@ static void map_kind_set(struct widget_instance *list, short kind)
 /* the first of count entries shown, for the entry chosen to be in the middle */
 static short map_kind_first(short chosen, short count)
 {
-	return (short)PIN(chosen - MAP_KIND_ROWS / 2, 0, MAX(count - MAP_KIND_ROWS, 0));
+	short rows = ui_theme_menu_uses_modern(UI_THEME_LAYOUT_MAP_SELECTION) ? menu_map_selection_rows() : MAP_KIND_ROWS;
+
+	return (short)PIN(chosen - rows / 2, 0, MAX(count - rows, 0));
 }
 
 static boolean list_scrolls_at_end(void);
@@ -1641,13 +1697,21 @@ static short map_kind_chosen_entry = NONE;
 static short map_kind_rows_update(struct widget_instance *list, short *first, short count,
 	void (*entry_text)(short entry, wchar_t *text))
 {
-	short rows = custom_edition_menu_widget(list) && !strcmp(list->name, "select_screen_list_template") ? 9 : MAP_KIND_ROWS;
+	boolean own_screen = map_own_list(list);
+	boolean modern_sel = !own_screen && pc_menu_map_selection_active(list->parent);
+	short rows = own_screen ? CUSTOM_MAP_LIST_ROWS : (modern_sel ? menu_map_selection_rows() : MAP_KIND_ROWS);
 	short shown = (short)MIN(count, rows);
 	short row = focused_row(list), index = 0;
 	short focused_entry;
 	struct widget_instance *child;
 
-	if (row != NONE && row >= 1 && row == shown && *first + shown < count && list_scrolls_at_end())
+	if (modern_sel)
+	{
+		visible_set(list->child, FALSE);
+		if (!count)
+			focus_row(list, NONE);
+	}
+	else if (row != NONE && row >= 1 && row == shown && *first + shown < count && list_scrolls_at_end())
 	{
 		(*first)++;
 		focus_row(list, --row);
@@ -1658,14 +1722,17 @@ static short map_kind_rows_update(struct widget_instance *list, short *first, sh
 		focus_row(list, ++row);
 	}
 	focused_entry = row == NONE || row < 1 || row > shown ? NONE : (short)(*first + row - 1);
-	if (map_kind_chosen_list != list || map_kind_chosen_text != entry_text)
+	if (!modern_sel)
 	{
-		map_kind_chosen_list = list;
-		map_kind_chosen_text = entry_text;
-		map_kind_chosen_entry = NONE;
+		if (map_kind_chosen_list != list || map_kind_chosen_text != entry_text)
+		{
+			map_kind_chosen_list = list;
+			map_kind_chosen_text = entry_text;
+			map_kind_chosen_entry = NONE;
+		}
+		if (focused_entry != NONE)
+			map_kind_chosen_entry = focused_entry;
 	}
-	if (focused_entry != NONE)
-		map_kind_chosen_entry = focused_entry;
 	for (child = list->child; child; child = child->next, index++)
 	{
 		wchar_t text[ROW_TEXT_LENGTH];
@@ -1675,20 +1742,39 @@ static short map_kind_rows_update(struct widget_instance *list, short *first, sh
 		if (strncmp(child->name, "list_item_", 10))
 			break;
 		child->visible = index - 1 < shown;
-		if (index - 1 < shown)
+		if (child->visible)
 		{
 			entry_text((short)(*first + index - 1), text);
 			text_set(named(child, "list_item_text", 0), text);
-			if (child->animation.number_of_sprite_frames == 2 || child->animation.number_of_sprite_frames == 3)
+			if (!modern_sel && (child->animation.number_of_sprite_frames == 2 || child->animation.number_of_sprite_frames == 3))
 			{
 				child->animation.current_frame_index =
 					(short)(*first + index - 1) == map_kind_chosen_entry ? 1 : 0;
 			}
 		}
-		visible_set(named(child, "list_item_arrows", 0),
-			child == list->focused_child && (!custom_edition_menu_widget(list) || strcmp(list->name, "select_screen_list_template")));
-		visible_set(named(child, "scroll_up_button", 0), FALSE);
-		visible_set(named(child, "scroll_down_button", 0), FALSE);
+		if (!modern_sel)
+		{
+			visible_set(named(child, "list_item_arrows", 0), child == list->focused_child && !own_screen);
+			visible_set(named(child, "scroll_up_button", 0), FALSE);
+			visible_set(named(child, "scroll_down_button", 0), FALSE);
+		}
+	}
+	if (modern_sel && child && child->child && !strcmp(list->name, "playlist_select_list"))
+	{
+		visible_set(child->child->next, count > 0);
+		visible_set(named(child, "playlist_button_ok", 0), count > 0);
+		if (!count && (!child->focused_child || !child->focused_child->visible))
+			focus_row(child, 0);
+	}
+	else if (modern_sel && child && child->child)
+	{
+		struct widget_instance *ok = child->child;
+
+		if (!count)
+			focus_row(child, 1);
+		else if (!ok->visible)
+			focus_row(child, 0);
+		ok->visible = count > 0;
 	}
 	return focused_entry;
 }
@@ -2477,7 +2563,9 @@ static boolean level_folder_back(struct widget_instance *list)
 static void level_list_update(struct widget_instance *list)
 {
 	struct widget_instance *description = list->parameters.list.extended_description;
-	short kind = map_kind_shown(list, TRUE, level_list.kind), count, entry, level;
+	short kind = pc_menu_map_selection_active(screen_of(list)) ? level_list.kind :
+		map_kind_shown(list, TRUE, level_list.kind);
+	short count, entry, level;
 
 	if (kind != level_list.kind)
 	{
@@ -2848,6 +2936,18 @@ static struct widget_instance *screen_of(struct widget_instance *widget)
 	return widget;
 }
 
+static boolean screen_is_modern(struct widget_instance const *screen)
+{
+	char const *tag_name;
+
+	if (!screen || !pc_menu_tag(screen->definition_tag_index))
+		return FALSE;
+	if (screen->name && !strcmp(screen->name, "server_browser_screen"))
+		return TRUE;
+	tag_name = tag_get_name(screen->definition_tag_index);
+	return tag_name && strstr(tag_name, "\\modern\\") != NULL;
+}
+
 /* "port settings save" (OK): those changed written, and applied */
 static boolean setting_changed_save(struct widget_instance *spinner, struct pc_menu_setting *setting)
 {
@@ -2950,6 +3050,14 @@ static void settings_help(struct widget_instance *list)
 		else if (row && !strcmp(row->name, "op_ui_theme_hud_force"))
 		{
 			msg = "ON: Apply custom HUD PNGs even on custom maps with modified HUD bitmaps.\nOFF: Only override stock HUD textures unless mapped in hud_layout.xml.";
+		}
+		else if (row && !strcmp(row->name, "op_ui_layout"))
+		{
+			msg = "Choose CLASSIC (FaberCE editable layout) or MODERN (OpenCE lobby/settings layout).\nSwitch to CLASSIC to use Live UI Edit Mode [F7].";
+		}
+		else if (row && !strcmp(row->name, "op_ui_layouts"))
+		{
+			msg = "Configure per-menu CLASSIC / MODERN layout overrides for individual screens.\nChanges are saved inside your active theme.";
 		}
 		else if (row && !strcmp(row->name, "op_ui_edit_mode"))
 		{
@@ -3236,6 +3344,38 @@ The remaining options close the gap; the help and bottom buttons stay put. */
 #include "keyboard_prompts.h"
 #include "menu_button_glyphs.h"
 #include "controller_button_menu.inl"
+
+/* the pending Main Menu choice controls visibility without resetting either preference */
+static void menu_style_rows_show(struct widget_instance *list)
+{
+	struct widget_instance *menus = named(list, "menus_spinner", 0);
+	struct widget_instance *layout, *thumbnail, *row;
+	boolean pc;
+	short shift;
+
+	if (!menus)
+		return;
+	layout = named(list, "op_map_selection_layout", 0);
+	thumbnail = named(list, "op_map_thumbnail_style", 0);
+	if (!layout || !thumbnail)
+		return;
+	pc = menus->parameters.list.selected_index == 0;
+	if (layout->visible != pc)
+	{
+		shift = 2 * (thumbnail->vertical_offset - layout->vertical_offset);
+		for (row = thumbnail->next; row && !strncmp(row->name, "op_", 3); row = row->next)
+			row->vertical_offset += pc ? shift : -shift;
+		layout->visible = thumbnail->visible = pc;
+	}
+	if (!pc && (list->focused_child == layout || list->focused_child == thumbnail))
+	{
+		short idx = 0;
+		struct widget_instance *c;
+		for (c = list->child; c && c != menus->parent; c = c->next)
+			idx++;
+		focus_row(list, idx);
+	}
+}
 
 static void hud_button_style_row_show(struct widget_instance *list)
 {
@@ -6391,11 +6531,10 @@ Xbox's networking, run by the engine's port entry points
 #define MAXIMUM_ADVERTISED_GAMES 9
 #define GAMETYPE_ROWS 10
 #define MAXIMUM_GAMETYPES 256
-#define BROWSER_ROWS 15
 /* the server browser's source tab's words and arrows while another item
 has the focus (lobby_browser_source) */
 #define TAB_UNFOCUSED_ALPHA 0.45f
-#define LOBBY_ROWS 11
+#define CLASSIC_LOBBY_ROWS 11
 #define TEXT_FIELD_LENGTH 128
 #define PLAYLIST_READ_ONLY_BIT 0x40000000UL
 /* (a key stroke's modifier, as input_xbox.c has them: shift, control) */
@@ -6405,6 +6544,7 @@ has the focus (lobby_browser_source) */
 /* the server browser's password screen (tools/port_settings.py), and the
 longest password */
 #define PASSWORD_NAME "pc\\main_menu\\multiplayer_type_select\\join_game\\password\\password_screen"
+#define LAN_DIRECT_NAME "pc\\main_menu\\multiplayer_type_select\\join_game\\lan_direct_screen"
 #define PASSWORD_LENGTH 32
 /* the lobby's panel's lines (the gametype, the players, the countdown, the
 invite) */
@@ -6482,9 +6622,17 @@ byte network_game_client_advertised_game_kind(void *client, struct advertised_ga
 boolean network_game_client_advertised_game_compatible(void *client, struct advertised_game const *game,
 	boolean tell);
 boolean network_game_client_advertised_game_dedicated(void *client, struct advertised_game *game);
+boolean network_game_client_joined_dedicated(void);
 void network_game_client_tell_version(unsigned int theirs, boolean distributed);
 boolean ui_widget_port_join(struct widget_instance *widget, void *advertised_game, char const *lobby_name,
-	boolean *widget_deleted);
+	unsigned long direct_address, boolean *widget_deleted);
+struct network_game_client;
+struct network_advertised_game;
+boolean network_game_client_direct_start(unsigned long address);
+struct network_advertised_game *network_game_client_direct_poll(struct network_game_client *client);
+void network_game_client_direct_stop(void);
+unsigned long network_game_client_advertised_game_address(long index);
+int halo_parse_unicast_ipv4(const char *text, unsigned long *address); /* xnet.c */
 boolean ui_widget_port_multiplayer_player(short controller_index, long profile_index);
 boolean ui_widget_port_unjoin_player(struct widget_instance *widget, struct event_record *event,
 	boolean *widget_deleted);
@@ -6552,6 +6700,9 @@ static struct
 	/* (those of the bank the list's spinner shows: STANDARD, OPENCE, CUSTOM) */
 	short bank[MAXIMUM_GAMETYPES], bank_count, bank_shown;
 	short gametype_first, gametype_chosen;
+	short gametype_frames[MAXIMUM_GAMETYPES];
+	short rules_entry;
+	wchar_t rules[192];
 	/* the server settings */
 	wchar_t game_name[16];
 	short maximum_players_index;
@@ -6569,10 +6720,14 @@ static struct
 	short game_count, game_chosen;
 	/* the lobby's */
 	short lobby_first;
+	struct lobby_pages lobby_pages;
 	/* the game under way whose lobby is shown before joining it: its key
 	(the client's slot it is in may come to hold another game) */
 	byte preview_key_id[8];
 	byte preview_xnaddr[12];
+	struct lobby_pages preview_pages;
+	struct network_preview const *preview;
+	unsigned long preview_address;
 	/* Server Setup's LISTING: PRIVATE (each new game starts with
 	network.host_public's choice: PUBLIC unless set otherwise) */
 	boolean game_private;
@@ -7669,7 +7824,7 @@ static void map_list_update(struct widget_instance *list)
 		profile_name_show(description);
 		return;
 	}
-	kind = map_kind_shown(list, TRUE, map_list.kind);
+	kind = pc_menu_map_selection_active(screen_of(list)) ? map_list.kind : map_kind_shown(list, TRUE, map_list.kind);
 	own_screen = custom_edition_menu_widget(list) && !strcmp(list->name, "select_screen_list_template");
 
 	if (own_screen)
@@ -8897,6 +9052,17 @@ static void gametype_rules_text(long profile_index, wchar_t *text, short size)
 	case _game_mode_gun_game:
 		usnprintf(text, size - 1, L"%s\r\nFree for all\r\nA kill with each weapon", kind);
 		break;
+	case _game_mode_headhunter:
+	{
+		wchar_t const *players = variant.universal_variant.teams ? L"Teams" : L"Free for all";
+
+		if (variant.universal_variant.score_to_win > 0)
+			usnprintf(text, size - 1, L"%s\r\n%s\r\nSkulls to win: %ld", kind, players,
+				variant.universal_variant.score_to_win);
+		else
+			usnprintf(text, size - 1, L"%s\r\n%s\r\nNo skull limit", kind, players);
+		break;
+	}
 	default:
 		usnprintf(text, size - 1, L"%s\r\n%s\r\nScore to win: %ld", kind ? kind : engine_names[engine],
 			variant.universal_variant.teams ? L"Teams" : L"Free for all", variant.universal_variant.score_to_win);
@@ -8908,9 +9074,16 @@ static void gametype_rules_text(long profile_index, wchar_t *text, short size)
 /* port: whether the gametype list has more gametypes than rows, in which case its first and last rows
 are scroll rows (like the map list's) and only the rows between them hold gametypes. Only the list with
 the bank chooser (the menus' own) does this. */
+static boolean gametype_selection_list(struct widget_instance *list)
+{
+	return list && list->name && (!strcmp(list->name, "gametype_select_list_2") ||
+		!strcmp(list->name, "playlist_select_list")) && pc_menu_map_selection_active(list->parent);
+}
+
 static boolean gametype_list_scrolls(struct widget_instance *list)
 {
-	return multiplayer.bank_count > GAMETYPE_ROWS && named(list, "list_item_0_chooser_spinner", 0) != NULL;
+	return multiplayer.bank_count > GAMETYPE_ROWS && !gametype_selection_list(list) &&
+		named(list, "list_item_0_chooser_spinner", 0) != NULL;
 }
 
 /* ui_widget.c: whether the row is one of the gametype list's scroll rows right now */
@@ -8993,6 +9166,14 @@ static boolean gametype_list_initialize(struct widget_instance *list)
 	{
 		if (multiplayer.bank[index] == last)
 			multiplayer.gametype_chosen = index;
+	}
+	if (gametype_selection_list(list))
+	{
+		csmemset(multiplayer.gametype_frames, 0xFF, sizeof(multiplayer.gametype_frames));
+		multiplayer.gametype_first = (short)PIN(multiplayer.gametype_chosen - menu_map_selection_rows() / 2, 0,
+			MAX(multiplayer.bank_count - menu_map_selection_rows(), 0));
+		map_kind_focus(list, multiplayer.gametype_first, multiplayer.gametype_chosen);
+		return TRUE;
 	}
 	{
 		/* port: with scroll rows, 8 gametypes a page, from the second row */
@@ -9087,6 +9268,16 @@ static void gametype_list_update(struct widget_instance *list)
 			spinner->parameters.list.selected_index = (short)PIN(multiplayer.bank_shown, 0, NUMBER_OF_GAMETYPE_BANKS - 1);
 		if (spinner->parameters.list.selected_index != multiplayer.bank_shown)
 			gametype_bank_read((short)PIN(spinner->parameters.list.selected_index, 0, NUMBER_OF_GAMETYPE_BANKS - 1));
+	}
+	if (gametype_selection_list(list))
+	{
+		short entry = map_kind_rows_update(list, &multiplayer.gametype_first, multiplayer.bank_count, gametype_name);
+
+		if (entry != NONE)
+			multiplayer.gametype_chosen = entry;
+		visible_set(named(description, "gametype_right_item", 0), FALSE);
+		profile_name_show(description);
+		return;
 	}
 	/* port: too many gametypes for the rows: the first and last rows scroll, the 8 between hold gametypes */
 	scrolls = gametype_list_scrolls(list);
@@ -9221,6 +9412,579 @@ static boolean gametype_choose(struct widget_instance *list)
 		}
 	}
 	return ui_widget_port_gametype_choose(profile_index);
+}
+
+/* ---------- Modern Map, Level & Gametype Selection (gated on UI_THEME_LAYOUT_MAP_SELECTION) */
+
+static struct widget_instance *gametype_profile_list(struct widget_instance *screen)
+{
+	struct widget_instance *list = named(screen, "gametype_select_list_2", 0);
+
+	return list ? list : named(screen, "playlist_select_list", 0);
+}
+
+static boolean gametype_selection_screen(struct widget_instance *screen)
+{
+	return screen && screen->name &&
+		(!strcmp(screen->name, "gametype_select_screen_wrapper") ||
+		(!strcmp(screen->name, "gametype_select_screen") && gametype_profile_list(screen)));
+}
+
+static boolean gametype_exclusive_mode(wchar_t const **label_out)
+{
+	if (multiplayer.gamemode == _gamemode_firefight || multiplayer.firefight_mode ||
+		(!map_list.hosting && map_kind_singleplayer(map_list.kind)))
+	{
+		if (label_out)
+			*label_out = L"FIREFIGHT";
+		return TRUE;
+	}
+	if (multiplayer.gamemode == _gamemode_ranked)
+	{
+		if (label_out)
+			*label_out = L"RANKED";
+		return TRUE;
+	}
+	if (multiplayer.gamemode == _gamemode_forge)
+	{
+		if (label_out)
+			*label_out = L"FORGE";
+		return TRUE;
+	}
+	if (label_out)
+		*label_out = NULL;
+	return FALSE;
+}
+
+boolean pc_menu_map_selection_active(struct widget_instance *screen)
+{
+	if (!ui_theme_menu_uses_modern(UI_THEME_LAYOUT_MAP_SELECTION) || spv3_mode_active())
+		return FALSE;
+	return screen && screen->name &&
+		(!strcmp(screen->name, "solo_level_select_screen") || !strcmp(screen->name, "mp_map_select_screen") ||
+		!strcmp(screen->name, "connected_map_select_wrapper") || gametype_selection_screen(screen)) &&
+		pc_menu_tag(screen->definition_tag_index);
+}
+
+static boolean map_selection_difficulty(boolean solo)
+{
+	if (solo)
+		return FALSE;
+	if (map_kind_mcc(map_list.kind))
+		return mcc_host_list.step == MAP_STEP_DIFFICULTIES;
+	if (map_kind_yelo(map_list.kind))
+		return yelo_host_list.step == MAP_STEP_DIFFICULTIES;
+	return map_list.step == MAP_STEP_DIFFICULTIES;
+}
+
+void pc_menu_map_selection_hit_bounds(struct widget_instance *widget, rectangle2d *bounds)
+{
+	struct widget_instance *list = widget->parent;
+
+	if (list && list->name && widget->name && !strncmp(widget->name, "list_item_", 10) &&
+		pc_menu_map_selection_active(list->parent))
+	{
+		boolean single_header = strcmp(list->name, "mp_map_select_list_2") != 0;
+
+		menu_map_selection_bounds(single_header, !single_header && map_selection_difficulty(FALSE),
+			sibling_index(widget) - 1, bounds);
+	}
+}
+
+static struct widget_instance *map_selection_list(struct widget_instance *screen, boolean solo)
+{
+	if (gametype_selection_screen(screen))
+		return gametype_profile_list(screen);
+	return named(screen, solo ? "solo_level_select_list" : "mp_map_select_list_2", 0);
+}
+
+static boolean gametype_selection_change(struct widget_instance *list, short tab)
+{
+	short bank;
+
+	if (gametype_exclusive_mode(NULL))
+		return FALSE;
+	bank = tab < 0 ? (short)((multiplayer.bank_shown + NUMBER_OF_GAMETYPE_BANKS - 1) % NUMBER_OF_GAMETYPE_BANKS) :
+		tab >= NUMBER_OF_GAMETYPE_BANKS ? (short)((multiplayer.bank_shown + 1) % NUMBER_OF_GAMETYPE_BANKS) : tab;
+	if (bank != multiplayer.bank_shown)
+	{
+		gametype_bank_read(bank);
+		focus_row(list, multiplayer.bank_count ? 1 : NONE);
+		ui_play_audio_feedback_sound(SOUND_CURSOR);
+	}
+	return TRUE;
+}
+
+static boolean map_selection_change(struct widget_instance *screen, boolean category, short tab)
+{
+	boolean solo = !strcmp(screen->name, "solo_level_select_screen");
+	struct widget_instance *list = map_selection_list(screen, solo);
+	short previous, kind;
+
+	if (gametype_selection_screen(screen))
+		return list && !category && gametype_selection_change(list, tab);
+	if (!list || map_selection_difficulty(solo) || (category && (solo || !map_list.hosting)))
+		return FALSE;
+	previous = solo ? level_list.kind : map_list.kind;
+	kind = map_kind_tab(previous, category, tab);
+	if (kind == previous)
+		return TRUE;
+	if (solo)
+	{
+		level_list.kind = kind;
+		level_list.category[0] = 0;
+		if (map_kind_mcc(kind))
+		{
+			mcc_solo_list.campaign = kind == MAP_KIND_MCC_SINGLEPLAYER;
+			mcc_map_browser_open(&mcc_solo_browsers[mcc_solo_list.campaign], mcc_solo_list.campaign);
+			mcc_browser_focus(list, &mcc_solo_browsers[mcc_solo_list.campaign],
+				&mcc_solo_list.first, &mcc_solo_list.chosen);
+		}
+		else if (map_kind_yelo(kind))
+		{
+			yelo_solo_list.campaign = kind == MAP_KIND_YELO_SINGLEPLAYER;
+			yelo_map_browser_open(&yelo_solo_browsers[yelo_solo_list.campaign], yelo_solo_list.campaign);
+			yelo_browser_focus(list, &yelo_solo_browsers[yelo_solo_list.campaign],
+				&yelo_solo_list.first, &yelo_solo_list.chosen);
+		}
+		else
+		{
+			level_list.first = level_list.chosen = 0;
+			map_kind_focus(list, 0, 0);
+		}
+		level_list_update(list);
+	}
+	else
+	{
+		map_list.kind = kind;
+		map_list.step = MAP_STEP_MAPS;
+		map_list.category[0] = 0;
+		if (map_kind_mcc(kind))
+		{
+			csmemset(&mcc_host_list, 0, sizeof(mcc_host_list));
+			mcc_host_list.multiplayer_only = !map_list.hosting;
+			mcc_host_list.campaign = kind == MAP_KIND_MCC_SINGLEPLAYER;
+			mcc_map_browser_open(&mcc_host_browsers[mcc_host_list.campaign], mcc_host_list.campaign);
+			mcc_browser_focus(list, &mcc_host_browsers[mcc_host_list.campaign],
+				&mcc_host_list.first, &mcc_host_list.chosen);
+		}
+		else if (map_kind_yelo(kind))
+		{
+			csmemset(&yelo_host_list, 0, sizeof(yelo_host_list));
+			yelo_host_list.multiplayer_only = !map_list.hosting;
+			yelo_host_list.campaign = kind == MAP_KIND_YELO_SINGLEPLAYER;
+			yelo_map_browser_open(&yelo_host_browsers[yelo_host_list.campaign], yelo_host_list.campaign);
+			yelo_browser_focus(list, &yelo_host_browsers[yelo_host_list.campaign],
+				&yelo_host_list.first, &yelo_host_list.chosen);
+		}
+		else
+			map_step_open(list, MAP_STEP_MAPS, 0);
+		map_list_update(list);
+	}
+	ui_play_audio_feedback_sound(SOUND_CURSOR);
+	return TRUE;
+}
+
+boolean pc_menu_map_selection_click(struct widget_instance *screen, short x, short y)
+{
+	short category, tab, max_format_tab;
+	boolean gametype, categories;
+
+	if (!pc_menu_map_selection_active(screen))
+		return FALSE;
+	gametype = gametype_selection_screen(screen);
+	if (gametype && gametype_exclusive_mode(NULL))
+		return FALSE;
+	categories = !gametype && strcmp(screen->name, "solo_level_select_screen") != 0;
+	max_format_tab = gametype ? 3 : (yelo_maps_count() > 0 ? 4 : 3);
+	for (category = 0; category <= categories; category++)
+	{
+		short max_tab = category ? 2 : max_format_tab;
+
+		for (tab = -1; tab <= max_tab; tab++)
+		{
+			rectangle2d bounds;
+
+			menu_map_selection_tab(gametype, category, tab, &bounds);
+			if (x >= bounds.x0 && x < bounds.x1 && y >= bounds.y0 && y < bounds.y1)
+				return map_selection_change(screen, category, tab);
+		}
+	}
+	return FALSE;
+}
+
+static boolean map_selection_move(struct widget_instance *screen, short delta, boolean wheel)
+{
+	boolean solo = !strcmp(screen->name, "solo_level_select_screen");
+	struct widget_instance *list = map_selection_list(screen, solo);
+	short *first, count, chosen, row;
+
+	if (!list)
+		return FALSE;
+	row = focused_row(list);
+	if (row < 1 && !wheel)
+		return FALSE;
+	if (gametype_selection_screen(screen))
+	{
+		first = &multiplayer.gametype_first;
+		chosen = multiplayer.gametype_chosen;
+		count = multiplayer.bank_count;
+	}
+	else if (solo)
+	{
+		if (map_kind_mcc(level_list.kind))
+		{
+			first = &mcc_solo_list.first;
+			chosen = mcc_solo_list.chosen;
+			count = mcc_solo_browsers[mcc_solo_list.campaign].count;
+		}
+		else if (map_kind_yelo(level_list.kind))
+		{
+			first = &yelo_solo_list.first;
+			chosen = yelo_solo_list.chosen;
+			count = yelo_solo_browsers[yelo_solo_list.campaign].count;
+		}
+		else
+		{
+			first = &level_list.first;
+			chosen = level_list.chosen;
+			count = map_kind_count(level_list.kind, level_list.map_count, level_list.category);
+		}
+	}
+	else if (map_kind_mcc(map_list.kind))
+	{
+		first = &mcc_host_list.first;
+		chosen = mcc_host_list.chosen;
+		count = mcc_host_list.step == MAP_STEP_DIFFICULTIES ? NUMBER_OF_GAME_DIFFICULTY_LEVELS :
+			mcc_host_browsers[mcc_host_list.campaign].count;
+	}
+	else if (map_kind_yelo(map_list.kind))
+	{
+		first = &yelo_host_list.first;
+		chosen = yelo_host_list.chosen;
+		count = yelo_host_list.step == MAP_STEP_DIFFICULTIES ? NUMBER_OF_GAME_DIFFICULTY_LEVELS :
+			yelo_host_browsers[yelo_host_list.campaign].count;
+	}
+	else
+	{
+		first = &map_list.first;
+		chosen = map_list.chosen;
+		count = map_step_count();
+	}
+	if (!count)
+		return wheel;
+	if (row > 0)
+		chosen = *first + row - 1;
+	if (!wheel && (chosen + delta < 0 || chosen + delta >= count))
+		return FALSE;
+	chosen = (short)PIN(chosen + delta, 0, count - 1);
+	*first = map_kind_scroll(*first, chosen, count);
+	map_kind_focus(list, *first, chosen);
+	ui_play_audio_feedback_sound(SOUND_CURSOR);
+	return TRUE;
+}
+
+boolean pc_menu_map_selection_scroll(struct widget_instance *screen, short steps)
+{
+	return pc_menu_map_selection_active(screen) && map_selection_move(screen, (short)(-steps), TRUE);
+}
+
+boolean pc_menu_map_selection_button(struct widget_instance *screen, short button)
+{
+	if (!pc_menu_map_selection_active(screen))
+		return FALSE;
+	switch (button)
+	{
+	case _gamepad_analog_button_white:
+	case _gamepad_analog_button_black:
+		return map_selection_change(screen, FALSE, button == _gamepad_analog_button_white ? -1 : 99);
+	case _gamepad_analog_button_left_trigger:
+	case _gamepad_analog_button_right_trigger:
+		return map_selection_change(screen, TRUE, button == _gamepad_analog_button_left_trigger ? -1 : 99);
+	case _gamepad_binary_button_dpad_up:
+	case _gamepad_binary_button_dpad_down:
+		return map_selection_move(screen, button == _gamepad_binary_button_dpad_up ? -1 : 1, FALSE);
+	}
+	return FALSE;
+}
+
+static void map_selection_description(struct map_selection_view *view, short kind)
+{
+	wchar_t const *words = NULL;
+	short index = view->selected == NONE ? NONE : view->pictures[view->selected];
+
+	if (view->yelo_browser)
+	{
+		index = yelo_map_browser_index(view->yelo_browser, index);
+		if (index == NONE)
+			words = L"Open folder to choose a map.";
+		else
+			words = yelo_maps_description(index);
+	}
+	else if (view->browser)
+	{
+		char author[WORKSHOP_AUTHORS_NAME_SIZE];
+
+		index = mcc_map_browser_index(view->browser, index);
+		if (index == NONE)
+		{
+			short length = (short)ustrlen(view->title);
+
+			if (length >= 2 && view->title[0] == L'[' && view->title[length - 1] == L']')
+			{
+				memmove(view->title, view->title + 1, (length - 2) * sizeof(wchar_t));
+				view->title[length - 2] = 0;
+			}
+			mcc_folder_help_text(view->browser, view->description, MCC_FOLDER_HELP_LENGTH);
+			return;
+		}
+		words = mcc_maps_description(index);
+		if (workshop_authors_get(mcc_maps_item_id(index), author, sizeof(author)))
+		{
+			wchar_t wide[WORKSHOP_AUTHORS_NAME_SIZE + 1];
+
+			mods_wide_text(author, wide, NUMBEROF(wide));
+			text_append(view->publisher, NUMBEROF(view->publisher), L"Publisher: ");
+			text_append(view->publisher, NUMBEROF(view->publisher), wide);
+		}
+		if (view->campaign)
+		{
+			long profile = player_ui_get_active_player_profile_index(0);
+			unsigned flags;
+			short marker;
+
+			if (profile == NONE)
+				profile = player_ui_get_player1_last_used_profile_index();
+			flags = mcc_progress_menu_flags(profile, mcc_maps_level_name(index), system_milliseconds());
+			for (marker = 0; marker < NUMBEROF(view->finished); marker++)
+				view->finished[marker] = (flags & (1u << (marker + 1))) != 0;
+		}
+	}
+	else if (view->selected == NONE)
+		words = L"No maps found in this category.";
+	else if (view->format == P2P_MAP_CE)
+	{
+		boolean custom_sp = (kind == MAP_KIND_CUSTOM_SINGLEPLAYER);
+		char const *cat = view->solo ? level_list.category : map_list.category;
+		short flat = map_browse_flat(custom_sp, cat, (short)(view->first + view->selected));
+
+		if (flat == NONE)
+			words = L"Open folder to choose a map.";
+		else
+			words = custom_edition_maps_description(custom_edition_maps_display_index_of(custom_sp, flat));
+	}
+	else
+	{
+		long tag = tag_loaded('ustr', view->campaign ? "pc\\main_menu\\solo_level_select\\map_data" :
+			"pc\\main_menu\\multiplayer_type_select\\mp_map_select\\map_data");
+
+		if (view->solo && index >= 0 && index < NUMBER_OF_SINGLE_PLAYER_LEVELS)
+		{
+			memcpy(view->finished, campaign.levels[index].finished, sizeof(view->finished));
+			if (index == campaign.saved_level)
+				index = LEVEL_IN_PROGRESS;
+		}
+		if (tag != NONE)
+			words = unicode_string_list_get_string(tag, index);
+	}
+	if (words)
+	{
+		ustrncpy(view->description, words, NUMBEROF(view->description) - 1);
+		view->description[NUMBEROF(view->description) - 1] = 0;
+	}
+	/* Apply active FaberCE map_cards.toml title/description override if present */
+	if (s_active_mc_id[0])
+	{
+		struct ui_theme_map_card_override const *mc = ui_theme_map_card_get(s_active_mc_id);
+
+		if (mc)
+		{
+			if (mc->has_name && mc->display_name[0])
+				mc_utf8_to_wide(mc->display_name, view->title, NUMBEROF(view->title), FALSE);
+			if (mc->has_description && mc->description[0])
+				mc_utf8_to_wide(mc->description, view->description, NUMBEROF(view->description), TRUE);
+		}
+	}
+}
+
+static void selection_rows(struct widget_instance *list, struct map_selection_view *view, short chosen)
+{
+	struct widget_instance *row;
+	short rows = menu_map_selection_rows();
+
+	view->port = controller_of(list);
+	for (row = list->child; row && view->count < rows; row = row->next)
+	{
+		struct widget_instance *text;
+
+		if (!row->visible || strncmp(row->name, "list_item_", 10))
+			continue;
+		text = named(row, "list_item_text", 0);
+		if (text)
+			view->names[view->count++] = text->parameters.text_box.text;
+	}
+	view->selected = chosen >= view->first && chosen < view->first + view->count ? (short)(chosen - view->first) : NONE;
+	if (view->selected != NONE && view->names[view->selected])
+	{
+		ustrncpy(view->title, view->names[view->selected], NUMBEROF(view->title) - 1);
+		view->title[NUMBEROF(view->title) - 1] = 0;
+	}
+}
+
+static void gametype_selection_rules(struct map_selection_view *view, wchar_t const *rules)
+{
+	short used = 0;
+	size_t title = ustrlen(view->title);
+
+	if (title && !memcmp(view->title, rules, title * sizeof(wchar_t)) && rules[title] == L'\r')
+		rules += title;
+	while (*rules && used < NUMBEROF(view->description) - 3)
+	{
+		wchar_t c = *rules++;
+
+		view->description[used++] = c;
+		if ((c == L'.' && *rules && *rules <= L' ') ||
+			(c == L'\n' && view->bank == GAMETYPE_BANK_OPENCE))
+		{
+			view->description[used++] = L'\n';
+			view->description[used++] = L'\n';
+		}
+	}
+	view->description[used] = 0;
+}
+
+static void gametype_selection_draw(struct widget_instance *list, point2d offset)
+{
+	struct widget_instance *description = list->parameters.list.extended_description;
+	struct map_selection_view view = { 0 };
+	short chosen = multiplayer.gametype_chosen;
+	boolean strip = menu_map_selection_rows() < GAMETYPE_ROWS;
+	wchar_t const *excl_label = NULL;
+	short row;
+
+	view.gametype = TRUE;
+	view.preview_def_tag = NONE;
+	view.exclusive_bank = gametype_exclusive_mode(&excl_label);
+	view.exclusive_bank_label = excl_label;
+	view.bank = multiplayer.bank_shown;
+	view.first = multiplayer.gametype_first;
+	selection_rows(list, &view, chosen);
+	view.count = (short)MIN(view.count, multiplayer.bank_count - view.first);
+	for (row = 0; row < view.count; row++)
+	{
+		short slot = multiplayer.bank[view.first + row];
+
+		if (multiplayer.gametype_frames[slot] == NONE && (strip || row == view.selected))
+		{
+			struct game_variant variant;
+
+			multiplayer.gametype_frames[slot] = playlist_profile_get(multiplayer.gametypes[slot], &variant) ?
+				gametype_picture_frame(variant.game_engine_index) : GAMETYPE_FRAME_UNKNOWN;
+		}
+		view.pictures[row] = multiplayer.gametype_frames[slot];
+	}
+	if (view.selected >= 0 && view.selected < view.count)
+	{
+		if (multiplayer.rules_entry != chosen)
+		{
+			gametype_rules_text(multiplayer.gametypes[multiplayer.bank[chosen]],
+				multiplayer.rules, NUMBEROF(multiplayer.rules));
+			multiplayer.rules_entry = chosen;
+		}
+		view.locked = !strcmp(list->name, "playlist_select_list") &&
+			((unsigned long)multiplayer.gametypes[multiplayer.bank[chosen]] & PLAYLIST_READ_ONLY_BIT) != 0;
+		gametype_selection_rules(&view, multiplayer.rules);
+	}
+	else
+	{
+		view.selected = NONE;
+		ustrncpy(view.description, L"No gametypes in this category.", NUMBEROF(view.description) - 1);
+	}
+	visible_set(named(description, "gametype_right_item", 0), FALSE);
+	menu_map_selection_draw(&view, offset);
+}
+
+static void map_selection_draw_list(struct widget_instance *list, point2d offset, boolean solo)
+{
+	struct widget_instance *description = list->parameters.list.extended_description;
+	short row;
+	struct map_selection_view view = { 0 };
+	short kind = solo ? level_list.kind : map_list.kind;
+	short chosen = solo ? level_list.chosen : map_list.chosen;
+	char const *category = solo ? level_list.category : map_list.category;
+
+	view.solo = solo;
+	view.campaign = map_kind_singleplayer(kind);
+	view.hosting = !solo && map_list.hosting;
+	view.first = solo ? level_list.first : map_list.first;
+	view.format = (short)(P2P_MAP_XBOX + kind / 2);
+	view.preview_def_tag = s_active_mc_pic_widget ? s_active_mc_pic_widget->definition_tag_index : NONE;
+	if (map_kind_mcc(kind))
+	{
+		view.format = P2P_MAP_MCC;
+		view.browser = solo ? &mcc_solo_browsers[mcc_solo_list.campaign] : &mcc_host_browsers[mcc_host_list.campaign];
+		view.first = solo ? mcc_solo_list.first : mcc_host_list.first;
+		chosen = solo ? mcc_solo_list.chosen : mcc_host_list.chosen;
+	}
+	else if (map_kind_yelo(kind))
+	{
+		view.format = 4;
+		view.yelo_browser = solo ? &yelo_solo_browsers[yelo_solo_list.campaign] : &yelo_host_browsers[yelo_host_list.campaign];
+		view.first = solo ? yelo_solo_list.first : yelo_host_list.first;
+		chosen = solo ? yelo_solo_list.chosen : yelo_host_list.chosen;
+	}
+	visible_set(named(description, solo ? "replay_level_right_item" : "mp_map_right_item", 0), FALSE);
+	if (map_selection_difficulty(solo))
+	{
+		menu_map_difficulty_draw(chosen, offset);
+		return;
+	}
+	selection_rows(list, &view, chosen);
+	for (row = 0; row < view.count; row++)
+	{
+		short entry = (short)(view.first + row);
+
+		if (solo && kind == MAP_KIND_SINGLEPLAYER &&
+			(entry >= NUMBER_OF_SINGLE_PLAYER_LEVELS || !campaign.levels[entry].available))
+		{
+			entry = LEVEL_UNAVAILABLE;
+		}
+		if (view.format == P2P_MAP_CE && !view.browser && !view.yelo_browser)
+		{
+			boolean custom_sp = (kind == MAP_KIND_CUSTOM_SINGLEPLAYER);
+			short flat = map_browse_flat(custom_sp, category, entry);
+
+			view.pictures[row] = flat == NONE ? NONE : custom_edition_maps_display_index_of(custom_sp, flat);
+		}
+		else
+			view.pictures[row] = map_kind_display_index(kind, entry);
+	}
+	map_selection_description(&view, kind);
+	menu_map_selection_draw(&view, offset);
+}
+
+boolean pc_menu_map_selection_draw(struct widget_instance *widget, point2d offset)
+{
+	struct widget_instance *parent = widget->parent;
+
+	if (!parent || !widget->name)
+		return FALSE;
+	if (!strncmp(widget->name, "list_item_", 10))
+		return pc_menu_map_selection_active(parent->parent);
+	if (!pc_menu_map_selection_active(parent))
+		return FALSE;
+	if (!strcmp(widget->name, "header_select_map") && map_selection_difficulty(FALSE))
+	{
+		menu_map_difficulty_header(offset);
+		return TRUE;
+	}
+	if (!strcmp(widget->name, "sel_list_desc_bkd"))
+		return TRUE;
+	if (!strcmp(widget->name, "gametype_select_list_2") || !strcmp(widget->name, "playlist_select_list"))
+		gametype_selection_draw(widget, offset);
+	else if (!strcmp(widget->name, "solo_level_select_list") || !strcmp(widget->name, "mp_map_select_list_2"))
+		map_selection_draw_list(widget, offset, !strcmp(widget->name, "solo_level_select_list"));
+	return FALSE;
 }
 
 /* ---- the server settings */
@@ -9986,8 +10750,10 @@ static void browser_focus(struct widget_instance *list, short chosen_row)
 	}
 }
 
-/* (the server browser's: below) */
 static void lobby_browser_begin(void);
+static void lobby_browser_modern_begin(void);
+static void browser_modern_focus(struct widget_instance *list);
+static void browser_stop_join(void);
 static void lobby_browser_update(struct widget_instance *list);
 static boolean lobby_browser_select(struct widget_instance *widget, short controller, short row,
 	boolean *widget_deleted);
@@ -9997,6 +10763,43 @@ static void browser_list_show(struct widget_instance *screen, boolean shown);
 static boolean browser_initialize(struct widget_instance *screen, struct event_record *event,
 	boolean *widget_deleted)
 {
+	if (screen_is_modern(screen))
+	{
+		char const *const titles[] = { "header_server_browser", "header_lan", "header_direct_link" };
+		struct widget_instance *list = named(screen, "join_game_items_list", 0);
+		struct widget_instance *button = named(screen, "button_clipboard", 0);
+		short index;
+
+		/* pc_menus_route_layout_tag routes LAN & Direct Link through server_browser_screen too;
+		preserve LAN/Direct Link mode if set by multiplayer_type_select */
+		if (multiplayer.mode >= _multiplayer_mode_host_internet || multiplayer.mode < 0)
+			multiplayer.mode = _multiplayer_mode_lan;
+		lan_mode = multiplayer.mode == _multiplayer_mode_lan;
+		server_browser_initialize(screen);
+		visible_set(named(screen, "header_internet", 0), FALSE);
+		for (index = 0; index < NUMBEROF(titles); index++)
+			visible_set(named(screen, titles[index], 0), index == multiplayer.mode);
+		visible_set(named(screen, "button_refresh", 0), multiplayer.mode == _multiplayer_mode_server_browser);
+		visible_set(button, multiplayer.mode == _multiplayer_mode_direct_link);
+#ifndef HALO_WEB
+		if (button && multiplayer.mode == _multiplayer_mode_lan)
+		{
+			visible_set(button, TRUE);
+			button->parameters.text_box.string_list_index = 1;
+		}
+#endif
+		if (list)
+		{
+			struct widget_instance *surface = named(list, "browser_surface", 0);
+
+			if (surface)
+				surface->disabled = TRUE;
+			browser_modern_focus(list);
+		}
+		lobby_browser_modern_begin();
+		return ui_widget_port_browse(screen, event, widget_deleted);
+	}
+	{
 	char const *title = multiplayer.mode == _multiplayer_mode_lan ? "header_lan" :
 		multiplayer.mode == _multiplayer_mode_direct_link ? "header_direct_link" : "header_server_browser";
 	char const *const titles[] = { "header_internet", "header_lan", "header_direct_link", "header_server_browser" };
@@ -10047,6 +10850,7 @@ static boolean browser_initialize(struct widget_instance *screen, struct event_r
 	if (multiplayer.mode == _multiplayer_mode_server_browser)
 		lobby_browser_begin();
 	return ui_widget_port_browse(screen, event, widget_deleted);
+	}
 }
 
 /* a scenario's name without its path */
@@ -10121,6 +10925,19 @@ static char const *browser_resolve_spv3_map(
 /* a map's name as the menus show it (a campaign level's too, hosted as
 network co-op; its scenario's name, if not one of theirs), from its
 scenario's path or name */
+static void map_display_name(char const *map_name, wchar_t *text);
+
+void menus_map_display_name(char const *map_name, wchar_t *text, short size)
+{
+	wchar_t buf[ROW_TEXT_LENGTH];
+
+	if (!text || size <= 0)
+		return;
+	map_display_name(map_name, buf);
+	ustrncpy(text, buf, size - 1);
+	text[size - 1] = 0;
+}
+
 static void map_display_name(char const *map_name, wchar_t *text)
 {
 	char resolved_buf[128];
@@ -10177,19 +10994,22 @@ static void map_display_name(char const *map_name, wchar_t *text)
 	}
 
 	/* (a Custom Edition map's, if this machine has it: custom_edition_maps.c) */
-	if (custom_edition_level_name(map_name) || custom_edition_maps_display_index(map_name) != NONE)
 	{
 		short display_index = custom_edition_maps_display_index(map_name);
-		wchar_t const *name = display_index != NONE ? custom_edition_maps_name(display_index) : NULL;
 
-		if (name)
+		if (custom_edition_level_name(map_name) || display_index != NONE)
 		{
-			ustrncpy(text, name, ROW_TEXT_LENGTH - 1);
-			text[ROW_TEXT_LENGTH - 1] = 0;
-			return;
+			wchar_t const *name = display_index != NONE ? custom_edition_maps_name(display_index) : NULL;
+
+			if (name)
+			{
+				ustrncpy(text, name, ROW_TEXT_LENGTH - 1);
+				text[ROW_TEXT_LENGTH - 1] = 0;
+				return;
+			}
+			map_name = scenario_name(map_name);
+			count = 0;
 		}
-		map_name = scenario_name(map_name);
-		count = 0;
 	}
 	for (index = 0; index < count; index++)
 	{
@@ -10234,6 +11054,7 @@ be listed */
 /* milliseconds: a host not reached in this long is given up (p2p's own
 wait is longer) */
 #define LOBBY_BROWSER_JOIN_TIMEOUT 30000
+#define BROWSER_MAP_HINT_LIFETIME 300000
 /* how long the browser looks before it says it found none, and shows a
 join that failed; and before it says nothing answers */
 #define LOBBY_BROWSER_LOOK_TIME 6000
@@ -10304,6 +11125,9 @@ enum
 	_browser_word_refused_vpn_master,
 	_browser_word_refused_address_full,
 	_browser_word_refreshing,
+	_browser_word_no_favourites,
+	_browser_word_favourites_full,
+	_browser_word_favourites_failed,
 };
 
 /* the words p2p_join_progress gives a join that failed, and the browser's
@@ -10350,6 +11174,43 @@ static struct
 	{ "op_sort_header_ping", NONE },
 };
 
+static struct
+{
+	char const *name;
+	short order;
+} const modern_sort_headers[] =
+{
+	{ "browser_server_name", P2P_LOBBY_SORT_NAME },
+	{ "browser_map", P2P_LOBBY_SORT_MAP },
+	{ "browser_type", P2P_LOBBY_SORT_TYPE },
+	{ "browser_players", P2P_LOBBY_SORT_PLAYERS },
+	{ "browser_bots", P2P_LOBBY_SORT_BOTS },
+	{ "browser_ping", P2P_LOBBY_SORT_PING },
+};
+
+static struct
+{
+	char const *setting;
+	wchar_t const *label;
+} const browser_sources[NUMBER_OF_P2P_LOBBY_SOURCES] =
+{
+	{ "all", L"ALL GAMES" },
+	{ "favourites", L"FAVOURITES" },
+	{ "bots", L"BOTS" },
+	{ "humans", L"HUMANS ONLY" },
+	{ "dedicated", L"DEDICATED" },
+	{ "players", L"P2P GAMES" },
+	{ "coop", L"CO-OP" },
+};
+
+struct browser_map_hint
+{
+	byte key[P2P_LISTING_KEY_HASH_SIZE];
+	char map[P2P_LISTING_MAP_SIZE + 1];
+	byte format;
+	unsigned long learned;
+};
+
 /* the columns the d-pad's left and right go through, as they are on the
 screen, left to right (sort_headers' indices: those that sort) */
 static short const sort_columns[] = { 4, 5, 0, 1, 2, 3 };
@@ -10357,9 +11218,13 @@ static short const sort_columns[] = { 4, 5, 0, 1, 2, 3 };
 static struct
 {
 	struct p2p_listing games[LOBBY_BROWSER_GAMES];
+	struct p2p_local_game local[MAXIMUM_ADVERTISED_GAMES];
+	char local_favourites[4097];
+	struct browser_view view;
 	/* the games shown (of those found), the first on the rows, the one last
 	focused (Join's) */
 	short count, found, first, chosen;
+	char changed_favourite[2 * P2P_LISTING_KEY_HASH_SIZE + 1];
 	/* whether it has shown a game (the first has the focus) */
 	boolean shown;
 	unsigned long begin_time;
@@ -10375,6 +11240,10 @@ static struct
 	/* a game being joined: its host, its name, since when, the controller
 	that asked; ready: its game reached (the A press posted) */
 	boolean joining, ready;
+	unsigned long search_address, search_attempt;
+	struct browser_map_hint selected_map;
+	struct browser_map_hint hints[16];
+	short next_hint;
 	unsigned char identifier[6];
 	char name[P2P_LISTING_NAME_SIZE + 1];
 	unsigned long join_time;
@@ -10395,6 +11264,18 @@ static struct
 	browser takes up again as it comes back */
 	struct p2p_listing password_game;
 	boolean password_joined;
+	/* cached polling and Classic UI refresh tracking (avoids per-render-frame p2p_lock & widget churn) */
+	unsigned long last_poll_time;
+	unsigned long last_lobby_gen;
+	int cached_hidden, cached_hidden_newer, cached_hidden_clock;
+	boolean dirty;
+	boolean ui_dirty;
+	short last_ui_first, last_ui_chosen, last_ui_count;
+	short last_ui_source, last_ui_order;
+	boolean last_ui_reverse, last_ui_joining, last_ui_ready, last_ui_masters_down;
+	boolean last_ui_failed, last_ui_refreshing, last_ui_looking;
+	unsigned long last_ui_dots_phase, last_ui_join_seconds;
+	int last_ui_join_stage;
 } lobby_browser;
 
 /* whether the game this machine joined last is a dedicated server's: its
@@ -10440,13 +11321,13 @@ static void text_append_word(wchar_t *text, short size, short word)
 }
 
 /* the row of the browser's chosen game, NONE if it is not on the rows */
-static short browser_chosen_row(void)
+static short browser_chosen_row(boolean modern)
 {
-	boolean server_browser = multiplayer.mode == _multiplayer_mode_server_browser;
-	short chosen = server_browser ? lobby_browser.chosen : multiplayer.game_chosen;
-	short row = server_browser ? (short)(chosen - lobby_browser.first) : chosen;
+	boolean use_lobby = modern || multiplayer.mode == _multiplayer_mode_server_browser;
+	short chosen = use_lobby ? lobby_browser.chosen : multiplayer.game_chosen;
+	short row = use_lobby ? (short)(chosen - lobby_browser.first) : chosen;
 
-	return chosen < (server_browser ? lobby_browser.count : multiplayer.game_count) && row >= 0 &&
+	return chosen < (use_lobby ? lobby_browser.count : multiplayer.game_count) && row >= 0 &&
 		row < BROWSER_ROWS ? row : NONE;
 }
 
@@ -10489,6 +11370,112 @@ static boolean lobby_browser_clock_wrong(long *offset)
 dialog closing opens the browser again, which would tell them again) */
 static boolean lobby_browser_clock_warned = FALSE;
 
+static void browser_modern_focus(struct widget_instance *list)
+{
+	char const *const choices[] = { "server_item_1", "join_game_button_bar" };
+	struct widget_instance *focused = list->focused_child;
+	short index;
+
+	focus_off_hidden(named(list, "join_game_button_bar", 0));
+	if (focused && focused->visible && !focused->disabled)
+		return;
+	for (index = 0; index < NUMBEROF(choices); index++)
+	{
+		struct widget_instance *child;
+		short child_index = 0;
+
+		for (child = list->child; child; child = child->next, child_index++)
+		{
+			if (!strcmp(child->name, choices[index]) && child->visible)
+			{
+				list->focused_child = child;
+				list->parameters.list.selected_index = child_index;
+				return;
+			}
+		}
+	}
+}
+
+static void lobby_browser_modern_begin(void)
+{
+	long offset;
+	int reverse;
+
+	if (!lobby_browser_clock_warned && lobby_browser_clock_wrong(&offset))
+	{
+		static wchar_t text[256];
+		wchar_t duration[32];
+
+		duration_text(offset < 0 ? -offset : offset, duration, NUMBEROF(duration));
+		lobby_browser_clock_warned = TRUE;
+		usnprintf(text, NUMBEROF(text) - 1, L"This console's clock is %s %s, no games can be joined. Set the "
+			L"console's date and time in the settings.", duration, offset < 0 ? L"ahead" : L"behind");
+		text[NUMBEROF(text) - 1] = 0;
+		platform_log("menus: the server browser opened with the clock %ld s %s", offset < 0 ? -offset : offset,
+			offset < 0 ? "ahead" : "behind");
+		display_error_text_deferred(text, NONE);
+	}
+	lobby_browser.count = 0;
+	lobby_browser.found = 0;
+	lobby_browser.first = 0;
+	lobby_browser.chosen = 0;
+	lobby_browser.shown = FALSE;
+	lobby_browser.changed_favourite[0] = 0;
+	lobby_browser.error_shown = FALSE;
+	lobby_browser.source = P2P_LOBBY_SOURCE_ALL;
+	if (multiplayer.mode == _multiplayer_mode_server_browser)
+	{
+		short i;
+		char const *source = config_string("network.browser_source");
+
+		for (i = 0; i < NUMBEROF(browser_sources); i++)
+			if (!strcmp(source, browser_sources[i].setting))
+				lobby_browser.source = i;
+	}
+	lobby_browser.order = (short)p2p_lobby_sort_parse(config_string("network.browser_sort"), &reverse);
+	lobby_browser.reverse = reverse != 0;
+	lobby_browser.column = NONE;
+	lobby_browser.joining = multiplayer.mode == _multiplayer_mode_server_browser && lobby_browser.password_joined;
+	lobby_browser.ready = FALSE;
+	lobby_browser.password_joined = FALSE;
+	lobby_browser.begin_time = system_milliseconds();
+	lobby_browser.last_poll_time = 0;
+	lobby_browser.dirty = TRUE;
+	lobby_browser.ui_dirty = TRUE;
+	if (multiplayer.mode != _multiplayer_mode_server_browser)
+	{
+		lobby_browser.failed_time = 0;
+		return;
+	}
+	if (lobby_browser.refusal_watched)
+	{
+		char reason[16];
+		int stage;
+		short word;
+
+		lobby_browser.refusal_watched = FALSE;
+		p2p_join_progress(&stage, reason, sizeof(reason));
+		word = stage == P2P_JOIN_FAILED ? join_failure_word(reason) : NONE;
+		if (word != NONE)
+		{
+			csmemcpy(lobby_browser.failed_name, lobby_browser.name, sizeof(lobby_browser.failed_name));
+			lobby_browser.failed_word = word;
+			lobby_browser.failed_time = lobby_browser.begin_time ? lobby_browser.begin_time : 1;
+		}
+	}
+	p2p_lobby_browse(TRUE);
+}
+
+static void browser_stop_join(void)
+{
+	if (lobby_browser.search_address)
+	{
+		network_game_client_direct_stop();
+		lobby_browser.search_address = 0;
+	}
+	lobby_browser.joining = FALSE;
+}
+
 static void lobby_browser_begin(void)
 {
 	long offset;
@@ -10525,6 +11512,9 @@ static void lobby_browser_begin(void)
 	lobby_browser.ready = FALSE;
 	lobby_browser.password_joined = FALSE;
 	lobby_browser.begin_time = system_milliseconds();
+	lobby_browser.last_poll_time = 0;
+	lobby_browser.dirty = TRUE;
+	lobby_browser.ui_dirty = TRUE;
 	/* (the host's game refused the join posted last time: why, now) */
 	if (lobby_browser.refusal_watched)
 	{
@@ -10548,7 +11538,8 @@ static void lobby_browser_begin(void)
 /* "gamespy screen dispose" */
 static void lobby_browser_end(void)
 {
-	lobby_browser.joining = lobby_browser.ready = FALSE;
+	browser_stop_join();
+	lobby_browser.ready = FALSE;
 	forge_set_ocem_lobby_client(0);
 	p2p_lobby_browse(FALSE);
 }
@@ -10579,7 +11570,7 @@ static void region_to_wide(char const *region, wchar_t *wide, short size)
 machines and players that join it (network_game_server_clean_name): each
 name cleaned (player_name_clean), and a game whose name has nothing left
 that names it left out; returns how many are left */
-static short lobby_browser_valid_games(struct p2p_listing *games, short count)
+static short lobby_browser_valid_games(struct p2p_listing *games, short count, int policy)
 {
 	boolean spv3 = spv3_mode_active();
 	short read;
@@ -10592,6 +11583,11 @@ static short lobby_browser_valid_games(struct p2p_listing *games, short count)
 		wchar_t name[P2P_LISTING_NAME_SIZE + 1];
 		short index;
 
+		if ((policy == _master_listings_masters && !games[read].master) ||
+			(policy == _master_listings_brokers && games[read].master))
+		{
+			continue;
+		}
 		if (multiplayer.gamemode == _gamemode_ranked)
 			continue;
 		if ((games[read].engine_type == game_engine_firefight) !=
@@ -10616,10 +11612,23 @@ static short lobby_browser_valid_games(struct p2p_listing *games, short count)
 	return written;
 }
 
+static char const *browser_map_level(char const *map, int format)
+{
+	if (format == P2P_MAP_CE)
+	{
+		short index = custom_edition_maps_find_name(map);
+
+		return index == NONE ? NULL : custom_edition_maps_level_name(index);
+	}
+	if (format == P2P_MAP_MCC)
+		return NULL;
+	return map;
+}
+
 /* what a game's map is to this machine (p2p_lobby_filter): a Custom
 Edition map it has not can be downloaded as it joins, if map downloads are
 on (its host shares it, as hosts do unless they turned it off) */
-static int lobby_browser_map_state(char const *map)
+static int lobby_browser_map_state(char const *map, int format)
 {
 	char resolved_buf[128];
 	char const *resolved;
@@ -10630,6 +11639,14 @@ static int lobby_browser_map_state(char const *map)
 	resolved = browser_resolve_spv3_map(map, resolved_buf, sizeof(resolved_buf));
 	if (spv3_coop_is_spv3_map(resolved))
 		return custom_edition_map_file_present(resolved) ? P2P_LOBBY_MAP_INSTALLED : P2P_LOBBY_MAP_MISSING;
+	if (format == P2P_MAP_CE)
+	{
+		if (custom_edition_maps_find_name(map) != NONE)
+			return P2P_LOBBY_MAP_INSTALLED;
+		return config_boolean("network.map_download") ? P2P_LOBBY_MAP_DOWNLOADABLE : P2P_LOBBY_MAP_MISSING;
+	}
+	if (format == P2P_MAP_MCC)
+		return P2P_LOBBY_MAP_MISSING;
 	if (custom_edition_level_name(map))
 	{
 		if (custom_edition_maps_display_index(map) != NONE)
@@ -10645,15 +11662,23 @@ static int lobby_browser_map_state(char const *map)
 	return campaign_level_of(map) != NONE ? P2P_LOBBY_MAP_INSTALLED : P2P_LOBBY_MAP_MISSING;
 }
 
+static char const *browser_favourites(void)
+{
+	return multiplayer.mode == _multiplayer_mode_server_browser ?
+		config_string("network.browser_favourites") : lobby_browser.local_favourites;
+}
+
 /* the settings' choices of games shown (the tab's source: source) */
-static void lobby_browser_choices(struct p2p_lobby_choices *choices, short source)
+static void lobby_browser_choices(struct p2p_lobby_choices *choices, short source, char const *favourites)
 {
 	static char const *const engines[] = { "any", "ctf", "slayer", "oddball", "king", "race" };
 	char const *maps = config_string("network.browser_maps");
 	char const *engine = config_string("network.browser_gametype");
 	short index;
 
+	csmemset(choices, 0, sizeof(*choices));
 	choices->source = source;
+	choices->favourites = favourites;
 	choices->show_empty = config_boolean("network.browser_show_empty");
 	choices->show_full = config_boolean("network.browser_show_full");
 	choices->engine_type = 0;
@@ -10694,6 +11719,8 @@ static short lobby_browser_source(struct widget_instance *list)
 		/* (a list of other games: from its top) */
 		lobby_browser.first = 0;
 		lobby_browser.chosen = 0;
+		lobby_browser.dirty = TRUE;
+		lobby_browser.ui_dirty = TRUE;
 	}
 	lobby_browser.source = source;
 	return source;
@@ -10862,7 +11889,11 @@ static void filters_show(struct widget_instance *screen, boolean show, boolean s
 	if (show)
 		settings_each(filters, setting_shown_load);
 	else if (save && filters->visible)
+	{
 		settings_each(filters, setting_changed_save);
+		lobby_browser.dirty = TRUE;
+		lobby_browser.ui_dirty = TRUE;
+	}
 	filters->visible = show;
 	browser_list_show(screen, !show);
 	if (show)
@@ -10954,6 +11985,8 @@ static boolean browser_shortcut(struct widget_instance *widget, char const *name
 
 		lobby_browser.order = order;
 		lobby_browser.reverse = text == decreasing;
+		lobby_browser.dirty = TRUE;
+		lobby_browser.ui_dirty = TRUE;
 		p2p_lobby_sort_text(lobby_browser.order, lobby_browser.reverse, text_order, sizeof(text_order));
 		config_write("network.browser_sort", text_order);
 		ui_play_audio_feedback_sound(SOUND_CURSOR);
@@ -10963,6 +11996,9 @@ static boolean browser_shortcut(struct widget_instance *widget, char const *name
 	{
 		p2p_lobby_refresh();
 		lobby_browser.begin_time = system_milliseconds();
+		lobby_browser.last_poll_time = 0;
+		lobby_browser.dirty = TRUE;
+		lobby_browser.ui_dirty = TRUE;
 		ui_play_audio_feedback_sound(SOUND_FORWARD);
 	}
 	else if (!strcmp(name, "port browser filters"))
@@ -11027,9 +12063,28 @@ static void filters_help(struct widget_instance *list)
 it is sorted by, the other way (network.browser_sort) */
 static boolean lobby_browser_sort_choose(struct widget_instance *header)
 {
+	boolean modern = screen_is_modern(screen_of(header));
 	char text[32];
 	short index;
 
+	if (modern)
+	{
+		for (index = 0; index < NUMBEROF(modern_sort_headers); index++)
+		{
+			if (strcmp(header->name, modern_sort_headers[index].name))
+				continue;
+			lobby_browser.reverse = modern_sort_headers[index].order == lobby_browser.order ? !lobby_browser.reverse : FALSE;
+			lobby_browser.order = modern_sort_headers[index].order;
+			lobby_browser.first = lobby_browser.chosen = 0;
+			lobby_browser.dirty = TRUE;
+			lobby_browser.ui_dirty = TRUE;
+			p2p_lobby_sort_text(lobby_browser.order, lobby_browser.reverse, text, sizeof(text));
+			config_write("network.browser_sort", text);
+			ui_play_audio_feedback_sound(SOUND_CURSOR);
+			return TRUE;
+		}
+		return TRUE;
+	}
 	for (index = 0; index < NUMBEROF(sort_headers); index++)
 	{
 		if (strcmp(header->name, sort_headers[index].name))
@@ -11038,6 +12093,8 @@ static boolean lobby_browser_sort_choose(struct widget_instance *header)
 			return TRUE;
 		lobby_browser.reverse = sort_headers[index].order == lobby_browser.order ? !lobby_browser.reverse : FALSE;
 		lobby_browser.order = sort_headers[index].order;
+		lobby_browser.dirty = TRUE;
+		lobby_browser.ui_dirty = TRUE;
 		p2p_lobby_sort_text(lobby_browser.order, lobby_browser.reverse, text, sizeof(text));
 		config_write("network.browser_sort", text);
 		ui_play_audio_feedback_sound(SOUND_CURSOR);
@@ -11149,6 +12206,572 @@ static boolean browser_refreshing(void)
 	return FALSE;
 }
 
+/* ---------- modern server browser navigation and display */
+
+/* A host broadcasts at most once per 250 ms and echoes just one searcher's
+nonce. A search from a temporary port also gets its own reply on older hosts. */
+static struct advertised_game *lobby_browser_joined_game_modern(void)
+{
+	struct network_game_client *client = global_network_game_client_get();
+	struct advertised_game *games;
+	unsigned long address, now;
+	short index;
+
+	if (!client || !p2p_joined_listed_host() || !p2p_peer_address(lobby_browser.identifier, &address))
+		return NULL;
+	/* The tunnel returns a socket address. The game's transport uses host order. */
+	address = SWAP4(address);
+	now = system_milliseconds();
+	if (lobby_browser.search_address != address &&
+		(!lobby_browser.search_attempt || now - lobby_browser.search_attempt >= 1000))
+	{
+		lobby_browser.search_attempt = now;
+		lobby_browser.search_address = network_game_client_direct_start(address) ? address : 0;
+	}
+	if (lobby_browser.search_address == address)
+		network_game_client_direct_poll(client);
+
+	/* Both reply paths populate the same list. Ignore earlier searches and
+	advertisements from another connection, even if the identifier matches. */
+	games = network_game_client_get_available_games(client);
+	for (index = 0; games && index < MAXIMUM_ADVERTISED_GAMES; index++)
+	{
+		if (network_game_client_advertised_game_is_valid(&games[index]) &&
+			(long)(games[index].update_time - lobby_browser.join_time) >= 0 &&
+			network_game_client_advertised_game_address(index) == address &&
+			!memcmp(games[index].xnaddr + 2, lobby_browser.identifier, sizeof(lobby_browser.identifier)))
+		{
+			return &games[index];
+		}
+	}
+	return NULL;
+}
+
+static void browser_choose(struct widget_instance *list, short index, boolean focus)
+{
+	short row;
+
+	if (index < 0 || index >= lobby_browser.count)
+		return;
+	lobby_browser.chosen = index;
+	row = index % BROWSER_ROWS;
+	lobby_browser.first = index - row;
+	if (focus)
+		lobby_browser_focus_row(list, row);
+}
+
+static void browser_favourite(struct widget_instance *widget)
+{
+	short row = browser_row_index(widget);
+	short index = lobby_browser.first + row;
+	struct p2p_listing const *game;
+	char saved[4097];
+	short error = NONE;
+
+	if (row < 0 || row >= BROWSER_ROWS || index >= lobby_browser.count || lobby_browser.joining)
+		return;
+	game = &lobby_browser.games[index];
+	if (!p2p_listing_toggle_favourite(game, browser_favourites(), saved, sizeof(saved)))
+		error = _browser_word_favourites_full;
+	else if (game->local)
+		snprintf(lobby_browser.local_favourites, sizeof(lobby_browser.local_favourites), "%s", saved);
+	else if (!config_write("network.browser_favourites", saved))
+		error = _browser_word_favourites_failed;
+	if (error != NONE)
+	{
+		csmemcpy(lobby_browser.failed_name, game->name, sizeof(lobby_browser.failed_name));
+		lobby_browser.failed_time = system_milliseconds();
+		lobby_browser.failed_word = error;
+		ui_play_audio_feedback_sound(SOUND_ERROR);
+		return;
+	}
+	lobby_browser.failed_time = 0;
+	lobby_browser.dirty = TRUE;
+	lobby_browser.ui_dirty = TRUE;
+	csmemcpy(lobby_browser.changed_favourite, game->favourite_id, sizeof(game->favourite_id));
+	ui_play_audio_feedback_sound(SOUND_CURSOR);
+}
+
+boolean pc_menu_browser_star_click(struct widget_instance *widget, short x)
+{
+	short left = lobby_browser.view.margin;
+	struct widget_instance *screen;
+
+	if (!widget)
+		return FALSE;
+	screen = screen_of(widget);
+	if (!screen_is_modern(screen))
+		return FALSE;
+	if (x < left || x >= left + BROWSER_STAR_WIDTH ||
+		!widget->name || browser_row_index(widget) == NONE || !pc_menu_tag(widget->definition_tag_index) ||
+		!widget->parent || !widget->parent->name || strcmp(widget->parent->name, "join_game_items_list"))
+	{
+		return FALSE;
+	}
+	browser_favourite(widget);
+	return TRUE;
+}
+
+static boolean browser_page(struct widget_instance *widget, struct event_record *event)
+{
+	boolean row = browser_row_index(widget) != NONE;
+	struct widget_instance *list = row ? widget->parent : widget->parent->parent;
+	short direction = strstr(widget->name, "_prev") ? -1 : 1;
+
+	if (row)
+	{
+		if (event->type == 1)
+			direction = event->data.stick.x < 0 ? -1 : 1;
+		else
+			direction = event->data.button.index == _gamepad_binary_button_dpad_left ? -1 : 1;
+	}
+	if (!strncmp(widget->name, "browser_source_", 15))
+	{
+		short count = NUMBEROF(browser_sources);
+
+		do
+		{
+			lobby_browser.source = (lobby_browser.source + count + direction) % count;
+		} while (multiplayer.mode != _multiplayer_mode_server_browser &&
+			(lobby_browser.source == P2P_LOBBY_SOURCE_BOTS || lobby_browser.source == P2P_LOBBY_SOURCE_HUMANS));
+		if (multiplayer.mode == _multiplayer_mode_server_browser)
+			config_write("network.browser_source", browser_sources[lobby_browser.source].setting);
+		lobby_browser.first = lobby_browser.chosen = 0;
+		lobby_browser.dirty = TRUE;
+		lobby_browser.ui_dirty = TRUE;
+	}
+	else
+	{
+		short first = lobby_browser.first + direction * BROWSER_ROWS;
+
+		if (first < 0 || first >= lobby_browser.count)
+			return TRUE;
+		browser_choose(list, first, row);
+		lobby_browser.ui_dirty = TRUE;
+	}
+	ui_play_audio_feedback_sound(SOUND_CURSOR);
+	return TRUE;
+}
+
+void pc_menu_widget_set_size(long tag, short width, short height);
+
+static void browser_layout(struct widget_instance *list, struct browser_view *view)
+{
+	struct widget_instance *bar, *button;
+	short margin = 22 - (short)PIN((halo_screen_ui_offset_current() - 64) * 33 / 42, 0, 33);
+	short width = 640 - 2 * margin;
+	short i;
+
+	view->margin = margin;
+	view->header_focus = view->nav_focus = view->sorted = NONE;
+	view->ascending = (lobby_browser.order == P2P_LOBBY_SORT_NAME || lobby_browser.order == P2P_LOBBY_SORT_MAP ||
+		lobby_browser.order == P2P_LOBBY_SORT_TYPE || lobby_browser.order == P2P_LOBBY_SORT_PING) != lobby_browser.reverse;
+	bar = named(list, "join_game_header", 0);
+	for (i = 0, button = bar ? bar->child : NULL; button && i < NUMBEROF(modern_sort_headers); button = button->next, i++)
+	{
+		short left = menu_browser_edge(i, margin);
+
+		button->horizontal_offset = left;
+		pc_menu_widget_set_size(button->definition_tag_index, menu_browser_edge(i + 1, margin) - left, 27);
+		if (modern_sort_headers[i].order == lobby_browser.order)
+			view->sorted = i;
+		if (list->focused_child == bar && bar->focused_child == button)
+			view->header_focus = i;
+	}
+	bar = named(list, "browser_navigation", 0);
+	for (i = 0, button = bar ? bar->child : NULL; button; button = button->next, i++)
+	{
+		short x = i < 2 ? margin + 20 + i * 124 : 640 - margin - 104 + (i - 2) * 84;
+
+		button->horizontal_offset = i == 1 ? margin + 36 : x - 16;
+		if (i == 1)
+			pc_menu_widget_set_size(button->definition_tag_index, 124, 28);
+		if (list->focused_child == bar && bar->focused_child == button)
+			view->nav_focus = i;
+	}
+	bar = named(list, "join_game_button_bar", 0);
+	/* Refresh and the connection button share the first position. */
+	for (i = 0, button = bar ? bar->child : NULL; button; button = button->next, i++)
+		button->horizontal_offset = i < 2 ? margin : 640 - margin - 128 - (4 - i) * 136;
+	for (button = list->child; button; button = button->next)
+	{
+		i = browser_row_index(button);
+		if (i == NONE)
+			continue;
+		button->horizontal_offset = margin;
+		pc_menu_widget_set_size(button->definition_tag_index, width, menu_browser_row_top(i + 1) - menu_browser_row_top(i));
+		button->visible = lobby_browser.first + i < lobby_browser.count;
+	}
+}
+
+/* The two local lists share discovery. A game reached through a tunnel
+belongs to Direct Link. Keep the full level for the preview and filters,
+and sort by the same map title the player sees. */
+static short browser_local_games(struct p2p_listing *list)
+{
+	void *client = global_network_game_client_get();
+	struct advertised_game *games = client ? network_game_client_get_available_games(client) : NULL;
+	boolean direct = multiplayer.mode == _multiplayer_mode_direct_link;
+	short index, count = 0;
+
+	for (index = 0; games && index < MAXIMUM_ADVERTISED_GAMES; index++)
+	{
+		struct advertised_game *game = &games[index];
+		struct p2p_listing *listing = &list[count];
+		struct p2p_local_game *local = &lobby_browser.local[index];
+		byte const *id = game->xnaddr + 2;
+		wchar_t title[ROW_TEXT_LENGTH];
+
+		if (!network_lobby_listing(index, local, listing) || game_from_peer(game) != direct ||
+			(!direct && (listing->kind & ~0x80) == 0x46))
+		{
+			continue;
+		}
+		csmemcpy(local->key_id, game->key_id, sizeof(local->key_id));
+		csmemcpy(listing->identifier, id, sizeof(listing->identifier));
+		snprintf(listing->favourite_id, sizeof(listing->favourite_id), "%02x%02x%02x%02x%02x%02x",
+			id[0], id[1], id[2], id[3], id[4], id[5]);
+		wide_to_text(local->name, listing->name, sizeof(listing->name));
+		map_display_name(local->level, title);
+		wide_to_text(title, listing->map, sizeof(listing->map));
+		listing->ping = direct ? (short)p2p_peer_ping(id) : NONE;
+		count++;
+	}
+	return count;
+}
+
+static void browser_population(struct browser_view *view, struct p2p_listing const *games, short count)
+{
+	short i;
+
+	view->count = count;
+	view->players = view->bots = 0;
+	view->games_reporting_bots = 0;
+	for (i = 0; i < count; i++)
+	{
+		view->players += games[i].player_count;
+		if (games[i].bot_count < 0)
+			continue;
+		view->games_reporting_bots++;
+		view->bots += games[i].bot_count;
+	}
+}
+
+static struct browser_map_hint *browser_find_hint(byte const *key)
+{
+	short i;
+
+	for (i = 0; i < NUMBEROF(lobby_browser.hints); i++)
+	{
+		struct browser_map_hint *hint = &lobby_browser.hints[i];
+
+		if (hint->format && !memcmp(hint->key, key, sizeof(hint->key)))
+			return hint;
+	}
+	return NULL;
+}
+
+/* A host can rotate while the invite connects. Older hosts list the
+scenario's leaf or the first 32 characters of an MCC title in ASCII. */
+static boolean browser_map_matches(char const *map, char const *level)
+{
+	wchar_t const *title;
+	short i;
+
+	if (!map[0] || !level[0])
+		return FALSE;
+	if (!strcmp(map, scenario_name(level)))
+		return TRUE;
+	if (!mcc_level_name(level))
+		return FALSE;
+	title = mcc_server_map_title(level);
+	if (!title)
+		return FALSE;
+	for (i = 0; i < P2P_LISTING_MAP_SIZE && title[i]; i++)
+	{
+		if (map[i] != player_name_character_ascii(title[i]))
+			return FALSE;
+	}
+	return !map[i];
+}
+
+static void browser_remember_map(char const *level, unsigned long now)
+{
+	struct browser_map_hint *selected = &lobby_browser.selected_map;
+	struct browser_map_hint *hint;
+
+	hint = browser_find_hint(selected->key);
+	if (!browser_map_matches(selected->map, level))
+	{
+		if (hint)
+			hint->format = P2P_MAP_UNKNOWN;
+		return;
+	}
+	if (!hint)
+	{
+		hint = &lobby_browser.hints[lobby_browser.next_hint++];
+		if (lobby_browser.next_hint == NUMBEROF(lobby_browser.hints))
+			lobby_browser.next_hint = 0;
+	}
+	*hint = *selected;
+	hint->format = (byte)network_lobby_map_format(level);
+	hint->learned = now;
+}
+
+/* Only the glyph uses a remembered format. It says nothing about which
+local file to load or whether the player has the map. */
+static byte browser_map_format(struct p2p_listing const *game, unsigned long now)
+{
+	struct browser_map_hint *hint;
+
+	if (game->local)
+		return game->map_format;
+	hint = browser_find_hint(game->key_hash);
+	if (hint)
+	{
+		if (!game->map_format && !strcmp(hint->map, game->map) && now - hint->learned < BROWSER_MAP_HINT_LIFETIME)
+			return hint->format;
+		hint->format = P2P_MAP_UNKNOWN;
+	}
+	return game->map_format;
+}
+
+static void browser_show_row(struct browser_row *row, struct p2p_listing const *game, unsigned long now)
+{
+	if (game->local)
+		ustrncpy(row->name, game->local->name, NUMBEROF(row->name) - 1);
+	else
+		text_to_wide(game->name, row->name, NUMBEROF(row->name));
+	row->map_format = browser_map_format(game, now);
+	if (game->local)
+		map_display_name(game->local->level, row->map);
+	else if (game->map_format == P2P_MAP_CE || game->map_format == P2P_MAP_MCC)
+		text_to_wide(game->map, row->map, NUMBEROF(row->map));
+	else
+		map_display_name(game->map, row->map);
+	row->mode = game_kind_name(game->engine_type, game->kind, TRUE);
+	row->players = game->player_count;
+	row->maximum = game->maximum_player_count;
+	row->bots = (short)game->bot_count;
+	row->locked = game->locked;
+	row->dedicated = game->dedicated;
+	row->favourite = game->favourite;
+	row->grey = !HALO_PORT_NETWORK_VERSION_PLAYS(game->network_version, FALSE);
+	row->marked = TRUE;
+	if (lobby_browser.joining && !memcmp(game->identifier, lobby_browser.identifier, 6))
+		browser_word(_browser_word_joining, row->ping, NUMBEROF(row->ping));
+	else if (row->grey)
+		browser_word(game->network_version > HALO_PORT_NETWORK_VERSION ? _browser_word_newer : _browser_word_older,
+			row->ping, NUMBEROF(row->ping));
+	else
+	{
+		row->marked = game->failed || (game->ping >= 90 && !browser_ping_dots(game));
+		if (!game->failed && !browser_ping_dots(game) && game->ping >= 0)
+			usnprintf(row->ping, NUMBEROF(row->ping) - 1, L"%d ms", game->ping);
+		else
+			browser_ping_text(game, now, row->ping, NUMBEROF(row->ping));
+	}
+}
+
+static void browser_details(struct browser_view *view, unsigned long now, int stage, boolean masters_down)
+{
+	short length = NUMBEROF(view->notice);
+	boolean internet = multiplayer.mode == _multiplayer_mode_server_browser;
+	wchar_t text[32];
+
+	view->notice[0] = view->reason[0] = 0;
+	if (lobby_browser.joining)
+	{
+		short word = stage == P2P_JOIN_CONNECTED ? _browser_word_connected :
+			stage == P2P_JOIN_ANSWERED ? _browser_word_answered : _browser_word_asking;
+
+		text_to_wide(lobby_browser.name, view->notice, length);
+		browser_word(word, view->reason, length);
+		usnprintf(text, NUMBEROF(text), L" %lu s", (now - lobby_browser.join_time) / 1000);
+		text_append(view->reason, length, text);
+	}
+	else if (lobby_browser.failed_time && now - lobby_browser.failed_time < LOBBY_BROWSER_FAILED_TIME)
+	{
+		text_to_wide(lobby_browser.failed_name, view->notice, length);
+		browser_word(lobby_browser.failed_word, view->reason, length);
+	}
+	else if (!internet && view->selected == NONE)
+	{
+		if (lobby_browser.source == P2P_LOBBY_SOURCE_FAVOURITES)
+			browser_word(_browser_word_no_favourites, view->notice, length);
+		else if (lobby_browser.found)
+			browser_word(_browser_word_none_match, view->notice, length);
+		else
+			ustrncpy(view->notice, multiplayer.mode == _multiplayer_mode_direct_link ?
+				L"Copy an invite link and PASTE LINK, or accept a Discord invite" :
+				L"Looking for games on your LAN...", length - 1);
+	}
+	else if (internet && !config_boolean("network.online"))
+		browser_word(_browser_word_online_off, view->notice, length);
+	else if (internet && !config_boolean("network.public_lobby"))
+		browser_word(_browser_word_lobby_off, view->notice, length);
+	else if (internet && now - lobby_browser.begin_time < LOBBY_BROWSER_REFRESH_TIME && browser_refreshing())
+		browser_word(_browser_word_refreshing, view->notice, length);
+	else if (view->selected == NONE)
+	{
+		int newer = lobby_browser.cached_hidden_newer;
+
+		if (now - lobby_browser.begin_time < LOBBY_BROWSER_LOOK_TIME)
+			browser_word(_browser_word_looking, view->notice, length);
+		else if (lobby_browser.source == P2P_LOBBY_SOURCE_FAVOURITES)
+			browser_word(_browser_word_no_favourites, view->notice, length);
+		else if (newer)
+		{
+			browser_word(_browser_word_newer_games, view->notice, length);
+			usnprintf(text, NUMBEROF(text), L" %d", newer);
+			text_append(view->notice, length, text);
+		}
+		else
+			browser_word(lobby_browser.found ? _browser_word_none_match : _browser_word_none_found, view->notice, length);
+		if (masters_down)
+			browser_word(_browser_word_masters_down, view->reason, length);
+	}
+	else
+	{
+		struct p2p_listing const *game = &lobby_browser.games[lobby_browser.chosen];
+
+		if (masters_down)
+			browser_word(_browser_word_masters_down, view->reason, length);
+		view->map = game->local ? game->local->level : browser_map_level(game->map, game->map_format);
+		view->mode = !game->engine_type ? L"CO-OP CAMPAIGN" :
+			game->engine_type == 1 && !game->kind ? L"CAPTURE THE FLAG" :
+			game->engine_type == 2 && !game->kind && game->has_teams ? L"TEAM SLAYER" :
+			game_kind_name(game->engine_type, game->kind, FALSE);
+		view->status = p2p_listing_full(game) ? L"Game full" :
+			!game->open ? L"Closed" : game->locked ? L"Password required" :
+			game->in_progress ? L"Game in progress" : L"Waiting for players";
+	}
+}
+
+static void lobby_browser_modern_update(struct widget_instance *list)
+{
+	struct browser_view *view = &lobby_browser.view;
+	struct widget_instance *screen = screen_of(list);
+	short focused = browser_row_index(list->focused_child);
+	unsigned long now = system_milliseconds();
+	struct p2p_lobby_choices choices;
+	int join_stage = P2P_JOIN_NONE;
+	int masters, masters_answered, masters_asked;
+	boolean internet = multiplayer.mode == _multiplayer_mode_server_browser;
+	int policy = internet ? master_list_policy() : 0;
+	unsigned long lobby_gen = internet ? p2p_lobby_generation() : 0;
+	boolean should_poll;
+	boolean masters_down;
+	short index;
+
+	should_poll = !internet || lobby_browser.dirty || !lobby_browser.last_poll_time ||
+		(lobby_gen != lobby_browser.last_lobby_gen &&
+			(now - lobby_browser.last_poll_time >= 150 || lobby_browser.count == 0)) ||
+		(now - lobby_browser.last_poll_time >= 500);
+	if (should_poll)
+	{
+		if (internet)
+			lobby_browser.found = lobby_browser_valid_games(lobby_browser.games,
+				(short)p2p_lobby_games(lobby_browser.games, LOBBY_BROWSER_GAMES), policy);
+		else
+			lobby_browser.found = browser_local_games(lobby_browser.games);
+		lobby_browser_choices(&choices, lobby_browser.source, browser_favourites());
+		lobby_browser.count = (short)p2p_lobby_filter(lobby_browser.games, lobby_browser.found, &choices,
+			lobby_browser_map_state);
+		p2p_lobby_sort(lobby_browser.games, lobby_browser.count, lobby_browser.order, lobby_browser.reverse);
+		if (internet)
+		{
+			p2p_lobby_shown(lobby_browser.games, lobby_browser.count);
+			lobby_browser.cached_hidden = p2p_lobby_hidden_games(&lobby_browser.cached_hidden_newer,
+				&lobby_browser.cached_hidden_clock);
+			lobby_browser.last_poll_time = now ? now : 1;
+			lobby_browser.last_lobby_gen = lobby_gen;
+			lobby_browser.dirty = FALSE;
+		}
+		lobby_browser.ui_dirty = TRUE;
+	}
+	if (!lobby_browser.count)
+		lobby_browser.chosen = lobby_browser.first = 0;
+	else if (!lobby_browser.shown)
+	{
+		lobby_browser.shown = TRUE;
+		browser_choose(list, 0, TRUE);
+	}
+	else if (lobby_browser.chosen >= lobby_browser.count || lobby_browser.first + focused >= lobby_browser.count)
+		browser_choose(list, lobby_browser.count - 1, focused != NONE);
+	else if (focused != NONE && !ui_widget_port_hover_focused())
+		lobby_browser.chosen = (short)(lobby_browser.first + focused);
+	if (lobby_browser.changed_favourite[0])
+	{
+		for (index = 0; index < lobby_browser.count; index++)
+		{
+			if (!strcmp(lobby_browser.games[index].favourite_id, lobby_browser.changed_favourite))
+			{
+				browser_choose(list, index, TRUE);
+				break;
+			}
+		}
+		lobby_browser.changed_favourite[0] = 0;
+	}
+	browser_layout(list, view);
+	browser_population(view, lobby_browser.games, lobby_browser.count);
+	view->first = lobby_browser.first;
+	view->selected = browser_chosen_row(TRUE);
+	view->focused = browser_row_index(list->focused_child);
+	view->hovered = ui_widget_port_hover_focused() ? focused : NONE;
+	view->source = browser_sources[lobby_browser.source].label;
+	for (index = 0; index < BROWSER_ROWS && view->first + index < view->count; index++)
+		browser_show_row(&view->rows[index], &lobby_browser.games[view->first + index], now);
+	browser_modern_focus(list);
+	if (!internet)
+	{
+		browser_details(view, now, P2P_JOIN_NONE, FALSE);
+		return;
+	}
+	if (lobby_browser.joining)
+	{
+		char reason[16];
+
+		p2p_join_progress(&join_stage, reason, sizeof(reason));
+		if (now - lobby_browser.join_time > LOBBY_BROWSER_JOIN_TIMEOUT || join_stage == P2P_JOIN_FAILED)
+		{
+			short word = join_stage == P2P_JOIN_FAILED ? join_failure_word(reason) : NONE;
+
+			if (word == NONE)
+			{
+				word = (join_stage == P2P_JOIN_CONNECTED || join_stage == P2P_JOIN_ANSWERED) ?
+					(p2p_nat_strict() ? _browser_word_strict_nat : _browser_word_no_route) :
+					_browser_word_no_answer;
+			}
+			p2p_lobby_mark_failed(lobby_browser.identifier);
+			csmemcpy(lobby_browser.failed_name, lobby_browser.name, sizeof(lobby_browser.failed_name));
+			lobby_browser.failed_time = now ? now : 1;
+			lobby_browser.failed_word = word;
+			browser_stop_join();
+			forge_set_ocem_lobby_client(0);
+			platform_log("menus: server browser join failed after %lu ms (%s)", now - lobby_browser.join_time,
+				join_stage == P2P_JOIN_CONNECTED ? "connected, no matching game advertisement" :
+				join_stage == P2P_JOIN_FAILED ? reason : "host not reached");
+			ui_play_audio_feedback_sound(SOUND_ERROR);
+		}
+	}
+	if (!lobby_browser.error_shown && !config_boolean("network.online"))
+		lobby_browser_error(screen, _browser_word_error_online_off);
+	master_list_counts(&masters, &masters_answered, &masters_asked);
+	masters_down = policy != _master_listings_brokers && masters > 0 && masters_asked >= masters &&
+		!masters_answered;
+	if (!lobby_browser.error_shown && !lobby_browser.found && config_boolean("network.online") &&
+		config_boolean("network.public_lobby") && now - lobby_browser.begin_time > LOBBY_BROWSER_UNREACHABLE_TIME)
+	{
+		boolean brokers = policy != _master_listings_masters && p2p_lobby_brokers_reached();
+		boolean masters_reached = policy != _master_listings_brokers && masters > 0 && !masters_down;
+
+		if (!brokers && !masters_reached)
+			lobby_browser_error(screen, _browser_word_error_unreachable);
+	}
+	browser_details(view, now, join_stage, masters_down);
+}
+
 /* "gamespy screen update" for the server browser: the games shown, the
 rows (scrolled on at their ends), the line below them, the counts over the
 titles, the titles' arrows; a join going on; the error panel */
@@ -11163,25 +12786,45 @@ static void lobby_browser_update(struct widget_instance *list)
 	struct p2p_lobby_choices choices;
 	int join_stage = P2P_JOIN_NONE;
 	int masters, masters_answered, masters_asked;
+	short source = lobby_browser_source(list);
+	unsigned long lobby_gen = p2p_lobby_generation();
+	boolean should_poll;
 	boolean masters_down;
+	boolean failed_active, refreshing_active, looking_active;
+	unsigned long dots_phase, join_seconds;
 	short chosen;
 
-	lobby_browser.found = lobby_browser_valid_games(lobby_browser.games,
-		(short)p2p_lobby_games(lobby_browser.games, LOBBY_BROWSER_GAMES));
-	lobby_browser_choices(&choices, lobby_browser_source(list));
-	lobby_browser.count = (short)p2p_lobby_filter(lobby_browser.games, lobby_browser.found, &choices,
-		lobby_browser_map_state);
-	p2p_lobby_sort(lobby_browser.games, lobby_browser.count, lobby_browser.order, lobby_browser.reverse);
-	p2p_lobby_shown(lobby_browser.games, lobby_browser.count);
+	should_poll = lobby_browser.dirty || !lobby_browser.last_poll_time ||
+		(lobby_gen != lobby_browser.last_lobby_gen &&
+			(now - lobby_browser.last_poll_time >= 150 || lobby_browser.count == 0)) ||
+		(now - lobby_browser.last_poll_time >= 500);
+	if (should_poll)
+	{
+		lobby_browser.found = lobby_browser_valid_games(lobby_browser.games,
+			(short)p2p_lobby_games(lobby_browser.games, LOBBY_BROWSER_GAMES), master_list_policy());
+		lobby_browser_choices(&choices, source, config_string("network.browser_favourites"));
+		lobby_browser.count = (short)p2p_lobby_filter(lobby_browser.games, lobby_browser.found, &choices,
+			lobby_browser_map_state);
+		p2p_lobby_sort(lobby_browser.games, lobby_browser.count, lobby_browser.order, lobby_browser.reverse);
+		p2p_lobby_shown(lobby_browser.games, lobby_browser.count);
+		lobby_browser.cached_hidden = p2p_lobby_hidden_games(&lobby_browser.cached_hidden_newer,
+			&lobby_browser.cached_hidden_clock);
+		lobby_browser.last_poll_time = now ? now : 1;
+		lobby_browser.last_lobby_gen = lobby_gen;
+		lobby_browser.dirty = FALSE;
+		lobby_browser.ui_dirty = TRUE;
+	}
 	if (focused == BROWSER_ROWS - 1 && lobby_browser.first + BROWSER_ROWS < lobby_browser.count && list_scrolls_at_end())
 	{
 		lobby_browser.first++;
 		lobby_browser_focus_row(list, --focused);
+		lobby_browser.ui_dirty = TRUE;
 	}
 	else if (focused == 0 && lobby_browser.first > 0 && list_scrolls_at_end())
 	{
 		lobby_browser.first--;
 		lobby_browser_focus_row(list, ++focused);
+		lobby_browser.ui_dirty = TRUE;
 	}
 	lobby_browser.first = (short)PIN(lobby_browser.first, 0, MAX(0, lobby_browser.count - BROWSER_ROWS));
 	/* (the first game found takes the focus from the buttons, which had it
@@ -11191,6 +12834,7 @@ static void lobby_browser_update(struct widget_instance *list)
 		struct widget_instance *first_row = named(list, "server_item_1", 0);
 
 		lobby_browser.shown = TRUE;
+		lobby_browser.ui_dirty = TRUE;
 		if (first_row)
 		{
 			first_row->visible = TRUE;
@@ -11202,6 +12846,137 @@ static void lobby_browser_update(struct widget_instance *list)
 	if (focused != NONE && !ui_widget_port_hover_focused())
 		lobby_browser.chosen = (short)(lobby_browser.first + focused);
 	chosen = lobby_browser.chosen;
+	/* joining: once the host is reached, its game joined (by an A press, on
+	its row); given up after a while, or once p2p says it failed */
+	if (lobby_browser.ready && now - lobby_browser.ready_time > 3000 &&
+		now - lobby_browser.join_time <= LOBBY_BROWSER_JOIN_TIMEOUT)
+	{
+		lobby_browser.ready_time = now;
+		ui_widget_port_post_button(lobby_browser.controller, BUTTON_A);
+	}
+	if (lobby_browser.joining)
+	{
+		char reason[16];
+
+		p2p_join_progress(&join_stage, reason, sizeof(reason));
+		if (lobby_browser.ready)
+		{
+			/* (its press posted: waiting for it, or for the timeout) */
+			if (now - lobby_browser.join_time > LOBBY_BROWSER_JOIN_TIMEOUT)
+			{
+				lobby_browser.joining = lobby_browser.ready = FALSE;
+				lobby_browser.ui_dirty = TRUE;
+				forge_set_ocem_lobby_client(0);
+			}
+		}
+		else if (lobby_browser_joined_game())
+		{
+			short index;
+
+			lobby_browser.ready = TRUE;
+			lobby_browser.refusal_watched = TRUE;
+			lobby_browser.ui_dirty = TRUE;
+			for (index = 0; index < lobby_browser.count; index++)
+			{
+				if (!memcmp(lobby_browser.games[index].identifier, lobby_browser.identifier, 6) &&
+					index >= lobby_browser.first && index < lobby_browser.first + BROWSER_ROWS)
+				{
+					lobby_browser_focus_row(list, (short)(index - lobby_browser.first));
+				}
+			}
+			lobby_browser.ready_time = now;
+			ui_widget_port_post_button(lobby_browser.controller, BUTTON_A);
+		}
+		else if (now - lobby_browser.join_time > LOBBY_BROWSER_JOIN_TIMEOUT || join_stage == P2P_JOIN_FAILED)
+		{
+			/* (why: p2p's word, else the stage it got to. A strict NAT is
+			what stops a host that answered: the router's UPnP, or a
+			forwarded network.tunnel_port, lets it through) */
+			short word = join_stage == P2P_JOIN_FAILED ? join_failure_word(reason) : NONE;
+
+			if (word == NONE)
+				word = join_stage == P2P_JOIN_ANSWERED ? _browser_word_no_route : _browser_word_no_answer;
+			if (word == _browser_word_no_route && p2p_nat_strict())
+				word = _browser_word_strict_nat;
+			p2p_lobby_mark_failed(lobby_browser.identifier);
+			csmemcpy(lobby_browser.failed_name, lobby_browser.name, sizeof(lobby_browser.failed_name));
+			lobby_browser.failed_time = now ? now : 1;
+			lobby_browser.failed_word = word;
+			lobby_browser.joining = FALSE;
+			lobby_browser.dirty = TRUE;
+			lobby_browser.ui_dirty = TRUE;
+			forge_set_ocem_lobby_client(0);
+			platform_log("menus: could not reach the server browser's game %s", lobby_browser.name);
+			ui_play_audio_feedback_sound(SOUND_ERROR);
+		}
+	}
+	/* the master servers: none answered while the brokers do is told on the
+	line; nothing answering at all, and internet play off, on the panel */
+	if (!lobby_browser.error_shown && !config_boolean("network.online"))
+		lobby_browser_error(screen, _browser_word_error_online_off);
+	master_list_counts(&masters, &masters_answered, &masters_asked);
+	masters_down = master_list_policy() != _master_listings_brokers && masters > 0 && masters_asked >= masters &&
+		!masters_answered;
+	if (!lobby_browser.error_shown && !lobby_browser.found && config_boolean("network.online") &&
+		config_boolean("network.public_lobby") && now - lobby_browser.begin_time > LOBBY_BROWSER_UNREACHABLE_TIME)
+	{
+		boolean brokers = master_list_policy() != _master_listings_masters && p2p_lobby_brokers_reached();
+		boolean masters_reached = master_list_policy() != _master_listings_brokers && masters > 0 && !masters_down;
+
+		if (!brokers && !masters_reached)
+			lobby_browser_error(screen, _browser_word_error_unreachable);
+	}
+	failed_active = lobby_browser.failed_time && now - lobby_browser.failed_time < LOBBY_BROWSER_FAILED_TIME;
+	refreshing_active = now - lobby_browser.begin_time < LOBBY_BROWSER_REFRESH_TIME && browser_refreshing();
+	looking_active = now - lobby_browser.begin_time < LOBBY_BROWSER_LOOK_TIME;
+	{
+		boolean any_visible_probing = FALSE;
+		short ri;
+
+		for (ri = 0; ri < BROWSER_ROWS && lobby_browser.first + ri < lobby_browser.count; ri++)
+		{
+			if (browser_ping_dots(&lobby_browser.games[lobby_browser.first + ri]))
+			{
+				any_visible_probing = TRUE;
+				break;
+			}
+		}
+		dots_phase = any_visible_probing ? (now / 300) : 0;
+	}
+	join_seconds = lobby_browser.joining ? (now - lobby_browser.join_time) / 1000 : 0;
+	if (lobby_browser.ui_dirty ||
+		lobby_browser.last_ui_first != lobby_browser.first ||
+		lobby_browser.last_ui_chosen != chosen ||
+		lobby_browser.last_ui_count != lobby_browser.count ||
+		lobby_browser.last_ui_source != source ||
+		lobby_browser.last_ui_order != lobby_browser.order ||
+		lobby_browser.last_ui_reverse != lobby_browser.reverse ||
+		lobby_browser.last_ui_joining != lobby_browser.joining ||
+		lobby_browser.last_ui_ready != lobby_browser.ready ||
+		lobby_browser.last_ui_masters_down != masters_down ||
+		lobby_browser.last_ui_failed != failed_active ||
+		lobby_browser.last_ui_refreshing != refreshing_active ||
+		lobby_browser.last_ui_looking != looking_active ||
+		lobby_browser.last_ui_dots_phase != dots_phase ||
+		lobby_browser.last_ui_join_seconds != join_seconds ||
+		lobby_browser.last_ui_join_stage != join_stage)
+	{
+		lobby_browser.ui_dirty = FALSE;
+		lobby_browser.last_ui_first = lobby_browser.first;
+		lobby_browser.last_ui_chosen = chosen;
+		lobby_browser.last_ui_count = lobby_browser.count;
+		lobby_browser.last_ui_source = source;
+		lobby_browser.last_ui_order = lobby_browser.order;
+		lobby_browser.last_ui_reverse = lobby_browser.reverse;
+		lobby_browser.last_ui_joining = lobby_browser.joining;
+		lobby_browser.last_ui_ready = lobby_browser.ready;
+		lobby_browser.last_ui_masters_down = masters_down;
+		lobby_browser.last_ui_failed = failed_active;
+		lobby_browser.last_ui_refreshing = refreshing_active;
+		lobby_browser.last_ui_looking = looking_active;
+		lobby_browser.last_ui_dots_phase = dots_phase;
+		lobby_browser.last_ui_join_seconds = join_seconds;
+		lobby_browser.last_ui_join_stage = join_stage;
 	for (row = list->child; row; row = row->next)
 	{
 		short index = browser_row_index(row);
@@ -11260,95 +13035,20 @@ static void lobby_browser_update(struct widget_instance *list)
 		}
 		visible_set(named(row, "server_item_classic", 0), FALSE);
 	}
-	/* joining: once the host is reached, its game joined (by an A press, on
-	its row); given up after a while, or once p2p says it failed */
-	if (lobby_browser.ready && now - lobby_browser.ready_time > 3000 &&
-		now - lobby_browser.join_time <= LOBBY_BROWSER_JOIN_TIMEOUT)
-	{
-		lobby_browser.ready_time = now;
-		ui_widget_port_post_button(lobby_browser.controller, BUTTON_A);
-	}
-	if (lobby_browser.joining)
-	{
-		char reason[16];
-
-		p2p_join_progress(&join_stage, reason, sizeof(reason));
-		if (lobby_browser.ready)
-		{
-			/* (its press posted: waiting for it, or for the timeout) */
-			if (now - lobby_browser.join_time > LOBBY_BROWSER_JOIN_TIMEOUT)
-			{
-				lobby_browser.joining = lobby_browser.ready = FALSE;
-				forge_set_ocem_lobby_client(0);
-			}
-		}
-		else if (lobby_browser_joined_game())
-		{
-			short index;
-
-			lobby_browser.ready = TRUE;
-			lobby_browser.refusal_watched = TRUE;
-			for (index = 0; index < lobby_browser.count; index++)
-			{
-				if (!memcmp(lobby_browser.games[index].identifier, lobby_browser.identifier, 6) &&
-					index >= lobby_browser.first && index < lobby_browser.first + BROWSER_ROWS)
-				{
-					lobby_browser_focus_row(list, (short)(index - lobby_browser.first));
-				}
-			}
-			lobby_browser.ready_time = now;
-			ui_widget_port_post_button(lobby_browser.controller, BUTTON_A);
-		}
-		else if (now - lobby_browser.join_time > LOBBY_BROWSER_JOIN_TIMEOUT || join_stage == P2P_JOIN_FAILED)
-		{
-			/* (why: p2p's word, else the stage it got to. A strict NAT is
-			what stops a host that answered: the router's UPnP, or a
-			forwarded network.tunnel_port, lets it through) */
-			short word = join_stage == P2P_JOIN_FAILED ? join_failure_word(reason) : NONE;
-
-			if (word == NONE)
-				word = join_stage == P2P_JOIN_ANSWERED ? _browser_word_no_route : _browser_word_no_answer;
-			if (word == _browser_word_no_route && p2p_nat_strict())
-				word = _browser_word_strict_nat;
-			p2p_lobby_mark_failed(lobby_browser.identifier);
-			csmemcpy(lobby_browser.failed_name, lobby_browser.name, sizeof(lobby_browser.failed_name));
-			lobby_browser.failed_time = now ? now : 1;
-			lobby_browser.failed_word = word;
-			lobby_browser.joining = FALSE;
-			forge_set_ocem_lobby_client(0);
-			platform_log("menus: could not reach the server browser's game %s", lobby_browser.name);
-			ui_play_audio_feedback_sound(SOUND_ERROR);
-		}
-	}
-	/* the master servers: none answered while the brokers do is told on the
-	line; nothing answering at all, and internet play off, on the panel */
-	if (!lobby_browser.error_shown && !config_boolean("network.online"))
-		lobby_browser_error(screen, _browser_word_error_online_off);
-	master_list_counts(&masters, &masters_answered, &masters_asked);
-	masters_down = master_list_policy() != _master_listings_brokers && masters > 0 && masters_asked >= masters &&
-		!masters_answered;
-	if (!lobby_browser.error_shown && !lobby_browser.found && config_boolean("network.online") &&
-		config_boolean("network.public_lobby") && now - lobby_browser.begin_time > LOBBY_BROWSER_UNREACHABLE_TIME)
-	{
-		boolean brokers = master_list_policy() != _master_listings_masters && p2p_lobby_brokers_reached();
-		boolean masters_reached = master_list_policy() != _master_listings_brokers && masters > 0 && !masters_down;
-
-		if (!brokers && !masters_reached)
-			lobby_browser_error(screen, _browser_word_error_unreachable);
-	}
 	/* the line below the rows: the chosen game's (or the list's state), and
 	where it was listed, or how its join goes */
 	{
 		wchar_t name[P2P_LISTING_NAME_SIZE + 1];
-		int newer, wrong_clock;
-		int hidden = p2p_lobby_hidden_games(&newer, &wrong_clock);
+		int newer = lobby_browser.cached_hidden_newer;
+		int wrong_clock = lobby_browser.cached_hidden_clock;
+		int hidden = lobby_browser.cached_hidden;
 
 		text[0] = rules[0] = 0;
 		if (!config_boolean("network.online"))
 			browser_word(_browser_word_online_off, text, NUMBEROF(text));
 		else if (!config_boolean("network.public_lobby"))
 			browser_word(_browser_word_lobby_off, text, NUMBEROF(text));
-		else if (now - lobby_browser.begin_time < LOBBY_BROWSER_REFRESH_TIME && browser_refreshing())
+		else if (refreshing_active)
 			browser_word(_browser_word_refreshing, text, NUMBEROF(text));
 		else if (!lobby_browser.count)
 		{
@@ -11356,8 +13056,7 @@ static void lobby_browser_update(struct widget_instance *list)
 			says why; the line below counts them) */
 			long offset;
 
-			p2p_lobby_hidden_games(&newer, &wrong_clock);
-			if (now - lobby_browser.begin_time < LOBBY_BROWSER_LOOK_TIME)
+			if (looking_active)
 				browser_word(_browser_word_looking, text, NUMBEROF(text));
 			else if (lobby_browser_clock_wrong(&offset))
 			{
@@ -11388,7 +13087,7 @@ static void lobby_browser_update(struct widget_instance *list)
 
 			text_to_wide(lobby_browser.name, name, NUMBEROF(name));
 			browser_word(word, rules, NUMBEROF(rules));
-			usnprintf(text, NUMBEROF(text) - 1, L" %lu s", (now - lobby_browser.join_time) / 1000);
+			usnprintf(text, NUMBEROF(text) - 1, L" %lu s", join_seconds);
 			text_append(rules, NUMBEROF(rules), text);
 			text_set_length(named(list, "ticker_rules_info", 0), rules, TICKER_TEXT_LENGTH);
 			/* (the game joined's own line, wherever the focus is) */
@@ -11409,7 +13108,7 @@ static void lobby_browser_update(struct widget_instance *list)
 		}
 		else
 		{
-			if (lobby_browser.failed_time && now - lobby_browser.failed_time < LOBBY_BROWSER_FAILED_TIME)
+			if (failed_active)
 			{
 				text_to_wide(lobby_browser.failed_name, text, NUMBEROF(text));
 				browser_word(lobby_browser.failed_word, rules, NUMBEROF(rules));
@@ -11479,8 +13178,9 @@ static void lobby_browser_update(struct widget_instance *list)
 		}
 		text_set(named(stats, "server_count_label", 0), text);
 	}
+	}
 	lobby_browser_sort_arrows(list);
-	browser_focus(list, browser_chosen_row());
+	browser_focus(list, browser_chosen_row(FALSE));
 }
 
 /* the game's host reached by its invite (joined, once it is reached:
@@ -11495,6 +13195,11 @@ static boolean lobby_browser_join(struct p2p_listing const *game, short controll
 	}
 	csmemcpy(lobby_browser.identifier, game->identifier, sizeof(lobby_browser.identifier));
 	csmemcpy(lobby_browser.name, game->name, sizeof(lobby_browser.name));
+	csmemcpy(lobby_browser.selected_map.key, game->key_hash, sizeof(game->key_hash));
+	csmemcpy(lobby_browser.selected_map.map, game->map, sizeof(game->map));
+	if (game->map_format)
+		lobby_browser.selected_map.map[0] = 0;
+	lobby_browser.search_attempt = 0;
 	lobby_browser.joining = TRUE;
 	lobby_browser.ready = FALSE;
 	lobby_browser.refusal_watched = FALSE;
@@ -11502,6 +13207,7 @@ static boolean lobby_browser_join(struct p2p_listing const *game, short controll
 	lobby_browser.joining_dedicated = game->dedicated != 0;
 	lobby_browser.join_time = system_milliseconds();
 	lobby_browser.controller = controller;
+	lobby_browser.ui_dirty = TRUE;
 	ui_play_audio_feedback_sound(SOUND_FORWARD);
 	return TRUE;
 }
@@ -11543,12 +13249,15 @@ static boolean lobby_browser_select(struct widget_instance *widget, short contro
 			return campaign_fail();
 		if (!multiplayer_player(controller))
 			return FALSE;
-		return ui_widget_port_join(widget, found, LOBBY_NAME, widget_deleted);
+		return ui_widget_port_join(widget, found, LOBBY_NAME, 0, widget_deleted);
 	}
 	if (strstr(widget->name, "button_refresh"))
 	{
 		p2p_lobby_refresh();
 		lobby_browser.begin_time = system_milliseconds();
+		lobby_browser.last_poll_time = 0;
+		lobby_browser.dirty = TRUE;
+		lobby_browser.ui_dirty = TRUE;
 		ui_play_audio_feedback_sound(SOUND_FORWARD);
 		return TRUE;
 	}
@@ -11581,6 +13290,247 @@ static boolean lobby_browser_select(struct widget_instance *widget, short contro
 		return ui_widget_port_open(widget, PASSWORD_NAME, widget_deleted);
 	}
 	return lobby_browser_join(game, controller) || campaign_fail();
+}
+
+static void preview_reset(void)
+{
+	network_preview_reset();
+	csmemset(&multiplayer.preview_pages, 0, sizeof(multiplayer.preview_pages));
+	multiplayer.preview = NULL;
+}
+
+/* (player 1 joins locally before the others pick their profiles here) */
+static boolean preview_open(struct widget_instance *widget, struct advertised_game const *game,
+	short controller, unsigned long direct_address, boolean *widget_deleted)
+{
+	if (!multiplayer_player(controller))
+		return FALSE;
+	preview_reset();
+	csmemcpy(multiplayer.preview_key_id, game->key_id, sizeof(multiplayer.preview_key_id));
+	csmemcpy(multiplayer.preview_xnaddr, game->xnaddr, sizeof(multiplayer.preview_xnaddr));
+	if (!ui_widget_port_open(widget, PREVIEW_NAME, widget_deleted))
+		return FALSE;
+	multiplayer.preview_address = direct_address;
+	return TRUE;
+}
+
+/* A search may have reused the slot since the player chose this row. */
+static struct advertised_game *browser_local_game(struct p2p_listing const *listing)
+{
+	void *client = global_network_game_client_get();
+	struct advertised_game *games = client ? network_game_client_get_available_games(client) : NULL;
+	struct p2p_local_game const *local = listing->local;
+	struct advertised_game *game;
+
+	if (!games || !local || local->index < 0 || local->index >= MAXIMUM_ADVERTISED_GAMES)
+		return NULL;
+	game = &games[local->index];
+	if (!network_game_client_advertised_game_is_valid(game) ||
+		memcmp(game->key_id, local->key_id, sizeof(local->key_id)) ||
+		memcmp(game->xnaddr + 2, listing->identifier, sizeof(listing->identifier)) ||
+		game_from_peer(game) != (multiplayer.mode == _multiplayer_mode_direct_link))
+	{
+		return NULL;
+	}
+	return game;
+}
+
+static boolean browser_join_game(struct widget_instance *widget, short controller, struct advertised_game *game,
+	boolean dedicated, boolean *widget_deleted)
+{
+	if (!game)
+		return campaign_fail();
+	lobby_dedicated_set(game, dedicated);
+	if (advertised_in_progress(game))
+	{
+		/* The preview keeps the search alive until JOIN GAME or BACK. */
+		unsigned long address = lobby_browser.search_address;
+
+		lobby_browser.search_address = 0;
+		if (preview_open(widget, game, controller, address, widget_deleted))
+			return TRUE;
+		if (address)
+			network_game_client_direct_stop();
+		return FALSE;
+	}
+	if (!game->open)
+		return campaign_fail();
+	if (!multiplayer_player(controller))
+		return FALSE;
+	return ui_widget_port_join(widget, game, LOBBY_NAME, 0, widget_deleted);
+}
+
+static boolean lobby_browser_modern_select(struct widget_instance *widget, short controller, short row,
+	boolean *widget_deleted)
+{
+	struct p2p_listing const *game;
+	short index;
+
+	if (multiplayer.mode == _multiplayer_mode_server_browser && !strcmp(widget->name, "button_refresh"))
+	{
+		p2p_lobby_refresh();
+		lobby_browser.begin_time = system_milliseconds();
+		lobby_browser.last_poll_time = 0;
+		lobby_browser.dirty = TRUE;
+		lobby_browser.ui_dirty = TRUE;
+		ui_play_audio_feedback_sound(SOUND_FORWARD);
+		return TRUE;
+	}
+	if (strstr(widget->name, "button_filters"))
+	{
+		filters_show(screen_of(widget), TRUE, FALSE);
+		ui_play_audio_feedback_sound(SOUND_FORWARD);
+		return TRUE;
+	}
+	if (row == NONE && !strstr(widget->name, "button_join"))
+		return TRUE;
+	if (lobby_browser.joining)
+		return TRUE;
+	index = row != NONE ? (short)(lobby_browser.first + row) : lobby_browser.chosen;
+	if (index >= lobby_browser.count)
+		return campaign_fail();
+	game = &lobby_browser.games[index];
+	if (multiplayer.mode != _multiplayer_mode_server_browser)
+		return browser_join_game(widget, controller, browser_local_game(game), FALSE, widget_deleted);
+	if (!HALO_PORT_NETWORK_VERSION_PLAYS(game->network_version, FALSE))
+	{
+		network_game_client_tell_version(game->network_version, TRUE);
+		return campaign_fail();
+	}
+	if (!game->open || !config_boolean("network.online"))
+		return campaign_fail();
+	if (game->locked)
+	{
+		lobby_browser.password_game = *game;
+		lobby_browser.controller = controller;
+		return ui_widget_port_open(widget, PASSWORD_NAME, widget_deleted);
+	}
+	return lobby_browser_join(game, controller) || campaign_fail();
+}
+
+/* ---- the LAN browser's Connect by IP prompt */
+
+static struct
+{
+	char text[TEXT_FIELD_LENGTH];
+	wchar_t const *status;
+	unsigned long address, started;
+	short controller;
+} lan_direct;
+
+static void lan_direct_save(char const *text)
+{
+	snprintf(lan_direct.text, sizeof(lan_direct.text), "%s", text);
+}
+
+static void lan_direct_edit(struct widget_instance *screen)
+{
+	struct widget_instance *row = named(screen, "lan_direct_ip", 0);
+
+	if (row)
+		text_field_begin(row, lan_direct.text, sizeof(lan_direct.text) - 1, lan_direct_save);
+}
+
+static void lan_direct_dispose(struct widget_instance *screen)
+{
+	struct widget_instance *row = named(screen, "lan_direct_ip", 0);
+
+	if (row && text_field_editing(row))
+		text_field_end(FALSE);
+	if (lan_direct.address)
+	{
+		network_game_client_direct_stop();
+		lan_direct.address = 0;
+	}
+}
+
+static boolean lan_direct_submit(struct widget_instance *screen)
+{
+	unsigned long address;
+
+	if (lan_direct.address)
+		return TRUE;
+	if (text_field_editing(NULL))
+		text_field_end(TRUE);
+	if (!halo_parse_unicast_ipv4(lan_direct.text, &address))
+		lan_direct.status = L"Enter an IPv4 address.";
+	else if (!network_game_client_direct_start(address))
+		lan_direct.status = L"Could not send to that address.";
+	else
+	{
+		lan_direct.address = address;
+		lan_direct.started = system_milliseconds();
+		lan_direct.status = L"Looking for a game...";
+		return TRUE;
+	}
+	lan_direct_edit(screen);
+	return campaign_fail();
+}
+
+/* opening the preview or lobby replaces this screen before the UI walks it */
+boolean pc_menu_join_update(struct widget_instance *screen)
+{
+	struct widget_instance *row;
+
+	if (!screen || !screen->name)
+		return FALSE;
+	if (lobby_browser.joining && !strcmp(screen->name, "server_browser_screen"))
+	{
+		struct advertised_game *game = lobby_browser_joined_game_modern();
+		boolean deleted = FALSE;
+
+		if (!game)
+			return FALSE;
+		browser_remember_map(game->map_name, system_milliseconds());
+		lobby_browser.joining = FALSE;
+		lobby_browser.refusal_watched = TRUE;
+		browser_join_game(screen, lobby_browser.controller, game, lobby_browser.joining_dedicated, &deleted);
+		if (!deleted)
+			forge_set_ocem_lobby_client(0);
+		browser_stop_join();
+		return deleted;
+	}
+	if (strcmp(screen->name, "lan_direct_screen"))
+		return FALSE;
+	if (lan_direct.address)
+	{
+		struct advertised_game *game = (void *)network_game_client_direct_poll(global_network_game_client_get());
+
+		if (game)
+		{
+			boolean deleted = FALSE;
+			unsigned long address = lan_direct.address;
+
+			lobby_dedicated_set(game, FALSE);
+			if (game->open && advertised_in_progress(game))
+			{
+				/* (the preview keeps probing after the prompt is deleted) */
+				lan_direct.address = 0;
+				if (preview_open(screen, game, lan_direct.controller, address, &deleted))
+					return TRUE;
+				network_game_client_direct_stop();
+			}
+			else
+			{
+				lan_direct_dispose(screen);
+				if (game->open && multiplayer_player(lan_direct.controller) &&
+					ui_widget_port_join(screen, game, LOBBY_NAME, address, &deleted))
+					return TRUE;
+			}
+			lan_direct.status = game->open ? L"Could not join this game." : L"This game is not open for joining.";
+			lan_direct_edit(screen);
+		}
+		else if (system_milliseconds() - lan_direct.started >= 4000)
+		{
+			lan_direct_dispose(screen);
+			lan_direct.status = L"No game answered.";
+			lan_direct_edit(screen);
+		}
+	}
+	row = named(screen, "lan_direct_ip", 0);
+	text_field_show(row, lan_direct.text, row && text_field_editing(row));
+	text_set(named(screen, "lan_direct_status", 0), lan_direct.status);
+	return FALSE;
 }
 
 /* ---- the server browser's password screen (a game with a password
@@ -11699,6 +13649,11 @@ static void browser_update(struct widget_instance *list)
 	struct widget_instance *stats = list->parameters.list.extended_description;
 	short focused = browser_row_index(list->focused_child);
 
+	if (screen_is_modern(screen_of(list)))
+	{
+		lobby_browser_modern_update(list);
+		return;
+	}
 	if (multiplayer.mode == _multiplayer_mode_server_browser)
 	{
 		lobby_browser_update(list);
@@ -11806,7 +13761,7 @@ static void browser_update(struct widget_instance *list)
 		usnprintf(text, ROW_TEXT_LENGTH - 1, L"%s %d", label, multiplayer.game_count);
 		text_set(named(stats, "server_count_label", 0), text);
 	}
-	browser_focus(list, browser_chosen_row());
+	browser_focus(list, browser_chosen_row(FALSE));
 }
 
 /* "direct ip connect go" (Direct Link's PASTE LINK): the invite
@@ -11840,7 +13795,7 @@ static boolean browser_join(struct widget_instance *widget, short controller, bo
 	if (!multiplayer_player(controller))
 		return FALSE;
 	lobby_dedicated_set(multiplayer.games[multiplayer.game_chosen], FALSE);
-	return ui_widget_port_join(widget, multiplayer.games[multiplayer.game_chosen], LOBBY_NAME, widget_deleted);
+	return ui_widget_port_join(widget, multiplayer.games[multiplayer.game_chosen], LOBBY_NAME, 0, widget_deleted);
 }
 
 /* "gamespy select item" (a row: chooses its game, or joins it once chosen)
@@ -11850,10 +13805,20 @@ static boolean browser_select(struct widget_instance *widget, struct event_recor
 {
 	short row = browser_row_index(widget);
 
+	if (screen_is_modern(screen_of(widget)))
+	{
+		if (row != NONE && row != browser_chosen_row(TRUE))
+		{
+			lobby_browser.chosen = (short)(lobby_browser.first + row);
+			ui_play_audio_feedback_sound(SOUND_CURSOR);
+			return TRUE;
+		}
+		return lobby_browser_modern_select(widget, controller, row, widget_deleted);
+	}
 	/* (a row not chosen, clicked after the pointer passed over it: chosen,
 	as Custom Edition's; a click on it chosen, a double click, A or JOIN
 	joins its game. Not the A press a join posts: lobby_browser_select) */
-	if (row != NONE && row != browser_chosen_row() && !lobby_browser.ready)
+	if (row != NONE && row != browser_chosen_row(FALSE) && !lobby_browser.ready)
 	{
 		if (multiplayer.mode == _multiplayer_mode_server_browser)
 			lobby_browser.chosen = (short)(lobby_browser.first + row);
@@ -11914,19 +13879,22 @@ keeps it; saving makes it the player's own (player_ui_save_profile), and it
 is edited again from what was saved, for Settings to go on with */
 static boolean profile_settings_save(struct widget_instance *widget)
 {
-	long index = player_ui_get_edit_profile_index();
+	long index;
+	short controller;
 
 	settings_each(screen_of(widget), setting_changed_save);
 	if (!player_ui_get_edit_player_profile() || !player_ui_edit_profile_is_dirty())
 		return TRUE;
+	/* (saving ends the edit and releases the controller that opened Settings) */
+	index = player_ui_get_edit_profile_index();
+	controller = mcc_ui_settings_controller();
 	if (!player_ui_save_profile())
 	{
 		platform_log("menus: could not save the profile's changes");
 		return campaign_fail();
 	}
-	/* Preserve MCC pause ownership when saving and reopening its profile. */
-	if (!mcc_ui_settings_profile_reopen(index))
-		player_ui_begin_editing_profile(index);
+	player_ui_begin_editing_profile(index);
+	mcc_ui_settings_profile_reopen(controller, index);
 	return TRUE;
 }
 
@@ -12197,6 +14165,42 @@ static void lobby_row_text(short row, wchar_t *text)
 	text[ROW_TEXT_LENGTH - 1] = 0;
 }
 
+/* a missing Custom Edition or MCC map must not borrow the picture
+of a stock map with the same scenario name */
+short menu_map_display_index(char const *map_name)
+{
+	char const *const *names;
+	short count, index;
+
+	if (!map_name || !map_name[0])
+		return NONE;
+	if (mcc_level_name(map_name))
+	{
+		index = mcc_maps_find(map_name);
+		return index == NONE ? NONE : (short)(MCC_MAPS_FIRST_DISPLAY_INDEX + index);
+	}
+	index = yelo_maps_find(map_name);
+	if (index != NONE)
+		return (short)(YELO_MAPS_FIRST_DISPLAY_INDEX + index);
+	if (spv3_coop_is_spv3_map(map_name))
+	{
+		index = spv3_maps_find_display_index(map_name);
+		if (index != NONE)
+			return index;
+	}
+	index = custom_edition_maps_display_index(map_name);
+	if (index != NONE || custom_edition_level_name(map_name) ||
+		_strnicmp(map_name, CUSTOM_EDITION_LEVEL_NAME_PREFIX, csstrlen(CUSTOM_EDITION_LEVEL_NAME_PREFIX)) == 0)
+		return index;
+	count = xbox_multiplayer_map_count(ui_widget_port_multiplayer_maps(&names, NULL));
+	for (index = 0; index < count; index++)
+	{
+		if (!_stricmp(scenario_name(names[index]), scenario_name(map_name)))
+			return index;
+	}
+	return NONE;
+}
+
 /* the lobby's panel's map: its picture and name */
 static void lobby_map_show(struct widget_instance *description, char const *map_name)
 {
@@ -12263,8 +14267,8 @@ static void lobby_map_show(struct widget_instance *description, char const *map_
 for their speaker icons (menu_functions_text_box_drawn); and when */
 static struct
 {
-	struct widget_instance *texts[LOBBY_ROWS];
-	long machines[LOBBY_ROWS];
+	struct widget_instance *texts[CLASSIC_LOBBY_ROWS];
+	long machines[CLASSIC_LOBBY_ROWS];
 	short count;
 	unsigned long updated_at;
 } lobby_icons;
@@ -12901,9 +14905,29 @@ boolean menu_functions_glyph_text(struct widget_instance *widget, rectangle2d co
     return menu_button_glyph_join_draw(widget->parameters.text_box.text, controller_of(widget), &panel);
 }
 
+static boolean map_vote_draw(struct widget_instance *widget, rectangle2d const *bounds);
+static void lobby_draw(struct widget_instance *surface, rectangle2d const *bounds);
+
 void menu_functions_text_box_drawn(struct widget_instance *widget, rectangle2d const *bounds)
 {
 	short row;
+
+	/* (a map can supply widgets with the same names as the port's menus) */
+	if (pc_menu_tag(widget->definition_tag_index) && screen_is_modern(screen_of(widget)))
+	{
+		if (widget->name && !strcmp(widget->name, "browser_surface"))
+		{
+			menu_browser_draw(bounds, &lobby_browser.view);
+			return;
+		}
+		if (widget->name && (!strcmp(widget->name, "lobby_surface") || !strcmp(widget->name, "preview_surface")))
+		{
+			lobby_draw(widget, bounds);
+			return;
+		}
+		if (map_vote_draw(widget, bounds))
+			return;
+	}
 
 #ifdef LINK_PAGE
 	if (widget->name && !strcmp(widget->name, "ticker_player_info"))
@@ -12997,7 +15021,8 @@ enum
 	_lobby_word_dedicated,
 };
 
-static void map_vote_lobby_check(void);
+static boolean map_vote_lobby_check(void);
+static boolean map_vote_open(void);
 
 /* whether a line fits across the lobby's game data box, measured in its font as mods_text_fits measures (counted
 before the box is first drawn) */
@@ -13058,15 +15083,376 @@ static boolean lobby_author_line(char const map_name[128], wchar_t *line, short 
 	}
 }
 
+static struct network_game *lobby_game(void)
+{
+	void *client = global_network_game_client_get();
+	short state_data;
+
+	return client && network_game_client_get_state(client, &state_data) >= _client_state_pregame ?
+		network_game_client_get_game(client) : NULL;
+}
+
+static short lobby_focused_row(struct widget_instance *list)
+{
+	short row = list->focused_child ? sibling_index(list->focused_child) : NONE;
+
+	return row < 2 * LOBBY_ROWS ? row : NONE;
+}
+
+static void lobby_page_counts(struct lobby_pages *pages, boolean teams, short red, short total)
+{
+	short column;
+
+	if (pages->teams != teams)
+		pages->first[0] = pages->first[1] = 0;
+	pages->teams = teams;
+	pages->count[0] = teams ? red : total;
+	pages->count[1] = total - pages->count[0];
+	for (column = 0; column < 2; column++)
+	{
+		if (pages->first[column] >= pages->count[column])
+			pages->first[column] = (short)((pages->count[column] - 1) / LOBBY_ROWS * LOBBY_ROWS);
+	}
+}
+
+static void lobby_scroll(struct lobby_pages *pages, short column, short direction)
+{
+	short last = (short)((pages->count[column] - 1) / LOBBY_ROWS * LOBBY_ROWS);
+
+	if (!pages->teams && pages == &multiplayer.lobby_pages)
+		last = (short)MAX(0, pages->count[0] - LOBBY_ROWS);
+	pages->first[column] = (short)PIN(pages->first[column] + direction * LOBBY_ROWS, 0, last);
+}
+
+static boolean lobby_page(struct widget_instance *button)
+{
+	boolean preview = !strcmp(screen_of(button)->name, "preview_screen");
+	short column = sibling_index(button) / 2;
+
+	lobby_scroll(preview ? &multiplayer.preview_pages : &multiplayer.lobby_pages,
+		column, !strcmp(button->name, "lobby_previous") ? -1 : 1);
+	return TRUE;
+}
+
+/* the usual wheel moves focus onto the buttons after the last
+visible player, leaving the rest of the roster out of reach */
+boolean pc_menu_lobby_scroll(struct widget_instance *screen, short x, short y, short steps)
+{
+	struct lobby_pages *pages;
+
+	if (!screen || !screen->name || !pc_menu_tag(screen->definition_tag_index) || !screen_is_modern(screen))
+		return FALSE;
+	if ((!strcmp(screen->name, "server_browser_screen") || !strcmp(screen->name, "join_game_screen")) &&
+		y >= 65 && y < 371 && x >= lobby_browser.view.margin && x < 640 - lobby_browser.view.margin)
+	{
+		struct widget_instance *list = named(screen, "join_game_items_list", 0);
+
+		if (list && list->visible && lobby_browser.count)
+		{
+			browser_choose(list, (short)PIN(lobby_browser.chosen - steps, 0, lobby_browser.count - 1), TRUE);
+			return TRUE;
+		}
+		return FALSE;
+	}
+	if (x < 20 || x >= 387 || y < 83 || y >= 396)
+		return FALSE;
+	if (!strcmp(screen->name, "preview_screen"))
+		pages = &multiplayer.preview_pages;
+	else if (!strcmp(screen->name, "lobby_screen"))
+	{
+		pages = &multiplayer.lobby_pages;
+		if (!pages->teams)
+		{
+			if (pages->count[0] <= LOBBY_ROWS)
+				return FALSE;
+			pages->first[0] = (short)PIN(pages->first[0] - steps, 0, pages->count[0] - LOBBY_ROWS);
+			return TRUE;
+		}
+	}
+	else
+		return FALSE;
+	lobby_scroll(pages, pages->teams && x >= 204, steps > 0 ? -1 : 1);
+	return TRUE;
+}
+
+static void lobby_page_buttons(struct widget_instance *list, struct lobby_pages const *pages)
+{
+	struct widget_instance *bar = named(list, "lobby_pages", 0);
+	struct widget_instance *button;
+	short i = 0;
+
+	if (!bar)
+		return;
+	for (button = bar->child; button && i < 4; button = button->next, i++)
+	{
+		static short const positions[] = { 6, 127, 188, 309 };
+
+		button->visible = pages->count[i / 2] > LOBBY_ROWS;
+		button->horizontal_offset = pages->teams ? positions[i] : i ? 242 : 77;
+	}
+	bar->visible = pages->count[0] > LOBBY_ROWS || pages->count[1] > LOBBY_ROWS;
+	if (bar->visible && list->focused_child == bar && !bar->focused_child)
+		focus_row(bar, pages->first[0] ? 0 : 1);
+	focus_off_hidden(bar);
+}
+
+static boolean lobby_column(struct widget_instance *row)
+{
+	struct lobby_pages const *pages = &multiplayer.lobby_pages;
+	short index = sibling_index(row);
+	short column = index < LOBBY_ROWS ? 1 : 0;
+	short shown = pages->count[column] - pages->first[column];
+
+	if (pages->teams && shown > 0)
+	{
+		focus_row(row->parent, column * LOBBY_ROWS + MIN(index % LOBBY_ROWS, shown - 1));
+		ui_play_audio_feedback_sound(SOUND_CURSOR);
+	}
+	return TRUE;
+}
+
+/* group the display by team without reordering the network slots.
+The selected slot can move to another page when a player changes sides */
+static void lobby_refresh_players(struct widget_instance *list, struct network_game *game, boolean teams)
+{
+	static short slots[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
+	struct lobby_pages *pages = &multiplayer.lobby_pages;
+	short selected = NONE;
+	short row = lobby_focused_row(list);
+	short team, index, red = 0;
+	short local = network_game_client_get_local_machine_index();
+
+	if (teams && pages->teams && row != NONE)
+	{
+		short column = row / LOBBY_ROWS;
+		short old = pages->first[column] + row % LOBBY_ROWS;
+
+		if (old < pages->count[column])
+			selected = slots[old + (column ? pages->count[0] : 0)];
+	}
+	/* (Switch Team can have focus instead of the player's old row) */
+	if (game && teams && pages->teams && local != NONE)
+	{
+		for (index = 0; index < lobby_player_count; index++)
+		{
+			struct network_player *player = &game->players[slots[index]];
+
+			if (network_player_is_valid(player) && player->machine_index == local &&
+				(player->team_index != 0) != (index >= pages->count[0]))
+			{
+				selected = slots[index];
+				break;
+			}
+		}
+	}
+	lobby_player_count = 0;
+	for (team = 0; game && team < (teams ? 2 : 1); team++)
+	{
+		for (index = 0; index < HALO_PORT_MAXIMUM_NETWORK_PLAYERS; index++)
+		{
+			struct network_player *player = &game->players[index];
+
+			if (!network_player_is_valid(player) || (teams && (player->team_index != 0) != team))
+				continue;
+			slots[lobby_player_count] = index;
+			lobby_players[lobby_player_count++] = player;
+		}
+		if (!team)
+			red = lobby_player_count;
+	}
+	lobby_page_counts(pages, teams, red, lobby_player_count);
+	if (selected != NONE)
+	{
+		for (index = 0; index < lobby_player_count; index++)
+		{
+			short column = index >= red;
+			short offset = column ? index - red : index;
+
+			if (slots[index] != selected)
+				continue;
+			pages->first[column] = (short)(offset / LOBBY_ROWS * LOBBY_ROWS);
+			focus_row(list, column * LOBBY_ROWS + offset % LOBBY_ROWS);
+			break;
+		}
+	}
+}
+
+static void lobby_modern_update(struct widget_instance *surface)
+{
+	struct network_game *game = lobby_game();
+	struct widget_instance *screen = screen_of(surface);
+	struct widget_instance *list = named(screen, "lobby_list", 0);
+	struct lobby_pages *pages = &multiplayer.lobby_pages;
+	struct widget_instance *team_button = named(list, "lobby_button_team", 0);
+	struct widget_instance *vote_button = named(list, "lobby_button_vote", 0);
+	boolean empty = !lobby_player_count;
+	boolean host = global_network_game_server_get() != NULL;
+	struct widget_instance *row;
+	boolean campaign = game_cooperative(game);
+	boolean vote;
+	short index;
+
+	if (!list)
+		return;
+	vote = map_vote_lobby_check();
+	lobby_refresh_players(list, game, game && !campaign && game->variant.universal_variant.teams);
+	if (!pages->teams)
+	{
+		list_scroll(list, &pages->first[0], lobby_player_count, LOBBY_ROWS);
+		pages->first[0] = (short)MIN(pages->first[0], MAX(0, lobby_player_count - LOBBY_ROWS));
+	}
+	for (index = 0, row = list->child; row && index < 2 * LOBBY_ROWS; index++, row = row->next)
+	{
+		short column = index / LOBBY_ROWS;
+
+		row->visible = pages->first[column] + index % LOBBY_ROWS < pages->count[column];
+		if (row->visible && !column)
+			pc_menu_widget_set_size(row->definition_tag_index, pages->teams ? 181 : 363, 31 - index % 2);
+	}
+	lobby_page_buttons(list, pages);
+	visible_set(team_button, game && !campaign && !vote && game->variant.universal_variant.teams);
+	if (game && team_button && vote_button)
+	{
+		short top = menu_lobby_action_y(mcc_level_name(game->map.name), campaign) - 17;
+
+		team_button->vertical_offset = vote_button->vertical_offset = top;
+	}
+	visible_set(vote_button, vote);
+	visible_set(named(list, "lobby_client_bar", 0), !host);
+	visible_set(named(list, "lobby_button_bar", 0), host);
+	visible_set(named(list, "lobby_host_bar", 0), host);
+	lobby_join_help(list);
+	if (empty && lobby_player_count)
+		focus_row(list, 0);
+	focus_off_hidden(list);
+}
+
+static struct advertised_game *preview_game(void);
+static void preview_profiles(wchar_t *text, short size);
+static boolean preview_has_room(struct advertised_game const *game, short players);
+
+static void lobby_draw(struct widget_instance *surface, rectangle2d const *bounds)
+{
+	boolean prejoin = !strcmp(surface->name, "preview_surface");
+	struct widget_instance *list = named(screen_of(surface), prejoin ? "preview_list" : "lobby_list", 0);
+	struct widget_instance *focus;
+	struct network_game const *game = NULL;
+	struct lobby_view view = { 0 };
+	struct lobby_summary summary;
+	wchar_t profiles[ROW_TEXT_LENGTH];
+	wchar_t map[ROW_TEXT_LENGTH], difficulty[ROW_TEXT_LENGTH], publisher[ROW_TEXT_LENGTH * 2];
+
+	if (!list)
+		return;
+	view.elapsed = system_milliseconds() - surface->creation_time;
+	if (prejoin)
+	{
+		struct advertised_game *advertisement = preview_game();
+
+		if (!advertisement)
+			return;
+		preview_profiles(profiles, NUMBEROF(profiles));
+		view.profiles = profiles;
+		view.dedicated = lobby_joined_dedicated;
+		view.open = preview_has_room(advertisement, lobby_local_player_count());
+		view.preview = multiplayer.preview;
+		if (!view.preview)
+		{
+			byte kind = advertised_game_kind(advertisement);
+
+			summary.server = advertisement->game_name;
+			summary.map = advertisement->map_name;
+			view.cooperative = advertisement->engine_type == game_engine_none;
+			summary.mode = view.cooperative ? L"CO-OP CAMPAIGN" :
+				!kind && advertisement->has_teams && advertisement->engine_type == game_engine_slayer ?
+				L"TEAM SLAYER" : game_kind_name(advertisement->engine_type, kind, FALSE);
+			summary.maximum = advertisement->maximum_player_count;
+			summary.machines = advertisement->machine_count;
+			view.summary = &summary;
+			view.count = advertisement->player_count;
+		}
+		else
+		{
+			game = &view.preview->game;
+			view.count = game->player_count;
+			view.pages = multiplayer.preview_pages;
+			view.focused = view.local_machine = NONE;
+			view.host_machine = view.preview->host;
+		}
+	}
+	else if ((game = lobby_game()) != NULL)
+	{
+		view.host = global_network_game_server_get() != NULL;
+		view.dedicated = !view.host && (lobby_joined_dedicated || network_game_client_joined_dedicated());
+		view.players = lobby_players;
+		view.count = lobby_player_count;
+		view.pages = multiplayer.lobby_pages;
+		view.focused = lobby_focused_row(list);
+		view.local_machine = network_game_client_get_local_machine_index();
+		view.host_machine = view.host ? view.local_machine :
+			view.dedicated ? NONE : network_chat_lobby_host_machine();
+		view.local_players = lobby_local_player_count();
+		view.seconds = network_game_client_get_seconds_to_game_start(global_network_game_client_get());
+	}
+	view.game = game;
+	if (game)
+	{
+		struct widget_instance *vote = named(list, "lobby_button_vote", 0);
+
+		view.voting = !prejoin && vote && vote->visible;
+		view.cooperative = prejoin ? game->variant.game_engine_index == game_engine_none : game_cooperative(game);
+		focus = focused_leaf(list);
+		view.action_focused = focus == (view.voting ? vote : named(list, "lobby_button_team", 0));
+		view.page_focus = focus && focus->parent && focus->parent == named(list, "lobby_pages", 0) ?
+			sibling_index(focus) : NONE;
+		if (view.cooperative)
+		{
+			map_difficulty_text((short)PIN(game->difficulty, 0, 3), difficulty);
+			view.difficulty = difficulty;
+		}
+	}
+	if (game || view.summary)
+	{
+		char const *path = game ? game->map.name : summary.map;
+
+		map_display_name(path, map);
+		view.map_name = map;
+		view.mcc = mcc_level_name(path);
+		if (view.mcc)
+		{
+			short i;
+
+			lobby_data_box.font = draw_string_get_font();
+			lobby_data_box.width = 212;
+			for (i = 0; map[i]; i++)
+				if (map[i] >= L'a' && map[i] <= L'z')
+					map[i] -= L'a' - L'A';
+			if (lobby_author_line(path, publisher, NUMBEROF(publisher)))
+				view.publisher = publisher + ustrlen(L"Publisher: ");
+		}
+	}
+	menu_lobby_draw(bounds, &view);
+}
+
 /* "port lobby update" */
 static void lobby_update(struct widget_instance *list)
 {
-	struct widget_instance *description = list->parameters.list.extended_description;
-	void *client = global_network_game_client_get();
-	struct network_game *game = client ? network_game_client_get_game(client) : NULL;
-	short state_data, state = client ? network_game_client_get_state(client, &state_data) : NONE;
+	struct widget_instance *description;
+	void *client;
+	struct network_game *game;
+	short state_data, state;
 	wchar_t text[LOBBY_TEXT_LENGTH];
 	short index;
+
+	if (screen_is_modern(screen_of(list)))
+	{
+		lobby_modern_update(list);
+		return;
+	}
+	description = list->parameters.list.extended_description;
+	client = global_network_game_client_get();
+	game = client ? network_game_client_get_game(client) : NULL;
+	state = client ? network_game_client_get_state(client, &state_data) : NONE;
 
 	lobby_player_count = 0;
 	for (index = 0; game && state >= _client_state_pregame && index < HALO_PORT_MAXIMUM_NETWORK_PLAYERS; index++)
@@ -13074,16 +15460,16 @@ static void lobby_update(struct widget_instance *list)
 		if (network_player_is_valid(&game->players[index]))
 			lobby_players[lobby_player_count++] = &game->players[index];
 	}
-	list_scroll(list, &multiplayer.lobby_first, lobby_player_count, LOBBY_ROWS);
-	if (multiplayer.lobby_first > MAX(0, lobby_player_count - LOBBY_ROWS))
-		multiplayer.lobby_first = (short)MAX(0, lobby_player_count - LOBBY_ROWS);
-	rows_update(list, (short)MIN(lobby_player_count, LOBBY_ROWS), lobby_row_text);
+	list_scroll(list, &multiplayer.lobby_first, lobby_player_count, CLASSIC_LOBBY_ROWS);
+	if (multiplayer.lobby_first > MAX(0, lobby_player_count - CLASSIC_LOBBY_ROWS))
+		multiplayer.lobby_first = (short)MAX(0, lobby_player_count - CLASSIC_LOBBY_ROWS);
+	rows_update(list, (short)MIN(lobby_player_count, CLASSIC_LOBBY_ROWS), lobby_row_text);
 	/* (the rows' players, for their speaker icons) */
 	{
 		struct widget_instance *row = list->child;
 
 		lobby_icons.count = 0;
-		for (index = 0; row && index < MIN(lobby_player_count, LOBBY_ROWS); row = row->next, index++)
+		for (index = 0; row && index < MIN(lobby_player_count, CLASSIC_LOBBY_ROWS); row = row->next, index++)
 		{
 			if (strncmp(row->name, "list_item_", 10))
 				break;
@@ -13155,11 +15541,59 @@ static void lobby_update(struct widget_instance *list)
 		}
 		if (game->variant.game_engine_index == game_engine_firefight)
 		{
+			static wchar_t const *const ff_sub_names[NUMBER_OF_FIREFIGHT_SUBMODES] = {
+				L"Classic", L"KOTH", L"REQ", L"Escalation", L"Versus", L"AI Director"
+			};
+			static wchar_t const *const ff_fac_names[NUMBER_OF_FIREFIGHT_FACTIONS] = {
+				L"Covenant", L"Mixed", L"Flood", L"Grunts", L"Elites",
+				L"Sentinels", L"Cov+Flood", L"Cov+Sent", L"Flood+Sent", L"UNSC"
+			};
+			static wchar_t const *const ff_diff_names[NUMBER_OF_FIREFIGHT_DIFFICULTIES] = {
+				L"Easy", L"Normal", L"Heroic", L"Legendary"
+			};
+			struct game_engine_firefight_variant const *ffv = &game->variant.game_engine_variant.firefight;
+			struct game_variant_options const *ffo = &game->variant_options;
+			wchar_t const *sub_lbl = ff_sub_names[PIN(ffo->firefight_submode, 0, NUMBER_OF_FIREFIGHT_SUBMODES - 1)];
+			wchar_t const *fac_lbl = ff_fac_names[PIN(ffv->wave_faction, 0, NUMBER_OF_FIREFIGHT_FACTIONS - 1)];
+			wchar_t const *dif_lbl = ff_diff_names[PIN(ffv->difficulty, 0, NUMBER_OF_FIREFIGHT_DIFFICULTIES - 1)];
 			struct firefight_map_record rec;
+			size_t length = ustrlen(text);
+
+			if (ffv->starting_lives < 0)
+			{
+				usnprintf(text + length, NUMBEROF(text) - 1 - length,
+					L"\r\n%s | %s | %s | INF lives", sub_lbl, fac_lbl, dif_lbl);
+			}
+			else if (ffv->starting_lives == 0)
+			{
+				usnprintf(text + length, NUMBEROF(text) - 1 - length,
+					L"\r\n%s | %s | %s | 0 lives (LMS)", sub_lbl, fac_lbl, dif_lbl);
+			}
+			else
+			{
+				usnprintf(text + length, NUMBEROF(text) - 1 - length,
+					L"\r\n%s | %s | %s | %d lives", sub_lbl, fac_lbl, dif_lbl,
+					(int)ffv->starting_lives);
+			}
+			length = ustrlen(text);
+			if (ffv->set_limit > 0)
+				usnprintf(text + length, NUMBEROF(text) - 1 - length, L" | %d sets", (int)ffv->set_limit);
+			else
+				usnprintf(text + length, NUMBEROF(text) - 1 - length, L" | Endless");
+			if (ffo->firefight_wave_twists != _ff_twists_off)
+			{
+				length = ustrlen(text);
+				usnprintf(text + length, NUMBEROF(text) - 1 - length, L" | Twists");
+			}
+			if (ffo->firefight_revive_enabled)
+			{
+				length = ustrlen(text);
+				usnprintf(text + length, NUMBEROF(text) - 1 - length, L" | Revive");
+			}
 			if (firefight_stats_get_map_record(game->map.name, NONE, &rec) &&
 				(rec.best_score > 0 || rec.best_set > 0))
 			{
-				size_t length = ustrlen(text);
+				length = ustrlen(text);
 				usnprintf(text + length, NUMBEROF(text) - 1 - length,
 					L"\r\nBest: %ld pts (S%d R%d W%d)",
 					rec.best_score, (int)rec.best_set, (int)rec.best_round, (int)rec.best_wave);
@@ -13188,25 +15622,47 @@ vote is over it shows the winner a moment, and goes back to the lobby */
 
 static struct
 {
-	/* the vote whose screen the lobby opened, and the one it closed for */
 	short opened_round;
-	short closed_round;
-	/* when the winner was first shown (0: not yet) */
+	unsigned long session;
 	unsigned long winner_at;
-	short winner_round;
+	boolean showing_winner;
+	boolean closing;
+	short column;
+	boolean choice_focused;
+	short preview;
+	unsigned long preview_since;
 	struct network_map_vote_status status;
-} map_vote_screen = { -1, -1 };
+} map_vote_screen = { NONE };
+
+static void map_vote_begin(struct network_map_vote_status const *status)
+{
+	map_vote_screen.opened_round = status->round;
+	map_vote_screen.session = status->session;
+	map_vote_screen.showing_winner = FALSE;
+	map_vote_screen.closing = FALSE;
+	map_vote_screen.column = 0;
+	map_vote_screen.preview = NONE;
+}
+
+/* (the round on the wire is a byte, local to one server) */
+static boolean map_vote_new(struct network_map_vote_status const *status)
+{
+	return status->session != map_vote_screen.session || status->round != map_vote_screen.opened_round;
+}
 
 /* (the lobby's update) a vote begun since: its screen opened */
-static void map_vote_lobby_check(void)
+static boolean map_vote_lobby_check(void)
 {
 	struct network_map_vote_status status;
 
-	if (network_map_vote_status_get(&status) && status.winner == NONE && status.round != map_vote_screen.opened_round)
+	if (!network_map_vote_status_get(&status) || status.winner != NONE)
+		return FALSE;
+	if (map_vote_new(&status))
 	{
-		map_vote_screen.opened_round = status.round;
+		map_vote_begin(&status);
 		ui_widget_port_post_button(0, BUTTON_X);
 	}
+	return TRUE;
 }
 
 /* "port map vote open" (the lobby's X): only while a vote runs */
@@ -13220,8 +15676,74 @@ static boolean map_vote_open(void)
 /* "port map vote choose" (a row's A) */
 static boolean map_vote_choose(struct widget_instance *widget)
 {
-	if (!network_map_vote_choose(sibling_index(widget)))
+	struct network_map_vote_status status;
+
+	if (!network_map_vote_status_get(&status) || map_vote_new(&status) ||
+		!network_map_vote_choose(sibling_index(widget)))
 		return campaign_fail();
+	ui_play_audio_feedback_sound(SOUND_FORWARD);
+	return TRUE;
+}
+
+static void map_vote_focus(struct widget_instance *list, short choice)
+{
+	if (choice != focused_row(list))
+	{
+		focus_row(list, choice);
+		ui_play_audio_feedback_sound(SOUND_CURSOR);
+	}
+}
+
+static boolean map_vote_move(struct widget_instance *list, struct event_record *event)
+{
+	struct network_map_vote_status const *status = &map_vote_screen.status;
+	short row = focused_row(list);
+	short dx = 0, dy = 0;
+
+	if (status->winner != NONE || !status->count)
+		return TRUE;
+	/* (event_manager.c's first event after null is left stick) */
+	if (event->type == 1)
+	{
+		if (event->data.stick.y == SHORT_MIN || event->data.stick.y == SHORT_MAX)
+			dy = event->data.stick.y < 0 ? 1 : -1;
+		else
+			dx = event->data.stick.x < 0 ? -1 : 1;
+	}
+	else
+	{
+		switch (event->data.button.index)
+		{
+		case _gamepad_binary_button_dpad_up: dy = -1; break;
+		case _gamepad_binary_button_dpad_down: dy = 1; break;
+		case _gamepad_binary_button_dpad_left: dx = -1; break;
+		case _gamepad_binary_button_dpad_right: dx = 1; break;
+		default: return FALSE;
+		}
+	}
+	if (row != NONE)
+		map_vote_screen.column = menu_map_vote_column(status->count, row);
+	map_vote_focus(list, menu_map_vote_move(status->count, row, map_vote_screen.column, dx, dy));
+	return TRUE;
+}
+
+/* (the wheel follows server order even in the grid, stopping at the ends) */
+boolean pc_menu_map_vote_scroll(struct widget_instance *widget, long steps)
+{
+	struct widget_instance *list;
+	struct network_map_vote_status const *status = &map_vote_screen.status;
+	short row;
+
+	if (!widget->name || strcmp(widget->name, "map_vote_screen") ||
+		!pc_menu_tag(widget->definition_tag_index) || !screen_is_modern(widget))
+		return FALSE;
+	list = named(widget, "map_vote_list", 0);
+	if (list && status->count && status->winner == NONE)
+	{
+		row = focused_row(list);
+		if (row != NONE)
+			map_vote_focus(list, (short)PIN(row - PIN(steps, -4, 4), 0, status->count - 1));
+	}
 	return TRUE;
 }
 
@@ -13245,36 +15767,119 @@ static void map_vote_row_text(short row, wchar_t *text)
 	text[ROW_TEXT_LENGTH - 1] = 0;
 }
 
+static void map_vote_modern_update(struct widget_instance *list)
+{
+	struct network_map_vote_status *status = &map_vote_screen.status;
+	struct widget_instance *item = list->child;
+	boolean heard = network_map_vote_status_get(status);
+	unsigned long now = system_milliseconds();
+	short row;
+
+	if (heard && map_vote_new(status))
+		map_vote_begin(status);
+	if (heard && status->winner != NONE && !map_vote_screen.showing_winner)
+	{
+		map_vote_screen.showing_winner = TRUE;
+		map_vote_screen.winner_at = now;
+	}
+	if ((!heard || (status->winner != NONE && now - map_vote_screen.winner_at >= MAP_VOTE_WINNER_MILLISECONDS)) &&
+		!map_vote_screen.closing)
+	{
+		map_vote_screen.closing = TRUE;
+		ui_widget_port_post_button(0, BUTTON_B);
+	}
+	for (row = 0; item && row < NETWORK_MAP_VOTE_MAXIMUM_CHOICES; row++, item = item->next)
+	{
+		rectangle2d bounds;
+
+		item->visible = row < status->count;
+		if (!item->visible)
+			continue;
+		menu_map_vote_bounds(status->count, row, &bounds);
+		item->horizontal_offset = bounds.x0;
+		item->vertical_offset = bounds.y0;
+		pc_menu_widget_set_size(item->definition_tag_index, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+	}
+	row = focused_row(list);
+	if (heard && (row >= status->count || status->winner != NONE))
+	{
+		row = status->winner != NONE ? status->winner : 0;
+		focus_row(list, row);
+	}
+	/* (LOBBY can keep the same map on display without restarting the fade) */
+	map_vote_screen.choice_focused = row != NONE;
+	if (row == NONE)
+		row = status->chosen != NONE ? status->chosen : 0;
+	if (row != map_vote_screen.preview)
+	{
+		map_vote_screen.preview = row;
+		map_vote_screen.preview_since = now;
+	}
+}
+
+static boolean map_vote_draw(struct widget_instance *widget, rectangle2d const *bounds)
+{
+	struct network_map_vote_status const *status = &map_vote_screen.status;
+
+	if (!screen_is_modern(screen_of(widget)))
+		return FALSE;
+	if (widget->name && !strcmp(widget->name, "map_vote_right_item"))
+	{
+		if (map_vote_screen.preview >= 0 && map_vote_screen.preview < status->count)
+			menu_map_vote_details(bounds, status, map_vote_screen.preview, map_vote_screen.choice_focused,
+				controller_of(widget), system_milliseconds() - map_vote_screen.preview_since);
+		return TRUE;
+	}
+	if (widget->parent && widget->parent->name && !strcmp(widget->parent->name, "map_vote_list"))
+	{
+		short row = sibling_index(widget);
+
+		if (row < status->count)
+			menu_map_vote_choice(bounds, status, row, widget == widget->parent->focused_child);
+		return TRUE;
+	}
+	return FALSE;
+}
+
 /* "port map vote update" */
 static void map_vote_update(struct widget_instance *list)
 {
-	struct widget_instance *description = list->parameters.list.extended_description;
+	struct widget_instance *description;
 	struct network_map_vote_status *status = &map_vote_screen.status;
 	wchar_t text[LOBBY_TEXT_LENGTH];
 	wchar_t name[ROW_TEXT_LENGTH];
 	short row;
-	boolean heard = network_map_vote_status_get(status);
-	unsigned long now = system_milliseconds();
+	boolean heard;
+	unsigned long now;
 
-	/* (no vote, or its winner shown long enough: back to the lobby, once) */
-	if (heard && status->winner != NONE && map_vote_screen.winner_round != status->round)
+	if (screen_is_modern(screen_of(list)))
 	{
-		map_vote_screen.winner_round = status->round;
+		map_vote_modern_update(list);
+		return;
+	}
+	description = list->parameters.list.extended_description;
+	heard = network_map_vote_status_get(status);
+	now = system_milliseconds();
+
+	if (heard && map_vote_new(status))
+		map_vote_begin(status);
+	/* (no vote, or its winner shown long enough: back to the lobby, once) */
+	if (heard && status->winner != NONE && !map_vote_screen.showing_winner)
+	{
+		map_vote_screen.showing_winner = TRUE;
 		map_vote_screen.winner_at = now;
 	}
-	if (!heard || (status->winner != NONE && now - map_vote_screen.winner_at >= MAP_VOTE_WINNER_MILLISECONDS))
+	if ((!heard || (status->winner != NONE && now - map_vote_screen.winner_at >= MAP_VOTE_WINNER_MILLISECONDS)) &&
+		!map_vote_screen.closing)
 	{
-		if (map_vote_screen.closed_round != (heard ? status->round : map_vote_screen.opened_round))
-		{
-			map_vote_screen.closed_round = heard ? status->round : map_vote_screen.opened_round;
-			ui_widget_port_post_button(0, BUTTON_B);
-		}
-		if (!heard)
-		{
-			rows_update(list, 0, map_vote_row_text);
-			visible_set(named(description, "lobby_right_item", 0), FALSE);
-			return;
-		}
+		map_vote_screen.closing = TRUE;
+		ui_widget_port_post_button(0, BUTTON_B);
+	}
+	if (!heard)
+	{
+		rows_update(list, 0, map_vote_row_text);
+		visible_set(named(description, "lobby_right_item", 0), FALSE);
+		return;
 	}
 	rows_update(list, status->count, map_vote_row_text);
 	row = focused_row(list);
@@ -13317,6 +15922,24 @@ LAN's rows of games under way): what its advertisement tells (no players'
 names: they come with joining), JOIN GAME. Split screen players join here
 as in the lobby (lobby_join), for the game starts at once for a machine
 that joins it: player 1 as it opens, the others with START */
+
+/* (without broadcast replies, the entry expires unless we keep probing
+while the preview and ADD PLAYER are open) */
+static void preview_direct_update(void)
+{
+	if (multiplayer.preview_address)
+		network_game_client_direct_poll(global_network_game_client_get());
+}
+
+static void preview_direct_stop(void)
+{
+	preview_reset();
+	if (multiplayer.preview_address)
+	{
+		network_game_client_direct_stop();
+		multiplayer.preview_address = 0;
+	}
+}
 
 /* the previewed game, found again among the client's (NULL: gone) */
 static struct advertised_game *preview_game(void)
@@ -13365,13 +15988,84 @@ static void preview_players_text(wchar_t *text, short size)
 	text[size - 1] = 0;
 }
 
+static boolean preview_has_room(struct advertised_game const *game, short players)
+{
+	return game && game->open && players <= MAXIMUM_LOCAL_PLAYERS &&
+		game->player_count + MAX(1, players) <= game->maximum_player_count;
+}
+
+static void preview_profiles(wchar_t *text, short size)
+{
+	short controller;
+
+	text[0] = 0;
+	for (controller = 0; controller < MAXIMUM_LOCAL_PLAYERS; controller++)
+	{
+		struct player_profile profile;
+		wchar_t name[NUMBEROF(profile.player_name) + 1];
+
+		if (!player_ui_local_player_wants_to_play_multiplayer(controller))
+			continue;
+		player_ui_get_active_player_profile(controller, &profile);
+		ustrncpy(name, profile.player_name, NUMBEROF(profile.player_name));
+		name[NUMBEROF(profile.player_name)] = 0;
+		if (text[0])
+			text_append(text, size, L"   /   ");
+		text_append(text, size, name);
+	}
+}
+
+static void preview_modern_update(struct widget_instance *surface)
+{
+	struct widget_instance *list = named(screen_of(surface), "preview_list", 0);
+	struct lobby_pages *pages = &multiplayer.preview_pages;
+	struct widget_instance *bar = named(list, "preview_button_bar", 0);
+	struct widget_instance *join = named(bar, "preview_button_join", 0);
+	struct widget_instance *add = named(bar, "preview_button_add", 0);
+	struct advertised_game *game;
+	struct network_preview const *preview;
+	short players = lobby_local_player_count();
+
+	if (!list)
+		return;
+	preview_direct_update();
+	game = preview_game();
+	preview = network_preview_update(game, pages->first[0], pages->first[1]);
+	multiplayer.preview = preview;
+	if (preview)
+		lobby_page_counts(pages, preview->game.variant.game_engine_index && preview->game.variant.universal_variant.teams,
+			preview->red, preview->game.player_count);
+	else
+		lobby_page_counts(pages, FALSE, 0, 0);
+	if (join && add)
+	{
+		join->disabled = !preview_has_room(game, players);
+		add->disabled = !preview_has_room(game, players + 1);
+		if (bar->focused_child && bar->focused_child->disabled)
+			focus_row(bar, join->disabled ? NONE : 0);
+	}
+	visible_set(named(list, "preview_status", 0), !game);
+	lobby_page_buttons(list, pages);
+	focus_off_hidden(list);
+	lobby_join_help(list);
+}
+
 /* "port lobby preview update" */
 static void preview_update(struct widget_instance *list)
 {
-	struct widget_instance *description = list->parameters.list.extended_description;
-	struct advertised_game *game = preview_game();
-	boolean valid = game != NULL;
+	struct widget_instance *description;
+	struct advertised_game *game;
+	boolean valid;
 	wchar_t text[LOBBY_TEXT_LENGTH], name[NUMBEROF(game->game_name) + 1];
+
+	if (screen_is_modern(screen_of(list)))
+	{
+		preview_modern_update(list);
+		return;
+	}
+	description = list->parameters.list.extended_description;
+	game = preview_game();
+	valid = game != NULL;
 
 	visible_set(named(description, "lobby_right_item", 0), valid);
 	if (valid)
@@ -13445,10 +16139,13 @@ static boolean preview_leave(short controller)
 		}
 		for (index = 0; index < MAXIMUM_LOCAL_PLAYERS; index++)
 			player_ui_local_player_left_multiplayer_game(index);
-		return TRUE;
 	}
-	player_ui_local_player_left_multiplayer_game(controller);
-	return lobby_local_player_count() == 0;
+	else
+		player_ui_local_player_left_multiplayer_game(controller);
+	if (lobby_local_player_count())
+		return FALSE;
+	preview_direct_stop();
+	return TRUE;
 }
 
 /* "port lobby preview join": with the players joining from here (player 1,
@@ -13459,12 +16156,15 @@ static boolean preview_join(struct widget_instance *widget, short controller, bo
 {
 	struct advertised_game *game = preview_game();
 
-	if (!game || !game->open)
+	if (!preview_has_room(game, lobby_local_player_count()))
 		return campaign_fail();
 	if (!lobby_local_player_count() && !multiplayer_player(controller))
 		return FALSE;
 	lobby_dedicated_set(game, lobby_joined_dedicated && p2p_joined_listed_host());
-	return ui_widget_port_join(widget, game, LOBBY_NAME, widget_deleted);
+	if (!ui_widget_port_join(widget, game, LOBBY_NAME, multiplayer.preview_address, widget_deleted))
+		return FALSE;
+	preview_direct_stop();
+	return TRUE;
 }
 
 /* ---- ADD PLAYER's screen: the Xbox's split screen profile select
@@ -13715,6 +16415,7 @@ static void join4_update(struct widget_instance *widget)
 {
 	struct widget_instance *screen = screen_of(widget);
 
+	preview_direct_update();
 	join4_keyboard();
 	text_set(named(screen, "join4_hint", 0),
 		system_milliseconds() < join4.notice_until ? join4.notice :
@@ -13785,7 +16486,10 @@ static struct
 	struct game_variant_options setup_options;
 	/* the vehicle screen's side shown */
 	short vehicle_side;
-} gametype_edit = { { 0 }, 0, 0, 0, TRUE, NONE, FALSE };
+	/* Modern filmstrip/card gametype editor state */
+	long page;
+	short modern_first, modern_selected;
+} gametype_edit = { { 0 }, 0, 0, 0, TRUE, NONE, FALSE, { 0 }, { 0 }, 0, 0, 0, 0 };
 
 static struct game_variant *edit_variant(void)
 {
@@ -13811,7 +16515,8 @@ enum
 	_option_variant_u8,	/* an unsigned byte value of the variant */
 	_option_unit_mask,	/* bit(s) in options->firefight_unit_toggles (1 = enabled, 0 = disabled) */
 	_option_option_ulong,	/* an unsigned long of the options */
-	_option_byte_value	/* a byte of the variant, its number (not on or off) */
+	_option_byte_value,	/* a byte of the variant, its number (not on or off) */
+	_option_ff_prog_skulls	/* synced options->firefight_skull_progression_mode & variant->progression_skulls */
 };
 
 struct gametype_option
@@ -13834,8 +16539,8 @@ struct gametype_option
 static struct gametype_option const gametype_options[] =
 {
 	/* OPENCE OPTIONS (OpenCE's gametypes: game_modes.c) */
-	{ "oce_mode_spinner", _option_option_byte, OPTIONS_FIELD(mode), 0, 4,
-		{ _game_mode_none, _game_mode_swat, _game_mode_infection, _game_mode_gun_game } },
+	{ "oce_mode_spinner", _option_option_byte, OPTIONS_FIELD(mode), 0, 5,
+		{ _game_mode_none, _game_mode_swat, _game_mode_infection, _game_mode_gun_game, _game_mode_headhunter } },
 	{ "oce_hardcore_spinner", _option_option_byte, OPTIONS_FIELD(hardcore), 0, 2, { FALSE, TRUE } },
 	{ "inf_zombies_spinner", _option_option_byte, OPTIONS_FIELD(infection_initial_zombies), 0, 6, { 1, 2, 3, 4, 8, 16 } },
 	{ "inf_speed_spinner", _option_option_byte, OPTIONS_FIELD(infection_zombie_speed), 0, 6,
@@ -13872,9 +16577,15 @@ static struct gametype_option const gametype_options[] =
 		{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 } },
 	{ "secondary_weapon_spinner", _option_option_byte, OPTIONS_FIELD(secondary_weapon), 0, NUMBER_OF_LOADOUT_WEAPONS,
 		{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 } },
+	/* (the grenades each player spawns with: the game's, or none to four;
+	game_engine.c's game_engine_starting_grenade_count) */
+	{ "frag_grenades_spinner", _option_option_byte, OPTIONS_FIELD(starting_fragmentation_grenades), 0,
+		NUMBER_OF_STARTING_GRENADES_VALUES, { 0, 1, 2, 3, 4, 5 } },
+	{ "plasma_grenades_spinner", _option_option_byte, OPTIONS_FIELD(starting_plasma_grenades), 0,
+		NUMBER_OF_STARTING_GRENADES_VALUES, { 0, 1, 2, 3, 4, 5 } },
 	/* indicator options */
-	{ "indicator_options_radar display_spinner", _option_long, VARIANT_FIELD(universal_variant.goal_radar), 0, 3,
-		{ 0, 1, 2 } },
+	{ "indicator_options_radar display_spinner", _option_long, VARIANT_FIELD(universal_variant.goal_radar), 0, 4,
+		{ 0, 1, 2, 3 } },
 	{ "indicator_options_players_on_radar_spinner", _option_radar, OPTIONS_FIELD(radar_players), 0, 3,
 		{ _radar_players_all, _radar_players_friends, _radar_players_none } },
 	{ "indicator_options_friends_on_screen_spinner", _option_flag, 0, FLAG(_game_variant_allow_friendly_navpoints_bit),
@@ -13901,6 +16612,8 @@ static struct gametype_option const gametype_options[] =
 		{ 0, 2, 3, 4, 5 } },
 	{ "koth_score_to_win_spinner", _option_long, VARIANT_FIELD(universal_variant.score_to_win), 0, 5,
 		{ 1, 2, 5, 10, 15 } },
+	{ "skulls_to_win_spinner", _option_long, VARIANT_FIELD(universal_variant.score_to_win), 0, 14,
+		{ 0, 1, 2, 5, 10, 15, 20, 25, 30, 40, 50, 75, 100, NONE } },
 	{ "koth_team_play_spinner", _option_byte, VARIANT_FIELD(universal_variant.teams), 0, 2, { 1, 0 } },
 	/* oddball */
 	{ "trait_with_ball_spinner", _option_long, VARIANT_FIELD(game_engine_variant.oddball.trait_with_ball), 0, 4,
@@ -13994,6 +16707,7 @@ static struct gametype_option const gametype_options[] =
 	{ "bots_scoring_spinner", _option_setting, 0, 0, 2, { 0 }, "game.campaign_score", { "true", "false" } },
 	/* the vehicle options' VEHICLE RIDING, the gametype's (vehicle_riding.c) */
 	{ "vehicle_riding_spinner", _option_flag, 0, FLAG(_game_variant_vehicle_riding_bit), 2, { 1, 0 } },
+	{ "enemy_vehicle_entry_spinner", _option_flag, 0, FLAG(_game_variant_enemy_vehicle_entry_bit), 2, { 1, 0 } },
 	/* vehicle options (the side's set and counts: vehicles_update) */
 	{ "vehicles_respawn_spinner", _option_short, OPTIONS_FIELD(vehicle_respawn_time), 0, 7,
 		{ 0, 30, 60, 90, 120, 180, 300 } },
@@ -14011,8 +16725,8 @@ static struct gametype_option const gametype_options[] =
 	{ "ff_prep_time_spinner", _option_option_byte, OPTIONS_FIELD(firefight_prep_countdown), 0, 5,
 		{ 0, 1, 2, 3, 4 } },
 	{ "ff_wave_limit_spinner", _option_option_byte, OPTIONS_FIELD(firefight_next_wave_mode), 0, 5,
-		{ _firefight_next_wave_reach_default, _firefight_next_wave_timer_60s,
-		  _firefight_next_wave_timer_90s, _firefight_next_wave_timer_120s, _firefight_next_wave_clear_all } },
+		{ _firefight_next_wave_reach_default, _firefight_next_wave_clear_all,
+		  _firefight_next_wave_timer_60s, _firefight_next_wave_timer_90s, _firefight_next_wave_timer_120s } },
 	{ "ff_bonus_round_spinner", _option_variant_u8, VARIANT_FIELD(game_engine_variant.firefight.bonus_round_enabled), 0, 2,
 		{ 1, 0 } },
 	{ "ff_bonus_dur_spinner", _option_option_byte, OPTIONS_FIELD(firefight_bonus_duration_sec), 0, 5,
@@ -14072,8 +16786,9 @@ static struct gametype_option const gametype_options[] =
 	{ "ff_gen_fail_spinner", _option_variant_u8, VARIANT_FIELD(game_engine_variant.firefight.generator_fail_mode), 0, 2,
 		{ 0, 1 } },
 	/* firefight options: Page 4 (Skulls & Traits) */
-	{ "ff_prog_skulls_spinner", _option_option_byte, OPTIONS_FIELD(firefight_skull_progression_mode), 0, 4,
-		{ 0, 1, 2, 3 } },
+	{ "ff_prog_skulls_spinner", _option_ff_prog_skulls, OPTIONS_FIELD(firefight_skull_progression_mode), 0, 4,
+		{ _firefight_skull_prog_standard, _firefight_skull_prog_random_round,
+		  _firefight_skull_prog_custom_pool, _firefight_skull_prog_off } },
 	{ "ff_start_skulls_spinner", _option_option_ulong, OPTIONS_FIELD(firefight_custom_skulls), 0, 6,
 		{ 0, (1L << _firefight_skull_grunt_birthday_party_bit),
 		  (1L << _firefight_skull_tough_luck_bit) | (1L << _firefight_skull_catch_bit),
@@ -14098,6 +16813,8 @@ static struct gametype_option const gametype_options[] =
 		  (1L << _skull_outbreak) | (1L << 9), /* Outbreak + Swarm */
 		  (1L << _skull_bandanna) | (1L << _skull_boom) | (1L << 2) | (1L << _skull_pinata) |
 		  (1L << _skull_grunt_funeral) | (1L << _skull_recession) | (1L << _skull_malfunction) | (1L << 8) } },
+	{ "ff_loadout_spinner", _option_option_byte, OPTIONS_FIELD(firefight_player_faction_mode), 0, 6,
+		{ 0, 1, 2, 3, 4, 5 } },
 	/* firefight options: Page 5 (Modes & Events) */
 	{ "ff_submode_spinner", _option_option_byte, OPTIONS_FIELD(firefight_submode), 0, 6,
 		{ 0, 1, 2, 3, 4, 5 } },
@@ -14133,6 +16850,8 @@ static struct gametype_option const gametype_options[] =
 	{ "ff_straggler_spinner", _option_option_byte, OPTIONS_FIELD(firefight_straggler_rescue), 0, 2,
 		{ 0, 1 } },
 	{ "ff_map_ovr_spinner", _option_option_byte, OPTIONS_FIELD(firefight_map_overrides_mode), 0, 2,
+		{ 0, 1 } },
+	{ "ff_revive_spinner", _option_option_byte, OPTIONS_FIELD(firefight_revive_enabled), 0, 2,
 		{ 0, 1 } },
 };
 
@@ -14195,6 +16914,10 @@ static long gametype_option_value(struct gametype_option const *option, struct g
 		return (mask & (unsigned short)option->argument) != 0 ? 1 : 0;
 	}
 	case _option_option_ulong: return (long)(*(unsigned long *)(o + option->offset));
+	case _option_ff_prog_skulls:
+		if (!variant->game_engine_variant.firefight.progression_skulls)
+			return _firefight_skull_prog_off;
+		return o[option->offset];
 	}
 	return 0;
 }
@@ -14230,6 +16953,11 @@ static void gametype_option_value_set(struct gametype_option const *option, long
 		break;
 	case _option_option_ulong:
 		*(unsigned long *)(o + option->offset) = (unsigned long)value;
+		break;
+	case _option_ff_prog_skulls:
+		options->firefight_skull_progression_mode = (byte)value;
+		variant->game_engine_variant.firefight.progression_skulls =
+			(value != _firefight_skull_prog_off) ? 1 : 0;
 		break;
 	case _option_byte_value: v[option->offset] = (byte)value; break;
 	case _option_radar:
@@ -14280,9 +17008,21 @@ static void gametype_options_each(struct widget_instance *list, boolean save)
 			/* (a spinner: its label's name, cut to 31 characters, can be
 			the same as its own) */
 			struct gametype_option const *option = spinner->type == 2 ? gametype_option_named(spinner->name) : NULL;
+			boolean skulls;
 
 			if (!option)
 				continue;
+			/* King's score is in minutes, Headhunter's in skulls. Only the
+			row shown may write the shared score to win. */
+			skulls = !strcmp(option->spinner, "skulls_to_win_spinner");
+			if (skulls || !strcmp(option->spinner, "koth_score_to_win_spinner"))
+			{
+				boolean show = skulls == (game_modes_variant_mode(variant, options) == _game_mode_headhunter);
+
+				visible_set(row, show);
+				if (!show)
+					continue;
+			}
 			/* (the host's own settings: Server Setup's alone, their rows
 			hidden in Edit Gametypes', which edits a gametype for any game;
 			written on OK, as the gametype's are kept) */
@@ -14308,11 +17048,24 @@ static void gametype_options_each(struct widget_instance *list, boolean save)
 			{
 				short index = (short)PIN(spinner->parameters.list.selected_index, 0, option->count - 1);
 
-				gametype_option_value_set(option, option->values[index], variant, options);
+				if (!skulls || option->values[index] != NONE)
+					gametype_option_value_set(option, option->values[index], variant, options);
 			}
 			else
-				spinner->parameters.list.selected_index =
-					gametype_option_index(option, gametype_option_value(option, variant, options));
+			{
+				long value = gametype_option_value(option, variant, options);
+				short index;
+
+				if (skulls)
+				{
+					/* the last choice keeps a custom skull count unchanged */
+					for (index = 0; index < option->count - 1 && option->values[index] != value; index++)
+						;
+				}
+				else
+					index = gametype_option_index(option, value);
+				spinner->parameters.list.selected_index = index;
+			}
 		}
 	}
 }
@@ -14590,6 +17343,12 @@ static boolean gametype_edit_list_initialize(struct widget_instance *list)
 	short chosen = 0;
 	short i;
 
+	if (gametype_selection_list(list))
+	{
+		gametype_edit.setup = FALSE;
+		gametype_edit.stale = FALSE;
+		return gametype_list_initialize(list);
+	}
 	gametype_edit.setup = FALSE;
 	count = ui_widget_port_gametypes(all, MAXIMUM_GAMETYPES, &last);
 	for (i = 0; i < count; i++)
@@ -14623,6 +17382,27 @@ static void gametype_edit_list_update(struct widget_instance *list)
 	struct widget_instance *widget;
 	short focused;
 
+	if (gametype_selection_list(list))
+	{
+		if (gametype_edit.stale)
+		{
+			short last, chosen = multiplayer.gametype_chosen;
+
+			multiplayer.gametype_count = ui_widget_port_gametypes(multiplayer.gametypes, MAXIMUM_GAMETYPES, &last);
+			memset(multiplayer.gametype_frames, 0xFF, sizeof(multiplayer.gametype_frames));
+			gametype_bank_read(GAMETYPE_BANK_CUSTOM);
+			if (multiplayer.bank_count)
+			{
+				multiplayer.gametype_chosen = (short)MIN(chosen, multiplayer.bank_count - 1);
+				multiplayer.gametype_first = map_kind_first(multiplayer.gametype_chosen,
+					multiplayer.bank_count);
+				map_kind_focus(list, multiplayer.gametype_first, multiplayer.gametype_chosen);
+			}
+			gametype_edit.stale = FALSE;
+		}
+		gametype_list_update(list);
+		return;
+	}
 	if (gametype_edit.stale)
 		gametype_edit_read();
 	focused = list_scroll(list, &gametype_edit.first, gametype_edit.count, GAMETYPE_EDIT_ROWS);
@@ -14653,6 +17433,21 @@ static void gametype_edit_list_update(struct widget_instance *list)
 	profile_name_show(description);
 }
 
+static long gametype_edit_profile(struct widget_instance *list)
+{
+	short row;
+	short chosen;
+
+	if (!gametype_selection_list(list))
+		return gametype_edit.chosen < gametype_edit.count ? gametype_edit.gametypes[gametype_edit.chosen] : NONE;
+	row = focused_row(list);
+	chosen = row > 0 ? (short)(multiplayer.gametype_first + row - 1) : multiplayer.gametype_chosen;
+	if (chosen < 0 || chosen >= multiplayer.bank_count)
+		return NONE;
+	multiplayer.gametype_chosen = chosen;
+	return multiplayer.gametypes[multiplayer.bank[chosen]];
+}
+
 /* "port playlist edit desc" (after the PC version's "playlist settings menu
 update desc"): the gametype editor's OPENCE OPTIONS, its eighth row, has its
 own words (the list's ninth) over GAME OPTIONS' picture, and the buttons
@@ -14675,20 +17470,21 @@ static void playlist_edit_description(struct widget_instance *list)
 }
 
 /* "mp profile begin editing" (the list's custom activation: OK, a row's A) */
-static boolean gametype_edit_begin(void)
+static boolean gametype_edit_begin(struct widget_instance *list)
 {
-	if (gametype_edit.chosen >= gametype_edit.count)
+	long profile = gametype_edit_profile(list);
+
+	if (profile == NONE)
 		return campaign_fail();
 	gametype_edit.setup = FALSE;
 	gametype_edit.vehicle_side = 0;
-	return ui_widget_port_gametype_edit_begin(gametype_edit.gametypes[gametype_edit.chosen]);
+	return ui_widget_port_gametype_edit_begin(profile);
 }
 
 /* "request del playlist profile" (X, DELETE): not a built-in one */
-static boolean gametype_delete_request(void)
+static boolean gametype_delete_request(struct widget_instance *list)
 {
-	long profile_index = gametype_edit.chosen < gametype_edit.count ? gametype_edit.gametypes[gametype_edit.chosen] :
-		NONE;
+	long profile_index = gametype_edit_profile(list);
 
 	if (profile_index == NONE || ((unsigned long)profile_index & PLAYLIST_READ_ONLY_BIT))
 		return campaign_fail();
@@ -14731,7 +17527,7 @@ static void gametype_edit_name(struct widget_instance *text_box)
 }
 
 #define FF_SETTINGS_PAGE_COUNT 7
-#define FF_UNIT_GUARD_HELP_STRING_INDEX 254
+#define FF_UNIT_GUARD_HELP_STRING_INDEX 262
 static unsigned long ff_unit_guard_warning_time = 0;
 static unsigned long ff_stats_sync_time = 0;
 static wchar_t ff_stats_sync_status[64] = L"";
@@ -15864,14 +18660,24 @@ static void gametype_option_help(struct widget_instance *list)
 	}
 
 	/* (Item Options: the weapon set's row for a category loadout, the two
-	weapons' for a custom one) */
+	weapons' for a custom one, and the rows shown one under another, so
+	that the grenades' rows below them fit above the help) */
 	if (named(list, "loadout_spinner", 0))
 	{
 		boolean custom = named(list, "loadout_spinner", 0)->parameters.list.selected_index == _loadout_custom;
+		short place = 73;
 
 		visible_set(named(list, "op_weapon_set", 0), !custom);
 		visible_set(named(list, "op_primary_weapon", 0), custom);
 		visible_set(named(list, "op_secondary_weapon", 0), custom);
+		for (row = list->child; row; row = row->next)
+		{
+			if (row->visible && !strncmp(row->name, "op_", 3))
+			{
+				row->vertical_offset = place;
+				place += 30;
+			}
+		}
 	}
 	/* (OPENCE OPTIONS: the mode's own rows, Infection's or Gun Game's, below
 	MODE and HARDCORE) */
@@ -16005,6 +18811,129 @@ static char const *const engine_items[] =
 };
 static long const engine_of_item[] = { 1, 4, 2, 3, 5, 6 };
 
+/* the same option lists in Server Setup have their own settings bar */
+static boolean gametype_editor_page(struct widget_instance *list)
+{
+	static char const *const pages[] =
+	{
+		"edit_playlist_select_list", "gametype_select_list", "opence_menu",
+		"player_options_menu", "item_options_menu", "vehicle_options_menu",
+		"indicator_options_menu", "teamplay_options_menu", "ctf_options_menu",
+		"koth_options_menu", "slayer_options_menu", "oddball_options_menu", "race_options_menu",
+		"firefight_options_menu"
+	};
+	short i;
+
+	if (gametype_edit.setup || !list->name)
+		return FALSE;
+	for (i = 0; i < NUMBEROF(pages); i++)
+		if (!strcmp(list->name, pages[i]))
+			return pc_menu_tag(list->definition_tag_index);
+	return FALSE;
+}
+
+/* "mp edit profile set rule text": the gametype's type (its string in
+ui\multiplayer_game_text, as the Xbox's: capture the flag 3, slayer 4,
+oddball 5, king of the hill 6, race 7, unknown 8, firefight 191) */
+static void gametype_engine_name(struct widget_instance *text_box)
+{
+	static short const strings[] = { 8, 3, 4, 5, 6, 7, 191 };
+	struct game_variant *variant = edit_variant();
+
+	if (variant)
+		text_box->parameters.text_box.string_list_index = strings[PIN(variant->game_engine_index, 0, 6)];
+}
+
+/* the original spinners hold even the hidden values needed when changing mode */
+struct widget_instance *pc_menu_gametype_editor_draw(struct widget_instance *list, point2d offset)
+{
+	struct widget_instance *rows[MAXIMUM_ROWS], *row, *help;
+	struct map_selection_view view;
+	struct game_variant *variant;
+	boolean hub, rules;
+	short count = 0, i, length;
+
+	if (!ui_theme_menu_uses_modern(UI_THEME_LAYOUT_MAP_SELECTION) ||
+		!gametype_editor_page(list) || !(variant = edit_variant()))
+	{
+		return NULL;
+	}
+	if (gametype_edit.page != list->definition_tag_index)
+	{
+		gametype_edit.page = list->definition_tag_index;
+		gametype_edit.modern_selected = gametype_edit.modern_first = 0;
+	}
+	for (row = list->child; row && row->next; row = row->next)
+	{
+		if (!row->visible)
+			continue;
+		if (count >= NUMBEROF(rows))
+			return NULL;
+		if (row == list->focused_child)
+			gametype_edit.modern_selected = count;
+		rows[count++] = row;
+	}
+	if (!count || !row)
+		return NULL;
+	hub = !strcmp(list->name, "edit_playlist_select_list");
+	rules = !strcmp(list->name, "gametype_select_list");
+	gametype_edit.modern_selected = (short)MIN(gametype_edit.modern_selected, count - 1);
+	gametype_edit.modern_first = map_kind_scroll(gametype_edit.modern_first, gametype_edit.modern_selected, count);
+	memset(&view, 0, sizeof(view));
+	view.gametype = view.editor = TRUE;
+	view.count = (short)MIN(count - gametype_edit.modern_first, menu_map_selection_rows());
+	view.selected = (short)(gametype_edit.modern_selected - gametype_edit.modern_first);
+	for (i = 0; i < view.count; i++)
+	{
+		struct widget_instance *item = rows[gametype_edit.modern_first + i];
+		struct widget_instance *spinner = item->child;
+
+		while (spinner && spinner->type != 2 /* spinner */)
+			spinner = spinner->next;
+		view.controls[i] = spinner ? spinner : item;
+		view.names[i] = ui_widget_port_editor_text(spinner ? item->child : item, NONE);
+		if (spinner)
+			view.values[i] = ui_widget_port_editor_text(spinner, NONE);
+		view.pictures[i] = rules ? sibling_index(item) : gametype_picture_frame(variant->game_engine_index);
+	}
+	if (view.names[view.selected])
+		text_append(view.title, NUMBEROF(view.title), view.names[view.selected]);
+	length = (short)ustrlen(view.title);
+	if (length && view.title[length - 1] == L':')
+		view.title[length - 1] = 0;
+	help = list->parameters.list.extended_description;
+	if (hub || rules)
+	{
+		short index = (gametype_edit.modern_selected >= 0 && gametype_edit.modern_selected < NUMBEROF(rows) && rows[gametype_edit.modern_selected]) ?
+			sibling_index(rows[gametype_edit.modern_selected]) : gametype_edit.modern_selected;
+		wchar_t name[NUMBEROF(variant->human_readable_game_description) + 1];
+		struct widget_instance *label = named(list->parent, hub ? "gametype_label" : "rules_label", 0);
+
+		visible_set(label, FALSE);
+		if (hub && index == PLAYLIST_EDIT_OPENCE_ROW)
+			index = PLAYLIST_EDIT_OPENCE_WORDS;
+		text_append(view.description, NUMBEROF(view.description), ui_widget_port_editor_text(help ? help->child : NULL, index));
+		text_append(view.description, NUMBEROF(view.description), L" ");
+		if (hub)
+		{
+			ustrncpy(name, variant->human_readable_game_description, NUMBEROF(name) - 1);
+			name[NUMBEROF(name) - 1] = 0;
+			text_append(view.description, NUMBEROF(view.description), name);
+		}
+		else if (label)
+		{
+			gametype_engine_name(label);
+			text_append(view.description, NUMBEROF(view.description), ui_widget_port_editor_text(label, NONE));
+		}
+	}
+	else
+	{
+		text_append(view.description, NUMBEROF(view.description), ui_widget_port_editor_text(help, NONE));
+	}
+	menu_map_selection_draw(&view, offset);
+	return row;
+}
+
 /* "mp profile init game engine": the gametype's type focused */
 static boolean gametype_engine_init(struct widget_instance *list)
 {
@@ -16097,18 +19026,6 @@ static boolean gametype_engine_set(struct widget_instance *item)
 		}
 	}
 	return campaign_fail();
-}
-
-/* "mp edit profile set rule text": the gametype's type (its string in
-ui\multiplayer_game_text, as the Xbox's: capture the flag 3, slayer 4,
-oddball 5, king of the hill 6, race 7, unknown 8, firefight 191) */
-static void gametype_engine_name(struct widget_instance *text_box)
-{
-	static short const strings[] = { 8, 3, 4, 5, 6, 7, 191 };
-	struct game_variant *variant = edit_variant();
-
-	if (variant)
-		text_box->parameters.text_box.string_list_index = strings[PIN(variant->game_engine_index, 0, 6)];
 }
 
 /* ---------- the renderer, under the version number */
@@ -16221,6 +19138,76 @@ static boolean lp_setup_back(struct widget_instance *widget, boolean *widget_del
 static void lp_setup_update(struct widget_instance *screen) { (void)screen; }
 static void lp_setup_text(struct widget_instance *widget) { (void)widget; }
 
+static void ui_layouts_load(struct widget_instance *screen)
+{
+	static struct
+	{
+		char const *spinner_name;
+		int slot;
+	} const slot_spinners[] =
+	{
+		{ "server_browser_spinner", UI_THEME_LAYOUT_SERVER_BROWSER },
+		{ "lobby_spinner", UI_THEME_LAYOUT_LOBBY },
+		{ "map_vote_spinner", UI_THEME_LAYOUT_MAP_VOTE },
+		{ "map_selection_spinner", UI_THEME_LAYOUT_MAP_SELECTION },
+		{ "video_settings_spinner", UI_THEME_LAYOUT_VIDEO_SETTINGS }
+	};
+	struct widget_instance *sp;
+	short i;
+
+	if (!screen)
+		return;
+	for (i = 0; i < (short)NUMBEROF(slot_spinners); i++)
+	{
+		sp = named(screen, slot_spinners[i].spinner_name, 0);
+		if (sp)
+			sp->parameters.list.selected_index = (short)PIN(ui_theme_menu_layout_get_override(slot_spinners[i].slot), 0, 2);
+	}
+	sp = named(screen, "map_strip_spinner", 0);
+	if (sp)
+		sp->parameters.list.selected_index = (short)PIN(ui_theme_map_strip_get_override(), 0, 2);
+	sp = named(screen, "map_thumb_spinner", 0);
+	if (sp)
+		sp->parameters.list.selected_index = (short)PIN(ui_theme_map_thumb_get_override(), 0, 2);
+}
+
+static boolean ui_layouts_save(struct widget_instance *screen)
+{
+	static struct
+	{
+		char const *spinner_name;
+		int slot;
+	} const slot_spinners[] =
+	{
+		{ "server_browser_spinner", UI_THEME_LAYOUT_SERVER_BROWSER },
+		{ "lobby_spinner", UI_THEME_LAYOUT_LOBBY },
+		{ "map_vote_spinner", UI_THEME_LAYOUT_MAP_VOTE },
+		{ "map_selection_spinner", UI_THEME_LAYOUT_MAP_SELECTION },
+		{ "video_settings_spinner", UI_THEME_LAYOUT_VIDEO_SETTINGS }
+	};
+	struct widget_instance *sp;
+	short i;
+
+	if (!screen)
+		return FALSE;
+	ui_theme_ensure_editable_active(NULL, 0);
+	for (i = 0; i < (short)NUMBEROF(slot_spinners); i++)
+	{
+		sp = named(screen, slot_spinners[i].spinner_name, 0);
+		if (sp)
+			ui_theme_menu_layout_set_override(slot_spinners[i].slot, sp->parameters.list.selected_index);
+	}
+	sp = named(screen, "map_strip_spinner", 0);
+	if (sp)
+		ui_theme_map_strip_set_override(sp->parameters.list.selected_index);
+	sp = named(screen, "map_thumb_spinner", 0);
+	if (sp)
+		ui_theme_map_thumb_set_override(sp->parameters.list.selected_index);
+	ui_theme_menu_layouts_save_toml();
+	ui_play_audio_feedback_sound(SOUND_FORWARD);
+	return TRUE;
+}
+
 /* ---------- public code */
 
 boolean pc_menu_event_function_invoke(
@@ -16323,6 +19310,15 @@ boolean pc_menu_event_function_invoke(
 		{
 			return lobby_browser_sort_choose(widget);
 		}
+		else if (!strcmp(name, "port browser favourite"))
+		{
+			browser_favourite(widget);
+			return TRUE;
+		}
+		else if (!strcmp(name, "port browser page"))
+		{
+			return browser_page(widget, event);
+		}
 		else if (!strncmp(name, "port browser ", 13))
 		{
 			return browser_shortcut(widget, name);
@@ -16365,11 +19361,11 @@ boolean pc_menu_event_function_invoke(
 		}
 		else if (!strcmp(name, "mp profile begin editing"))
 		{
-			return gametype_edit_begin();
+			return gametype_edit_begin(widget);
 		}
 		else if (!strcmp(name, "request del playlist profile"))
 		{
-			return gametype_delete_request();
+			return gametype_delete_request(widget);
 		}
 		else if (!strcmp(name, "final del playlist profile"))
 		{
@@ -16427,7 +19423,30 @@ boolean pc_menu_event_function_invoke(
 		}
 		else if (!strcmp(name, "direct ip connect go"))
 		{
+#ifndef HALO_WEB
+			if (multiplayer.mode == _multiplayer_mode_lan && screen_is_modern(screen_of(widget)))
+			{
+				lan_direct.controller = controller;
+				return ui_widget_port_open(widget, LAN_DIRECT_NAME, widget_deleted);
+			}
+#endif
 			return direct_link_from_clipboard();
+		}
+		else if (!strcmp(name, "port lan direct init"))
+		{
+			lan_direct.text[0] = 0;
+			lan_direct.status = L"Enter the host's IPv4 address.";
+			lan_direct_edit(widget);
+			return TRUE;
+		}
+		else if (!strcmp(name, "port lan direct submit"))
+		{
+			return lan_direct_submit(screen_of(widget));
+		}
+		else if (!strcmp(name, "port lan direct dispose"))
+		{
+			lan_direct_dispose(widget);
+			return TRUE;
 		}
 		else if (!strcmp(name, "join controller to mp game"))
 		{
@@ -16501,7 +19520,15 @@ boolean pc_menu_event_function_invoke(
 		}
 		else if (!strcmp(name, "ss start game"))
 		{
-			return server_start();
+			if (!server_start())
+				return FALSE;
+			if (ui_widget_port_previous_screen(widget, tag_loaded('DeLa', LOBBY_NAME)) ||
+				ui_widget_port_previous_screen(widget, tag_loaded('DeLa', "pc\\main_menu\\multiplayer_type_select\\lobby\\modern\\lobby_screen")))
+			{
+				ui_widget_port_go_back(widget);
+				*widget_deleted = TRUE;
+			}
+			return TRUE;
 		}
 		else if (!strcmp(name, "single prev cl item activated"))
 		{
@@ -16528,6 +19555,8 @@ boolean pc_menu_event_function_invoke(
 			prev_hud_force = config_boolean("display.ui_theme_hud_force");
 			settings_each(screen, setting_changed_save);
 			platform_display_apply();
+			mendicant_settings_changed();
+			recast_halo_settings_changed();
 			ui_maps_normalize_id(config_string("display.ui_map"), cur_ui_map, (long)sizeof(cur_ui_map));
 			snprintf(cur_ui_style, sizeof(cur_ui_style), "%s",
 				config_string("display.ui_style") ? config_string("display.ui_style") : "");
@@ -16569,8 +19598,31 @@ boolean pc_menu_event_function_invoke(
 		}
 		else if (!strcmp(name, "port ui edit start"))
 		{
+			if (ui_live_editor_blocked_by_modern_layout())
+			{
+				struct widget_instance *screen = screen_of(widget);
+				struct widget_instance *help = named(screen, "help", 0);
+
+				ui_live_editor_toggle();
+				if (help)
+				{
+					static wchar_t const msg[] =
+						L"Live UI Edit Mode [F7] is only available in CLASSIC UI layout. Switch UI LAYOUT to CLASSIC to edit menus.";
+					text_set_length(help, msg, (short)NUMBEROF(msg));
+				}
+				return TRUE;
+			}
 			ui_live_editor_toggle();
 			return TRUE;
+		}
+		else if (!strcmp(name, "port ui layout load"))
+		{
+			ui_layouts_load(screen_of(widget));
+			return TRUE;
+		}
+		else if (!strcmp(name, "port ui layout save"))
+		{
+			return ui_layouts_save(screen_of(widget));
 		}
 		else if (!strcmp(name, "port credits open"))
 		{
@@ -16708,18 +19760,56 @@ boolean pc_menu_event_function_invoke(
 		}
 		else if (!strcmp(name, "port lobby open"))
 		{
+			csmemset(&multiplayer.lobby_pages, 0, sizeof(multiplayer.lobby_pages));
 			return lobby_join_reset();
+		}
+		else if (!strcmp(name, "port lobby column"))
+		{
+			return lobby_column(widget);
+		}
+		else if (!strcmp(name, "port lobby page"))
+		{
+			return lobby_page(widget);
+		}
+		else if (!strcmp(name, "port lobby setup"))
+		{
+			struct network_game *game = lobby_game();
+
+			if (!game || !global_network_game_server_get() || controller > 0)
+				return FALSE;
+			ustrncpy(multiplayer.game_name, game->name, NUMBEROF(multiplayer.game_name) - 1);
+			multiplayer.game_name[NUMBEROF(multiplayer.game_name) - 1] = 0;
+			gametype_setup_end();
+			return ui_widget_port_open(widget, SERVER_SETUP_NAME, widget_deleted);
 		}
 		else if (!strcmp(name, "port map vote open"))
 		{
-			return map_vote_open();
+			struct widget_instance *team = named(widget, "lobby_button_team", 0);
+
+			if (map_vote_open())
+				return TRUE;
+			if (screen_is_modern(screen_of(widget)) && team && team->visible)
+				ui_widget_port_dispatch_event(team, BUTTON_A, controller, widget_deleted);
+			return FALSE;
 		}
 		else if (!strcmp(name, "port map vote choose"))
 		{
 			return map_vote_choose(widget);
 		}
+		else if (!strcmp(name, "port map vote move"))
+		{
+			return map_vote_move(widget, event);
+		}
 		else if (!strcmp(name, "port lobby add player"))
 		{
+			struct widget_instance *screen = screen_of(widget);
+
+			if (screen && screen->name && !strcmp(screen->name, "preview_screen") &&
+				screen_is_modern(screen) &&
+				!preview_has_room(preview_game(), lobby_local_player_count() + 1))
+			{
+				return campaign_fail();
+			}
 			return lobby_add_player(controller);
 		}
 		else if (!strcmp(name, "port join4 open"))
@@ -17109,7 +20199,11 @@ void pc_menu_game_data_function_invoke(
 	else if (!strcmp(name, "mp edit profile set rule text"))
 		gametype_engine_name(widget);
 	else if (!strcmp(name, "mp prof vehicles update"))
+	{
 		vehicles_update(widget);
+		if (!gametype_edit.setup)
+			gametype_option_help(widget);
+	}
 	else if (!strcmp(name, "port lobby preview update"))
 		preview_update(widget);
 	else if (!strcmp(name, "port lobby update"))
@@ -17120,6 +20214,7 @@ void pc_menu_game_data_function_invoke(
 		join4_update(widget);
 	else if (!strcmp(name, "port settings help"))
 	{
+		menu_style_rows_show(widget);
 		video_rows_show(widget);
 		vk_driver_row_show(widget);
 		hud_button_style_row_show(widget);
@@ -17686,7 +20781,12 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 				((unsigned long)(PIN((long)(armor_rgb.red * 255.0f + 0.5f), 0L, 255L)) << 16) |
 				((unsigned long)(PIN((long)(armor_rgb.green * 255.0f + 0.5f), 0L, 255L)) << 8) |
 				(unsigned long)(PIN((long)(armor_rgb.blue * 255.0f + 0.5f), 0L, 255L));
-			real_argb_color name_col = { 1.0f, 0.95f, 0.98f, 1.0f };
+			real_argb_color name_col = { 1.0f, 1.0f, 1.0f, 1.0f };
+			pixel32 trim_col = accent_col;
+			unsigned long theme_trim = 0;
+
+			if (ui_theme_color_override(UI_THEME_COLOR_ACCENT, &theme_trim))
+				trim_col = (pixel32)(0xFF000000UL | (theme_trim & 0x00FFFFFFUL));
 
 			if (ov_np && ov_np->has_text)
 			{
@@ -17722,26 +20822,51 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			}
 
 			{
-				short icon_sz = (short)PIN((long)card_h - 8L, 14L, 48L);
-				short icon_y = (short)(card_y0 + (card_h - icon_sz) / 2);
-				short icon_step = (short)(icon_sz + 4);
-				short text_x0 = (short)(card_x0 + 8 + icon_step * 3);
+				short emb_sz = (card_h == 34) ? 24 : (short)PIN((long)card_h - 10L, 14L, 48L);
+				short emb_x = (short)(card_x0 + 6);
+				short emb_y = (short)(card_y0 + (card_h - emb_sz) / 2);
+				short rank_sz = (card_h == 34) ? 20 : (short)PIN((long)card_h - 14L, 12L, 44L);
+				short rank_x = (short)(emb_x + emb_sz + 4);
+				short rank_y = (short)(card_y0 + (card_h - rank_sz) / 2);
+				short text_x0 = (short)(rank_x + rank_sz + 6);
 				short text_x1 = (short)(card_x1 - 8);
 				real card_mid_y = 0.5f * (real)(card_y0 + card_y1);
+				char clan_tag[16];
+				wchar_t display_name[64];
+				size_t di = 0, ci = 0;
 
-				/* MCC Nameplate Card frame & armor color stripe */
+				clan_tag[0] = '\0';
+				firefight_stats_get_clan_tag(cached_index, clan_tag, sizeof(clan_tag));
+				if (clan_tag[0])
+				{
+					display_name[di++] = L'[';
+					while (clan_tag[ci] && di + 3 < (sizeof(display_name) / sizeof(display_name[0])))
+						display_name[di++] = (wchar_t)(unsigned char)clan_tag[ci++];
+					display_name[di++] = L']';
+					display_name[di++] = L' ';
+				}
+				ci = 0;
+				while (cached_profile.player_name[ci] && di + 1 < (sizeof(display_name) / sizeof(display_name[0])))
+					display_name[di++] = cached_profile.player_name[ci++];
+				display_name[di] = L'\0';
+
+				/* Canonical 236x34 single-line MCC banner (shared with OpenForge & FaberOnline) */
+				/* (a) Full-bleed nameplate art */
 				firefight_draw_mcc_nameplate(card_x0, card_y0, card_x1, card_y1, emblem.nameplate, accent_col, 1.0f);
-				firefight_draw_visor_accent_strip(card_x0, card_y0, card_x1, card_y1,
-					faber_armor_get_visor_style(cached_index), 1.0f);
+				/* (b) Subtle dark readability scrim + crisp 1px outer trim matching accent/HUD theme */
+				menu_draw_quad_rect((short)(card_x0 + 1), (short)(card_y0 + 1), (short)(card_x1 - 1), (short)(card_y1 - 1), 0x58060C16UL);
+				menu_draw_quad_rect(card_x0, card_y0, card_x1, (short)(card_y0 + 1), trim_col);
+				menu_draw_quad_rect(card_x0, (short)(card_y1 - 1), card_x1, card_y1, trim_col);
+				menu_draw_quad_rect(card_x0, card_y0, (short)(card_x0 + 1), card_y1, trim_col);
+				menu_draw_quad_rect((short)(card_x1 - 1), card_y0, card_x1, card_y1, trim_col);
 
-				/* Custom Emblem (left) + MCC Shield & Level Icon (middle) + Halo 3 Ranked Emblem (right of shield) */
-				firefight_draw_player_emblem((short)(card_x0 + 8), icon_y, icon_sz, &emblem, 1.0f);
-				firefight_draw_mcc_rank_icon((short)(card_x0 + 8 + icon_step), icon_y, icon_sz,
+				/* (c) Emblem (24x24 at x0+6, y0+5) */
+				firefight_draw_player_emblem(emb_x, emb_y, emb_sz, &emblem, 1.0f);
+				/* (d) MCC Rank Shield (20x20 at x0+34, y0+7) */
+				firefight_draw_mcc_rank_icon(rank_x, rank_y, rank_sz,
 					rank_info.tour_number, rank_info.rank_in_tour, 1.0f);
-				firefight_draw_h3_ranked_icon((short)(card_x0 + 8 + icon_step * 2), icon_y, icon_sz,
-					cached_h3_ranked.rank_index, 1.0f);
 
-				/* Player Name slightly smaller (0.80x) and vertically centered on the nameplate backdrop */
+				/* (e) Single-line bold white "[CLAN] Gamertag" or "Gamertag" vertically centered */
 				if (text_x1 > text_x0 + 8)
 				{
 					menu_draw_unicode_text_scaled_vcentered(
@@ -17751,7 +20876,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 						large_font,
 						0.80f,
 						&name_col,
-						cached_profile.player_name);
+						display_name);
 				}
 			}
 		}
@@ -17789,8 +20914,8 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 
 			logo_rect.x1 = (short)(screen_right - 8);
 			logo_rect.x0 = (short)(logo_rect.x1 - logo_w);
-			logo_rect.y0 = (np_enabled && cached_valid && np_corner == _np_corner_top_right)
-				? (short)(default_card_y1 + 4)
+			logo_rect.y0 = (np_enabled && cached_valid && !(ov_np && ov_np->hidden) && np_corner == _np_corner_top_right)
+				? (short)(card_y1 + 4)
 				: (short)8;
 			logo_rect.y1 = (short)(logo_rect.y0 + logo_h);
 			if (ov_logo)
@@ -20801,12 +23926,12 @@ void menu_functions_startup_join_update(boolean main_menu_loaded, real seconds)
 		}
 		s_startup_join.search_started = TRUE;
 		s_startup_join.search_elapsed = 0.0f;
-		s_startup_join.esc_prev = input_key_is_down(_key_escape);
+		s_startup_join.esc_prev = (platform_halo_key_is_down(_key_escape) != 0);
 		return;
 	}
 
 	{
-		boolean esc_now = input_key_is_down(_key_escape);
+		boolean esc_now = (platform_halo_key_is_down(_key_escape) != 0);
 		if (esc_now && !s_startup_join.esc_prev)
 		{
 			platform_log("startup_join: cancelled by user");
@@ -20886,7 +24011,7 @@ void menu_functions_startup_join_update(boolean main_menu_loaded, real seconds)
 			ui_play_audio_feedback_sound(SOUND_ERROR);
 			return;
 		}
-		if (!ui_widget_port_join(screen, found, LOBBY_NAME, &deleted))
+		if (!ui_widget_port_join(screen, found, LOBBY_NAME, 0, &deleted))
 		{
 			platform_log("startup_join: ui_widget_port_join declined target game");
 			startup_join_cleanup();

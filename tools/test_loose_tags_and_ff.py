@@ -736,7 +736,7 @@ def test_firefight_7page_menu_and_profiles():
     m_pages = re.search(r"#define FF_SETTINGS_PAGE_COUNT\s+(\d+)", menu_c)
     m_guard = re.search(r"#define FF_UNIT_GUARD_HELP_STRING_INDEX\s+(\d+)", menu_c)
     assert m_pages and int(m_pages.group(1)) == 7
-    assert m_guard and int(m_guard.group(1)) == 254
+    assert m_guard and int(m_guard.group(1)) == 262
 
     tree_s = ET.parse(strings_path)
     strings_map = {
@@ -745,9 +745,9 @@ def test_firefight_7page_menu_and_profiles():
     }
     prefix = "main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit"
     assert len(strings_map[f"{prefix}/var_ff_page"]) == 7
-    assert len(strings_map[f"{prefix}/firefight_labels"]) == 66
-    assert len(strings_map[f"{prefix}/cap_firefight"]) == 255
-    assert "CANNOT DISABLE ALL ENEMY TYPES" in strings_map[f"{prefix}/cap_firefight"][254]
+    assert len(strings_map[f"{prefix}/firefight_labels"]) == 68
+    assert len(strings_map[f"{prefix}/cap_firefight"]) == 263
+    assert "CANNOT DISABLE ALL ENEMY TYPES" in strings_map[f"{prefix}/cap_firefight"][262]
 
     tree_w = ET.parse(xml_path)
     widgets = {w.attrib["name"]: w for w in tree_w.findall(".//widget")}
@@ -771,7 +771,7 @@ def test_firefight_7page_menu_and_profiles():
             assert len(cbase) <= 31, f"child widget name too long (>31): {cbase}"
             if cw.attrib.get("type") == "spinner":
                 spinner_total += len(strings_map[cw.attrib["string_list"]])
-    assert spinner_total == 254
+    assert spinner_total == 262
 
     expected_builders = [
         "build_game_variant_firefight",
@@ -814,10 +814,10 @@ def test_windows_release_packaging_and_legacy_cleanup():
 
 def test_v2131_bug_sweep_guards():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.14.5"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.21.6"' in eng_h
 
     hud_c = (ROOT / "port/linux/game/firefight_hud.c").read_text(encoding="utf-8")
-    for tok in ("console_is_active()", "network_chat_typing()", "ui_widgets_active()", "scroll_top"):
+    for tok in ("console_is_active()", "network_chat_is_text_typing()", "ui_widgets_active()", "scroll_top"):
         assert tok in hud_c, f"Missing HUD guard/polish token: {tok}"
     assert "0x602896FF" not in hud_c
 
@@ -956,7 +956,7 @@ def test_v2160_profile_nameplate_skulls_and_spartan_guards():
 
 def test_v2170_social_events_armor_and_halostats_guards():
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.14.5"' in forge_h
+    assert '#define FORGE_VERSION_STRING "3.21.6"' in forge_h
 
     ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
     assert "#define FIREFIGHT_NAMEPLATE_COUNT 84" in ff_h
@@ -983,7 +983,7 @@ def test_v2170_social_events_armor_and_halostats_guards():
 
 def test_v2180_security_gametypes_and_challenges_guards():
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.14.5"' in forge_h
+    assert '#define FORGE_VERSION_STRING "3.21.6"' in forge_h
 
     ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
     for tok in ("FIREFIGHT_MP_GAMETYPE_COUNT", "firefight_gametype_stats", "firefight_stats_build_signed_headers"):
@@ -1090,7 +1090,7 @@ def test_v2200_ui_flags_emblems_3d_armor_and_preview_guards():
 
 def test_v2201_bug_sweep_polish_guards():
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.14.5"' in forge_h
+    assert '#define FORGE_VERSION_STRING "3.21.6"' in forge_h
 
     mc_c = (ROOT / "port/linux/game/menu_chief.c").read_text(encoding="utf-8")
     for tok in ("halo_screen_ui_offset_current", r"elite_special\\elite_special", "pose_valid"):
@@ -1117,7 +1117,7 @@ def test_v2202_chat_emblem_colors_and_gamemode_cleanup_guards():
     import re
 
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.14.5"' in forge_h
+    assert '#define FORGE_VERSION_STRING "3.21.6"' in forge_h
 
     soc_c = (ROOT / "port/linux/game/faber_social.c").read_text(encoding="utf-8")
     net_chat_c = (ROOT / "port/linux/game/network_chat.c").read_text(encoding="utf-8")
@@ -1176,7 +1176,7 @@ def test_v2210_halo3_halo4_164_emblems_and_grid_guards():
     assert "s_hw_icon_cache[128]" in hud_c
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
-    assert '"client_version": "3.14.5"' in stats_c or '\\"client_version\\": \\"3.14.5\\"' in stats_c
+    assert '"client_version": "3.21.6"' in stats_c or '\\"client_version\\": \\"3.21.6\\"' in stats_c
     assert '"HALO 3 CLASSIC"' in stats_c
     assert '"HALO 4 CLASSIC"' in stats_c
     assert '"SEASON 2"' in stats_c
@@ -1250,7 +1250,7 @@ def test_v2212_forge_social_uv_and_side_tab_guards():
 
     assert "halo_screen_ui_offset(FALSE)" in soc_c
     assert "s_drawer_slide" in soc_c
-    assert 'static char const *const s_vert[6] = { "S", "O", "C", "I", "A", "L" };' in soc_c
+    assert 'static char const *const s_vert[6] = { "S", "O", "C", "I", "A", "L" };' not in soc_c, "Vertical SOCIAL tab removed in v3.21.6 in favor of FaberOnline [Alt+F1] overlay"
     assert '"[F10] SOCIAL (%d)"' not in soc_c, "Old bottom-left Social button should be removed"
     assert '"CHAT"' in soc_c
     assert '"CHAT *"' in soc_c
@@ -1307,7 +1307,7 @@ def test_v2220_custom_ui_3d_chat_headers_and_online_presence_guards():
 
 def test_v2240_hologram_elite_death_social_and_editor_guards():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.14.5"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.21.6"' in eng_h
 
     models_h = (ROOT / "source/models/models.h").read_text(encoding="utf-8")
     models_c = (ROOT / "source/models/models.c").read_text(encoding="utf-8")

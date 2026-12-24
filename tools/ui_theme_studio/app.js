@@ -869,6 +869,12 @@
     } else if (state.tab === "colors") {
       const m = state.manifest;
       const cols = m.colors || {};
+      const ml = m.menu_layouts || (m.sections && m.sections.menu_layouts) || {};
+      const opts = (choices, cur) =>
+        choices.map((v) => `<option value="${v}" ${(cur || "inherit") === v ? "selected" : ""}>${v.toUpperCase()}</option>`).join("");
+      const modeChoices = ["inherit", "classic", "modern"];
+      const stripChoices = ["inherit", "original", "filmstrip"];
+      const thumbChoices = ["inherit", "default", "original"];
       body.innerHTML = `
         <div class="field"><label>Theme Name</label><input id="mName" value="${m.name || ""}" /></div>
         <div class="field"><label>Author</label><input id="mAuth" value="${m.author || ""}" /></div>
@@ -876,14 +882,34 @@
         <div class="field"><label>Accent Color</label><input id="cAcc" value="${cols.accent || ""}" placeholder="#FF2896FF" /></div>
         <div class="field"><label>Panel Fill</label><input id="cFill" value="${cols.panel_fill || ""}" placeholder="#BF0A2649" /></div>
         <div class="field"><label>Panel Bottom</label><input id="cBot" value="${cols.panel_bottom || ""}" placeholder="#BF050D1C" /></div>
+        <hr style="border-color:#1e3554;margin:10px 0;" />
+        <div class="field"><label><strong>Per-Menu Layout Overrides ([menu_layouts])</strong></label></div>
+        <div class="field"><label>Server Browser</label><select id="mlBrowser">${opts(modeChoices, ml.server_browser)}</select></div>
+        <div class="field"><label>Pregame Lobby</label><select id="mlLobby">${opts(modeChoices, ml.lobby)}</select></div>
+        <div class="field"><label>Map Vote</label><select id="mlMapVote">${opts(modeChoices, ml.map_vote)}</select></div>
+        <div class="field"><label>Map &amp; Gametype</label><select id="mlMapSel">${opts(modeChoices, ml.map_selection)}</select></div>
+        <div class="field"><label>Video Settings</label><select id="mlVideo">${opts(modeChoices, ml.video_settings)}</select></div>
+        <div class="field"><label>Map List Style</label><select id="mlStrip">${opts(stripChoices, ml.map_selection_layout)}</select></div>
+        <div class="field"><label>Map Thumbnails</label><select id="mlThumb">${opts(thumbChoices, ml.map_thumbnail_style)}</select></div>
       `;
       const sync = () => {
         m.name = $("mName").value;
         m.author = $("mAuth").value;
         m.inherits = $("mInh").value;
         m.colors = { ...cols, accent: $("cAcc").value.trim(), panel_fill: $("cFill").value.trim(), panel_bottom: $("cBot").value.trim() };
+        m.menu_layouts = {
+          server_browser: $("mlBrowser").value,
+          lobby: $("mlLobby").value,
+          map_vote: $("mlMapVote").value,
+          map_selection: $("mlMapSel").value,
+          video_settings: $("mlVideo").value,
+          map_selection_layout: $("mlStrip").value,
+          map_thumbnail_style: $("mlThumb").value,
+        };
+        m.sections = { ...(m.sections || {}), menu_layouts: { ...m.menu_layouts } };
       };
       ["mName", "mAuth", "mInh", "cAcc", "cFill", "cBot"].forEach((id) => $(id).oninput = sync);
+      ["mlBrowser", "mlLobby", "mlMapVote", "mlMapSel", "mlVideo", "mlStrip", "mlThumb"].forEach((id) => $(id).onchange = sync);
     } else if (state.tab === "maps") {
       const sel = state.mapCards.find((c) => c.map_id === state.selectedMapId);
       if (!sel) {

@@ -61,6 +61,7 @@
 #include "structures/structure_visibility.h"
 #include "units/bipeds.h"
 #include "forge_engine.h"
+#include "recast_halo.h"
 #include "ui_maps.h"
 
 extern boolean debug_structure;
@@ -1480,7 +1481,7 @@ static int dev_tab_row_count(int tab)
 	{
 	case 0: return 10; /* Camera & Visuals */
 	case 1: return 11; /* Player & Cheats */
-	case 2: return 4;  /* World & AI */
+	case 2: return 6;  /* World & AI */
 	case 3: return 6;  /* Mapper Debug */
 	case 4: return s_dev_custom_count > 0 ? s_dev_custom_count : 1; /* Custom */
 	default: return 0;
@@ -1635,6 +1636,14 @@ static void dev_row_label_and_value(int tab, int row, char *label_out, size_t la
 		case 1: snprintf(label_out, label_sz, "ERASE ALL AI");     snprintf(val_out, val_sz, "RUN"); break;
 		case 2: snprintf(label_out, label_sz, "KILL ALL ENEMIES"); snprintf(val_out, val_sz, "RUN"); break;
 		case 3: snprintf(label_out, label_sz, "RESTART LEVEL");    snprintf(val_out, val_sz, "RUN"); break;
+		case 4:
+			snprintf(label_out, label_sz, "RECAST NAVMESH OVERLAY");
+			is_on = recast_halo_debug_draw_get() ? 1 : 0;
+			break;
+		case 5:
+			snprintf(label_out, label_sz, "REBUILD RECAST NAVMESH");
+			snprintf(val_out, val_sz, "RUN");
+			break;
 		}
 	}
 	else if (tab == 3)
@@ -1856,6 +1865,23 @@ static void dev_execute_row(int tab, int row, int dir)
 		case 3:
 			g_forge.active_modal = _forge_modal_none;
 			hs_compile_and_evaluate("map_reset");
+			break;
+		case 4:
+			recast_halo_debug_draw_set(!recast_halo_debug_draw_get());
+			forge_set_status("Recast NavMesh Overlay: %s", recast_halo_debug_draw_get() ? "ON" : "OFF");
+			break;
+		case 5:
+			if (recast_halo_rebuild_now())
+			{
+				struct recast_nav_stats st;
+				recast_halo_get_stats(RECAST_MESH_INFANTRY, &st);
+				forge_set_status("Recast NavMesh: %d/%d tiles, %d polys (%d Forge)",
+					st.baked_tiles, st.total_tiles, st.poly_count, st.forge_poly_count);
+			}
+			else
+			{
+				forge_set_status("Recast NavMesh rebuild unavailable here");
+			}
 			break;
 		}
 	}
@@ -3955,6 +3981,9 @@ static void sync_live_player_spawns_to_scenario(void)
 	struct scenario *scen = global_scenario_try_and_get();
 	int i, out_count = 0;
 
+	if (!g_forge_session_enabled)
+		return;
+
 	g_forge.edit_state.replace_player_spawns = 1;
 	for (i = 0; i < g_forge.live_instance_count && out_count < FORGE_MAX_PLAYER_SPAWNS; i++)
 	{
@@ -3977,24 +4006,44 @@ static void sync_live_player_spawns_to_scenario(void)
 		sp->y = inst->y;
 		sp->z = inst->z;
 		sp->yaw = inst->yaw;
-		sp->bsp_index = (int16_t)inst->pad_inst;
+		sp->bsp_index = (int16_t)(inst->pad_inst & 0x7Fu);
 
-		if (inst->team_designator == 2 || inst->team_designator < 0 || inst->team_designator > 1)
+		if (inst->has_orig_spawn_data &&
+			inst->team_designator == inst->orig_team_designator &&
+			inst->gametype_flags == inst->orig_gametype_flags)
 		{
-			/* FFA Spawn (Yellow) */
+			/* Preserve stock/imported spawn team and all four game_types[] slots verbatim. */
+			sp->team_index = inst->orig_spawn_team;
+			sp->type0 = inst->orig_spawn_types[0];
+			sp->type1 = inst->orig_spawn_types[1];
+			sp->type2 = inst->orig_spawn_types[2];
+			sp->type3 = inst->orig_spawn_types[3];
+			if (inst->team_designator == 2)
+				snprintf(inst->tag_path, sizeof(inst->tag_path), "spawn\\player_ffa");
+			else if (inst->team_designator == 1)
+				snprintf(inst->tag_path, sizeof(inst->tag_path), "spawn\\player_blue");
+			else
+				snprintf(inst->tag_path, sizeof(inst->tag_path), "spawn\\player_red");
+		}
+		else if (inst->team_designator == 2 || inst->team_designator < 0 || inst->team_designator > 1)
+		{
+			/* FFA Spawn (Yellow): _game_engine_all_non_team excludes CTF. */
 			inst->team_designator = 2;
 			sp->team_index = 0;
-			sp->type0 = 13; /* _game_engine_all_non_team (FFA Slayer/Oddball/KOTH/Race) */
-			sp->type1 = mode_type;
+			sp->type0 = (mode_type != 12) ? mode_type : 13;
+			sp->type1 = 0;
+			sp->type2 = 0;
+			sp->type3 = 0;
 			snprintf(inst->tag_path, sizeof(inst->tag_path), "spawn\\player_ffa");
 		}
 		else if (inst->team_designator == 1)
 		{
 			/* Blue Team Spawn (Blue) */
 			sp->team_index = 1;
-			sp->type0 = (mode_type != 12) ? mode_type :
-				((inst->netgame_flag_type > 0 && inst->netgame_flag_type != 13) ? inst->netgame_flag_type : 12);
-			sp->type1 = 12;
+			sp->type0 = (mode_type != 12) ? mode_type : 12;
+			sp->type1 = 0;
+			sp->type2 = 0;
+			sp->type3 = 0;
 			snprintf(inst->tag_path, sizeof(inst->tag_path), "spawn\\player_blue");
 		}
 		else
@@ -4002,9 +4051,10 @@ static void sync_live_player_spawns_to_scenario(void)
 			/* Red Team Spawn (Red) */
 			inst->team_designator = 0;
 			sp->team_index = 0;
-			sp->type0 = (mode_type != 12) ? mode_type :
-				((inst->netgame_flag_type > 0 && inst->netgame_flag_type != 13) ? inst->netgame_flag_type : 12);
-			sp->type1 = 12;
+			sp->type0 = (mode_type != 12) ? mode_type : 12;
+			sp->type1 = 0;
+			sp->type2 = 0;
+			sp->type3 = 0;
 			snprintf(inst->tag_path, sizeof(inst->tag_path), "spawn\\player_red");
 		}
 
@@ -4131,6 +4181,60 @@ static void sync_live_netgame_flags_to_scenario(void)
 {
 	struct scenario *scen = global_scenario_try_and_get();
 	int i, out_count = 0;
+
+	if (!g_forge_session_enabled)
+	{
+		/* Outside Forge mode, NEVER overwrite stock teleporters/CTF/KOTH/Oddball/Race flags.
+		 * Preserve all existing scenario netgame_flags and only append 'ffsp' markers loaded from [ForgeState]. */
+		if (!scen)
+			return;
+		if (!s_live_nf_buf)
+			s_live_nf_buf = (uint8_t *)calloc(FORGE_MAX_NETGAME_FLAGS, 148u);
+		if (!s_live_nf_buf)
+			return;
+		if (scen->netgame_flags.address && scen->netgame_flags.address != s_live_nf_buf)
+		{
+			s_orig_nf_scen = scen;
+			s_orig_nf_addr = (uint8_t *)scen->netgame_flags.address;
+			s_orig_nf_count = scen->netgame_flags.count;
+		}
+		if (s_orig_nf_addr && s_orig_nf_count > 0)
+		{
+			int orig_n = s_orig_nf_count;
+			if (orig_n > FORGE_MAX_NETGAME_FLAGS)
+				orig_n = FORGE_MAX_NETGAME_FLAGS;
+			for (i = 0; i < orig_n; i++)
+			{
+				uint8_t const *src_f = s_orig_nf_addr + (size_t)i * 148u;
+				int16_t ftype = *(int16_t const *)(src_f + 0x10);
+				if (ftype == FORGE_NETGAME_FLAG_FIREFIGHT_SPAWN)
+					continue;
+				memcpy(s_live_nf_buf + (size_t)out_count * 148u, src_f, 148u);
+				out_count++;
+			}
+		}
+		for (i = 0; i < g_forge.live_instance_count && out_count < FORGE_MAX_NETGAME_FLAGS; i++)
+		{
+			struct forge_live_instance *inst = &g_forge.live_instances[i];
+			uint8_t *dst;
+			if (!inst->active || inst->group_tag != 'ffsp')
+				continue;
+			inst->netgame_flag_type = FORGE_NETGAME_FLAG_FIREFIGHT_SPAWN;
+			dst = s_live_nf_buf + (size_t)out_count * 148u;
+			memset(dst, 0, 148u);
+			*(float *)(dst + 0x00) = inst->x;
+			*(float *)(dst + 0x04) = inst->y;
+			*(float *)(dst + 0x08) = inst->z;
+			*(float *)(dst + 0x0C) = inst->yaw;
+			*(int16_t *)(dst + 0x10) = FORGE_NETGAME_FLAG_FIREFIGHT_SPAWN;
+			*(int16_t *)(dst + 0x12) = inst->team_designator;
+			*(int32_t *)(dst + 0x1C) = NONE;
+			out_count++;
+		}
+		scen->netgame_flags.address = s_live_nf_buf;
+		scen->netgame_flags.count = out_count;
+		return;
+	}
 
 	g_forge.edit_state.replace_netgame_flags = 1;
 	for (i = 0; i < g_forge.live_instance_count && out_count < FORGE_MAX_NETGAME_FLAGS; i++)
@@ -4326,7 +4430,12 @@ int32_t forge_3d_spawn_object_at_slot(
 	{
 		live_idx = forced_slot;
 		if (live_idx >= g_forge.live_instance_count)
+		{
+			int old_cnt = g_forge.live_instance_count;
+			memset(&g_forge.live_instances[old_cnt], 0,
+				(size_t)(live_idx - old_cnt + 1) * sizeof(g_forge.live_instances[0]));
 			g_forge.live_instance_count = live_idx + 1;
+		}
 	}
 	else
 	{
@@ -5011,7 +5120,7 @@ static void forge_init_map_scenario_entities(void)
 	if (!scen)
 		return;
 
-	if (scen == s_orig_sp_scen && s_orig_sp_addr)
+	if (scen == s_orig_sp_scen && s_orig_sp_addr && scen->players.address == s_live_sp_buf)
 	{
 		scen->players.address = s_orig_sp_addr;
 		scen->players.count = s_orig_sp_count;
@@ -5023,7 +5132,7 @@ static void forge_init_map_scenario_entities(void)
 		s_orig_sp_count = scen->players.count;
 	}
 
-	if (scen == s_orig_nf_scen && s_orig_nf_addr)
+	if (scen == s_orig_nf_scen && s_orig_nf_addr && scen->netgame_flags.address == s_live_nf_buf)
 	{
 		scen->netgame_flags.address = s_orig_nf_addr;
 		scen->netgame_flags.count = s_orig_nf_count;
@@ -5043,11 +5152,13 @@ static void forge_init_map_scenario_entities(void)
 		struct forge_live_instance *inst;
 		int16_t t0 = loc->game_types[0];
 		int16_t t1 = loc->game_types[1];
+		int16_t t2 = loc->game_types[2];
+		int16_t t3 = loc->game_types[3];
 		int16_t team_desig;
 		char const *label_path;
 
 		if (t0 == 13 /* _game_engine_all_non_team (FFA) */ ||
-			(t0 == 0 && t1 == 0) ||
+			(t0 == 0 && t1 == 0 && t2 == 0 && t3 == 0) ||
 			(loc->team_index < 0 || loc->team_index >= 2))
 		{
 			team_desig = 2; /* FFA Spawn - Yellow */
@@ -5075,6 +5186,14 @@ static void forge_init_map_scenario_entities(void)
 		inst->netgame_flag_type = t0;
 		inst->team_designator = team_desig;
 		inst->gametype_flags = 0x0FFFu;
+		inst->orig_spawn_types[0] = t0;
+		inst->orig_spawn_types[1] = t1;
+		inst->orig_spawn_types[2] = t2;
+		inst->orig_spawn_types[3] = t3;
+		inst->orig_spawn_team = loc->team_index;
+		inst->orig_team_designator = team_desig;
+		inst->orig_gametype_flags = inst->gametype_flags;
+		inst->has_orig_spawn_data = 1;
 		snprintf(inst->tag_path, sizeof(inst->tag_path), "%s", label_path);
 		inst->orig_x = loc->position.x;
 		inst->orig_y = loc->position.y;
@@ -5818,6 +5937,17 @@ static void forge_restore_snapshot_at_slot(
 			inst->orig_y = snap->orig_y;
 			inst->orig_z = snap->orig_z;
 		}
+		if (snap->has_orig_spawn_data)
+		{
+			int ti;
+			inst->has_orig_spawn_data = 1;
+			for (ti = 0; ti < 4; ti++)
+				inst->orig_spawn_types[ti] = snap->orig_spawn_types[ti];
+			inst->orig_spawn_team = snap->orig_spawn_team;
+			inst->orig_team_designator = snap->orig_team_designator;
+			inst->orig_gametype_flags = snap->orig_gametype_flags;
+			inst->pad_inst = (uint8_t)(snap->pad_inst & 0x7Fu);
+		}
 		forge_apply_props_and_transform_snapshot(slot_idx, snap);
 	}
 }
@@ -5992,6 +6122,7 @@ static void forge_delete_instance_or_weld_group_with_undo(int32_t target_idx, in
 		forge_3d_delete_instance(target_idx, 1);
 	}
 	forge_server_mark_dirty();
+	recast_halo_notify_forge_dirty();
 }
 
 static void forge_delete_held_item_or_group(void)
@@ -6028,6 +6159,7 @@ static void forge_delete_held_item_or_group(void)
 	g_forge.grabbed_object_index = NONE;
 	g_forge.grabbed_is_new_spawn = 0;
 	g_forge.nudge_mode_active = 0;
+	recast_halo_notify_forge_dirty();
 }
 
 static int32_t s_props_target_live_idx = -1;
@@ -6343,6 +6475,7 @@ static void forge_drop_or_place_held_item(void)
 		}
 	}
 	forge_server_mark_dirty();
+	recast_halo_notify_forge_dirty();
 }
 
 void forge_clear_all_stock_objects(void)
@@ -7232,7 +7365,7 @@ static void draw_dev_commands_modal(
 	draw_ce_menu_str(1, font_index, (short)(px0 + 14), (short)(py0 + 4),
 		"DEV COMMANDS", 0xFFFFFFFFu);
 	draw_ce_menu_str_box(0, font_index, (short)(px1 - 120), (short)(py0 + 6), (short)(px1 - 14), (short)(py0 + 28), 1,
-		g_forge.using_controller ? "{LB}/{RB} TAB" : "[F7] CLOSE", ui_theme_accent_color());
+		g_forge.using_controller ? "{LB}/{RB} TAB" : "[HOME] CLOSE", ui_theme_accent_color());
 
 	/* 5 Category Tabs */
 	for (t = 0; t < 5; t++)
@@ -7669,6 +7802,7 @@ void forge_3d_toggle_mode(void)
 			}
 		}
 		forge_network_send_monitor_mode(0, g_forge.cam_x, g_forge.cam_y, g_forge.cam_z, g_forge.cam_yaw, g_forge.cam_pitch);
+		recast_halo_notify_forge_dirty();
 		forge_set_status("Spartan Mode   %s Forge", forge_action_prompt(FORGE_BIND_TOGGLE_MODE));
 	}
 	else
@@ -7913,9 +8047,31 @@ static int forge_build_object_prop_rows(
 	return n;
 }
 
+static int32_t s_hover_rot_live_idx = -1;
+static int32_t s_props_orig_live_idx = -1;
+static struct scenario *s_last_scen = NULL;
+static struct scenario *s_non_forge_state_scen = NULL;
+
+void forge_3d_reset_map_statics(void)
+{
+	forge_set_no_hud_mode(0, 0);
+	forge_undo_clear();
+	s_last_scen = NULL;
+	s_non_forge_state_scen = NULL;
+	s_orig_sp_scen = NULL;
+	s_orig_sp_addr = NULL;
+	s_orig_sp_count = 0;
+	s_orig_nf_scen = NULL;
+	s_orig_nf_addr = NULL;
+	s_orig_nf_count = 0;
+	s_props_orig_live_idx = -1;
+	s_props_target_live_idx = -1;
+	s_hover_rot_live_idx = -1;
+}
+
 void forge_3d_update(float dt)
 {
-	static int prev_f1, prev_f2, prev_f3, prev_f4, prev_f5, prev_f6, prev_f7, prev_f8, prev_esc, prev_x, prev_bk, prev_lmb;
+	static int prev_f1, prev_f2, prev_f3, prev_f4, prev_f5, prev_f6, prev_home, prev_f8, prev_esc, prev_x, prev_bk, prev_lmb;
 	static int prev_up, prev_down, prev_left, prev_right, prev_enter, prev_g, prev_z, prev_f, prev_del, prev_rot;
 	static int prev_copy, prev_tab_cache;
 	static int prev_undo, prev_redo, prev_weld;
@@ -7924,19 +8080,15 @@ void forge_3d_update(float dt)
 	static int s_has_last_vehicle_copy_ms = 0;
 	static uint32_t s_gp_b_hold_start_ms = 0;
 	static int s_gp_b_hold_consumed = 0;
-	static int32_t s_hover_rot_live_idx = -1;
 	static struct forge_live_instance s_hover_rot_orig_piv;
 	static struct forge_live_instance s_props_orig_snap;
-	static int32_t s_props_orig_live_idx = -1;
 	static uint32_t s_last_stick_nav_ms = 0;
 	static int s_init_wait_ticks = 0;
-	static struct scenario *s_last_scen = NULL;
-	static struct scenario *s_non_forge_state_scen = NULL;
 	static int s_non_forge_defaults_set = 0;
 	static int s_prev_modal = 0;
 	static long s_player_last_unit_index[128];
 	struct scenario *scen;
-	int cur_f1, cur_f2, cur_f3, cur_f4, cur_f5, cur_f6, cur_f7, cur_f8, cur_esc, cur_x, cur_bk, cur_lmb, cur_rot;
+	int cur_f1, cur_f2, cur_f3, cur_f4, cur_f5, cur_f6, cur_home, cur_f8, cur_esc, cur_x, cur_bk, cur_lmb, cur_rot;
 	int cur_up, cur_down, cur_left, cur_right, cur_enter, cur_g, cur_z, cur_f, cur_del, cur_copy, cur_tab_cache;
 	int ctrl_down, cur_undo, cur_redo, cur_weld;
 	int cur_n, cur_h, cur_v, cur_b, cur_e, cur_q, cur_rb, cur_lb;
@@ -8053,31 +8205,33 @@ void forge_3d_update(float dt)
 		platform_screenshot_request_preview(g_forge.preview_capture_write_bmp ? g_forge.preview_capture_bmp_path : NULL);
 	}
 
-	/* Handle Dev Commands & F6/F7 even in non-Forge local SP / local-host sessions */
+	/* Handle Dev Commands & F6/Home even in non-Forge local SP / local-host sessions */
 	if (!g_forge_session_enabled)
 	{
 		if (s_non_forge_state_scen != scen)
 		{
 			/* When playing a saved Forge map in normal Multiplayer / Splitscreen / Firefight outside Forge mode,
-			 * load any non-baked, AI, or FF_SPAWN objects from [ForgeState] once on map load! */
+			 * load any non-baked, AI, or FF_SPAWN objects from [ForgeState] once on map load without overwriting
+			 * the scenario's player spawns or netgame flags! */
 			s_non_forge_state_scen = scen;
 			g_forge.live_instance_count = 0;
-			forge_init_map_scenario_entities();
 			forge_load_saved_map_state_if_present(forge_get_active_map_name());
 		}
 		hud_unit_set_hide_vitals(forge_dev_commands_allowed() && (g_forge.no_hud_mode || g_forge.preview_capture_stage != 0));
 		if (forge_dev_commands_allowed() && !ui_widgets_active())
 		{
 			cur_f6 = forge_action_down(FORGE_BIND_NO_HUD);
-			cur_f7 = (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
+			cur_home = (GetAsyncKeyState(VK_HOME) & 0x8000) != 0;
 			cur_esc = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
 			cur_bk = ((GetAsyncKeyState(VK_BACK) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_B);
 
-			if (!console_is_active() && !orig_network_chat_typing())
+			if (!console_is_active() && !orig_network_chat_typing() &&
+				!faber_social_is_typing() && !faber_guide_is_open() &&
+				!faber_credits_is_blocking_input() && !ui_live_editor_active())
 			{
 				if (cur_f6 && !prev_f6 && g_forge.active_modal == _forge_modal_none)
 					forge_set_no_hud_mode(!g_forge.no_hud_mode, 1);
-				if (cur_f7 && !prev_f7)
+				if (cur_home && !prev_home)
 				{
 					if (g_forge.active_modal == _forge_modal_dev_commands)
 					{
@@ -8111,7 +8265,7 @@ void forge_3d_update(float dt)
 				}
 			}
 			prev_f6 = cur_f6;
-			prev_f7 = cur_f7;
+			prev_home = cur_home;
 			prev_esc = cur_esc;
 			prev_bk = cur_bk;
 		}
@@ -8176,6 +8330,7 @@ void forge_3d_update(float dt)
 			forge_init_map_scenario_entities();
 			forge_load_saved_map_state_if_present(forge_get_active_map_name());
 			forge_network_send_monitor_mode(0, g_forge.cam_x, g_forge.cam_y, g_forge.cam_z, g_forge.cam_yaw, g_forge.cam_pitch);
+			recast_halo_notify_forge_dirty();
 			forge_set_status("%s Forge/Spartan   %s Quick Save",
 				forge_action_prompt(FORGE_BIND_TOGGLE_MODE),
 				forge_action_prompt(FORGE_BIND_QUICK_SAVE));
@@ -8421,7 +8576,7 @@ void forge_3d_update(float dt)
 	cur_f4 = forge_action_down(FORGE_BIND_THIRD_PERSON);
 	cur_f5 = forge_action_down(FORGE_BIND_QUICK_SAVE);
 	cur_f6 = forge_action_down(FORGE_BIND_NO_HUD);
-	cur_f7 = (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
+	cur_home = (GetAsyncKeyState(VK_HOME) & 0x8000) != 0;
 	cur_f8 = (GetAsyncKeyState(0x77) & 0x8000) != 0; /* VK_F8 */
 	cur_esc = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
 	cur_x = forge_action_down(FORGE_BIND_OBJECT_OPTIONS);
@@ -8465,7 +8620,7 @@ void forge_3d_update(float dt)
 		prev_f4 = cur_f4;
 		prev_f5 = cur_f5;
 		prev_f6 = cur_f6;
-		prev_f7 = cur_f7;
+		prev_home = cur_home;
 		prev_f8 = cur_f8;
 		prev_esc = cur_esc;
 		prev_x = cur_x;
@@ -8647,8 +8802,8 @@ void forge_3d_update(float dt)
 		{
 			forge_set_no_hud_mode(!g_forge.no_hud_mode, 1);
 		}
-		/* F7 toggles Dev Commands menu (gated to Forge / local-host sessions) */
-		if (cur_f7 && !prev_f7 && forge_dev_commands_allowed() && modal_before_hotkeys != _forge_modal_save_copy_as)
+		/* Home toggles Dev Commands menu (gated to Forge / local-host sessions) */
+		if (cur_home && !prev_home && forge_dev_commands_allowed() && modal_before_hotkeys != _forge_modal_save_copy_as)
 		{
 			if (modal_before_hotkeys == _forge_modal_dev_commands)
 			{
@@ -8662,6 +8817,8 @@ void forge_3d_update(float dt)
 				g_forge.dev_menu_cursor = 0;
 				g_forge.dev_menu_scroll = 0;
 				g_forge.active_modal = _forge_modal_dev_commands;
+				s_dev_modal_just_opened = 1;
+				s_prev_modal = _forge_modal_dev_commands;
 			}
 		}
 		/* Smooth Photo FOV adjust with [ / ] while in Clean Screenshot / No-HUD mode */
@@ -8784,7 +8941,7 @@ void forge_3d_update(float dt)
 	prev_f4 = cur_f4;
 	prev_f5 = cur_f5;
 	prev_f6 = cur_f6;
-	prev_f7 = cur_f7;
+	prev_home = cur_home;
 	prev_f8 = cur_f8;
 	prev_esc = cur_esc;
 	prev_x = cur_x;

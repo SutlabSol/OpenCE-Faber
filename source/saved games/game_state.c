@@ -103,6 +103,7 @@ symbols in this file:
 #include "console.h"
 #include "game_state.h"
 #include "coop_vehicles.h" /* port: preserve replacement-vehicle homes across reverts */
+#include "mendicant/mendicant.h" /* port: port/linux/game/mendicant/mendicant_main.c */
 #include "network_coop.h" /* port: checkpoint roster restoration and host team-wipe policy */
 #include "game.h"
 #include "tag_files.h"
@@ -199,6 +200,9 @@ static game_state_before_save_proc before_save_procs[] =
 	dummy,
 	/* port: the host's vehicle home table follows the saved object handles. */
 	coop_vehicles_before_save,
+	/* port: no encounter saved held active by MENDICANT AI's orders
+	(port/linux/game/mendicant) */
+	mendicant_game_state_before_save,
 };
 
 static game_state_before_load_proc before_load_procs[] =
@@ -237,7 +241,10 @@ static game_state_after_load_proc after_load_procs[] =
 	/* port: (vehicle_riding.c: also for a revert in the same structure) */
 	bipeds_riding_latch,
 	/* port: a cinematic's skip goes back to the checkpoint gone back to */
-	cinematic_port_checkpoint
+	cinematic_port_checkpoint,
+	/* port: no firing position index beyond the level's own lists (MENDICANT
+	AI's maneuver slots), and its orders start over (port/linux/game/mendicant) */
+	mendicant_game_state_after_load
 };
 
 /* ---------- public code */

@@ -445,6 +445,7 @@
 		<string text="The game's objectives (hills, flags, balls and the like)\nwill appear in your Motion Tracker." map="0"/>
 		<string text="The game's objectives will have special markers\ndisplayed over them on screen." map="1"/>
 		<string text="The game's objectives will not be visible in your\nMotion Tracker or on screen." map="2"/>
+		<string text="Show objective markers only while they are in view."/>
 		<string text="All other players in the game will show up on your \nMotion Tracker when mobile." map="3"/>
 		<string text="Other friendly players in the game will show up on \nyour Motion Tracker when mobile." map="4"/>
 		<string text="Other players in the game will never show up on your\nMotion Tracker." map="5"/>
@@ -474,6 +475,7 @@
 		<string text="MOTION TRACKER" map="0"/>
 		<string text="NAV POINTS" map="1"/>
 		<string text="NONE" map="2"/>
+		<string text="IN VIEW"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/item_options_edit/cap_item_options" map="ui\shell\main_menu\settings_select\multiplayer_setup\item_options_edit\cap_item_options">
 		<string text="Everyone has a limitless supply of grenades, which\nmakes for loud, explosive and occasionally messy fun."/>
@@ -518,6 +520,18 @@
 		<string text="Everyone spawns with a plasma pistol as their secondary\nweapon (where the map has one)."/>
 		<string text="Everyone spawns with a plasma rifle as their secondary\nweapon (where the map has one)."/>
 		<string text="Everyone spawns with a needler as their secondary\nweapon (where the map has one)."/>
+		<string text="Players spawn with the usual frag grenades: up to\nfour, fewer with five or more players."/>
+		<string text="Players spawn with no frag grenades."/>
+		<string text="Players spawn with one frag grenade."/>
+		<string text="Players spawn with two frag grenades."/>
+		<string text="Players spawn with three frag grenades."/>
+		<string text="Players spawn with four frag grenades."/>
+		<string text="Players spawn with the usual plasma grenades:\nnone, unless the weapon set or map gives some."/>
+		<string text="Players spawn with no plasma grenades."/>
+		<string text="Players spawn with one plasma grenade."/>
+		<string text="Players spawn with two plasma grenades."/>
+		<string text="Players spawn with three plasma grenades."/>
+		<string text="Players spawn with four plasma grenades."/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/item_options_edit/item_options_labels" map="ui\shell\main_menu\settings_select\multiplayer_setup\item_options_edit\item_options_labels">
 		<string text="INFINITE GRENADES:" map="0"/>
@@ -529,6 +543,8 @@
 		<string text="PRIMARY WEAPON:"/>
 		<string text="SECONDARY WEAPON:"/>
 		<string text="MAP WEAPONS:"/>
+		<string text="FRAG GRENADES:"/>
+		<string text="PLASMA GRENADES:"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/item_options_edit/var_infinite_grenades" map="ui\shell\main_menu\settings_select\multiplayer_setup\item_options_edit\var_infinite_grenades">
 		<string text="YES" map="0"/>
@@ -834,6 +850,8 @@
 		<string text="DIRECTOR BUDGET:"/>
 		<string text="STRAGGLER RESCUE:"/>
 		<string text="MAP CONFIG OVERRIDE:"/>
+		<string text="LOADOUT PRESET:"/>
+		<string text="DOWNED / REVIVE:"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_page">
 		<string text="1. WAVE &amp; LIVES"/>
@@ -886,18 +904,18 @@
 		<string text="50 LIVES"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_prep_time">
-		<string text="NONE"/>
 		<string text="5 SECONDS"/>
-		<string text="10 SECONDS"/>
 		<string text="15 SECONDS"/>
 		<string text="30 SECONDS"/>
+		<string text="45 SECONDS"/>
+		<string text="60 SECONDS"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_wave_limit">
-		<string text="CLEAR ONLY"/>
+		<string text="REACH (&lt;=2 LEFT)"/>
+		<string text="100% CLEAR ONLY"/>
 		<string text="60 SECONDS"/>
+		<string text="90 SECONDS"/>
 		<string text="120 SECONDS"/>
-		<string text="180 SECONDS"/>
-		<string text="300 SECONDS"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_yes_no">
 		<string text="YES"/>
@@ -933,11 +951,11 @@
 		<string text="LEGENDARY"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_escalation">
-		<string text="+20% / SET"/>
-		<string text="OFF"/>
-		<string text="+10% / SET"/>
-		<string text="+35% / SET"/>
-		<string text="+50% / SET"/>
+		<string text="OFF (0%)"/>
+		<string text="+15% / SET"/>
+		<string text="+25% / SET"/>
+		<string text="+40% / SET"/>
+		<string text="+60% / SET"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_vitality">
 		<string text="100%"/>
@@ -967,10 +985,10 @@
 		<string text="OFF"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_dropships">
-		<string text="AUTO TELEPORT"/>
-		<string text="GROUND ONLY"/>
-		<string text="PLASMA BEACON"/>
-		<string text="FLOOD BURST"/>
+		<string text="AUTO (OUTDOOR)"/>
+		<string text="FREQUENT"/>
+		<string text="BOSS WAVES ONLY"/>
+		<string text="OFF (GROUND)"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_boss_veh">
 		<string text="WRAITH/BANSHEE"/>
@@ -1012,10 +1030,10 @@
 		<string text="LOSE ANY"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_prog_skulls">
-		<string text="OFF (LOCKED)"/>
 		<string text="REACH STANDARD"/>
 		<string text="RANDOM / ROUND"/>
-		<string text="ALL SKULLS ON"/>
+		<string text="CUSTOM POOL"/>
+		<string text="OFF (LOCKED)"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_start_skulls">
 		<string text="NONE"/>
@@ -1067,6 +1085,14 @@
 		<string text="OUTBREAK PACK"/>
 		<string text="CHAOS PACK (8)"/>
 	</strings>
+	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_loadout">
+		<string text="STANDARD"/>
+		<string text="MARKSMAN"/>
+		<string text="SNIPERFIGHT"/>
+		<string text="ROCKETFIGHT"/>
+		<string text="PLASMAFIGHT"/>
+		<string text="FIESTA RANDOM"/>
+	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_submode">
 		<string text="CLASSIC"/>
 		<string text="KING OF THE HILL"/>
@@ -1106,7 +1132,7 @@
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_veh_salvage">
 		<string text="DESPAWN FAST"/>
-		<string text="45S SALVAGE"/>
+		<string text="45 SEC SALVAGE"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/firefight_edit/var_ff_custom_tags">
 		<string text="STOCK ONLY"/>
@@ -1217,17 +1243,17 @@
 		<string text="Cap shared team reserve lives at 30."/>
 		<string text="Cap shared team reserve lives at 50."/>
 		<!-- op_ff0_prep_time (5) -->
-		<string text="Spawn Wave 1 immediately with no prep countdown."/>
 		<string text="5-second prep countdown before each Round begins."/>
-		<string text="10-second prep countdown before each Round begins."/>
 		<string text="15-second prep countdown to collect ammo and gear."/>
 		<string text="30-second prep countdown to fortify positions."/>
+		<string text="45-second prep countdown for heavy vehicle staging."/>
+		<string text="60-second prep countdown before combat starts."/>
 		<!-- op_ff0_wave_limit (5) -->
-		<string text="Next wave spawns only when current enemies\nare cleared."/>
+		<string text="Next wave spawns with &lt;= 2 enemies remaining\n(Reach default)."/>
+		<string text="Next wave spawns only after 100% of enemies\nare cleared."/>
 		<string text="Force-spawn the next wave after 60 seconds."/>
+		<string text="Force-spawn the next wave after 90 seconds."/>
 		<string text="Force-spawn the next wave after 120 seconds."/>
-		<string text="Force-spawn the next wave after 180 seconds."/>
-		<string text="Force-spawn the next wave after 300 seconds."/>
 		<!-- op_ff0_bonus_round (2) -->
 		<string text="Enable the high-value Bonus Round after Round 3\nof each Set."/>
 		<string text="Skip the Bonus Round between Sets."/>
@@ -1257,11 +1283,11 @@
 		<string text="Heroic AI combat difficulty (Reach standard)."/>
 		<string text="Legendary AI combat difficulty."/>
 		<!-- op_ff1_escalation (5) -->
-		<string text="Enemy health and shields increase by +20% after\neach completed Set."/>
 		<string text="Disable per-Set enemy health and shield escalation."/>
-		<string text="Enemy health and shields increase by +10% after\neach completed Set."/>
-		<string text="Enemy health and shields increase by +35% after\neach completed Set."/>
-		<string text="Enemy health and shields increase by +50% after\neach completed Set."/>
+		<string text="Enemy health and shields increase by +15% after\neach completed Set."/>
+		<string text="Enemy health and shields increase by +25% after\neach completed Set."/>
+		<string text="Enemy health and shields increase by +40% after\neach completed Set."/>
+		<string text="Enemy health and shields increase by +60% after\neach completed Set."/>
 		<!-- op_ff1_enemy_hp (5) -->
 		<string text="100% base enemy body health."/>
 		<string text="50% base enemy body health."/>
@@ -1315,10 +1341,10 @@
 		<string text="Allow Forerunner Sentinels and UNSC Marine enemy\nunits to spawn."/>
 		<string text="Disable Forerunner Sentinels and UNSC Marine\nenemy units."/>
 		<!-- op_ff3_dropships (4) -->
-		<string text="Insert enemy squads with Covenant Teleportation\nbeacons at each active wave zone."/>
-		<string text="Spawn enemy squads directly at ground zones\nwith no insertion beacon effect."/>
-		<string text="Highlight wave insertion zones with Covenant\nPlasma Orbital Beacons."/>
-		<string text="Highlight wave insertion zones with Flood Spore\nBurst effects."/>
+		<string text="Deploy dropships automatically on outdoor maps\nwith sky clearance."/>
+		<string text="Deploy dropship insertions frequently across waves."/>
+		<string text="Deploy dropship insertions on Boss Waves only."/>
+		<string text="Disable dropships and spawn squads directly on\nthe ground."/>
 		<!-- op_ff3_boss_veh (5) -->
 		<string text="Deploy enemy Wraiths and Banshees during Boss\nWaves."/>
 		<string text="Disable enemy Boss Wave combat vehicles."/>
@@ -1369,10 +1395,10 @@
 		<string text="Defeat only when all generators are destroyed."/>
 		<string text="Defeat immediately if any single generator is\ndestroyed."/>
 		<!-- op_ff4_prog_skulls (4) -->
+		<string text="Activate Reach Round and Set progression Skulls\nautomatically."/>
+		<string text="Activate a random Firefight Skull every Round."/>
+		<string text="Rotate Round Skulls from your Custom Starting\nSkull pool."/>
 		<string text="Only your chosen Starting Skulls are active;\nno automatic Round skulls."/>
-		<string text="Activate Tough Luck (R2), Catch (R3), Black Eye\n(Bonus), and Set Skulls."/>
-		<string text="Activate a random Skull from the 40-Skull pool\nevery Round."/>
-		<string text="Activate all Firefight progression Skulls from\nWave 1."/>
 		<!-- op_ff4_start_skulls (6) -->
 		<string text="Start Wave 1 with no pre-activated Reach Skulls."/>
 		<string text="Start with Grunt Birthday Party active from\nWave 1."/>
@@ -1412,6 +1438,13 @@
 		<string text="Enable Synthesis and Acrophobia\n(Fly/Jetpack by holding Jump)."/>
 		<string text="Enable Outbreak and Undead\n(fallen bodies reanimate as Flood)."/>
 		<string text="Enable 8-Skull Chaos Pack (Bandana, Boom,\nSputnik, Pinata, Funeral, etc.)."/>
+		<!-- op_ff4_loadout (6) -->
+		<string text="Standard Loadout: Assault Rifle + Magnum."/>
+		<string text="Marksman Loadout: Magnum + Shotgun."/>
+		<string text="Sniperfight Loadout: Sniper Rifle + Magnum."/>
+		<string text="Rocketfight Loadout: Rocket Launcher + Magnum."/>
+		<string text="Plasmafight Loadout: Plasma Rifle + Plasma Pistol."/>
+		<string text="Fiesta Random: Two random weapons every spawn!"/>
 		<!-- op_ff5_submode (6) -->
 		<string text="Classic Firefight survival waves."/>
 		<string text="Firefight King of the Hill: capture rotating hills."/>
@@ -1488,7 +1521,10 @@
 		<!-- op_ff6_map_ovr (2) -->
 		<string text="Respect Forge [FirefightMapConfig] overrides."/>
 		<string text="Force gametype settings over map config."/>
-		<!-- Validation guard warning (index 254) -->
+		<!-- op_ff6_revive (2) -->
+		<string text="Disable Downed / Revive state (instant deaths)."/>
+		<string text="Downed Spartans bleed out for 20s and can be\nrevived by teammates holding [E]."/>
+		<!-- Validation guard warning (index 262) -->
 		<string text="CANNOT DISABLE ALL ENEMY TYPES -\nAT LEAST 1 MUST REMAIN ON"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/koth_edit/cap_koth" map="ui\shell\main_menu\settings_select\multiplayer_setup\playlist_edit\koth_edit\cap_koth">
@@ -1499,13 +1535,27 @@
 		<string text="You'll need to hold the hill for five minutes to win." map="4"/>
 		<string text="Spend a full ten minutes dominating the hill and the\ngame is yours." map="5"/>
 		<string text="Get a comfy chair, because you'll need to control the\nhill for a solid fifteen minutes in order to win." map="6"/>
+		<string text="There is no skull limit."/>
+		<string text="Deliver 1 skull to a hill to win."/>
+		<string text="Deliver 2 skulls to a hill to win."/>
+		<string text="Deliver 5 skulls to a hill to win."/>
+		<string text="Deliver 10 skulls to a hill to win."/>
+		<string text="Deliver 15 skulls to a hill to win."/>
+		<string text="Deliver 20 skulls to a hill to win."/>
+		<string text="Deliver 25 skulls to a hill to win."/>
+		<string text="Deliver 30 skulls to a hill to win."/>
+		<string text="Deliver 40 skulls to a hill to win."/>
+		<string text="Deliver 50 skulls to a hill to win."/>
+		<string text="Deliver 75 skulls to a hill to win."/>
+		<string text="Deliver 100 skulls to a hill to win."/>
+		<string text="Keep the current skull limit."/>
 		<string text="This is a team game." map="7"/>
 		<string text="It's every man for himself." map="8"/>
 		<string text="There will be only one Hill at a time."/>
-		<string text="There will be two Hills at once. Holding either one\nscores."/>
-		<string text="There will be three Hills at once. Holding any of\nthem scores."/>
-		<string text="There will be four Hills at once. Holding any of\nthem scores."/>
-		<string text="There will be five Hills at once. Holding any of\nthem scores."/>
+		<string text="There will be two Hills at once."/>
+		<string text="There will be three Hills at once."/>
+		<string text="There will be four Hills at once."/>
+		<string text="There will be five Hills at once."/>
 		<string text="The game will have no time limit.  It will only end\nwhen someone wins." map="9"/>
 		<string text="This game will have a 10 minute time limit.  It will\nend after the time limit is up or someone wins." map="10"/>
 		<string text="This game will have a 15 minute time limit.  It will\nend after the time limit is up or someone wins." map="11"/>
@@ -1518,18 +1568,10 @@
 		<string text="MOVING HILL:" map="0"/>
 		<string text="SCORE TO WIN:" map="1"/>
 		<string text="TEAM PLAY:" map="2"/>
-		<string text="MULTI-HILL:"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/koth_edit/var_moving_hill" map="ui\shell\main_menu\settings_select\multiplayer_setup\playlist_edit\koth_edit\var_moving_hill">
 		<string text="YES" map="0"/>
 		<string text="NO" map="1"/>
-	</strings>
-	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/koth_edit/var_multi_hill">
-		<string text="OFF"/>
-		<string text="2"/>
-		<string text="3"/>
-		<string text="4"/>
-		<string text="5"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/koth_edit/var_score_to_win" map="ui\shell\main_menu\settings_select\multiplayer_setup\playlist_edit\koth_edit\var_score_to_win">
 		<string text="1 MINUTE" map="0"/>
@@ -1664,7 +1706,7 @@
 		<string text="Choose which interface indica-\ntors are available while playing \nthis gametype.\nThis gametype:" map="5"/>
 		<string text="Modify gameplay options and\nrules used by teamplay game\nmodes.\nThis gametype:" map="6"/>
 		<string text="Save changes you've made to\nthis gametype and return to\nthe previous screen.\nThis gametype:" map="7"/>
-		<string text="Choose the rules of OpenCE's\ngametypes: SWAT, Infection,\nGun Game and Hardcore.\nThis gametype:"/>
+		<string text="Choose the rules of OpenCE's\ngametypes: SWAT, Infection,\nGun Game, Headhunter and\nHardcore. This gametype:"/>
 	</strings>
 	<strings name="main_menu/settings_select/multiplayer_setup/playlist_edit/playlist_edit_options" map="ui\shell\main_menu\settings_select\multiplayer_setup\playlist_edit\playlist_edit_options">
 		<string text="CHANGE NAME" map="0"/>
@@ -1860,6 +1902,8 @@
 		<string text="Vehicles will respawn every 5 minutes if idle." map="6"/>
 		<string text="Players standing on a vehicle are carried by it.\nOff: as the original game, riders slide off."/>
 		<string text="Players standing on a vehicle are carried by it.\nOff: as the original game, riders slide off."/>
+		<string text="Enter empty seats in vehicles occupied by\nopponents."/>
+		<string text="You cannot board a vehicle occupied by an\nopponent."/>
 		<string text="Adjust vehicle placement for the Red Team." map="7"/>
 		<string text="Adjust vehicle placement for the Blue Team." map="8"/>
 		<string text="The map will contain the default vehicles specified\nin the map.  Includes Warthogs, Scorpion tanks, \nGhosts, Banshees and Covenant Gun Turrets." map="9"/>
@@ -1946,6 +1990,7 @@
 		<string text="VEHICLE RESPAWN TIME:" map="7"/>
 		<string text="SIDE:" map="8"/>
 		<string text="VEHICLE RIDING:"/>
+		<string text="ENEMY VEHICLE ENTRY:"/>
 	</strings>
 	<strings name="main_menu/settings_select/player_setup/player_profile_edit/audio_settings/audio_option_labels" map="ui\shell\main_menu\settings_select\player_setup\player_profile_edit\audio_settings\audio_option_labels">
 		<string text="MASTER VOLUME:" map="0"/>

@@ -76,7 +76,26 @@ enum
 	BIPED_DEFINITION_TAG = 'bipd',
 	_unit_grenade_human_fragmentation = 0,
 	_unit_grenade_covenant_plasma = 1,
+	_unit_control_crouch_modifier_bit = 0,
+	_unit_control_jump_bit = 1,
+	_unit_control_action_bit = 6,
+	_unit_control_use_equipment_bit = 7,
+	_unit_control_weapon_reload_bit = 10,
+	_unit_control_weapon_primary_trigger_bit = 11,
+	_unit_control_weapon_secondary_trigger_bit = 12,
+	_unit_control_throw_grenade_bit = 13,
+	_unit_control_swap_weapons_bit = 14,
+	_object_outside_of_map_bit = 12,
 };
+
+#ifndef SET_FLAG
+#define SET_FLAG(flags, bit, enable) ((enable) ? ((flags) |= FLAG(bit)) : ((flags) &= ~FLAG(bit)))
+#endif
+#define LONG_BITS 32
+#define LONG_BITS_BITS 5
+#define BIT_VECTOR_SIZE_IN_LONGS(bit_count) (((bit_count) + (LONG_BITS - 1)) >> LONG_BITS_BITS)
+#define BIT_VECTOR_TEST_FLAG(bit_vector, bit) (TEST_FLAG((bit_vector)[(bit) >> LONG_BITS_BITS], ((bit) & (LONG_BITS - 1))))
+#define BIT_VECTOR_SET_FLAG(bit_vector, bit, enable) (SET_FLAG((bit_vector)[(bit) >> LONG_BITS_BITS], ((bit) & (LONG_BITS - 1)), enable))
 
 enum
 {
@@ -191,12 +210,14 @@ struct game_variant_options
 	byte firefight_audio_cues;
 	byte firefight_straggler_rescue;
 	byte firefight_map_overrides_mode;
-	byte firefight_v3_reserved[10];
+	byte firefight_revive_enabled;
+	byte firefight_v3_reserved[9];
 };
 
 struct player_datum
 {
 	short identifier;
+	short local_player_index;
 	boolean quit_out_of_game;
 	long unit_index;
 	short team_index;
@@ -216,12 +237,15 @@ struct object_datum
 	{
 		short type;
 		short owner_team_index;
+		unsigned long flags;
 		unsigned long damage_flags;
+		long parent_object_index;
 		real_point3d position;
 		real body_vitality;
 		real shield_vitality;
 		real maximum_body_vitality;
 		real maximum_shield_vitality;
+		short shield_stun_ticks;
 	} object;
 };
 
@@ -233,12 +257,15 @@ struct unit_datum
 	{
 		short type;
 		short owner_team_index;
+		unsigned long flags;
 		unsigned long damage_flags;
+		long parent_object_index;
 		real_point3d position;
 		real body_vitality;
 		real shield_vitality;
 		real maximum_body_vitality;
 		real maximum_shield_vitality;
+		short shield_stun_ticks;
 	} object;
 	struct
 	{
@@ -303,6 +330,7 @@ static void *game_engine = (void *)1;
 static struct data_array *player_data;
 static struct data_array *unit_data;
 static long fake_tick = 100;
+static real global_gravity = 0.0035651792f;
 static boolean fake_distributed_client = FALSE;
 static long fake_team_score = 0;
 static real fake_skulls_mult = 1.0f;
@@ -310,6 +338,11 @@ static int spawned_waves = 0;
 static int ordnance_drops = 0;
 static int vehicles_spawned = 0;
 static int friendly_ai_spawned = 0;
+static int cleared_wave_enemies = 0;
+static int hvt_spawned_count = 0;
+static int audio_cues_played = 0;
+static int challenge_kills_local = 0;
+static int units_killed_by_bleedout = 0;
 static boolean allegiance_matrix[8][8];
 
 #define global_variant test_variant
@@ -318,6 +351,10 @@ static long global_scenario_index = NONE;
 static struct game_variant_options *game_variant_options_get(void) { return &test_options; }
 static void game_set_game_variant_options(struct game_variant_options const *opts) { if (opts) test_options = *opts; }
 static boolean network_game_distributed_client(void) { return fake_distributed_client; }
+static boolean tag_index_is_group(long tag_index, long group_tag) { (void)group_tag; return tag_index != NONE; }
+static boolean network_replay_playing(void) { return FALSE; }
+static boolean game_engine_in_play(void) { return TRUE; }
+static void unit_exit_seat_end(long unit_index) { (void)unit_index; }
 static long game_time_get(void) { return fake_tick; }
 static void game_difficulty_level_set(short d) { (void)d; }
 static real campaign_score_skulls_multiplier(void) { return fake_skulls_mult; }
@@ -328,6 +365,7 @@ static void firefight_stats_record_match_end(char const *m) { (void)m; }
 static void firefight_stats_notify_enemy_kill(short category, boolean headshot, boolean melee, boolean grenade, boolean boss_or_heavy, long points)
 {
 	(void)category; (void)headshot; (void)melee; (void)grenade; (void)boss_or_heavy; (void)points;
+	challenge_kills_local++;
 }
 static void firefight_hud_post_rasterize(void) {}
 
@@ -397,9 +435,17 @@ static struct player_datum *player_try_and_get(long player_index)
 
 static struct unit_datum *unit_try_and_get(long unit_index)
 {
+	long abs_idx;
+	struct unit_datum *u;
 	if (unit_index == NONE || !unit_data)
 		return NULL;
-	return (struct unit_datum *)datum_get(unit_data, unit_index);
+	abs_idx = DATUM_INDEX_TO_ABSOLUTE_INDEX(unit_index);
+	if (abs_idx < 0 || abs_idx >= unit_data->maximum_count)
+		return NULL;
+	u = (struct unit_datum *)datum_get(unit_data, unit_index);
+	if (!u || u->identifier == 0)
+		return NULL;
+	return u;
 }
 
 static void *object_try_and_get_and_verify_type(long object_index, unsigned long mask)
@@ -571,10 +617,41 @@ struct firefight_net_packet
 static struct firefight_globals ff_state;
 static struct firefight_roster_entry g_roster[MAX_ROSTER_VARIANTS];
 static short g_roster_count = 0;
+static long g_ff_bonus_score_accum = 0;
+
+struct ff_damage_stamp
+{
+	long unit_index;
+	long attacker_player_index;
+	long tick;
+};
+
+#define FF_DAMAGE_LOG_SIZE 64
+static struct ff_damage_stamp g_ff_damage_log[FF_DAMAGE_LOG_SIZE];
+static short g_ff_damage_log_next = 0;
+
+static void unit_kill(long unit_index)
+{
+	struct unit_datum *u = unit_try_and_get(unit_index);
+	if (u)
+		u->object.damage_flags |= FLAG(_object_dead_bit);
+	units_killed_by_bleedout++;
+}
 
 void firefight_spawner_initialize_map(void) {}
 void firefight_spawner_dispose_map(void) {}
-void firefight_play_audio_cue(short cue_id) { (void)cue_id; }
+void firefight_spawner_clear_active_wave_enemies(void) { cleared_wave_enemies++; }
+boolean firefight_spawner_spawn_hvt_boss(short s, short r, short w) { (void)s; (void)r; (void)w; hvt_spawned_count++; return TRUE; }
+void firefight_play_audio_cue(short cue_id)
+{
+	(void)cue_id;
+	if (!network_game_distributed_client())
+	{
+		ff_state.audio_cue_seq++;
+		ff_state.audio_cue_id = (byte)cue_id;
+	}
+	audio_cues_played++;
+}
 void firefight_trigger_wave_twist_restore(void) {}
 void firefight_evaluate_map_triggers(short event_type, short event_param) { (void)event_type; (void)event_param; }
 static void firefight_phase2_on_map_init(void) {}
@@ -587,8 +664,7 @@ static void firefight_phase2_on_enemy_killed(long dead_unit_index, long killer_p
 }
 static boolean firefight_phase2_allow_player_team_preservation(short team_index)
 {
-	(void)team_index;
-	return FALSE;
+	return firefight_uses_versus_teams() && team_index == 1;
 }
 static void firefight_phase2_on_bonus_round_start(void) {}
 void firefight_prune_dead_tracked_enemies(void)
@@ -633,6 +709,16 @@ short firefight_spawn_wave(short set_num, short round_num, short wave_num, boole
 void firefight_generators_update(void) {}
 void firefight_generators_initialize(short count, short max_health) { (void)count; (void)max_health; }
 static long g_generator_scenery_indices[FIREFIGHT_MAX_GENERATORS] = { NONE, NONE, NONE };
+int forge_ff_get_zone_markers(int type, float *xyz, float *rads, unsigned char *chans, int max_count)
+{
+	(void)type; (void)xyz; (void)rads; (void)chans; (void)max_count;
+	return 0;
+}
+boolean firefight_spawner_spawn_director_unit_or_vehicle(short action_idx, real_point3d const *pt)
+{
+	(void)action_idx; (void)pt;
+	return TRUE;
+}
 
 #include "under_test.inc"
 
@@ -643,6 +729,10 @@ static void reset_world(void)
 	memset(&test_variant, 0, sizeof(test_variant));
 	memset(&test_options, 0, sizeof(test_options));
 	memset(&ff_state, 0, sizeof(ff_state));
+	memset(g_ff_damage_log, 0, sizeof(g_ff_damage_log));
+	g_ff_damage_log_next = 0;
+	g_ff_bonus_score_accum = 0;
+	global_gravity = 0.0035651792f;
 	memset(g_roster, 0, sizeof(g_roster));
 	memset(allegiance_matrix, 0, sizeof(allegiance_matrix));
 	g_roster_count = 0;
@@ -679,6 +769,11 @@ static void reset_world(void)
 	ordnance_drops = 0;
 	vehicles_spawned = 0;
 	friendly_ai_spawned = 0;
+	cleared_wave_enemies = 0;
+	hvt_spawned_count = 0;
+	audio_cues_played = 0;
+	challenge_kills_local = 0;
+	units_killed_by_bleedout = 0;
 
 	ff_state.current_set = 1;
 	ff_state.current_round = 1;
@@ -837,6 +932,9 @@ int main(int argc, char **argv)
 		firefight_update();
 		CHECK(ff_state.phase_state == _ff_phase_set_complete && ff_state.in_bonus_round == FALSE,
 			"expected set_complete after Bonus Round timer expires");
+		CHECK(cleared_wave_enemies >= 1 && hvt_spawned_count >= 1,
+			"expected bonus cleanup and HVT boss spawn hooks to fire (cleared=%d hvt=%d)",
+			cleared_wave_enemies, hvt_spawned_count);
 
 		/* Advance through SET_COMPLETE into Set 2 */
 		while (ff_state.phase_state == _ff_phase_set_complete)
@@ -888,6 +986,7 @@ int main(int argc, char **argv)
 		CHECK(!firefight_player_out_of_lives(p0), "Player 0 is no longer out of lives");
 
 		/* Consume lives and kill both players -> wipe defeat after 90 ticks (3 seconds) */
+		ff_state.any_player_has_spawned = TRUE;
 		ff_state.shared_lives_remaining = 0;
 		pl0->unit_index = NONE;
 		pl1->unit_index = NONE;
@@ -1062,6 +1161,194 @@ int main(int argc, char **argv)
 		CHECK(g_roster_count == 7,
 			"expected 7 valid combat actor variants (filtering 2 vehicle crew + Cortana), got %d",
 			(int)g_roster_count);
+		return 0;
+	}
+
+	CASE("ffv3_sync_and_bounds")
+	{
+		byte net_buf[4096];
+		long written;
+		struct firefight_net_packet_v3_header bad_hdr;
+
+		reset_world();
+		ff_state.baseline_gravity = 0.004f;
+		ff_state.audio_cue_seq = 5;
+		ff_state.audio_cue_id = _ff_cue_boss_incoming;
+		ff_state.active_wave_twist = _ff_twist_low_grav;
+		ff_state.hvt_active = TRUE;
+		ff_state.hvt_world_pos_valid = TRUE;
+		ff_state.hvt_world_pos.x = 12.0f;
+		ff_state.hvt_world_pos.y = -5.0f;
+		ff_state.hvt_world_pos.z = 3.0f;
+		ff_state.straggler_navpoints_active = TRUE;
+		ff_state.tracked_enemy_units[0] = 42;
+		ff_state.straggler_last_pos[0].x = 7.0f;
+		ff_state.straggler_last_pos[0].y = 8.0f;
+		ff_state.straggler_last_pos[0].z = 1.0f;
+		ff_state.downed_ticks[0] = 300;
+		ff_state.revive_progress_ticks[0] = 45;
+		ff_state.player_stats[0].deaths = 2;
+		ff_state.player_stats[0].best_spree = 9;
+		ff_state.player_stats[0].boss_kills = 1;
+		ff_state.generators[0].position.x = 3.0f;
+		ff_state.generators[0].position.y = 4.0f;
+		ff_state.generators[0].position.z = 0.5f;
+		ff_state.generators[0].under_attack_ticks = 20;
+		ff_state.generator_count = 1;
+
+		written = game_engine_firefight_write_network_state(net_buf, sizeof(net_buf));
+		CHECK(written >= (long)sizeof(struct firefight_net_packet_v3_header), "expected FFV3 packet");
+
+		memset(&ff_state, 0, sizeof(ff_state));
+		ff_state.baseline_gravity = 0.004f;
+		fake_distributed_client = TRUE;
+		audio_cues_played = 0;
+		CHECK(game_engine_firefight_read_network_state(net_buf, written, FALSE), "FFV3 decode failed");
+		CHECK(ff_state.audio_cue_seq == 5 && ff_state.audio_cue_id == _ff_cue_boss_incoming && audio_cues_played == 1,
+			"expected FFV3 audio cue trigger on seq change");
+		CHECK(ff_state.hvt_world_pos_valid && fabsf(ff_state.hvt_world_pos.x - 12.0f) < 0.01f,
+			"expected HVT position synced");
+		CHECK(ff_state.client_straggler_count == 1 && fabsf(ff_state.client_straggler_pos[0].x - 7.0f) < 0.01f,
+			"expected straggler position synced");
+		CHECK(ff_state.downed_ticks[0] == 300 && ff_state.revive_progress_ticks[0] == 60,
+			"expected quantized downed/revive ticks synced");
+		CHECK(ff_state.player_stats[0].deaths == 2 && ff_state.player_stats[0].best_spree == 9,
+			"expected deaths and best_spree synced");
+		CHECK(fabsf(global_gravity - 0.004f * 0.45f) < 0.0001f,
+			"expected low_grav twist to adjust client gravity");
+
+		/* Malformed player_entry_count must be rejected cleanly */
+		memcpy(&bad_hdr, net_buf, sizeof(bad_hdr));
+		bad_hdr.player_entry_count = 200;
+		CHECK(!game_engine_firefight_read_network_state((byte const *)&bad_hdr, sizeof(bad_hdr), FALSE),
+			"expected oversized FFV3 player_entry_count to be rejected");
+		return 0;
+	}
+
+	CASE("presets_and_versus_teams")
+	{
+		long p0, p1;
+		reset_world();
+
+		firefight_apply_builtin_options_by_name(L"Gruntpocalypse", &test_options);
+		CHECK(test_options.firefight_skull_progression_mode == _firefight_skull_prog_off,
+			"Gruntpocalypse must disable progression skulls");
+
+		firefight_apply_builtin_options_by_name(L"Low-G Chaos", &test_options);
+		CHECK(test_options.firefight_skull_progression_mode == _firefight_skull_prog_off,
+			"Low-G Chaos must disable progression skulls");
+
+		firefight_apply_builtin_options_by_name(L"FF Escalation", &test_options);
+		CHECK(test_options.firefight_skull_progression_mode == _firefight_skull_prog_off &&
+			test_options.firefight_submode == _ff_submode_escalation,
+			"FF Escalation must set submode and disable progression skulls");
+
+		firefight_apply_builtin_options_by_name(L"FF Versus", &test_options);
+		CHECK(firefight_uses_versus_teams(), "FF Versus must enable versus teams");
+
+		p0 = datum_new(player_data);
+		p1 = datum_new(player_data);
+		player_try_and_get(p0)->team_index = 0;
+		player_try_and_get(p1)->team_index = 1;
+		ff_state.match_won = FALSE;
+		ff_state.match_lost = TRUE;
+		CHECK(firefight_did_player_win(p0) == 0 && firefight_did_player_win(p1) == 1,
+			"Team 1 Raider must win on Defender defeat");
+
+		ff_state.shared_lives_remaining = 0;
+		ff_state.versus_raider_lives_remaining = 2;
+		CHECK(firefight_block_late_join_spawn(p0) && !firefight_block_late_join_spawn(p1),
+			"late join spawn block must respect per-team lives in Versus");
+		CHECK(firefight_prep_countdown_ticks(1) == 30 * TICKS_PER_SECOND,
+			"30s prep countdown must return honest 30s");
+		return 0;
+	}
+
+	CASE("assists_sprees_and_downed_revive")
+	{
+		long p0, p1, u0, u1, enemy_u;
+		struct player_datum *pl0, *pl1;
+		struct unit_datum *un0, *un1;
+		int t;
+
+		reset_world();
+		test_options.firefight_revive_enabled = TRUE;
+		p0 = datum_new(player_data);
+		p1 = datum_new(player_data);
+		u0 = datum_new(unit_data);
+		u1 = datum_new(unit_data);
+		enemy_u = datum_new(unit_data);
+		pl0 = player_try_and_get(p0);
+		pl1 = player_try_and_get(p1);
+		pl0->local_player_index = 0;
+		pl1->local_player_index = NONE; /* remote player */
+		pl0->unit_index = u0;
+		pl1->unit_index = u1;
+		un0 = unit_try_and_get(u0);
+		un1 = unit_try_and_get(u1);
+		un0->object.body_vitality = 1.0f;
+		un1->object.body_vitality = 1.0f;
+
+		/* Remote player kills enemy damaged by local player -> assist for local, no local challenge kill */
+		ff_state.tracked_enemy_units[0] = enemy_u;
+		ff_state.enemies_alive = 1;
+		firefight_notify_enemy_damaged(enemy_u, p0);
+		firefight_notify_actor_or_unit_killed(NONE, enemy_u, p1, FALSE, FALSE, FALSE, FALSE);
+		CHECK(ff_state.player_stats[0].assists == 1 && ff_state.player_stats[1].kills == 1 &&
+			ff_state.player_stats[1].best_spree == 1 && challenge_kills_local == 0,
+			"expected assist credit for p0, spree for p1, and no local challenge kill for remote p1");
+
+		/* Down p0, revive by p1 holding Action nearby */
+		CHECK(firefight_try_down_player(p0, u0), "p0 must enter downed state when p1 is standing");
+		CHECK(ff_state.downed_ticks[0] == 20 * TICKS_PER_SECOND, "expected 20s bleedout");
+		un1->unit.control_flags = FLAG(_unit_control_action_bit);
+		for (t = 0; t < 3 * TICKS_PER_SECOND; t++)
+			firefight_update();
+		CHECK(ff_state.downed_ticks[0] == 0 && fabsf(un0->object.body_vitality - 0.65f) < 0.01f &&
+			ff_state.player_stats[1].score >= 100L,
+			"expected p0 revived at 0.65 HP and +100 score for reviver p1");
+
+		/* Both simultaneously downed -> kill both immediately */
+		un1->unit.control_flags = 0;
+		CHECK(firefight_try_down_player(p0, u0), "p0 downed again");
+		ff_state.downed_ticks[1] = 20 * TICKS_PER_SECOND;
+		firefight_update();
+		CHECK(units_killed_by_bleedout == 2, "all-downed team must bleed out together");
+
+		/* Downed disconnect cleanup */
+		un0->object.damage_flags = 0;
+		un0->object.body_vitality = 1.0f;
+		un1->object.damage_flags = 0;
+		un1->object.body_vitality = 1.0f;
+		ff_state.downed_ticks[0] = 0;
+		ff_state.downed_ticks[1] = 0;
+		CHECK(firefight_try_down_player(p0, u0), "p0 downed for quit check");
+		pl0->quit_out_of_game = TRUE;
+		firefight_update();
+		CHECK(ff_state.downed_ticks[0] == 0, "quitting player must clear downed_ticks");
+
+		/* Explicit 0 starting_lives preserved */
+		test_variant.game_engine_variant.firefight.starting_lives = 0;
+		test_variant.game_engine_variant.firefight.difficulty = 1;
+		firefight_variant_cleanup(&test_variant);
+		CHECK(test_variant.game_engine_variant.firefight.starting_lives == 0,
+			"explicit starting_lives == 0 must be preserved");
+
+		/* AI Director Team 1 initial spawn never blocked */
+		test_options.firefight_submode = _ff_submode_director;
+		ff_state.versus_raider_lives_remaining = 0;
+		pl1->team_index = 1;
+		CHECK(!firefight_block_late_join_spawn(p1),
+			"AI Director Team 1 player must not be spawn-blocked");
+
+		/* !FFDIR NaN rejection */
+		ff_state.director_budget = 500;
+		CHECK(!firefight_handle_director_command(0, (real)NAN, 0.0f, 0.0f),
+			"!FFDIR with NaN coordinates must be rejected");
+		CHECK(!firefight_handle_director_command(0, 5000.0f, 0.0f, 0.0f),
+			"!FFDIR with out-of-bounds coordinates must be rejected");
+		CHECK(firefight_handle_director_command(0, 50.0f, 50.0f, 0.0f),
+			"!FFDIR with valid coordinates far from defenders must succeed");
 		return 0;
 	}
 

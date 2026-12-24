@@ -169,6 +169,7 @@ symbols in this file:
 #include "units/vehicle_datum.h"
 #include "units/vehicles.h"
 #include "structure_culling.h" /* port: port/linux/game/structure_culling.c */
+#include "recast_halo.h" /* port: port/linux/game/recast_halo.c */
 
 /* ---------- constants */
 
@@ -530,6 +531,7 @@ void render_debug(
 	render_debug_player();
 	render_debug_structure();
 	structure_culling_render_debug(); /* port: show what the culling camera rejected */
+	recast_halo_render_debug(); /* port: port/linux/game/recast_halo.c */
 	render_debug_bsp();
 	render_debug_input();
 	render_debug_structure_decals();

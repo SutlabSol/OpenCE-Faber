@@ -107,9 +107,12 @@ with ideas from VALORANT's netcode articles, keeping the 30 Hz tick:
   switched it for. The switch must run in the true arm of the player-volume
   test or the expression following its sleep_until, in the same tick. A later
   loading-zone transition clears the hold. A dead
-  player watches a living teammate (`coop_spectate.c`) and comes back
-  beside one once it is safe. With everyone dead, TEAM WIPE in Co-op
-  Options (`network.coop_team_wipe`) defaults to AUTO: private games revert
+  player watches their body for four seconds, as the campaign's dead camera
+  does, then a living teammate (`coop_spectate.c`), and comes back beside
+  one once it is safe: the host respawns no one sooner than about three
+  seconds after a death, so a safe respawn comes straight from the body.
+  With everyone dead, TEAM WIPE in Co-op Options (`network.coop_team_wipe`)
+  defaults to AUTO: private games revert
   the checkpoint; public games respawn at checkpoint positions without
   reverting the world. REVERT CHECKPOINT and RESPAWN ONLY override the
   visibility choice, including public games with passwords. Reverting
@@ -212,8 +215,8 @@ lockstep netcode was removed, set to play it): it tells the player why.
 
 ## OpenCE network agreement
 
-OpenCE network version 42 replaced version 41 for Xbox, Custom Edition and MCC sessions;
-version 44 (below, "Versions") replaces it.
+OpenCE network version 46 covers Xbox, Custom Edition and MCC sessions (with
+FaberCE modded/OCEM extensions isolated behind explicit capability/mod guards).
 Advertisements and ordinary join requests carry a version; one this build
 does not play with is rejected before admission ("Versions": version 43
 plays with 44, but not on an MCC map). There is no separate MCC capability
@@ -260,13 +263,41 @@ raised with any change to what the machines send each other. A host puts a
 version in its game's advertisement (reserved bytes that hosts built before
 there was a version send as zeros, so they are version 0). A build plays
 with a range of versions, from `HALO_PORT_NETWORK_VERSION_OLDEST` to its own
-(`HALO_PORT_NETWORK_VERSION_PLAYS`): a client joins a host of any of them,
-and says the host's version in its join request when it is older (a host of
-a build before the range takes only its own); a host takes a client of any
-of them, in a game on an MCC map from `HALO_PORT_NETWORK_VERSION_OLDEST_MCC`.
+(`HALO_PORT_NETWORK_VERSION_PLAYS`). For MCC maps the host's minimum is
+`HALO_PORT_NETWORK_VERSION_OLDEST_MCC`.
 A client does not join a host of a version outside it: it shows a message
 box that says which of the two is newer, with both versions ("update the
 game" or "ask the host to update"), and stays in the list of games.
+
+Version 46 hosts advertise 44 by default in system link and signed
+internet listings. This lets a 44 client find the game and join with a
+plain 44. After opening an internet tunnel the client reads the same
+game advertisement as on system link. Two bits of its flags distinguish
+hosts that can list the same version (`0x08` capabilities, `0x10` preview —
+only emitted and read on non-modded, non-isolated hosts so they never
+collide with modded skull flags).
+
+Version 46 hosts report the map format in a previously reserved byte of
+the signed listing's stamp, regardless of the advertised version. Older
+clients skip that byte. It has no effect on joining or loading the map.
+
+| Host advertisement | Version 46 client's join word |
+| --- | --- |
+| Bit 3 clear | Advertised version with no feature bits |
+| Bit 3 (capabilities) alone, listing 43 to 45 | 45 with bit 14 for UTF-8 chat and bit 15 for enemy vehicle entry |
+| Bit 3 and either bit 4 (preview) or an explicit 46 | 46 with the same features and bit 13 for lobby status |
+
+A 45 client ignores bit 4 and still joins with its 45 features. The host
+checks the version before recording each connection's features. A plain
+join offers none. The pre-join preview is separate. A 46 client asks for
+the roster of an in-progress game only when the host advertises both
+bits. Otherwise the client uses the older preview.
+
+Enemy vehicle entry requires bit 15. While enabled, the host advertises
+at least 45 and refuses machines without the bit. Each round starts by applying
+the dedicated server override and removing incompatible machines before
+sending settings. Late joiners are checked against those same settings.
+Disabling the rule restores the configured advertisement for the next game.
 
 A version raised for a change that the version before it still plays with
 (the wire format recorded in `network_format.txt` the same, and nothing

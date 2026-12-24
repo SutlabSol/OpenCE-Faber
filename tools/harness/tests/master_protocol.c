@@ -163,9 +163,11 @@ static struct
 static int entries_count;
 
 static int p2p_lobby_take_master_listing(const unsigned char *payload, int size, const char *publisher,
-	const char *region, int network_version_shown, int dedicated, const unsigned char *master_key_id)
+	const char *region, int network_version_shown, int dedicated, const unsigned char *master_key_id,
+	const char *server_id)
 {
 	(void)payload;
+	(void)server_id;
 	if (entries_count < 4)
 	{
 		memcpy(entries_taken[entries_count].master_key_id, master_key_id, 8);

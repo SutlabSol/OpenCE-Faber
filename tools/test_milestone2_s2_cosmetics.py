@@ -1,6 +1,6 @@
 """Milestone 2, 2B & Season 3 regression tests: Season 2 cosmetics (196 emblems, np_157..180,
 16 custom metallic visor styles, 16 Mythic Armor Effects), Season 3 Weapon/Armor Skins + shader pass,
-opt-out toggles, FaberOnlineLite.dll v5.2.1 sync, SemVer 3.14.5.
+opt-out toggles, FaberOnlineLite.dll v5.4.0 sync, SemVer 3.21.6.
 """
 import hashlib
 import os
@@ -12,8 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-EXPECTED_LITE_DLL_SIZE = 681984
-EXPECTED_LITE_DLL_SHA256 = "39A569AE19D81E9658E4E734CAC344140B11BE6348C36D70BCCE50907A3D3672"
+EXPECTED_LITE_DLL_SIZE = 690688
+EXPECTED_LITE_DLL_SHA256 = "032B289B0E50D40F9092D8CB401B9292845E0E8E0DEF1B795D58D014AB5D20E2"
 
 S2_EMBLEM_NAMES = [
     "Spartan Visor", "Energy Blade", "Orbital Ring", "Drop Pod",
@@ -256,7 +256,7 @@ def test_season3_weapon_and_armor_skins_sync_and_shader():
 
     eng_h = _read("port/forge/include/forge_engine.h")
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
-    assert '#define FORGE_VERSION_STRING "3.14.5"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.21.6"' in eng_h
 
 
 def test_lite_dll_v510_32bit_probe(tmp_path):
@@ -303,14 +303,14 @@ int main(void) {
     if (!q) return 11;
     const struct fl_api_v1 *api = q(FABER_LITE_ABI_VERSION);
     if (!api || api->abi_version != 1U) return 12;
-    if (!api->runtime_version || strcmp(api->runtime_version, "5.2.1") != 0) {
+    if (!api->runtime_version || strcmp(api->runtime_version, "5.4.0") != 0) {
         fprintf(stderr, "unexpected runtime_version: %s\n", api->runtime_version ? api->runtime_version : "<null>");
         return 13;
     }
     FreeLibrary(h);
 
     struct fl_host_callbacks cb = { on_toast, on_cos };
-    if (!fl_loader_init(&cb, "faberce", "3.14.5")) return 14;
+    if (!fl_loader_init(&cb, "faberce", "3.21.6")) return 14;
     if (!fl_loader_is_ready()) return 15;
 
     const char *keys[] = {

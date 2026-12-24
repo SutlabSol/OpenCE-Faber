@@ -85,6 +85,13 @@ CHILD_OFFSETS = {
     **{("ui\\shell\\main_menu\\settings_select\\multiplayer_setup\\player_options_edit\\player_options_menu",
         f"ui\\shell\\main_menu\\settings_select\\multiplayer_setup\\player_options_edit\\op_{row}"): (54, 73 + 27 * index)
        for index, row in enumerate(port_settings.PLAYER_OPTIONS_ROWS)},
+    # Vehicle Options' eleven rows fit above the help and button bar.
+    **{(f"ui\\shell\\{port_settings.VEHICLE_EDIT}\\vehicle_options_menu".replace("/", "\\"),
+        f"ui\\shell\\{port_settings.VEHICLE_EDIT}\\op_{row}".replace("/", "\\")): (54, y)
+       for row, y in port_settings.VEHICLE_OPTION_ROW_Y.items()},
+    # King's time limit follows the number of hills.
+    ((f"ui\\shell\\{port_settings.KOTH_EDIT}\\koth_options_menu").replace("/", "\\"),
+     (f"ui\\shell\\{port_settings.PLAYLIST_EDIT}\\ctf_edit\\op_time_limit").replace("/", "\\")): (54, 193),
     ("ui\\shell\\main_menu\\main_menu_select_list", "ui\\shell\\main_menu\\main_menu_item_quit_game"):
         port_settings.QUIT_ITEM_PLACE,
     ("ui\\shell\\main_menu\\campaign_select\\campaign_menu_select_list",

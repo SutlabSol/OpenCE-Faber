@@ -27,8 +27,8 @@ from .linux_build import (EXPAT_SOURCES as LINUX_EXPAT_SOURCES, GAME_BASE_FLAGS,
                           XDK_INCLUDE, ZLIB_DIR, ZSTD_SINGLE_SOURCE, _default_faber_build_number, build_repository,
                           common_third_party_objects, compile_launcher, configuration_defines,
                           game_defines_and_includes, game_sources, lto_mode, march_flag, mbedtls_sources,
-                          miniupnpc_sources, pgo_mode, pgo_profile, profile_use_flags, quote_path, updater_defines,
-                          xdk_headers)
+                          miniupnpc_sources, pgo_mode, pgo_profile, profile_use_flags, quote_path, recast_objects,
+                          updater_defines, xdk_headers)
 from .embed_assets import hud_assets_build, hud_configure_inputs, server_ui_build
 from .ninja_syntax import Writer
 from .server_ui_embed import inputs as server_ui_configure_inputs
@@ -594,6 +594,8 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
             if source.name == "menu_functions.c":
                 flags += f" -include {forge_net_override}"
             add_object(source, flags)
+        for source in sorted((Path(linux_config["game_sources"]) / "mendicant").glob("*.c")):
+            add_object(source, port_game_cflags)
         forge_cflags = f"{game_cflags} -I{FORGE_DIR / 'include'} -I{SHARED_FORGE_DIR} -I{ZLIB_DIR} -DHALO_RELEASE"
         for source in sorted((FORGE_DIR / "src").glob("*.c")):
             add_object(source, forge_cflags)
@@ -661,6 +663,8 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
             add_object(source, " ".join([abi, *WIN32_FLAGS, mbedtls_include, f"-I{MBEDTLS_DIR / 'library'}",
                                          "-D_CRT_SECURE_NO_WARNINGS", "-w"]))
         for source, cflags in common_third_party_objects(abi, EXPAT_SOURCES):
+            add_object(source, cflags)
+        for source, cflags in recast_objects(abi, ("-D_CRT_SECURE_NO_WARNINGS",)):
             add_object(source, cflags)
         add_object(FABERLITE_DIR / "faber_lite_loader.c", win32_cflags)
         shared_forge_cflags = f"{win32_cflags} -I{SHARED_FORGE_DIR} -I{ZLIB_DIR} -DSHARED_FORGE_EXTERNAL_ZSTD -D_CRT_SECURE_NO_WARNINGS -w"
@@ -736,6 +740,8 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
     masters = BUILD / "masters.txt"
     n.build(outputs=masters, rule="windows_copy", inputs=Path("port/assets/network/masters.txt"))
     timer = talking_timer_pack.build(n, "windows", BUILD)
+    mendicant_models = BUILD / "mendicant_models.aibw"
+    n.build(outputs=mendicant_models, rule="windows_copy", inputs=Path("port/assets/mendicant/models.aibw"))
     # FaberCE standalone Windows package (FaberCE.exe + SDL3.dll + FaberOnlineLite.dll + Faber_data/ +
     # OpenCE companion configs/gametypes/licenses; never ships stock halo.exe).
     faber_data = BUILD / "Faber_data"
@@ -745,14 +751,15 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         command="$python -m tools.windows_build --stage-package",
         description="WINDOWS FABER PACKAGE build/windows/FaberCE.exe + Faber_data/ + standalone files",
     )
-    n.build(outputs=faber_marker, rule="windows_faber_package", inputs=[output, sdl_dll, faberlite_dll, brokers, masters, timer])
-    n.build(outputs="windows", rule="phony", inputs=[output, sdl_dll, faberlite_dll, brokers, masters, timer, faber_marker])
+    n.build(outputs=faber_marker, rule="windows_faber_package", inputs=[output, sdl_dll, faberlite_dll, brokers, masters, timer, mendicant_models])
+    n.build(outputs="windows", rule="phony", inputs=[output, sdl_dll, faberlite_dll, brokers, masters, timer, mendicant_models, faber_marker])
     n.newline()
 
 
 WINDOWS_COMPANION_FILES = (
     ("port/assets/network/brokers.txt", "brokers.txt"),
     ("port/assets/network/masters.txt", "masters.txt"),
+    ("port/assets/mendicant/models.aibw", "mendicant_models.aibw"),
     ("deploy/init.txt.example", "init.txt.example"),
     ("deploy/gametypes/btb_slayer.toml", "gametypes/btb_slayer.toml"),
     ("deploy/gametypes/ctf_classic.toml", "gametypes/ctf_classic.toml"),
@@ -779,6 +786,7 @@ WINDOWS_COMPANION_FILES = (
     ("port/third_party/kcp/LICENSE", "kcp-LICENSE.txt"),
     ("port/third_party/musl-math/COPYRIGHT", "musl-math-COPYRIGHT.txt"),
     ("port/third_party/qrcodegen/LICENSE", "qrcodegen-LICENSE.txt"),
+    ("port/third_party/recastnavigation/License.txt", "recastnavigation-LICENSE.txt"),
     ("port/third_party/smaa/LICENSE", "smaa-LICENSE.txt"),
     ("port/third_party/stb/LICENSE", "stb-LICENSE.txt"),
     ("port/third_party/stb_vorbis/LICENSE", "stb-vorbis-LICENSE.txt"),

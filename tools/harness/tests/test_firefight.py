@@ -16,8 +16,15 @@ FF_GEN = read("port/linux/game/firefight_generators.c")
 FF_NET = read("port/linux/game/firefight_network.c")
 
 CORE_FUNCTIONS = (
+    "ff_wname_matches",
     "firefight_map_reach_skull_to_40_skull",
     "firefight_active",
+    "firefight_uses_versus_teams",
+    "firefight_block_late_join_spawn",
+    "firefight_player_total_score",
+    "firefight_team_total_score",
+    "firefight_notify_enemy_damaged",
+    "firefight_try_down_player",
     "firefight_globals_get",
     "firefight_globals_mutable",
     "firefight_active_skulls_get",
@@ -43,12 +50,17 @@ CORE_FUNCTIONS = (
     "firefight_update_round_and_set_skulls",
     "firefight_begin_pre_round",
     "firefight_begin_wave",
+    "firefight_check_bonus_life_threshold",
     "firefight_notify_actor_or_unit_killed",
+    "firefight_variant_cleanup",
+    "firefight_handle_director_command",
+    "firefight_apply_builtin_options_by_name",
     "firefight_variant_options_default",
     "firefight_player_killed_player",
     "firefight_active_enemy_team",
     "firefight_apply_tick_player_traits",
     "firefight_update",
+    "firefight_did_player_win",
 )
 
 SPAWNER_FUNCTIONS = (
@@ -69,6 +81,7 @@ NET_FUNCTIONS = (
     "ff_quantize_down_ticks",
     "ff_sync_countdown_ticks",
     "ff_sync_countdown_short",
+    "ff_apply_client_gravity_for_twist",
     "firefight_write_network_state",
     "firefight_read_network_state",
     "game_engine_firefight_write_network_state",
@@ -77,12 +90,16 @@ NET_FUNCTIONS = (
 
 
 def extract_all():
-    magic_line = re.search(r"^#define\s+FIREFIGHT_NET_V2_MAGIC\s+.*$", FF_NET, re.M)
-    assert magic_line, "FIREFIGHT_NET_V2_MAGIC not found in firefight_network.c"
+    magic_v2 = re.search(r"^#define\s+FIREFIGHT_NET_V2_MAGIC\s+.*$", FF_NET, re.M)
+    magic_v3 = re.search(r"^#define\s+FIREFIGHT_NET_V3_MAGIC\s+.*$", FF_NET, re.M)
+    assert magic_v2 and magic_v3, "FIREFIGHT_NET_V2/V3_MAGIC not found in firefight_network.c"
     parts = [
-        magic_line.group(0),
+        magic_v2.group(0),
+        magic_v3.group(0),
         structure(FF_NET, "firefight_net_player_entry"),
         structure(FF_NET, "firefight_net_packet_v2_header"),
+        structure(FF_NET, "firefight_net_player_entry_v3"),
+        structure(FF_NET, "firefight_net_packet_v3_header"),
     ]
     for name in CORE_FUNCTIONS:
         parts.append(function(FF_CORE, name))
@@ -117,6 +134,9 @@ def make(code=None):
         "generator_defense_and_lockdown",
         "scoring_sprees_multikills_and_network_sync",
         "unit_toggle_validation_and_faction_diplomacy",
+        "ffv3_sync_and_bounds",
+        "presets_and_versus_teams",
+        "assists_sprees_and_downed_revive",
     ),
 )
 def test_firefight_engine(case):

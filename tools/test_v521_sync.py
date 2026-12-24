@@ -1,4 +1,4 @@
-"""Regression tests for FaberCE v3.14.5 (FaberOnline / HaloStats v5.2.1 integration sync)."""
+"""Regression tests for FaberCE v3.16.2 (FaberOnline / HaloStats v5.2.1 integration sync)."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-EXPECTED_V521_SIZE = 681984
-EXPECTED_V521_SHA256 = "39A569AE19D81E9658E4E734CAC344140B11BE6348C36D70BCCE50907A3D3672"
+EXPECTED_V521_SIZE = 690688
+EXPECTED_V521_SHA256 = "032B289B0E50D40F9092D8CB401B9292845E0E8E0DEF1B795D58D014AB5D20E2"
 
 
 def _read(rel: str) -> str:

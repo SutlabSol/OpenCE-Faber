@@ -14,9 +14,9 @@
 extern "C" {
 #endif
 
-/* ---------- Forge Release Version & Network Protocol Isolation (v3.14.5, 0x4631) */
+/* ---------- Forge Release Version & Network Protocol Isolation (v3.21.6, 0x4631) */
 
-#define FORGE_VERSION_STRING "3.14.5"
+#define FORGE_VERSION_STRING "3.21.6"
 #define FORGE_NETWORK_VERSION 0x4631
 /* Standard (non-Forge) sessions use OpenCE's own HALO_PORT_NETWORK_VERSION
  * (port/linux/include/halo_port_limits.h), read in forge_get_network_version(),
@@ -273,6 +273,11 @@ struct forge_live_instance
 	uint8_t ff_trigger_action;
 	uint8_t ff_trigger_channel;
 	uint8_t ff_inst_pad;
+	int16_t orig_spawn_types[4];
+	int16_t orig_spawn_team;
+	int16_t orig_team_designator;
+	uint16_t orig_gametype_flags;
+	uint8_t has_orig_spawn_data;
 	char tag_path[FORGE_TAG_PATH_MAX];
 	char label[64];
 };
@@ -609,6 +614,7 @@ void forge_apply_physics_mode_flags(unsigned long *io_flags, uint8_t physics_mod
 void forge_clear_all_stock_objects(void);
 void forge_sync_instance_extended_props_to_edit_state(int32_t live_idx);
 void forge_undo_clear(void);
+void forge_3d_reset_map_statics(void);
 void forge_prespawn_prepare_map(char const *map_name);
 void forge_prespawn_dispose_map(void);
 int forge_should_skip_scenario_object(void const *scenario_object, void const *palette);

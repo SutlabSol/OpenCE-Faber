@@ -753,6 +753,19 @@ struct firefight_globals
 	real director_cam_yaw;
 	real director_cam_pitch;
 	boolean director_cam_active;
+	real_point3d director_aim_pos;
+	boolean director_aim_valid;
+
+	/* v3.21.0 sync & QoL state */
+	real_point3d hvt_world_pos;
+	boolean hvt_world_pos_valid;
+	short client_straggler_count;
+	real_point3d client_straggler_pos[FIREFIGHT_STRAGGLER_THRESHOLD];
+	byte audio_cue_seq;
+	byte audio_cue_id;
+	boolean any_player_has_spawned;
+	short downed_ticks[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
+	short revive_progress_ticks[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 
 	/* Per-player statistics */
 	struct firefight_player_stats player_stats[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
@@ -1014,8 +1027,18 @@ extern struct firefight_globals ff_state;
 
 struct game_variant;
 struct game_variant_options;
+struct halo_ui_pointer;
+struct observer_command;
 extern struct game_variant global_variant;
 boolean firefight_active(void);
+boolean firefight_uses_versus_teams(void);
+boolean firefight_block_late_join_spawn(long player_index);
+boolean firefight_try_down_player(long player_index, long unit_index);
+void firefight_notify_enemy_damaged(long unit_index, long attacker_player_index);
+long firefight_player_total_score(long player_index);
+long firefight_team_total_score(void);
+long firefight_get_team_score(long team_index);
+boolean firefight_director_camera_override(short local_player_index, real time_delta_sec, struct observer_command *command);
 boolean firefight_build_variant_by_name(char const *name, struct game_variant *out_variant);
 boolean firefight_get_variant_by_name(struct game_variant *out_variant, char const *name);
 struct game_variant *build_game_variant_firefight(struct game_variant *variant);
@@ -1128,6 +1151,7 @@ short firefight_queued_enemies_count(void);
 boolean firefight_spawner_spawn_hvt_boss(short set_num, short round_num, short wave_num);
 short firefight_spawner_collect_markers_by_type(byte ff_type, real_point3d *out_pts, real *out_radii, short max_count);
 void firefight_spawner_rescue_stuck_stragglers(void);
+void firefight_spawner_clear_active_wave_enemies(void);
 void firefight_spawner_drop_hvt_loot(real_point3d const *pos);
 void firefight_spawner_spawn_custom_trigger_squad(real_point3d const *pos, short count, boolean boss);
 long firefight_spawner_get_custom_weapon_tag(short slot_idx, char *out_name, size_t name_sz);
@@ -1139,6 +1163,7 @@ long firefight_spawner_find_esc_weapon_tag(short tier_idx, byte ladder_mode, uns
 /* ---------- Public API: firefight_generators.c */
 
 void firefight_generators_initialize(short count, short max_health);
+void firefight_generators_dispose_map(void);
 void firefight_generators_update(void);
 boolean firefight_is_generator_object(
 	long object_index,
@@ -1156,6 +1181,10 @@ void firefight_try_trigger_generator_lockdown(long player_index);
 
 void firefight_hud_draw(void);
 void firefight_hud_post_rasterize(void);
+boolean firefight_hud_capturing_input(void);
+boolean firefight_hud_recently_closed_esc(void);
+boolean firefight_hud_req_pointer_active(void);
+boolean firefight_hud_handle_pointer(struct halo_ui_pointer const *pointer);
 boolean firefight_hud_format_scoreboard_title(wchar_t *title_string, long count);
 void firefight_hud_draw_postgame_summary(void (*drawline_fn)(wchar_t const *string, long row_index, short justification));
 void firefight_format_scoreboard_title(wchar_t *title_string, long count, boolean postgame);
@@ -1394,5 +1423,6 @@ boolean game_engine_firefight_read_network_state(
 	boolean first);
 int firefight_network_intercept_chat_packet(long machine_index, char const *text, int is_from_client_to_host);
 void firefight_network_send_client_command(char const *text);
+void firefight_network_send_client_command_for_player(long player_index, char const *text);
 
 #endif /* __HALO_FIREFIGHT_H */

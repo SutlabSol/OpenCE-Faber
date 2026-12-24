@@ -93,7 +93,7 @@ int forge_network_version_plays(unsigned int theirs, int mcc)
 	return theirs >= oldest && theirs <= (unsigned int)HALO_PORT_NETWORK_VERSION;
 #else
 	unsigned int oldest = mcc ? 44U : 43U;
-	return theirs >= oldest && theirs <= 45U;
+	return theirs >= oldest && theirs <= 46U;
 #endif
 }
 

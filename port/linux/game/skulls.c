@@ -1679,6 +1679,7 @@ static struct
 static short tick_kill_count;
 static long tick_kills_time;
 
+static struct skull_set s_dropped_this_mission;
 static void skull_drop(long unit_index, int skull, long left, short odds);
 /* a dropped skull's push by a blast, while it falls (skulls_item_push_scale) */
 #define SKULL_FALLING_PUSH_SCALE 0.2f
@@ -1808,6 +1809,8 @@ static void skull_drop(long unit_index, int skull, long left, short odds)
 	short slot;
 	long skull_index;
 
+	if (skull < 0 || skull >= NUMBER_OF_SKULLS || skull_set_has(&s_dropped_this_mission, skull))
+		return;
 	if (!object_try_and_get_and_verify_type(unit_index, _object_mask_unit))
 		return;
 	for (slot = 0; slot < SKULLS_DROPPED_MAX && finding->skulls[slot].object_index != NONE; slot++)
@@ -1817,6 +1820,7 @@ static void skull_drop(long unit_index, int skull, long left, short odds)
 	skull_index = unit_port_drop_object(unit_index, carried_definition);
 	if (skull_index == NONE)
 		return;
+	skull_set_add(&s_dropped_this_mission, skull);
 	skull_keep_from_garbage(skull_index);
 	finding->skulls[slot].object_index = skull_index;
 	skull_hums[slot] = NONE;
@@ -1996,6 +2000,7 @@ static short s_hidden_skull_slot = NONE;
 static short s_carrier_skull_slot = NONE;
 static boolean s_legendary_carrier_rolled = FALSE;
 static boolean s_legendary_carrier_wanted = FALSE;
+static boolean s_legendary_carrier_dropped_this_run = FALSE;
 static long s_legendary_carrier_unit_index = NONE;
 
 static boolean skull_point_in_active_bsp(real_point3d const *pt)
@@ -2044,6 +2049,8 @@ static void skulls_spawn_hidden_campaign_skull_tick(void)
 			continue;
 		if (global_structure_bsp_index_get() != entry->bsp_index)
 			return;
+		if (skull_set_has(&s_dropped_this_mission, entry->skull_id))
+			return;
 
 		for (slot = 0; slot < SKULLS_DROPPED_MAX && finding->skulls[slot].object_index != NONE; slot++)
 			;
@@ -2086,6 +2093,7 @@ static void skulls_spawn_hidden_campaign_skull_tick(void)
 		finding->skulls[slot].next_hum_time = game_time_get();
 		finding->skulls[slot].skull = entry->skull_id;
 		skull_slot_name(slot, entry->skull_id);
+		skull_set_add(&s_dropped_this_mission, entry->skull_id);
 		s_hidden_skull_slot = slot;
 		s_hidden_skull_spawned_this_run = TRUE;
 		error(_error_silent, "skulls: spawned hidden Legendary campaign skull %s on %s (bsp %d, 1/2 roll won)",
@@ -2109,7 +2117,9 @@ static void running_skulls_reset(void)
 	s_carrier_skull_slot = NONE;
 	s_legendary_carrier_rolled = FALSE;
 	s_legendary_carrier_wanted = FALSE;
+	s_legendary_carrier_dropped_this_run = FALSE;
 	s_legendary_carrier_unit_index = NONE;
+	s_dropped_this_mission = skull_set_none();
 	for (slot = 0; slot < ENVY_PLAYERS; slot++)
 	{
 		envy[slot].on = FALSE;
@@ -2338,13 +2348,23 @@ static void skulls_units_tick(void)
 			s_legendary_carrier_wanted = (game_difficulty_level_get() == _game_difficulty_level_impossible) ||
 				((finding_random(0x7777UL) & 1UL) == 0);
 		}
-		if (s_legendary_carrier_wanted && s_legendary_carrier_unit_index == NONE &&
+		if (s_legendary_carrier_wanted && !s_legendary_carrier_dropped_this_run &&
+			s_legendary_carrier_unit_index == NONE &&
 			game_time_get() % TICKS_PER_SECOND == 0)
 		{
 			want_legendary_carrier = TRUE;
 		}
 	}
 
+	if (!assassins && !streaking && !protect && !want_legendary_carrier && s_legendary_carrier_unit_index == NONE)
+		return;
+	/* Clear tracked carrier if it despawned on BSP transition or died without a death hook firing */
+	if (s_legendary_carrier_unit_index != NONE)
+	{
+		struct object_datum *carrier_obj = object_try_and_get_and_verify_type(s_legendary_carrier_unit_index, _object_mask_unit);
+		if (!carrier_obj || TEST_FLAG(carrier_obj->object.damage_flags, _object_dead_bit))
+			s_legendary_carrier_unit_index = NONE;
+	}
 	if (!assassins && !streaking && !protect && !want_legendary_carrier)
 		return;
 	object_iterator_new(&iterator, _object_mask_unit, 0);
@@ -2570,8 +2590,11 @@ int skulls_item_take(short local_player_index, long unit_index, long object_inde
 	if (slot == NONE)
 		return FALSE;
 	skull = finding->skulls[slot].skull;
-	is_hidden_map_skull = (slot == s_hidden_skull_slot);
-	is_carrier_drop = (slot == s_carrier_skull_slot);
+	is_hidden_map_skull = (slot == s_hidden_skull_slot) ||
+		(s_hidden_skull_slot == NONE && skull >= 0 && skull < NUMBER_OF_SKULLS && is_legendary_map_skull(skull));
+	is_carrier_drop = (slot == s_carrier_skull_slot) ||
+		(s_carrier_skull_slot == NONE && skull >= 0 && skull < NUMBER_OF_SKULLS &&
+			s_skull_unlock_rules[skull].category == _skull_cat_super_elite);
 	/* In Co-op / Online Campaign or for Hidden/Carrier skulls, unlock immediately for all players in the session */
 	instant = skulls_instant() || is_hidden_map_skull || is_carrier_drop ||
 		(game_connection() != _game_connection_local) || (local_player_count() > 1);
@@ -2819,7 +2842,40 @@ void skulls_level_won(void)
 
 void skulls_game_state_reverted(void)
 {
+	struct skull_set lying = skulls_lying();
+	int skull;
+	boolean any_hidden_present = FALSE;
+	boolean any_carrier_present = FALSE;
+
 	hurt_reset();
+	/* Reconcile per-mission drop deduplication so reverted uncollected skulls can drop again */
+	s_dropped_this_mission = skull_set_union(run.taken, lying);
+	for (skull = 0; skull < NUMBER_OF_SKULLS; skull++)
+	{
+		if (skull_set_has(&s_dropped_this_mission, skull))
+		{
+			if (is_legendary_map_skull(skull))
+				any_hidden_present = TRUE;
+			if (s_skull_unlock_rules[skull].category == _skull_cat_super_elite)
+				any_carrier_present = TRUE;
+		}
+	}
+	if (!any_hidden_present)
+	{
+		s_hidden_skull_spawned_this_run = FALSE;
+		s_hidden_skull_slot = NONE;
+	}
+	if (!any_carrier_present)
+	{
+		s_legendary_carrier_dropped_this_run = FALSE;
+		s_carrier_skull_slot = NONE;
+	}
+	if (s_legendary_carrier_unit_index != NONE)
+	{
+		struct object_datum *carrier_obj = object_try_and_get_and_verify_type(s_legendary_carrier_unit_index, _object_mask_unit);
+		if (!carrier_obj || TEST_FLAG(carrier_obj->object.damage_flags, _object_dead_bit))
+			s_legendary_carrier_unit_index = NONE;
+	}
 	/* (the run is this machine's: the game state's copy, of then, is not) */
 	run_restored("the game went back to a checkpoint");
 }
@@ -3285,6 +3341,8 @@ void skulls_unit_killed(long unit_index, int headshot, long killer_player_index)
 		short slot_idx;
 
 		s_legendary_carrier_unit_index = NONE;
+		s_legendary_carrier_wanted = FALSE;
+		s_legendary_carrier_dropped_this_run = TRUE;
 		for (idx = 0; idx < NUMBER_OF_SKULLS; idx++)
 		{
 			int candidate = finding ? finding->order[idx] : idx;
@@ -3295,23 +3353,27 @@ void skulls_unit_killed(long unit_index, int headshot, long killer_player_index)
 				continue;
 			if (!skull_set_has(&unlocked, candidate) &&
 				!skull_set_has(&run.taken, candidate) &&
-				!skull_set_has(&lying, candidate))
+				!skull_set_has(&lying, candidate) &&
+				!skull_set_has(&s_dropped_this_mission, candidate))
 			{
 				carrier_skull = candidate;
 				break;
 			}
 		}
-		if (carrier_skull == NONE)
+		if (carrier_skull == NONE && !skull_set_has(&s_dropped_this_mission, _skull_thunderstorm))
 			carrier_skull = _skull_thunderstorm;
-		skull_drop(unit_index, carrier_skull, 1, 100);
-		for (slot_idx = 0; finding && slot_idx < SKULLS_DROPPED_MAX; slot_idx++)
+		if (carrier_skull != NONE)
 		{
-			if (finding->skulls[slot_idx].object_index != NONE &&
-				skull_droppers[slot_idx] == unit_index &&
-				finding->skulls[slot_idx].skull == carrier_skull)
+			skull_drop(unit_index, carrier_skull, 1, 100);
+			for (slot_idx = 0; finding && slot_idx < SKULLS_DROPPED_MAX; slot_idx++)
 			{
-				s_carrier_skull_slot = slot_idx;
-				break;
+				if (finding->skulls[slot_idx].object_index != NONE &&
+					skull_droppers[slot_idx] == unit_index &&
+					finding->skulls[slot_idx].skull == carrier_skull)
+				{
+					s_carrier_skull_slot = slot_idx;
+					break;
+				}
 			}
 		}
 	}
@@ -3346,5 +3408,6 @@ void skulls_initialize_for_new_map(void)
 {
 	finding_reset();
 	run_reset();
+	running_skulls_reset();
 	skulls_outbreak_initialize_for_new_map();
 }

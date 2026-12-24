@@ -387,9 +387,32 @@ s_sound_pitch_range 0x48, s_sound_permutation 0x7C) */
 #define SOUND_PERMUTATION_SAMPLES_OFFSET 0x40
 /* s_sound_permutation::_samples_in_data_file_bit */
 #define SOUND_SAMPLES_IN_RESOURCE_MAP_BIT 0
+
+/* An effect's flags: Halo PC's editing kit added "required for gameplay
+(cannot optimize out)" as the second, so its "must be deterministic", which
+its tools set on an effect that makes objects, lights or damage, is the
+third (Invader's effect.json); this build's is the second (effects.c), and
+it has no third. Each Custom Edition frag grenade and rocket explosion has
+the third, where the Xbox's maps have the same effects with the second.
+Read as it stands, such an effect would be one a machine makes only where
+its own players can see it (effect_update), and a dedicated server, which
+has no players of its own, would delete it before it made anything: a
+tripmine that an effect makes as a weapon never came to be on the server,
+and its clients deleted their own as the netcode does an object the host
+has not told them of. Halo PC's third flag is made this build's second.
+Its second is kept where it is, as this build has always read it (must be
+deterministic: an effect the game needs wherever it is seen); flags past
+the third are cleared; the first, deleted when its attachment deactivates,
+is the same in both. (Halo PC refuses an effect of its must be
+deterministic that particles make, as this build does, so its maps have
+none.) */
 #define EFFECT_GROUP_TAG 'effe'
-#define EFFECT_MUST_BE_DETERMINISTIC_PC_BIT 2
-#define EFFECT_MUST_BE_DETERMINISTIC_XBOX_BIT 1
+#define EFFECT_FLAGS_OFFSET 0
+#define EFFECT_FLAGS_BYTES 4
+#define EFFECT_DELETED_WHEN_INACTIVE_FLAG 0x1U
+#define EFFECT_REQUIRED_FOR_GAMEPLAY_FLAG 0x2U
+#define CUSTOM_EDITION_EFFECT_MUST_BE_DETERMINISTIC_FLAG 0x4U
+#define EFFECT_MUST_BE_DETERMINISTIC_FLAG 0x2U
 /* The fields of a sound held by sounds.map that the map's copy of its
 header leaves zero (every such sound of the maps examined), and that the
 entry's copy holds as the Xbox maps of build 2276 do for the same sounds
@@ -3531,6 +3554,25 @@ static void sound_prepare(
 	return;
 }
 
+static void effect_flags_convert(
+	uint8_t *effect,
+	struct custom_edition_conversion_report *report)
+{
+	uint32_t flags = read_u32(effect + EFFECT_FLAGS_OFFSET);
+	uint32_t converted = flags & EFFECT_DELETED_WHEN_INACTIVE_FLAG;
+
+	if (flags & (EFFECT_REQUIRED_FOR_GAMEPLAY_FLAG | CUSTOM_EDITION_EFFECT_MUST_BE_DETERMINISTIC_FLAG))
+		converted |= EFFECT_MUST_BE_DETERMINISTIC_FLAG;
+	if (converted != flags)
+	{
+		write_u32(effect + EFFECT_FLAGS_OFFSET, converted);
+		if ((converted & EFFECT_MUST_BE_DETERMINISTIC_FLAG) && !(flags & EFFECT_MUST_BE_DETERMINISTIC_FLAG))
+			report->effects_made_deterministic++;
+	}
+
+	return;
+}
+
 /* A weapon's four exported functions: Halo PC has two inputs this build has
 not, primary and secondary firing on (17 and 18, Invader's weapon.json),
 after its primary and secondary firing, which they are made. */
@@ -4426,16 +4468,9 @@ enum cache_file_status custom_edition_cache_convert(
 			node_links_repair(&state, state.tag_cache + offset + GBXMODEL_NODES_OFFSET, GBXMODEL_NODE_BYTES, report);
 		}
 		if (group_tag == EFFECT_GROUP_TAG &&
-			tag_cache_offset(&state, read_u32(instance + TAG_INSTANCE_ADDRESS_OFFSET), 4, &offset))
+			tag_cache_offset(&state, read_u32(instance + TAG_INSTANCE_ADDRESS_OFFSET), EFFECT_FLAGS_BYTES, &offset))
 		{
-			uint32_t eflags = read_u32(tag_cache + offset);
-
-			if (eflags & (1UL << EFFECT_MUST_BE_DETERMINISTIC_PC_BIT))
-			{
-				eflags = (eflags & ~(1UL << EFFECT_MUST_BE_DETERMINISTIC_PC_BIT)) |
-					(1UL << EFFECT_MUST_BE_DETERMINISTIC_XBOX_BIT);
-				write_u32(tag_cache + offset, eflags);
-			}
+			effect_flags_convert(tag_cache + offset, report);
 		}
 		if (group_tag == SOUND_GROUP_TAG &&
 			tag_cache_offset(&state, read_u32(instance + TAG_INSTANCE_ADDRESS_OFFSET), SOUND_DEFINITION_BYTES, &offset))

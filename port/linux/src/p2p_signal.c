@@ -1918,7 +1918,10 @@ void p2p_signal_start(void)
 		p2p_key_hash(p2p_public_key(), hash);
 		p2p_lobby_slot_topic(hash, signalling.own_slot, sizeof(signalling.own_slot));
 	}
+	/* brokers_list() reads from disk; release p2p_lock so the UI thread never waits on it */
+	pthread_mutex_unlock(&p2p_lock);
 	brokers_list(list, sizeof(list));
+	pthread_mutex_lock(&p2p_lock);
 	text = list;
 	while (*text && signalling.broker_count < MAXIMUM_BROKERS)
 	{

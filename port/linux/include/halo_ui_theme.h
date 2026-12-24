@@ -138,6 +138,37 @@ struct ui_theme_map_card_override
 	int has_image;
 };
 
+enum ui_theme_menu_layout_slot
+{
+	UI_THEME_LAYOUT_SERVER_BROWSER = 0,
+	UI_THEME_LAYOUT_LOBBY,
+	UI_THEME_LAYOUT_MAP_VOTE,
+	UI_THEME_LAYOUT_MAP_SELECTION,
+	UI_THEME_LAYOUT_VIDEO_SETTINGS,
+	UI_THEME_LAYOUT_SLOT_COUNT
+};
+
+enum ui_theme_menu_layout_mode
+{
+	UI_THEME_LAYOUT_MODE_INHERIT = 0,
+	UI_THEME_LAYOUT_MODE_CLASSIC = 1,
+	UI_THEME_LAYOUT_MODE_MODERN  = 2
+};
+
+enum ui_theme_map_strip_mode
+{
+	UI_THEME_MAP_STRIP_INHERIT   = 0,
+	UI_THEME_MAP_STRIP_ORIGINAL  = 1,
+	UI_THEME_MAP_STRIP_FILMSTRIP = 2
+};
+
+enum ui_theme_map_thumb_mode
+{
+	UI_THEME_MAP_THUMB_INHERIT  = 0,
+	UI_THEME_MAP_THUMB_DEFAULT  = 1,
+	UI_THEME_MAP_THUMB_ORIGINAL = 2
+};
+
 /* Lifecycle & discovery */
 void ui_theme_init(void);
 void ui_theme_scan(void);
@@ -226,5 +257,20 @@ void ui_theme_canonical_map_id(char const *raw_name_or_path, char *out_id, unsig
 /* 1-click rolling backup snapshot & restore / non-destructive sync */
 int ui_theme_restore_last_backup(char *status_out, unsigned long status_size);
 int ui_theme_sync_repair_active(char *status_out, unsigned long status_size);
+
+/* Per-menu Classic vs Modern layout overrides ([menu_layouts] in theme.toml) */
+int ui_theme_menu_layout_get_override(int slot);
+void ui_theme_menu_layout_set_override(int slot, int mode);
+int ui_theme_menu_uses_modern(int slot);
+char const *ui_theme_menu_layout_slot_key(int slot);
+char const *ui_theme_menu_layout_slot_label(int slot);
+int ui_theme_map_strip_get_override(void);
+void ui_theme_map_strip_set_override(int mode);
+int ui_theme_map_selection_uses_filmstrip(void);
+int ui_theme_map_thumb_get_override(void);
+void ui_theme_map_thumb_set_override(int mode);
+int ui_theme_map_thumbnails_use_original(void);
+int ui_theme_menu_layouts_save_toml(void);
+void ui_theme_menu_layouts_reload(void);
 
 #endif /* HALO_UI_THEME_H */

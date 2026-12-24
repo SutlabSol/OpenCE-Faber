@@ -31,6 +31,8 @@ enum
 	_game_variant_generic_starting_equipment_bit,
 	/* port: players standing on a vehicle are carried by it (the gametype's VEHICLE RIDING: vehicle_riding.c) */
 	_game_variant_vehicle_riding_bit,
+	/* port: players can enter a vehicle occupied by an opponent */
+	_game_variant_enemy_vehicle_entry_bit,
 };
 
 enum game_engine_type
@@ -237,6 +239,7 @@ enum
 	_game_mode_swat,
 	_game_mode_infection,
 	_game_mode_gun_game,
+	_game_mode_headhunter,
 	NUMBER_OF_GAME_MODES
 };
 
@@ -248,6 +251,16 @@ enum
 	_gun_game_order_weakest_first,
 	_gun_game_order_random,
 	NUMBER_OF_GUN_GAME_ORDERS
+};
+
+/* port: a gametype's starting grenades of a kind (game_variant_options):
+the game's own, else one more than the count, so that the zero an older
+build leaves in that byte is the game's own */
+enum
+{
+	_starting_grenades_game = 0,
+	MAXIMUM_STARTING_GRENADES = 4,
+	NUMBER_OF_STARTING_GRENADES_VALUES = MAXIMUM_STARTING_GRENADES + 2
 };
 
 enum
@@ -312,10 +325,12 @@ struct game_variant_options
 	reserved, which older builds zero and ignore: the host alone picks spawns.
 	At stock OpenCE's offset (0x26), so that both builds read it the same */
 	boolean force_team_spawns;
-	/* port: Faber's Halo 3 Ranked Playlist & max player count (0 for
-	non-ranked), in bytes stock OpenCE keeps reserved */
-	byte ranked_playlist;
-	byte ranked_max_players;
+	/* port: Item Options' FRAG GRENADES and PLASMA GRENADES: what each player
+	spawns with (_starting_grenades_game, or the count plus one), over the
+	player count's, the weapon set's and the map's. At stock OpenCE offsets
+	0x27..0x28 for exact wire parity. */
+	byte starting_fragmentation_grenades;
+	byte starting_plasma_grenades;
 	byte reserved[3];
 	/* port: extended Halo: Reach Firefight gametype options */
 	unsigned long firefight_custom_skulls;
@@ -369,10 +384,26 @@ struct game_variant_options
 	byte firefight_audio_cues;            /* 0=Off, 1=On (Default) */
 	byte firefight_straggler_rescue;      /* 0=Off, 1=On 20s Rescue (Default) */
 	byte firefight_map_overrides_mode;    /* 0=Allow Map Config (Default), 1=Gametype Overrides Map */
-	byte firefight_v3_reserved[10];
+	/* port: Faber's Halo 3 Ranked Playlist & max player count (0 for non-ranked),
+	relocated past GAME_VARIANT_OPTIONS_OPENCE_SIZE (0x2C) to avoid colliding
+	with stock OpenCE starting grenades at offsets 0x27..0x28 */
+	byte ranked_playlist;
+	byte ranked_max_players;
+	/* port: optional Firefight Downed / Revive mechanic (0=Off, 1=On) */
+	byte firefight_revive_enabled;
+	byte firefight_v3_reserved[7];
 };
 
 typedef char verify_game_variant_options_size[sizeof(struct game_variant_options) == 0x78 ? 1 : -1];
+/* port: lock OpenCE 1.1.0 starting grenades (0x27..0x28) and relocated Faber ranked fields (0x6E..0x6F) */
+typedef char verify_game_variant_options_frag_offset[
+	offsetof(struct game_variant_options, starting_fragmentation_grenades) == 0x27 ? 1 : -1];
+typedef char verify_game_variant_options_plasma_offset[
+	offsetof(struct game_variant_options, starting_plasma_grenades) == 0x28 ? 1 : -1];
+typedef char verify_game_variant_options_ranked_playlist_offset[
+	offsetof(struct game_variant_options, ranked_playlist) == 0x6E ? 1 : -1];
+typedef char verify_game_variant_options_ranked_max_offset[
+	offsetof(struct game_variant_options, ranked_max_players) == 0x6F ? 1 : -1];
 /* (builds before OpenCE's gametypes saved and sent only the first 0x1C bytes;
 stock OpenCE saves and sends 0x2C bytes; v2 FaberCE saved 0x58 bytes) */
 #define GAME_VARIANT_OPTIONS_V1_SIZE 0x1C

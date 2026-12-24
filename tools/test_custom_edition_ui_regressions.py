@@ -649,7 +649,7 @@ int main(void)
 def test_team_scores_without_a_player_on_the_team(tmp_path):
     modes = {"ctf": "scores", "slayer": "team_score", "oddball": "team_score",
              "king": "score", "race": "team_laps"}
-    code = COMMON + "enum {" + ", ".join(f"game_engine_{mode}" for mode in modes) + "};\n"
+    code = COMMON + "enum {" + ", ".join(f"game_engine_{mode}" for mode in modes) + ", game_engine_firefight};\n"
     code += r"""
 enum { _distributed_infection_role_none, _distributed_infection_role_human, _distributed_infection_role_zombie };
 #define HALO_PORT_MAXIMUM_NETWORK_PLAYERS 4
@@ -657,6 +657,8 @@ static struct { struct { struct { int role, score; } players[4]; } state; } infe
 static struct { int type; } engine, *game_engine;
 static int infected;
 static int infection_enabled(void) { return infected; }
+static long firefight_team_scores[2];
+static long firefight_get_team_score(long team_index) { return (team_index >= 0 && team_index < 2) ? firefight_team_scores[team_index] : 0; }
 """
     for mode, field in modes.items():
         code += f"static struct {{ long {field}[2]; }} {mode}_globals;\n"
@@ -683,6 +685,10 @@ static int infection_enabled(void) { return infected; }
     assert(game_engine_get_team_score(0) == 0 && game_engine_get_team_score(1) == 5);
     infection.state.players[2].role = _distributed_infection_role_human;
     assert(game_engine_get_team_score(0) == 3 && game_engine_get_team_score(1) == 2);
+    engine.type = game_engine_firefight;
+    firefight_team_scores[0] = 42;
+    firefight_team_scores[1] = 17;
+    assert(game_engine_get_team_score(0) == 42 && game_engine_get_team_score(1) == 17);
     assert(game_engine_get_team_score(-1) == 0 && game_engine_get_team_score(2) == 0);
     return 0;
 }

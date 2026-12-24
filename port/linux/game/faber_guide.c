@@ -21,6 +21,8 @@
 extern void platform_log(char const *format, ...);
 extern int platform_open_web_overlay(char const *url);
 extern boolean network_chat_typing(void);
+extern int halo_menu_text_typing(void);
+extern int faber_credits_is_blocking_input(void);
 
 static int s_guide_tab = _faber_guide_tab_profile;
 
@@ -105,8 +107,10 @@ void faber_guide_update(void)
 {
 	unsigned int pressed = 0;
 	unsigned int held = platform_guide_poll_keys(&pressed);
-	boolean text_locked = (console_is_active() || network_chat_typing() || ui_live_editor_active()) ? TRUE : FALSE;
+	boolean text_locked = (console_is_active() || network_chat_typing() || ui_live_editor_active() ||
+		faber_social_is_typing() || halo_menu_text_typing() || faber_credits_is_blocking_input()) ? TRUE : FALSE;
 
+	(void)held;
 	if (text_locked)
 		return;
 
@@ -122,7 +126,7 @@ void faber_guide_update(void)
 		{
 			faber_guide_open_tab(s_guide_tab);
 		}
-		else if ((held & PLATFORM_UI_ED_KEY_SHIFT) && (pressed & PLATFORM_UI_ED_KEY_TAB))
+		else if (pressed & PLATFORM_UI_ED_KEY_SHIFT_TAB)
 		{
 			faber_guide_open_tab(s_guide_tab);
 		}

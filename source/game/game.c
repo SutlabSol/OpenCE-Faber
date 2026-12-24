@@ -196,6 +196,8 @@ struct game_options;
 #include "profile_console.h" /* port: port/linux/game/profile_console.c */
 #endif
 #include "profile_sections.h" /* port: port/linux/include/profile_sections.h */
+#include "mendicant/mendicant.h" /* port: port/linux/game/mendicant/mendicant_main.c */
+#include "recast_halo.h" /* port: port/linux/game/recast_halo.c */
 
 /* network_game_globals.c's */
 boolean network_game_distributed_client(void);
@@ -358,6 +360,8 @@ void game_tick(
 	real_math_reset_precision();
 	profile_enter(game_update_section);
 
+	/* port: MENDICANT AI's movement around each tick (port/linux/game/mendicant) */
+	mendicant_game_tick_begin();
 	match_assert(
 		"c:\\halo\\SOURCE\\game\\game.c",
 		0x28D,
@@ -380,7 +384,13 @@ void game_tick(
 	distributed netcode has from the host: its own would fight the host's
 	positions, and could place objects of their own) */
 	if (!network_game_distributed_client())
+	{
 		profile_scope(game_tick_ai_section, ai_update();)
+		/* port: MENDICANT AI's vehicles and training after the AI
+		(port/linux/game/mendicant) */
+		mendicant_ai_update_end();
+		recast_halo_game_tick(); /* port: port/linux/game/recast_halo.c */
+	}
 	else
 		profile_scope(game_tick_actors_drive_section, network_actors_drive();)
 	profile_scope(game_tick_players_before_section, players_update_before_game();)
@@ -455,6 +465,8 @@ void game_tick(
 	/* port: and at its end, before the frame draws the lights */
 	game_state_check_data_arrays();
 	lights_port_recover();
+	/* port: the end of MENDICANT AI's tick (port/linux/game/mendicant) */
+	mendicant_game_tick_end();
 
 	profile_exit(game_update_section);
 	collision_log_end_period();

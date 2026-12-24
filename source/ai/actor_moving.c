@@ -234,6 +234,8 @@ symbols in this file:
 #include "objects/object_types.h"
 #include "objects/objects.h"
 #include "physics/collision_model_definitions.h"
+#include "mendicant/mendicant.h" /* port: port/linux/game/mendicant/mendicant_main.c */
+#include "recast_halo.h" /* port: port/linux/game/recast_halo.c */
 #undef PATH_EXTERNAL_FLEE_ROUTINES
 
 /* ---------- constants */
@@ -1290,6 +1292,37 @@ boolean actor_move_try_evasion_vector(
 				}
 			}
 		}
+
+		/* port: clamp combat dodges against cliffs, unrailed Forge bridges, and scenery walls (port/linux/game/recast_halo.c) */
+		if (recast_halo_is_ready(RECAST_MESH_INFANTRY) && recast_halo_cliff_guard_enabled())
+		{
+			real_point3d evade_target;
+			real evade_floor_z = actor->input.position.body_position.z;
+
+			evade_target.x = evasion_point.x;
+			evade_target.y = evasion_point.y;
+			evade_target.z = actor->input.position.body_position.z;
+			if (!recast_halo_evasion_vector_safe(
+					&actor->input.position.body_position,
+					&evade_target,
+					evade_distance,
+					maximum_ledge_height,
+					&evade_floor_z))
+			{
+				found = FALSE;
+				evasion_is_ledge = FALSE;
+			}
+			else if (!found && actor->input.pathfinding_surface_index == NONE)
+			{
+				csmemset(result, 0, sizeof(*result));
+				result->point.x = evasion_point.x;
+				result->point.y = evasion_point.y;
+				result->point.z = evade_floor_z;
+				result->surface_index = NONE;
+				found = TRUE;
+				evasion_is_ledge = FALSE;
+			}
+		}
 	}
 
 	if (evasion_is_ledge_reference)
@@ -1838,6 +1871,9 @@ boolean actor_path_refresh(
 	short destination_type = actor->control.path.destination_orders.destination_type;
 	boolean have_previous_destination = FALSE;
 	boolean success = TRUE;
+	/* port: Recast/Detour mesh selection per actor (infantry vs vehicle driver) (port/linux/game/recast_halo.c) */
+	boolean recast_is_vehicle = (actor->input.vehicle_index != NONE && !actor->input.vehicle_passenger) ? TRUE : FALSE;
+	int recast_mesh = recast_is_vehicle ? RECAST_MESH_VEHICLE : RECAST_MESH_INFANTRY;
 	real_point3d previous_destination;
 
 	if (destination_type != _destination_none &&
@@ -1971,7 +2007,9 @@ boolean actor_path_refresh(
 			}
 			else if (actor->control.path.destination.target_radius == 0.f)
 			{
-				path_available = actor->control.path.destination.surface_index != NONE;
+				/* port: allow Forge scenery destinations with static surface_index == NONE when Recast NavMesh is ready (port/linux/game/recast_halo.c) */
+				path_available = actor->control.path.destination.surface_index != NONE ||
+					recast_halo_is_ready(recast_mesh);
 			}
 
 			if (!path_available)
@@ -2010,6 +2048,18 @@ boolean actor_path_refresh(
 						0.f,
 						&actor->control.path.destination.point,
 						&actor->control.path.path);
+				}
+				/* port: route ground/vehicle actors via Recast & Detour tiled NavMesh across BSP + Forge scenery (port/linux/game/recast_halo.c) */
+				else if (recast_halo_is_ready(recast_mesh) &&
+					recast_halo_build_path_result(
+						actor_index,
+						&actor->input.position.body_position,
+						&actor->control.path.destination.point,
+						recast_is_vehicle,
+						actor->control.path.destination.target_radius,
+						&actor->control.path.path))
+				{
+					success = TRUE;
 				}
 				else if (cached_path_state)
 				{
@@ -2213,7 +2263,11 @@ void actor_destination_update(
 			{
 				actor_path_clear(actor_index);
 			}
-			else if (firefight_active())
+			/* port: seamlessly refresh multi-segment (>4 corner) Recast/Detour paths (port/linux/game/recast_halo.c) */
+			else if (firefight_active() ||
+				recast_halo_is_ready(
+					(actor->input.vehicle_index != NONE && !actor->input.vehicle_passenger) ?
+					RECAST_MESH_VEHICLE : RECAST_MESH_INFANTRY))
 			{
 				actor_path_refresh(actor_index, FALSE, NULL);
 			}
@@ -2292,6 +2346,11 @@ boolean actor_move_to_point(
 	struct actor_datum *actor = actor_get(actor_index);
 	boolean result = TRUE;
 
+	/* port: MENDICANT AI sends an actor it ordered to move along its own route
+	instead (port/linux/game/mendicant) */
+	if (mendicant_move_redirect(_mendicant_move_point, actor_index, destination, &result))
+		return result;
+
 	match_assert(
 		"c:\\halo\\SOURCE\\ai\\actor_moving.c",
 		951,
@@ -2328,6 +2387,11 @@ boolean actor_move_to_move_position(
 	struct actor_datum *actor = actor_get(actor_index);
 	boolean result = TRUE;
 
+	/* port: MENDICANT AI sends an actor it ordered to move along its own route
+	instead (port/linux/game/mendicant) */
+	if (mendicant_move_redirect(_mendicant_move_move_position, actor_index, NULL, &result))
+		return result;
+
 	actor->firing_positions.current_position_index = NONE;
 	actor_set_dormant(actor_index, FALSE);
 
@@ -2358,6 +2422,11 @@ boolean actor_move_to_firing_position(
 	struct actor_datum *actor = actor_get(actor_index);
 	boolean result = TRUE;
 
+	/* port: MENDICANT AI sends an actor it ordered to move along its own route
+	instead (port/linux/game/mendicant) */
+	if (mendicant_move_redirect(_mendicant_move_firing_position, actor_index, NULL, &result))
+		return result;
+
 	actor_set_dormant(actor_index, FALSE);
 
 	if (actor->control.path.destination_orders.destination_type != _destination_firing_position ||
@@ -2387,6 +2456,11 @@ boolean actor_move_to_prop(
 {
 	struct actor_datum *actor = actor_get(actor_index);
 	boolean result = TRUE;
+
+	/* port: MENDICANT AI sends an actor it ordered to move along its own route
+	instead (port/linux/game/mendicant) */
+	if (mendicant_move_redirect(_mendicant_move_prop, actor_index, NULL, &result))
+		return result;
 
 	actor->firing_positions.current_position_index = NONE;
 	actor_set_dormant(actor_index, FALSE);
@@ -3198,6 +3272,13 @@ void actor_move_update(
 			}
 		}
 	}
+	/* port: force full combat-run animation while following squad catches up (port/linux/game/recast_halo.c) */
+	if (movement_type == _actor_movement_type_alert &&
+		actor->control.moving &&
+		recast_halo_actor_should_sprint(actor_index))
+	{
+		movement_type = _actor_movement_type_combat;
+	}
 	actor->output.movement_type = movement_type;
 
 	override_facing = actor->orders.move.override_movement_facing;
@@ -3428,6 +3509,9 @@ void actor_move_update(
 			&actor->control.movement_complete);
 		if (actor->control.movement_complete)
 			actor->control.moving = FALSE;
+		/* port: cliff/bridge edge clamping + >18-tick stuck recovery (port/linux/game/recast_halo.c) */
+		if (actor->control.moving && !actor->state.flying)
+			recast_halo_guard_actor_step(actor_index);
 	}
 
 	if (actor->control.moving)
@@ -3590,6 +3674,12 @@ boolean actor_move_halt(
 	long actor_index)
 {
 	struct actor_datum *actor = actor_get(actor_index);
+	boolean result; /* port: MENDICANT AI */
+
+	/* port: MENDICANT AI sends an actor it ordered to move along its own route
+	instead (port/linux/game/mendicant) */
+	if (mendicant_move_redirect(_mendicant_move_halt, actor_index, NULL, &result))
+		return result;
 
 	if (actor->input.vehicle_driver_type == _actor_vehicle_driver_directional_flying &&
 		actor->control.moving)

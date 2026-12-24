@@ -51,11 +51,11 @@ def test_mantle_ocem_binary_markers_present() -> None:
 
 def test_ocem_source_invariants_and_version_isolation() -> None:
     eng_h = _read("port/forge/include/forge_engine.h")
-    assert '#define FORGE_VERSION_STRING "3.14.5"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.21.6"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     limits_h = _read("port/linux/include/halo_port_limits.h")
-    assert "#define HALO_PORT_NETWORK_VERSION 45" in limits_h
+    assert "#define HALO_PORT_NETWORK_VERSION 46" in limits_h
 
     net_ovr = _read("port/forge/include/forge_net_override.h")
     assert "#define OCEM_FABER_LOBBY_NETWORK_VERSION 144" in net_ovr
@@ -397,8 +397,9 @@ int main(void) {
 
 def test_opence_109_tier1_sync_invariants() -> None:
     limits_h = _read("port/linux/include/halo_port_limits.h")
-    assert "#define HALO_PORT_NETWORK_VERSION 45" in limits_h
-    assert "#define HALO_PORT_ADVERTISED_CAPABILITIES_FLAG 0x08" in limits_h
+    assert "#define HALO_PORT_NETWORK_VERSION 46" in limits_h
+    assert "#define HALO_PORT_ADVERTISED_CAPABILITIES_FLAG 0x80" in limits_h
+    assert "#define HALO_PORT_ADVERTISED_STOCK_CAPABILITIES_FLAG 0x08" in limits_h
     assert "#define HALO_PORT_ADVERTISED_SKULLS_FLAG 0x08" in limits_h
     assert "#define HALO_PORT_JOIN_VERSION(" in limits_h
 

@@ -3720,11 +3720,13 @@ static void forge_reset_transient_session_state(int clear_edits)
 	g_forge.hovered_live_index = -1;
 	g_forge.hovered_object_label[0] = 0;
 	g_forge.live_instance_count = 0;
+	memset(g_forge.live_instances, 0, sizeof(g_forge.live_instances));
 	g_forge.no_hud_mode = 0;
 	g_forge.hide_avatar_in_no_hud = 1;
 	g_forge.photo_fov_deg = 0.0f;
 	g_forge.monitor_avatar_mode = 0;
 	g_forge.preview_capture_stage = 0;
+	forge_3d_reset_map_statics();
 	if (clear_edits)
 	{
 		g_forge.has_saved_map_once = 0;
@@ -3955,9 +3957,11 @@ boolean network_chat_typing(void)
 		return TRUE;
 	if (faber_social_is_typing() || faber_social_recently_closed_esc())
 		return TRUE;
+	if (firefight_hud_capturing_input() || firefight_hud_recently_closed_esc())
+		return TRUE;
 	/* Block native keyboard/Escape input when a Forge or Dev modal is open or while holding a grabbed item in Monitor Mode */
 	if (((g_forge_session_enabled && g_forge.initialized) ||
-		 (forge_dev_commands_allowed() && g_forge.active_modal == _forge_modal_dev_commands)) &&
+		 forge_dev_commands_allowed()) &&
 		!forge_is_main_menu_active())
 	{
 		if (g_forge.active_modal != _forge_modal_none ||
@@ -3975,9 +3979,6 @@ void network_chat_handle_up(long machine_index, void const *entries, boolean fro
 	if (entries && from_stream)
 	{
 		char const *text = (char const *)entries + 4;
-		if (text[0] == '!' && text[1] == 'F' && text[2] == 'F' &&
-			firefight_network_intercept_chat_packet(machine_index, text, 1))
-			return;
 		if (forge_network_intercept_chat_packet(machine_index, text, 1))
 			return;
 	}
@@ -4482,6 +4483,7 @@ static void *s_pause_alloc_instances = NULL;
 void menu_tags_unloaded(void)
 {
 	forge_runtime_on_map_unload();
+	forge_3d_reset_map_statics();
 	s_forge_console_override = 0;
 	s_save_forge_btn_tag = NONE;
 	s_dev_commands_btn_tag = NONE;
@@ -5515,7 +5517,7 @@ void platform_input_read(struct forge_sdl_input_state *state, BOOL consume_motio
 			/* Suppress Backspace from triggering menu back navigation while typing in forge_name_tag_screen */
 			state->keys[42 /* SDL_SCANCODE_BACKSPACE */] = 0;
 		}
-		if (forge_has_held_item_to_cancel() &&
+		if ((forge_has_held_item_to_cancel() || (!forge_is_main_menu_active() && g_forge.active_modal != _forge_modal_none)) &&
 			state->keys[41 /* SDL_SCANCODE_ESCAPE */])
 		{
 			s_forge_esc_cancel_ms = system_milliseconds();
@@ -5558,7 +5560,7 @@ BOOL platform_next_keystroke(struct forge_sdl_keystroke *keystroke)
 		if (keystroke &&
 			(keystroke->virtual_key == VK_ESCAPE || keystroke->ascii == 27))
 		{
-			if (forge_has_held_item_to_cancel())
+			if (forge_has_held_item_to_cancel() || (!forge_is_main_menu_active() && g_forge.active_modal != _forge_modal_none))
 			{
 				s_forge_esc_cancel_ms = system_milliseconds();
 				continue;

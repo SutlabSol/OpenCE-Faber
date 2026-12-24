@@ -53,6 +53,13 @@ Friendly AI Reinforcements, and Round-Scheduled Player Vehicles.
 
 #include "halo_firefight.h"
 #include "halo_skulls.h"
+#include "recast_halo.h"
+
+#define FF_WORLD_COLLISION_FLAGS ( \
+	FLAG(_collision_test_structure_bit) | \
+	FLAG(_collision_test_objects_bit) | \
+	FLAG(_collision_test_objects_scenery_bit) | \
+	FLAG(_collision_test_objects_machines_bit))
 
 /* ---------- constants */
 
@@ -162,12 +169,17 @@ static short ff_grenade_tag_count = 0;
 
 static short g_queued_reinforcement_enemies = 0;
 static byte g_queued_reinforcement_subtypes[256];
+static byte g_queued_reinforcement_faction = _firefight_faction_covenant;
 static byte g_dropship_squad_subtypes[32];
 static short g_dropship_squad_subtype_count = 0;
 static real g_active_wave_facings[FIREFIGHT_MAX_SPAWN_ZONES_PER_WAVE];
+static struct firefight_dropship_flight g_friendly_dropship;
+static short g_straggler_slot_stall[FIREFIGHT_MAX_TRACKED_ENEMIES];
 
 static unsigned long g_spawner_rng = 0x9E3779B9UL;
 static long g_last_aggro_refresh_tick = 0;
+
+static void project_point_to_ground(real_point3d *pt, real hover_offset);
 
 /* ---------- helpers */
 
@@ -1138,6 +1150,9 @@ void firefight_spawner_initialize_map(void)
 	g_friendly_unit_count = 0;
 	g_queued_reinforcement_enemies = 0;
 	ff_state.enemies_queued = 0;
+	csmemset(&g_friendly_dropship, 0, sizeof(g_friendly_dropship));
+	g_friendly_dropship.vehicle_index = NONE;
+	csmemset(g_straggler_slot_stall, 0, sizeof(g_straggler_slot_stall));
 	g_spawner_rng = (unsigned long)(game_time_get() + 0x5A17C3UL);
 	g_last_aggro_refresh_tick = 0;
 	for (i = 0; i < MAX_SALVAGE_VEHICLES; i++)
@@ -1167,6 +1182,9 @@ void firefight_spawner_dispose_map(void)
 	g_friendly_unit_count = 0;
 	g_queued_reinforcement_enemies = 0;
 	ff_state.enemies_queued = 0;
+	g_friendly_dropship.vehicle_index = NONE;
+	g_friendly_dropship.phase = DROPSHIP_PHASE_NONE;
+	csmemset(g_straggler_slot_stall, 0, sizeof(g_straggler_slot_stall));
 	ff_power_weapon_tag_count = 0;
 	ff_standard_weapon_tag_count = 0;
 	ff_ammo_tag_count = 0;
@@ -1789,7 +1807,25 @@ static void direct_actor_toward_unit(long actor_index, long target_unit_index)
 				dir.k = 0.0f;
 				if (normalize3d(&dir) > 0.0f)
 				{
-					unit_port_run(actor->meta.unit_index, &dir);
+					real_point3d desired_pt;
+					real_point3d safe_pt;
+					desired_pt.x = u_pos.x + dir.i * 0.55f;
+					desired_pt.y = u_pos.y + dir.j * 0.55f;
+					desired_pt.z = u_pos.z;
+					if (!recast_halo_is_ready(RECAST_MESH_INFANTRY))
+					{
+						unit_port_run(actor->meta.unit_index, &dir);
+					}
+					else if (recast_halo_clamp_step_safe(&u_pos, &desired_pt, FALSE, &safe_pt))
+					{
+						real_vector3d safe_dir;
+						real safe_len;
+						vector_from_points3d(&u_pos, &safe_pt, &safe_dir);
+						safe_dir.k = 0.0f;
+						safe_len = normalize3d(&safe_dir);
+						if (safe_len >= 0.15f)
+							unit_port_run(actor->meta.unit_index, &safe_dir);
+					}
 				}
 			}
 
@@ -1847,7 +1883,16 @@ static long spawn_single_actor_at(
 	pos = *base_pos;
 	pos.x += spawner_rand_range(-1.8f, 1.8f);
 	pos.y += spawner_rand_range(-1.8f, 1.8f);
-	pos.z += 0.25f;
+	project_point_to_ground(&pos, 0.25f);
+	if (recast_halo_is_ready(RECAST_MESH_INFANTRY))
+	{
+		real_point3d mesh_pt;
+		if (recast_halo_point_on_mesh(&pos, 2.5f, 3.0f, FALSE, &mesh_pt))
+		{
+			pos = mesh_pt;
+			pos.z += 0.15f;
+		}
+	}
 
 	object_placement_data_new(&placement, variant_def->unit_reference.index, NONE);
 	placement.position = pos;
@@ -1929,6 +1974,8 @@ static long spawn_single_actor_at(
 		short player_count = get_living_player_positions(NULL, player_units, 16);
 		long target_unit = NONE;
 
+		firefight_apply_unit_vitality_scaling(unit_index);
+
 		if (opts && opts->firefight_ai_weapon_sandbox != _firefight_ai_weapons_default &&
 			!TEST_FLAG(variant_def->flags, _actor_variant_definition_cannot_use_ranged_weapons_bit) &&
 			(tier >= _ff_tier_infantry || opts->firefight_ai_weapon_sandbox == _firefight_ai_weapons_fiesta))
@@ -1961,9 +2008,16 @@ static long spawn_single_actor_at(
 				w_obj = object_new(&w_place);
 				if (w_obj != NONE)
 				{
-					unit_delete_all_weapons(unit_index);
-					if (!unit_add_weapon_to_inventory(unit_index, w_obj, 1))
+					if (unit_can_use_weapon(unit_index, w_obj))
+					{
+						unit_delete_all_weapons(unit_index);
+						if (!unit_add_weapon_to_inventory(unit_index, w_obj, 1))
+							object_delete(w_obj);
+					}
+					else
+					{
 						object_delete(w_obj);
+					}
 				}
 			}
 		}
@@ -2165,6 +2219,8 @@ static long pick_variant_for_subtype(
 			struct firefight_roster_entry const *e = &g_roster[i];
 			if (!faction_matches_entry(wave_faction, e))
 				continue;
+			if (!firefight_unit_toggle_enabled((enum firefight_unit_toggle_bit)e->unit_toggle_bit))
+				continue;
 			if (e->subtype == _ff_sub_elite_major || e->subtype == _ff_sub_elite_minor)
 				candidates[candidate_count++] = i;
 		}
@@ -2361,7 +2417,7 @@ static void project_point_to_ground(real_point3d *pt, real hover_offset)
 		return;
 	ray_start = *pt;
 	ray_start.z += 2.0f;
-	if (collision_test_vector(FLAG(_collision_test_structure_bit), &ray_start, &ray_down, NONE, &coll))
+	if (collision_test_vector(FF_WORLD_COLLISION_FLAGS, &ray_start, &ray_down, NONE, &coll))
 	{
 		pt->x = coll.point.x;
 		pt->y = coll.point.y;
@@ -2505,7 +2561,7 @@ static boolean start_dropship_insertion(
 	/* Require >= 10.0f world units of vertical ceiling clearance above the drop zone via upward raycast */
 	ray_start = *landing_zone;
 	ray_start.z += 0.5f;
-	if (collision_test_vector(FLAG(_collision_test_structure_bit), &ray_start, &ray_up, NONE, &coll))
+	if (collision_test_vector(FF_WORLD_COLLISION_FLAGS, &ray_start, &ray_up, NONE, &coll))
 	{
 		if (coll.t * 10.5f < 10.0f)
 			has_sky_clearance = FALSE;
@@ -2639,6 +2695,28 @@ static long spawn_boss_vehicle_at(
 		return NONE;
 
 	vehicle_tag = candidates[spawner_rand() % (unsigned long)candidate_count];
+	{
+		byte boss_veh_mode = global_variant.game_engine_variant.firefight.vehicle_drops_enabled;
+		if (boss_veh_mode == 0)
+			return NONE;
+		if (boss_veh_mode == 2)
+		{
+			long pref = tag_loaded(VEHICLE_DEFINITION_TAG, "vehicles\\wraith\\wraith");
+			if (pref != NONE) vehicle_tag = pref;
+		}
+		else if (boss_veh_mode == 3)
+		{
+			long pref = tag_loaded(VEHICLE_DEFINITION_TAG, "vehicles\\banshee\\banshee");
+			if (pref == NONE) pref = tag_loaded(VEHICLE_DEFINITION_TAG, "vehicles\\banshee\\banshee_mp");
+			if (pref != NONE) vehicle_tag = pref;
+		}
+		else if (boss_veh_mode == 4)
+		{
+			long pref = tag_loaded(VEHICLE_DEFINITION_TAG, "vehicles\\scorpion\\scorpion_mp");
+			if (pref == NONE) pref = tag_loaded(VEHICLE_DEFINITION_TAG, "vehicles\\scorpion\\scorpion");
+			if (pref != NONE) vehicle_tag = pref;
+		}
+	}
 	v_name = tag_get_name(vehicle_tag);
 	if (v_name)
 	{
@@ -2659,7 +2737,7 @@ static long spawn_boss_vehicle_at(
 		real air_z = spawner_rand_range(8.5f, 11.5f);
 
 		ray_start.z += 0.5f;
-		if (collision_test_vector(FLAG(_collision_test_structure_bit), &ray_start, &ray_up, NONE, &coll))
+		if (collision_test_vector(FF_WORLD_COLLISION_FLAGS, &ray_start, &ray_up, NONE, &coll))
 		{
 			real max_z = coll.t * 13.0f - 1.5f;
 			if (max_z < air_z)
@@ -2710,17 +2788,34 @@ static long spawn_boss_vehicle_at(
 				static char const *const fallback_seat_labels[] = {
 					"W-driver", "G-driver", "B-driver", "S-driver", "stand"
 				};
+				char saved_label[TAG_STRING_LENGTH + 1];
 				short lbl_idx;
+				boolean matched = FALSE;
+				strncpy(saved_label, seat0->label, TAG_STRING_LENGTH);
+				saved_label[TAG_STRING_LENGTH] = '\0';
 				for (lbl_idx = 0; lbl_idx < (short)NUMBEROF(fallback_seat_labels); lbl_idx++)
 				{
 					strncpy(seat0->label, fallback_seat_labels[lbl_idx], TAG_STRING_LENGTH);
 					seat0->label[TAG_STRING_LENGTH] = '\0';
 					if (unit_has_animation_to_enter_seat(driver_unit, vehicle_index, 0))
+					{
+						matched = TRUE;
 						break;
+					}
 				}
+				if (matched && unit_enter_seat(driver_unit, vehicle_index, 0))
+				{
+					unit_abort_animation(driver_unit);
+					unit_close(vehicle_index);
+					v_unit->unit.driver_object_index = driver_unit;
+					v_unit->unit.gunner_object_index = driver_unit;
+					v_unit->unit.player_index = NONE;
+					SET_FLAG(v_unit->unit.flags, _unit_actively_controlled_bit, TRUE);
+				}
+				strncpy(seat0->label, saved_label, TAG_STRING_LENGTH);
+				seat0->label[TAG_STRING_LENGTH] = '\0';
 			}
-
-			if (unit_has_animation_to_enter_seat(driver_unit, vehicle_index, 0) &&
+			else if (unit_has_animation_to_enter_seat(driver_unit, vehicle_index, 0) &&
 				unit_enter_seat(driver_unit, vehicle_index, 0))
 			{
 				unit_abort_animation(driver_unit);
@@ -2857,17 +2952,34 @@ static long spawn_specific_enemy_vehicle_at(
 					static char const *const fallback_seat_labels[] = {
 						"W-driver", "G-driver", "B-driver", "S-driver", "stand"
 					};
+					char saved_label[TAG_STRING_LENGTH + 1];
 					short lbl_idx;
+					boolean matched = FALSE;
+					strncpy(saved_label, seat0->label, TAG_STRING_LENGTH);
+					saved_label[TAG_STRING_LENGTH] = '\0';
 					for (lbl_idx = 0; lbl_idx < (short)NUMBEROF(fallback_seat_labels); lbl_idx++)
 					{
 						strncpy(seat0->label, fallback_seat_labels[lbl_idx], TAG_STRING_LENGTH);
 						seat0->label[TAG_STRING_LENGTH] = '\0';
 						if (unit_has_animation_to_enter_seat(driver_unit, vehicle_index, 0))
+						{
+							matched = TRUE;
 							break;
+						}
 					}
+					if (matched && unit_enter_seat(driver_unit, vehicle_index, 0))
+					{
+						unit_abort_animation(driver_unit);
+						unit_close(vehicle_index);
+						v_unit->unit.driver_object_index = driver_unit;
+						v_unit->unit.gunner_object_index = driver_unit;
+						v_unit->unit.player_index = NONE;
+						SET_FLAG(v_unit->unit.flags, _unit_actively_controlled_bit, TRUE);
+					}
+					strncpy(seat0->label, saved_label, TAG_STRING_LENGTH);
+					seat0->label[TAG_STRING_LENGTH] = '\0';
 				}
-
-				if (unit_has_animation_to_enter_seat(driver_unit, vehicle_index, 0) &&
+				else if (unit_has_animation_to_enter_seat(driver_unit, vehicle_index, 0) &&
 					unit_enter_seat(driver_unit, vehicle_index, 0))
 				{
 					unit_abort_animation(driver_unit);
@@ -3136,6 +3248,7 @@ short firefight_spawn_wave(
 		short available_slots = (short)MAX(0, FIREFIGHT_SAFE_ACTIVE_ACTOR_CAP - ff_state.enemies_alive);
 		immediate_to_spawn = MIN(total_to_spawn, available_slots);
 		g_queued_reinforcement_enemies = (short)MAX(0, total_to_spawn - immediate_to_spawn);
+		g_queued_reinforcement_faction = wave_faction;
 		for (i = 0; i < g_queued_reinforcement_enemies; i++)
 		{
 			g_queued_reinforcement_subtypes[i] = wave_subtypes[immediate_to_spawn + i];
@@ -3360,6 +3473,41 @@ short firefight_spawn_wave(
 				}
 			}
 		}
+		else if (is_bonus && zone_count > 0)
+		{
+			short enemy_team = forced_team != NONE ? forced_team : _game_team_covenant;
+			byte b_style = ff_state.active_bonus_style;
+			if (b_style == _ff_bonus_style_banshee_swarm)
+			{
+				short v;
+				long b_tag = tag_loaded(VEHICLE_DEFINITION_TAG, "vehicles\\banshee\\banshee");
+				if (b_tag == NONE) b_tag = tag_loaded(VEHICLE_DEFINITION_TAG, "vehicles\\banshee\\banshee_mp");
+				if (b_tag != NONE)
+				{
+					byte saved_drop = global_variant.game_engine_variant.firefight.vehicle_drops_enabled;
+					global_variant.game_engine_variant.firefight.vehicle_drops_enabled = 3;
+					for (v = 0; v < 3; v++)
+					{
+						short z = (short)(v % zone_count);
+						if (spawn_boss_vehicle_at(&ff_state.wave_spawn_zones[z], facings[z], NONE, enemy_team, FALSE) != NONE)
+							spawned_count++;
+					}
+					global_variant.game_engine_variant.firefight.vehicle_drops_enabled = saved_drop;
+				}
+			}
+			else if (b_style == _ff_bonus_style_vehicle_stampede)
+			{
+				short v;
+				for (v = 0; v < 2; v++)
+				{
+					short z = (short)(v % zone_count);
+					if (spawn_specific_enemy_vehicle_at(FALSE, &ff_state.wave_spawn_zones[z], facings[z], enemy_team, FALSE) != NONE)
+						spawned_count++;
+				}
+				if (spawn_specific_enemy_vehicle_at(TRUE, &ff_state.wave_spawn_zones[0], facings[0], enemy_team, FALSE) != NONE)
+					spawned_count++;
+			}
+		}
 	}
 
 	return (short)(spawned_count + g_queued_reinforcement_enemies);
@@ -3377,7 +3525,7 @@ static void snap_resupply_point_to_ground(real_point3d *pt)
 		return;
 	ray_start = *pt;
 	ray_start.z += 1.2f;
-	if (collision_test_vector(FLAG(_collision_test_structure_bit), &ray_start, &ray_down, NONE, &coll))
+	if (collision_test_vector(FF_WORLD_COLLISION_FLAGS, &ray_start, &ray_down, NONE, &coll))
 	{
 		pt->x = coll.point.x;
 		pt->y = coll.point.y;
@@ -3683,7 +3831,7 @@ void firefight_spawn_friendly_reinforcements(short count)
 	if (count <= 0 || player_count == 0)
 		return;
 
-	for (i = 0; i < g_friendly_unit_count; i++)
+	for (i = 0; i < MAX_FRIENDLY_UNITS; i++)
 	{
 		if (g_friendly_units[i] != NONE)
 		{
@@ -3725,17 +3873,27 @@ void firefight_spawn_friendly_reinforcements(short count)
 		real_point3d spawn_pt = player_positions[0];
 		real_point3d ally_pads[8];
 		short ally_pad_cnt = firefight_spawner_collect_markers_by_type(FF_SPAWN_TYPE_ALLY_REINFORCE, ally_pads, NULL, 8);
-		short ally_team = ff_state.elite_player_mode ? _game_team_covenant : _game_team_human;
+		byte wf = global_variant.game_engine_variant.firefight.wave_faction;
+		short ally_team = ff_state.elite_player_mode ? _game_team_covenant :
+			((wf == _firefight_faction_unsc_humans) ? _game_team_player : _game_team_human);
 		long unit_index;
+		short fslot;
 
 		if (ally_pad_cnt > 0)
 			spawn_pt = ally_pads[i % ally_pad_cnt];
-		spawn_pt.x += spawner_rand_range(-3.5f, 3.5f);
-		spawn_pt.y += spawner_rand_range(-3.5f, 3.5f);
 		unit_index = spawn_single_actor_at(variant, _ff_tier_infantry, &spawn_pt, 0.0f, ally_team, FALSE);
-		if (unit_index != NONE && g_friendly_unit_count < MAX_FRIENDLY_UNITS)
+		if (unit_index != NONE)
 		{
-			g_friendly_units[g_friendly_unit_count++] = unit_index;
+			for (fslot = 0; fslot < MAX_FRIENDLY_UNITS; fslot++)
+			{
+				if (g_friendly_units[fslot] == NONE)
+				{
+					g_friendly_units[fslot] = unit_index;
+					if (fslot + 1 > g_friendly_unit_count)
+						g_friendly_unit_count = (short)(fslot + 1);
+					break;
+				}
+			}
 		}
 	}
 }
@@ -3972,7 +4130,8 @@ static boolean is_tracked_firefight_vehicle(long vehicle_index)
 
 	if (vehicle_index == NONE)
 		return FALSE;
-	if (ff_state.active_dropship.vehicle_index == vehicle_index)
+	if (ff_state.active_dropship.vehicle_index == vehicle_index ||
+		g_friendly_dropship.vehicle_index == vehicle_index)
 		return TRUE;
 	if (firefight_is_generator_object(vehicle_index, NULL))
 		return TRUE;
@@ -4059,7 +4218,7 @@ void firefight_update_dropships_and_vehicles(void)
 	{
 		struct game_engine_firefight_variant const *ff = &global_variant.game_engine_variant.firefight;
 		struct game_variant_options const *opts = game_variant_options_get();
-		byte wave_faction = ff->wave_faction;
+		byte wave_faction = g_queued_reinforcement_faction;
 		short forced_team = (!opts || opts->firefight_faction_diplomacy == _firefight_diplomacy_allied_against_players) ?
 			((wave_faction == _firefight_faction_unsc_humans) ? _game_team_human : _game_team_covenant) : NONE;
 		short slots = (short)MIN(g_queued_reinforcement_enemies, FIREFIGHT_SAFE_ACTIVE_ACTOR_CAP - ff_state.enemies_alive);
@@ -4231,6 +4390,22 @@ void firefight_update_dropships_and_vehicles(void)
 			else
 			{
 				ff_state.active_dropship.vehicle_index = NONE;
+				if (!ff_state.active_dropship.payload_deployed && ff_state.active_dropship.squad_to_spawn > 0)
+				{
+					short s_idx;
+					for (s_idx = 0; s_idx < ff_state.active_dropship.squad_to_spawn &&
+						g_queued_reinforcement_enemies < (short)NUMBEROF(g_queued_reinforcement_subtypes); s_idx++)
+					{
+						g_queued_reinforcement_subtypes[g_queued_reinforcement_enemies++] =
+							(s_idx < g_dropship_squad_subtype_count) ? g_dropship_squad_subtypes[s_idx] : _ff_sub_grunt;
+					}
+					g_dropship_squad_subtype_count = 0;
+					ff_state.enemies_queued = g_queued_reinforcement_enemies;
+					ff_state.active_dropship.payload_deployed = TRUE;
+					ff_state.active_dropship.squad_to_spawn = 0;
+				}
+				ff_state.active_dropship.phase = DROPSHIP_PHASE_NONE;
+				return;
 			}
 		}
 
@@ -4248,6 +4423,145 @@ void firefight_update_dropships_and_vehicles(void)
 			ff_state.active_dropship.phase = DROPSHIP_PHASE_NONE;
 			ff_state.active_dropship.payload_deployed = TRUE;
 			ff_state.active_dropship.squad_to_spawn = 0;
+		}
+	}
+
+	/* Friendly ODST Pelican Dropship flight update */
+	if (g_friendly_dropship.phase != DROPSHIP_PHASE_NONE)
+	{
+		long fv_idx = g_friendly_dropship.vehicle_index;
+		short felapsed = g_friendly_dropship.elapsed_ticks;
+		real fangle = g_friendly_dropship.approach_angle;
+		real fcos = cosine(fangle);
+		real fsin = sine(fangle);
+		real_vector3d fforward = { -fcos, -fsin, 0.0f };
+		real_vector3d fup = { 0.0f, 0.0f, 1.0f };
+		real_point3d fpos = g_friendly_dropship.hover_position;
+
+		if (felapsed < 90)
+		{
+			real t = PIN((real)felapsed / 90.0f, 0.0f, 1.0f);
+			real inv = 1.0f - t;
+			real ease = 1.0f - (inv * inv * inv);
+			fpos.x = g_friendly_dropship.start_position.x + (g_friendly_dropship.hover_position.x - g_friendly_dropship.start_position.x) * ease;
+			fpos.y = g_friendly_dropship.start_position.y + (g_friendly_dropship.hover_position.y - g_friendly_dropship.start_position.y) * ease;
+			fpos.z = g_friendly_dropship.start_position.z + (g_friendly_dropship.hover_position.z - g_friendly_dropship.start_position.z) * ease;
+			g_friendly_dropship.phase = DROPSHIP_PHASE_DESCENDING;
+		}
+		else if (felapsed < 150)
+		{
+			g_friendly_dropship.phase = DROPSHIP_PHASE_HOVER_DEPLOY;
+			if (!g_friendly_dropship.payload_deployed)
+			{
+				short s_idx, fslot;
+				real_point3d bay_base = g_friendly_dropship.drop_zone;
+				for (s_idx = 0; s_idx < g_friendly_dropship.squad_to_spawn; s_idx++)
+				{
+					real_point3d bay_pos = bay_base;
+					byte subtype = (s_idx == 0) ? _ff_sub_elite_major : _ff_sub_jackal;
+					long u_spawned;
+					bay_pos.x += (real)(s_idx - 1) * 1.6f;
+					project_point_to_ground(&bay_pos, 0.25f);
+					u_spawned = spawn_subtype_actor_at(
+						subtype,
+						_firefight_faction_unsc_humans,
+						&bay_pos,
+						fangle + _pi,
+						g_friendly_dropship.forced_team,
+						FALSE);
+					if (u_spawned != NONE)
+					{
+						struct unit_datum *fu = unit_try_and_get(u_spawned);
+						if (fu && fu->unit.actor_index != NONE)
+						{
+							long nearest_enemy = NONE;
+							real best_d_sq = 999999.0f;
+							short ei;
+							for (ei = 0; ei < FIREFIGHT_MAX_TRACKED_ENEMIES; ei++)
+							{
+								long e_idx = ff_state.tracked_enemy_units[ei];
+								struct unit_datum *eu;
+								real_point3d epos;
+								real d_sq;
+								if (e_idx == NONE)
+									continue;
+								eu = unit_try_and_get(e_idx);
+								if (!eu || TEST_FLAG(eu->object.damage_flags, _object_dead_bit))
+									continue;
+								object_get_origin(e_idx, &epos);
+								d_sq = distance_squared3d(&bay_pos, &epos);
+								if (d_sq < best_d_sq)
+								{
+									best_d_sq = d_sq;
+									nearest_enemy = e_idx;
+								}
+							}
+							if (nearest_enemy != NONE)
+								direct_actor_toward_unit(fu->unit.actor_index, nearest_enemy);
+						}
+						for (fslot = 0; fslot < MAX_FRIENDLY_UNITS; fslot++)
+						{
+							if (g_friendly_units[fslot] != NONE)
+							{
+								struct unit_datum *existing_fu = unit_try_and_get(g_friendly_units[fslot]);
+								if (!existing_fu || TEST_FLAG(existing_fu->object.damage_flags, _object_dead_bit))
+									g_friendly_units[fslot] = NONE;
+							}
+						}
+						for (fslot = 0; fslot < MAX_FRIENDLY_UNITS; fslot++)
+						{
+							if (g_friendly_units[fslot] == NONE)
+							{
+								g_friendly_units[fslot] = u_spawned;
+								if (fslot + 1 > g_friendly_unit_count)
+									g_friendly_unit_count = (short)(fslot + 1);
+								break;
+							}
+						}
+					}
+				}
+				g_friendly_dropship.payload_deployed = TRUE;
+				g_friendly_dropship.squad_to_spawn = 0;
+			}
+		}
+		else
+		{
+			real t = PIN((real)(felapsed - 150) / 90.0f, 0.0f, 1.0f);
+			real ease = t * t * (3.0f - 2.0f * t);
+			fpos.x = g_friendly_dropship.hover_position.x + (g_friendly_dropship.exit_position.x - g_friendly_dropship.hover_position.x) * ease;
+			fpos.y = g_friendly_dropship.hover_position.y + (g_friendly_dropship.exit_position.y - g_friendly_dropship.hover_position.y) * ease;
+			fpos.z = g_friendly_dropship.hover_position.z + (g_friendly_dropship.exit_position.z - g_friendly_dropship.hover_position.z) * ease;
+			g_friendly_dropship.phase = DROPSHIP_PHASE_ASCENDING;
+		}
+		if (fv_idx != NONE)
+		{
+			struct object_datum *fv_obj = object_try_and_get_and_verify_type(fv_idx, _object_mask_vehicle);
+			if (fv_obj)
+			{
+				normalize3d(&fforward);
+				object_set_position(fv_idx, &fpos, &fforward, &fup);
+				vehicle_hover(fv_idx, TRUE);
+				SET_FLAG(fv_obj->object.flags, _object_no_collisions_bit, TRUE);
+				SET_FLAG(fv_obj->object.flags, _object_at_rest_bit, TRUE);
+			}
+			else
+			{
+				g_friendly_dropship.vehicle_index = NONE;
+				g_friendly_dropship.phase = DROPSHIP_PHASE_NONE;
+				g_friendly_dropship.payload_deployed = TRUE;
+				g_friendly_dropship.squad_to_spawn = 0;
+				return;
+			}
+		}
+		g_friendly_dropship.elapsed_ticks++;
+		if (g_friendly_dropship.elapsed_ticks >= 240)
+		{
+			if (g_friendly_dropship.vehicle_index != NONE)
+			{
+				object_delete(g_friendly_dropship.vehicle_index);
+				g_friendly_dropship.vehicle_index = NONE;
+			}
+			g_friendly_dropship.phase = DROPSHIP_PHASE_NONE;
 		}
 	}
 
@@ -4272,6 +4586,7 @@ void firefight_update_dropships_and_vehicles(void)
 			short sv;
 
 			if (v_idx == ff_state.active_dropship.vehicle_index ||
+				v_idx == g_friendly_dropship.vehicle_index ||
 				firefight_is_generator_object(v_idx, NULL) ||
 				vehicle_has_player_rider(v_idx))
 			{
@@ -4443,11 +4758,17 @@ void firefight_update_dropships_and_vehicles(void)
 
 				v_idx = u->object.parent_object_index;
 				v_unit = (struct unit_datum *)object_try_and_get_and_verify_type(v_idx, _object_mask_vehicle);
-				if (!v_unit || TEST_FLAG(v_unit->object.damage_flags, _object_dead_bit))
+				if (!v_unit || TEST_FLAG(v_unit->object.damage_flags, _object_dead_bit) ||
+					vehicle_has_player_rider(v_idx) ||
+					firefight_is_generator_object(v_idx, NULL) ||
+					v_idx == ff_state.active_dropship.vehicle_index ||
+					v_idx == g_friendly_dropship.vehicle_index)
 					continue;
 
 				if (v_unit->unit.driver_object_index != u_idx)
 				{
+					if (v_unit->unit.driver_object_index != NONE || u->unit.parent_seat_index != 0)
+						continue;
 					v_unit->unit.driver_object_index = u_idx;
 					v_unit->unit.gunner_object_index = u_idx;
 					SET_FLAG(v_unit->unit.flags, _unit_actively_controlled_bit, TRUE);
@@ -4487,6 +4808,7 @@ void firefight_update_dropships_and_vehicles(void)
 						char const *v_name = tag_get_name(v_unit->definition_index);
 						boolean is_banshee = (v_name && strstr(v_name, "banshee") != NULL);
 						real_vector3d move_facing = to_target;
+						boolean has_los = TRUE;
 
 						u->unit.desired_aiming_vector = to_target;
 						u->unit.desired_looking_vector = to_target;
@@ -4494,7 +4816,19 @@ void firefight_update_dropships_and_vehicles(void)
 						v_unit->unit.desired_looking_vector = to_target;
 
 						if (!is_banshee)
+						{
+							real_point3d wp;
+							if (recast_halo_is_ready(RECAST_MESH_VEHICLE) &&
+								recast_halo_find_vehicle_waypoint(v_idx, &v_pos, &player_positions[best_p], &wp))
+							{
+								real_vector3d to_wp;
+								vector_from_points3d(&v_pos, &wp, &to_wp);
+								to_wp.k = 0.0f;
+								if (normalize3d(&to_wp) > 0.0f)
+									move_facing = to_wp;
+							}
 							move_facing.k = 0.0f;
+						}
 						if (normalize3d(&move_facing) > 0.0f)
 						{
 							u->unit.desired_facing_vector = move_facing;
@@ -4511,14 +4845,55 @@ void firefight_update_dropships_and_vehicles(void)
 							}
 							else if (dist > 11.0f)
 							{
-								u->unit.throttle.i = 0.90f;
-								u->unit.throttle.j = 0.0f;
-								u->unit.throttle.k = 0.0f;
+								real_point3d probe;
+								real_point3d safe_pt;
+								probe.x = v_pos.x + move_facing.i * 2.2f;
+								probe.y = v_pos.y + move_facing.j * 2.2f;
+								probe.z = v_pos.z;
+								if (!recast_halo_cliff_guard_enabled() ||
+									recast_halo_point_has_walkable_floor(&probe, TRUE, &safe_pt.z))
+								{
+									u->unit.throttle.i = 0.90f;
+									u->unit.throttle.j = 0.0f;
+									u->unit.throttle.k = 0.0f;
+								}
+								else
+								{
+									real_point3d rev_probe;
+									rev_probe.x = v_pos.x - move_facing.i * 1.8f;
+									rev_probe.y = v_pos.y - move_facing.j * 1.8f;
+									rev_probe.z = v_pos.z;
+									if (recast_halo_point_has_walkable_floor(&rev_probe, TRUE, &safe_pt.z))
+									{
+										u->unit.throttle.i = -0.30f;
+										u->unit.throttle.j = 0.60f;
+									}
+									else
+									{
+										u->unit.throttle.i = 0.0f;
+										u->unit.throttle.j = 0.0f;
+									}
+									u->unit.throttle.k = 0.0f;
+								}
 							}
 							else if (dist < 5.5f)
 							{
-								u->unit.throttle.i = -0.45f;
-								u->unit.throttle.j = 0.25f;
+								real_point3d rev_probe;
+								real floor_z;
+								rev_probe.x = v_pos.x - move_facing.i * 1.8f;
+								rev_probe.y = v_pos.y - move_facing.j * 1.8f;
+								rev_probe.z = v_pos.z;
+								if (!recast_halo_cliff_guard_enabled() ||
+									recast_halo_point_has_walkable_floor(&rev_probe, TRUE, &floor_z))
+								{
+									u->unit.throttle.i = -0.45f;
+									u->unit.throttle.j = 0.25f;
+								}
+								else
+								{
+									u->unit.throttle.i = 0.0f;
+									u->unit.throttle.j = 0.0f;
+								}
 								u->unit.throttle.k = 0.0f;
 							}
 							else
@@ -4534,10 +4909,24 @@ void firefight_update_dropships_and_vehicles(void)
 							dot_product3d(&v_unit->object.forward, &to_target) > 0.55f &&
 							(now % 45) < 28)
 						{
-							SET_FLAG(u->unit.control_flags, _unit_control_weapon_primary_trigger_bit, TRUE);
-							SET_FLAG(v_unit->unit.control_flags, _unit_control_weapon_primary_trigger_bit, TRUE);
-							u->unit.primary_trigger = 1.0f;
-							v_unit->unit.primary_trigger = 1.0f;
+							struct collision_result los_hit;
+							real_point3d ray_from = v_pos;
+							real_vector3d ray_vec;
+							ray_from.z += 0.9f;
+							vector_from_points3d(&ray_from, &player_positions[best_p], &ray_vec);
+							ray_vec.k += 0.45f;
+							if (collision_test_vector(FF_WORLD_COLLISION_FLAGS, &ray_from, &ray_vec, v_idx, &los_hit))
+							{
+								if (los_hit.object_index != player_units[best_p] && los_hit.t < 0.92f)
+									has_los = FALSE;
+							}
+							if (has_los)
+							{
+								SET_FLAG(u->unit.control_flags, _unit_control_weapon_primary_trigger_bit, TRUE);
+								SET_FLAG(v_unit->unit.control_flags, _unit_control_weapon_primary_trigger_bit, TRUE);
+								u->unit.primary_trigger = 1.0f;
+								v_unit->unit.primary_trigger = 1.0f;
+							}
 						}
 					}
 				}
@@ -4702,7 +5091,12 @@ boolean firefight_spawner_spawn_hvt_boss(short set_num, short round_num, short w
 	}
 	else
 	{
-		return FALSE;
+		real dummy_facings[FIREFIGHT_MAX_SPAWN_ZONES_PER_WAVE];
+		short zc = select_wave_spawn_zones(ff_state.wave_spawn_zones, dummy_facings, 1, round_num, wave_num, FALSE, TRUE);
+		if (zc <= 0)
+			return FALSE;
+		ff_state.wave_spawn_zone_count = zc;
+		spawn_pt = ff_state.wave_spawn_zones[0];
 	}
 
 	var_tag = pick_wave_enemy_variant(wave_faction, FALSE, TRUE, &out_tier);
@@ -4761,53 +5155,84 @@ boolean firefight_spawner_spawn_hvt_boss(short set_num, short round_num, short w
 	return TRUE;
 }
 
+void firefight_spawner_clear_active_wave_enemies(void)
+{
+	short i;
+	for (i = 0; i < FIREFIGHT_MAX_TRACKED_ENEMIES; i++)
+	{
+		long u_idx = ff_state.tracked_enemy_units[i];
+		if (u_idx != NONE)
+		{
+			struct object_datum *obj = object_try_and_get_and_verify_type(u_idx, _object_mask_unit);
+			if (obj)
+			{
+				if (obj->object.parent_object_index != NONE)
+				{
+					long p_idx = obj->object.parent_object_index;
+					boolean can_delete_parent = FALSE;
+					if (object_try_and_get_and_verify_type(p_idx, _object_mask_vehicle) &&
+						!vehicle_has_player_rider(p_idx) &&
+						!firefight_is_generator_object(p_idx, NULL) &&
+						p_idx != ff_state.active_dropship.vehicle_index &&
+						p_idx != g_friendly_dropship.vehicle_index)
+					{
+						short sv;
+						can_delete_parent = TRUE;
+						for (sv = 0; sv < FIREFIGHT_MAX_SET_VEHICLES; sv++)
+						{
+							if (ff_state.deployed_set_vehicles[sv] == p_idx)
+							{
+								can_delete_parent = FALSE;
+								break;
+							}
+						}
+					}
+					object_delete(u_idx);
+					if (can_delete_parent)
+					{
+						eject_all_vehicle_passengers(p_idx);
+						object_delete(p_idx);
+					}
+				}
+				else
+				{
+					object_delete(u_idx);
+				}
+			}
+			ff_state.tracked_enemy_units[i] = NONE;
+			ff_state.tracked_enemy_tiers[i] = 0;
+		}
+		g_straggler_slot_stall[i] = 0;
+	}
+	ff_state.enemies_alive = 0;
+	g_queued_reinforcement_enemies = 0;
+	g_dropship_squad_subtype_count = 0;
+	ff_state.enemies_queued = 0;
+	ff_state.active_dropship.payload_deployed = TRUE;
+	ff_state.active_dropship.squad_to_spawn = 0;
+	ff_state.straggler_navpoints_active = FALSE;
+	if (ff_state.hvt_active)
+	{
+		ff_state.hvt_active = FALSE;
+		ff_state.hvt_unit_index = NONE;
+		ff_state.hvt_world_pos_valid = FALSE;
+	}
+}
+
 void firefight_spawner_rescue_stuck_stragglers(void)
 {
 	real_point3d player_positions[16];
 	long player_units[16];
 	short player_count = get_living_player_positions(player_positions, player_units, 16);
-	short moved_count = 0;
-	short alive_checked = 0;
 	short i;
 
 	if (ff_state.enemies_alive <= 0 || ff_state.enemies_alive > FIREFIGHT_STRAGGLER_THRESHOLD)
 	{
+		csmemset(g_straggler_slot_stall, 0, sizeof(g_straggler_slot_stall));
 		ff_state.straggler_stall_ticks = 0;
 		return;
 	}
 
-	for (i = 0; i < FIREFIGHT_MAX_TRACKED_ENEMIES; i++)
-	{
-		long u_idx = ff_state.tracked_enemy_units[i];
-		struct unit_datum *u;
-		real_point3d pos;
-		real d;
-
-		if (u_idx == NONE)
-			continue;
-		u = (struct unit_datum *)object_try_and_get_and_verify_type(u_idx, _object_mask_unit);
-		if (!u || TEST_FLAG(u->object.damage_flags, _object_dead_bit))
-			continue;
-
-		object_get_origin(u_idx, &pos);
-		d = distance3d(&pos, &ff_state.straggler_last_pos[i]);
-		if (d > 1.5f)
-			moved_count++;
-		ff_state.straggler_last_pos[i] = pos;
-		alive_checked++;
-	}
-
-	if (alive_checked == 0 || moved_count > 0)
-	{
-		ff_state.straggler_stall_ticks = 0;
-		return;
-	}
-
-	ff_state.straggler_stall_ticks += TICKS_PER_SECOND;
-	if (ff_state.straggler_stall_ticks < 20 * TICKS_PER_SECOND)
-		return;
-
-	ff_state.straggler_stall_ticks = 0;
 	if (ff_state.wave_spawn_zone_count <= 0)
 		return;
 
@@ -4815,43 +5240,96 @@ void firefight_spawner_rescue_stuck_stragglers(void)
 	{
 		long u_idx = ff_state.tracked_enemy_units[i];
 		struct unit_datum *u;
-		real_point3d dest;
-		short z, p;
-		boolean found_dest = FALSE;
+		real_point3d pos;
+		real d;
+		long move_idx;
 
 		if (u_idx == NONE)
-			continue;
-		u = (struct unit_datum *)object_try_and_get_and_verify_type(u_idx, _object_mask_unit);
-		if (!u || TEST_FLAG(u->object.damage_flags, _object_dead_bit) || u->object.parent_object_index != NONE)
-			continue;
-
-		dest = ff_state.wave_spawn_zones[0];
-		for (z = 0; z < ff_state.wave_spawn_zone_count; z++)
 		{
-			real min_pd = 9999.0f;
-			for (p = 0; p < player_count; p++)
-			{
-				real d = distance3d(&ff_state.wave_spawn_zones[z], &player_positions[p]);
-				if (d < min_pd)
-					min_pd = d;
-			}
-			if (player_count == 0 || min_pd >= 15.0f)
-			{
-				dest = ff_state.wave_spawn_zones[z];
-				found_dest = TRUE;
-				break;
-			}
+			g_straggler_slot_stall[i] = 0;
+			continue;
 		}
-		if (!found_dest && player_count > 0)
-			dest = ff_state.wave_spawn_zones[spawner_rand() % (unsigned long)ff_state.wave_spawn_zone_count];
+		u = (struct unit_datum *)object_try_and_get_and_verify_type(u_idx, _object_mask_unit);
+		if (!u || TEST_FLAG(u->object.damage_flags, _object_dead_bit))
+		{
+			g_straggler_slot_stall[i] = 0;
+			continue;
+		}
 
-		dest.x += spawner_rand_range(-1.5f, 1.5f);
-		dest.y += spawner_rand_range(-1.5f, 1.5f);
-		project_point_to_ground(&dest, 0.25f);
-		object_set_position(u_idx, &dest, &u->object.forward, global_up3d);
-		ff_state.straggler_last_pos[i] = dest;
-		if (u->unit.actor_index != NONE && player_count > 0)
-			direct_actor_toward_unit(u->unit.actor_index, player_units[0]);
+		move_idx = u_idx;
+		if (u->object.parent_object_index != NONE)
+		{
+			long p_idx = u->object.parent_object_index;
+			boolean is_set_veh = FALSE;
+			short sv;
+			for (sv = 0; sv < FIREFIGHT_MAX_SET_VEHICLES; sv++)
+			{
+				if (ff_state.deployed_set_vehicles[sv] == p_idx)
+				{
+					is_set_veh = TRUE;
+					break;
+				}
+			}
+			if (!object_try_and_get_and_verify_type(p_idx, _object_mask_vehicle) ||
+				vehicle_has_player_rider(p_idx) ||
+				firefight_is_generator_object(p_idx, NULL) ||
+				p_idx == ff_state.active_dropship.vehicle_index ||
+				p_idx == g_friendly_dropship.vehicle_index ||
+				is_set_veh)
+			{
+				g_straggler_slot_stall[i] = 0;
+				continue;
+			}
+			move_idx = p_idx;
+		}
+		object_get_origin(move_idx, &pos);
+		d = distance3d(&pos, &ff_state.straggler_last_pos[i]);
+		ff_state.straggler_last_pos[i] = pos;
+		if (d > 1.5f)
+		{
+			g_straggler_slot_stall[i] = 0;
+			continue;
+		}
+		g_straggler_slot_stall[i] += TICKS_PER_SECOND;
+		if (g_straggler_slot_stall[i] < 20 * TICKS_PER_SECOND)
+			continue;
+
+		g_straggler_slot_stall[i] = 0;
+		{
+			real_point3d dest = ff_state.wave_spawn_zones[0];
+			short z, p;
+			boolean found_dest = FALSE;
+			for (z = 0; z < ff_state.wave_spawn_zone_count; z++)
+			{
+				real min_pd = 9999.0f;
+				for (p = 0; p < player_count; p++)
+				{
+					real pd = distance3d(&ff_state.wave_spawn_zones[z], &player_positions[p]);
+					if (pd < min_pd)
+						min_pd = pd;
+				}
+				if (player_count == 0 || min_pd >= 15.0f)
+				{
+					dest = ff_state.wave_spawn_zones[z];
+					found_dest = TRUE;
+					break;
+				}
+			}
+			if (!found_dest && player_count > 0)
+				dest = ff_state.wave_spawn_zones[spawner_rand() % (unsigned long)ff_state.wave_spawn_zone_count];
+
+			dest.x += spawner_rand_range(-1.5f, 1.5f);
+			dest.y += spawner_rand_range(-1.5f, 1.5f);
+			project_point_to_ground(&dest, (move_idx != u_idx) ? 0.65f : 0.25f);
+			{
+				struct object_datum *m_obj = object_try_and_get(move_idx);
+				real_vector3d const *fwd = m_obj ? &m_obj->object.forward : &u->object.forward;
+				object_set_position(move_idx, &dest, fwd, global_up3d);
+			}
+			ff_state.straggler_last_pos[i] = dest;
+			if (u->unit.actor_index != NONE && player_count > 0)
+				direct_actor_toward_unit(u->unit.actor_index, player_units[0]);
+		}
 	}
 }
 
@@ -4923,23 +5401,109 @@ long firefight_spawner_get_custom_weapon_tag(short slot_idx, char *out_name, siz
 
 boolean firefight_spawner_launch_pelican_odst_drop(real_point3d const *drop_pos)
 {
+	static char const *const pelican_tags[] = {
+		"vehicles\\pelican\\pelican",
+		"vehicles\\c_dropship\\c_dropship"
+	};
 	real_point3d landing;
-	short ally_team = ff_state.elite_player_mode ? _game_team_covenant : _game_team_human;
+	byte wf = global_variant.game_engine_variant.firefight.wave_faction;
+	short ally_team = ff_state.elite_player_mode ? _game_team_covenant :
+		((wf == _firefight_faction_unsc_humans) ? _game_team_player : _game_team_human);
+	struct collision_result coll;
+	real_point3d ray_start;
+	real_vector3d ray_up = { 0.0f, 0.0f, 10.5f };
+	long dropship_tag;
+	boolean has_sky_clearance = TRUE;
 
 	if (!drop_pos)
 		return FALSE;
 	landing = *drop_pos;
 	project_point_to_ground(&landing, 0.1f);
-	if (start_dropship_insertion(TRUE, &landing, 0.0f, _firefight_faction_unsc_humans, FALSE, 3, ally_team))
+
+	ray_start = landing;
+	ray_start.z += 0.5f;
+	if (collision_test_vector(FF_WORLD_COLLISION_FLAGS, &ray_start, &ray_up, NONE, &coll))
 	{
-		g_dropship_squad_subtypes[0] = _ff_sub_elite_major;
-		g_dropship_squad_subtypes[1] = _ff_sub_jackal;
-		g_dropship_squad_subtypes[2] = _ff_sub_jackal;
-		g_dropship_squad_subtype_count = 3;
-		return TRUE;
+		if (coll.t * 10.5f < 10.0f)
+			has_sky_clearance = FALSE;
 	}
-	firefight_spawn_friendly_reinforcements(3);
-	return TRUE;
+
+	dropship_tag = has_sky_clearance ? find_loaded_vehicle_tag(pelican_tags, 2) : NONE;
+	if (dropship_tag != NONE)
+	{
+		struct object_placement_data placement;
+		long d_idx;
+		if (g_friendly_dropship.vehicle_index != NONE)
+		{
+			object_delete(g_friendly_dropship.vehicle_index);
+			g_friendly_dropship.vehicle_index = NONE;
+		}
+		g_friendly_dropship.phase = DROPSHIP_PHASE_NONE;
+		g_friendly_dropship.payload_deployed = TRUE;
+		g_friendly_dropship.squad_to_spawn = 0;
+		g_friendly_dropship.drop_zone = landing;
+		g_friendly_dropship.approach_angle = 0.0f;
+		g_friendly_dropship.start_position.x = landing.x + 35.0f;
+		g_friendly_dropship.start_position.y = landing.y;
+		g_friendly_dropship.start_position.z = landing.z + 16.0f;
+		g_friendly_dropship.hover_position.x = landing.x;
+		g_friendly_dropship.hover_position.y = landing.y;
+		g_friendly_dropship.hover_position.z = landing.z + 3.5f;
+		g_friendly_dropship.exit_position.x = landing.x - 45.0f;
+		g_friendly_dropship.exit_position.y = landing.y;
+		g_friendly_dropship.exit_position.z = landing.z + 22.0f;
+
+		object_placement_data_new(&placement, dropship_tag, NONE);
+		placement.position = g_friendly_dropship.start_position;
+		placement.forward.i = -1.0f;
+		placement.forward.j = 0.0f;
+		placement.forward.k = 0.0f;
+		placement.owner_team_index = ally_team;
+		d_idx = object_new(&placement);
+		if (d_idx != NONE)
+		{
+			struct object_datum *d_obj = object_try_and_get_and_verify_type(d_idx, _object_mask_vehicle);
+			vehicle_hover(d_idx, TRUE);
+			object_set_automatic_deactivation(d_idx, FALSE);
+			if (d_obj)
+			{
+				SET_FLAG(d_obj->object.flags, _object_no_collisions_bit, TRUE);
+				SET_FLAG(d_obj->object.flags, _object_at_rest_bit, TRUE);
+				SET_FLAG(d_obj->object.damage_flags, _object_cannot_take_damage_bit, TRUE);
+			}
+			g_friendly_dropship.vehicle_index = d_idx;
+			g_friendly_dropship.phase = DROPSHIP_PHASE_DESCENDING;
+			g_friendly_dropship.elapsed_ticks = 0;
+			g_friendly_dropship.squad_to_spawn = 3;
+			g_friendly_dropship.forced_team = ally_team;
+			g_friendly_dropship.payload_deployed = FALSE;
+			g_friendly_dropship.is_pelican = TRUE;
+			return TRUE;
+		}
+	}
+	{
+		short before_f = 0, after_f = 0, fi;
+		for (fi = 0; fi < MAX_FRIENDLY_UNITS; fi++)
+		{
+			if (g_friendly_units[fi] != NONE)
+			{
+				struct unit_datum *fu = unit_try_and_get(g_friendly_units[fi]);
+				if (fu && !TEST_FLAG(fu->object.damage_flags, _object_dead_bit))
+					before_f++;
+			}
+		}
+		firefight_spawn_friendly_reinforcements(3);
+		for (fi = 0; fi < MAX_FRIENDLY_UNITS; fi++)
+		{
+			if (g_friendly_units[fi] != NONE)
+			{
+				struct unit_datum *fu = unit_try_and_get(g_friendly_units[fi]);
+				if (fu && !TEST_FLAG(fu->object.damage_flags, _object_dead_bit))
+					after_f++;
+			}
+		}
+		return after_f > before_f;
+	}
 }
 
 boolean firefight_spawner_trigger_orbital_strike(real_point3d const *hint_pos)

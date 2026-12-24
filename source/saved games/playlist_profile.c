@@ -101,9 +101,10 @@ enum
 	which do not pass. */
 	PLAYLIST_PROFILE_OPTIONS_OFFSET = 0x100,
 	PLAYLIST_PROFILE_OPTIONS_MAGIC = 0x4F565047, /* 'GPVO' little-endian */
-	/* port: version 3 adds v3 Firefight & Arcade options (0x78 bytes total);
-	version 2 (0x2C/0x58) and version 1 (0x1C) are read too */
-	PLAYLIST_PROFILE_OPTIONS_VERSION = 3,
+	/* port: version 4 locks OpenCE 1.1.0 starting grenades at 0x27..0x28 and
+	relocates Faber ranked_playlist/ranked_max_players to 0x6E..0x6F (0x78 bytes total);
+	version 3 (0x78 legacy ranked layout), version 2 (0x2C/0x58) and version 1 (0x1C) are migrated on read */
+	PLAYLIST_PROFILE_OPTIONS_VERSION = 4,
 	MAXIMUM_GAME_VARIANT_NAME_LENGTH = 12,
 	NUMBER_OF_DEFAULT_PLAYLIST_PROFILES = 26,
 };
@@ -1011,6 +1012,7 @@ static boolean playlist_profile_options_from_block(
 	csmemcpy(&header, data, sizeof(header));
 	if (header.magic != PLAYLIST_PROFILE_OPTIONS_MAGIC ||
 		(!(header.version == PLAYLIST_PROFILE_OPTIONS_VERSION && header.size == sizeof(*options)) &&
+		!(header.version == 3 && header.size == sizeof(*options)) &&
 		!(header.version == 2 &&
 			(header.size == GAME_VARIANT_OPTIONS_V2_SIZE || header.size == GAME_VARIANT_OPTIONS_OPENCE_SIZE)) &&
 		!(header.version == 1 && header.size == GAME_VARIANT_OPTIONS_V1_SIZE)))
@@ -1026,6 +1028,15 @@ static boolean playlist_profile_options_from_block(
 	firefight_variant_options_default(options);
 	game_modes_options_default(options);
 	csmemcpy(options, data + sizeof(header), header.size);
+	if (header.version == 3)
+	{
+		/* port: migrate legacy v3 blocks where ranked_playlist/ranked_max_players
+		occupied 0x27..0x28 before OpenCE 1.1.0 starting grenades took those offsets */
+		options->ranked_playlist = options->starting_fragmentation_grenades;
+		options->ranked_max_players = options->starting_plasma_grenades;
+		options->starting_fragmentation_grenades = 0;
+		options->starting_plasma_grenades = 0;
+	}
 	if (header.version <= 2)
 	{
 		/* Upgrade v2 firefight_late_vehicle (0=None,1=Scorpion,2=Wraith,3=Banshee,4=Warthog)

@@ -1,4 +1,4 @@
-"""Security regression tests for FaberCE v3.14.5 (Alert 4 hardening backport).
+"""Security regression tests for FaberCE v3.16.2 (Alert 4 hardening backport).
 
 Extracts real functions from FaberCE C sources, compiles them with clang
 into standalone executables, and runs both positive tests and negative controls.

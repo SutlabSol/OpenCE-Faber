@@ -1290,17 +1290,23 @@ static void object_damage_aftermath(
 			damage->owner_object_index);
 		/* port: firefight */
 		if (firefight_active() && !network_game_distributed_client() &&
-			TEST_FLAG(being_damaged_flags, _object_being_damaged_body_depleted_bit) &&
 			unit_get(object_index)->unit.player_index == NONE)
 		{
-			firefight_notify_actor_or_unit_killed(
-				unit_get(object_index)->unit.actor_index,
-				object_index,
-				damage->owner_player_index,
-				(body_part == 2) || TEST_FLAG(being_damaged_flags, _object_being_damaged_killed_instantly_bit),
-				damage_effect->damage.category == _damage_category_melee,
-				damage_effect->damage.category == _damage_category_grenade && damage->scale >= 0.90f,
-				damage_effect->damage.category == _damage_category_vehicle);
+			if (TEST_FLAG(being_damaged_flags, _object_being_damaged_body_depleted_bit))
+			{
+				firefight_notify_actor_or_unit_killed(
+					unit_get(object_index)->unit.actor_index,
+					object_index,
+					damage->owner_player_index,
+					(body_part == 2) || TEST_FLAG(being_damaged_flags, _object_being_damaged_killed_instantly_bit),
+					damage_effect->damage.category == _damage_category_melee,
+					damage_effect->damage.category == _damage_category_grenade,
+					damage_effect->damage.category == _damage_category_vehicle);
+			}
+			else if (damage->owner_player_index != NONE && (shield_damage + body_damage) > 0.0f)
+			{
+				firefight_notify_enemy_damaged(object_index, damage->owner_player_index);
+			}
 		}
 	}
 
@@ -1523,34 +1529,58 @@ static void object_damage_body(
 		if (damage_resistance->body_destroyed_threshold < 0.f &&
 			body_vitality < damage_resistance->body_destroyed_threshold)
 		{
-			object_destroy(object_index);
-			*being_damaged_flags |=
-				FLAG(_object_being_damaged_body_depleted_bit) |
-				FLAG(_object_being_damaged_body_destroyed_bit);
+			/* port: Firefight downed/revive intercepts lethal hit before destroy */
+			if (firefight_active() && !network_game_distributed_client() &&
+				TEST_FLAG(_object_mask_unit, object->object.type) &&
+				!TEST_FLAG(damage->flags, _damage_no_statistics_bit) &&
+				unit_get(object_index)->unit.player_index != NONE &&
+				firefight_try_down_player(unit_get(object_index)->unit.player_index, object_index))
+			{
+				/* kept alive in downed state */
+			}
+			else
+			{
+				object_destroy(object_index);
+				*being_damaged_flags |=
+					FLAG(_object_being_damaged_body_depleted_bit) |
+					FLAG(_object_being_damaged_body_destroyed_bit);
+			}
 		}
 		else if (body_vitality < 0.f)
 		{
 			if (!TEST_FLAG(object->object.damage_flags, _object_dead_bit))
 			{
-				short dying_region_index;
-
-				/* port: no more regions than the object holds (a map's count;
-				retail has up to 5) */
-				for (dying_region_index = 0;
-					dying_region_index < MIN(damage_resistance->regions.count, MAXIMUM_REGIONS_PER_OBJECT);
-					dying_region_index++)
+				/* port: Firefight downed/revive intercepts lethal hit before death */
+				if (firefight_active() && !network_game_distributed_client() &&
+					TEST_FLAG(_object_mask_unit, object->object.type) &&
+					!TEST_FLAG(damage->flags, _damage_no_statistics_bit) &&
+					unit_get(object_index)->unit.player_index != NONE &&
+					firefight_try_down_player(unit_get(object_index)->unit.player_index, object_index))
 				{
-					struct damage_region const *region = TAG_BLOCK_GET_ELEMENT(
-						&damage_resistance->regions,
-						dying_region_index,
-						struct damage_region);
-
-					if (TEST_FLAG(region->flags, _object_region_dies_when_object_dies_bit))
-						object_destroy_region(object_index, dying_region_index);
+					/* kept alive in downed state */
 				}
+				else
+				{
+					short dying_region_index;
 
-				object_deplete_body(object_index);
-				SET_FLAG(*being_damaged_flags, _object_being_damaged_body_depleted_bit, TRUE);
+					/* port: no more regions than the object holds (a map's count;
+					retail has up to 5) */
+					for (dying_region_index = 0;
+						dying_region_index < MIN(damage_resistance->regions.count, MAXIMUM_REGIONS_PER_OBJECT);
+						dying_region_index++)
+					{
+						struct damage_region const *region = TAG_BLOCK_GET_ELEMENT(
+							&damage_resistance->regions,
+							dying_region_index,
+							struct damage_region);
+
+						if (TEST_FLAG(region->flags, _object_region_dies_when_object_dies_bit))
+							object_destroy_region(object_index, dying_region_index);
+					}
+
+					object_deplete_body(object_index);
+					SET_FLAG(*being_damaged_flags, _object_being_damaged_body_depleted_bit, TRUE);
+				}
 			}
 		}
 		else if (body_vitality < damage_resistance->body_damaged_effect_threshold &&
@@ -2734,6 +2764,12 @@ static void area_of_effect_cause_damage_to_object(
 
 	if (TEST_FLAG(damage_effect->damage.flags, _damage_does_not_hurt_friends_bit) &&
 		!game_team_is_enemy(object->object.owner_team_index, damage->owner_team_index))
+	{
+		can_damage = FALSE;
+	}
+
+	/* port: an MCC map's "does not hurt players" flag */
+	if (mcc_damage_spares_player(&damage_effect->damage, object_index))
 	{
 		can_damage = FALSE;
 	}

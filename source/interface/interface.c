@@ -427,7 +427,7 @@ void interface_draw_fullscreen_overlays(
 		if (!ui_widget_port_active_screen())
 		{
 			ui_live_editor_poll_hotkeys();
-			if (ui_live_editor_active())
+			if (ui_live_editor_should_draw()) /* port: render [F7] blocked/status toasts too */
 				ui_live_editor_draw();
 			faber_guide_update();
 			faber_guide_draw(FALSE);

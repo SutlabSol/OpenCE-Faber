@@ -114,5 +114,29 @@ int halo_chat_system_keyboard_lost(void);
 /* the mouse wheel's notches turned while a chat line is typed, since the
 last call (up positive): they scroll the lines, not the weapons */
 int halo_chat_wheel_steps(void);
+/* (xinput_sdl.c) the text chat's keys when no game runs, over the menus:
+a network game's lobby and its carnage report (network_chat.c) */
+unsigned long halo_keyboard_menu_chat_actions(void);
+int halo_menu_text_typing(void);
+
+#ifdef HALO_WINDOWS
+enum halo_chat_ime_action
+{
+	_chat_ime_text,
+	_chat_ime_cancel,
+	_chat_ime_submit,
+	_chat_ime_channel,
+	_chat_ime_delete,
+	_chat_ime_older,
+	_chat_ime_newer,
+	_chat_ime_paste,
+};
+
+/* SDL text and editing keys share a queue so rapid typing and deletion
+reach the line in the same order. The preview belongs to the input method. */
+int platform_chat_ime_set(int show);
+int platform_chat_ime_next(enum halo_chat_ime_action *action, char *text, int size);
+void platform_chat_ime_preview(char *text, int size);
+#endif
 
 #endif

@@ -72,6 +72,12 @@ boolean ui_widget_port_mcc_cooperative_level_choose(char const *level_name, shor
 boolean ui_widget_port_yelo_multiplayer_map_choose(char const *level_name);
 boolean ui_widget_port_yelo_cooperative_level_choose(char const *level_name, short difficulty);
 long ui_widget_text_box_string_count(long definition_tag_index);
+/* port: space to the left of the lobby's buttons, or zero on another screen */
+short ui_widget_lobby_chat_right(void);
+/* port: Q/E and Z/C belong to Modern map selection tabs only there */
+boolean ui_widget_map_selection_active(void);
+/* port: reload active screen in-place after Classic/Modern layout toggle */
+void ui_widget_port_reopen_active_screen(void);
 
 boolean event_controller_index_compatible_with_widget(
 	struct event_record const *event,
@@ -107,6 +113,8 @@ boolean ui_widgets_active_for_local_player(
 	short local_player_index);
 void ui_widgets_inhibit_processing(
 	boolean inhibit);
+/* port: the host settings screen's return to the lobby */
+boolean ui_widget_port_previous_screen(struct widget_instance *widget, long tag);
 void draw_bitmap_in_rect(
 	struct bitmap_data *bitmap,
 	rectangle2d *rect,
@@ -115,6 +123,11 @@ void draw_bitmap_in_rect(
 	pixel32 argb,
 	struct rasterizer_dynamic_screen_geometry_parameters *multitexture_params,
 	boolean no_plasma);
+/* port: a section of the lobby's plasma panel */
+void ui_widget_port_draw_panel_section(
+	struct bitmap_data *bitmap,
+	rectangle2d *bounds,
+	rectangle2d *source);
 struct widget_instance *widget_instance_get_topmost_parent(
 	struct widget_instance *widget);
 int widget_instance_get_child_index_from_parent(

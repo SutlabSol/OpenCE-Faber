@@ -60,7 +60,22 @@ static rectangle2d const menu_switch_click_bounds = { { 395, 56, 431, 260 } };
 static char const menu_switch_line[] = "Y: FABERONLINE";
 #else
 static char const menu_switch_line[] = "F9: FABERONLINE";
+static char const menu_switch_line_f6[] = "F6: FABERONLINE";
 #endif
+
+static char const *menu_switch_prompt_text(void)
+{
+	if (platform_menu_has_touchscreen())
+		return "FABERONLINE";
+#ifdef HALO_ANDROID
+	return menu_switch_line;
+#else
+	{
+		char const *ov = getenv("HALO_FABERLIVE_OVERLAY");
+		return (ov && strcmp(ov, "1") == 0) ? menu_switch_line : menu_switch_line_f6;
+	}
+#endif
+}
 
 /* ---------- prototypes */
 
@@ -210,8 +225,7 @@ void menu_switch_render(
 	if (color.alpha <= 0.0f)
 		return;
 	draw_string_set_draw_mode(tag_loaded(FONT_GROUP_TAG, "ui\\small_ui"), NONE, _menu_switch_text_left, 0, &color);
-	rasterizer_draw_string(&menu_switch_line_bounds, NULL, NULL, 0,
-		platform_menu_has_touchscreen() ? "FABERONLINE" : menu_switch_line);
+	rasterizer_draw_string(&menu_switch_line_bounds, NULL, NULL, 0, menu_switch_prompt_text());
 
 	return;
 }

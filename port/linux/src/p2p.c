@@ -448,6 +448,7 @@ static struct
 	was told */
 	int game_player_count;
 	int game_player_maximum;
+	int game_bot_count;
 	int reported_player_count;
 	int reported_player_maximum;
 
@@ -3843,17 +3844,18 @@ int p2p_invite_link(char *link, int size)
 	return hosting;
 }
 
-void p2p_set_game_player_counts(int count, int maximum)
+void p2p_set_game_player_counts(int count, int maximum, int bot_count)
 {
 	/* (only the game's server writes these: unchanged, it need not wait
 	for the lock) */
 	count = count < 0 ? 0 : count;
 	maximum = maximum < 0 ? 0 : maximum;
-	if (count == p2p.game_player_count && maximum == p2p.game_player_maximum)
+	if (count == p2p.game_player_count && maximum == p2p.game_player_maximum && bot_count == p2p.game_bot_count)
 		return;
 	pthread_mutex_lock(&p2p_lock);
 	p2p.game_player_count = count;
 	p2p.game_player_maximum = maximum;
+	p2p.game_bot_count = bot_count;
 	pthread_mutex_unlock(&p2p_lock);
 }
 
@@ -4202,6 +4204,14 @@ static DWORD WINAPI p2p_thread(void *unused)
 	p2p_profile_names.kcp_update = profile_trace_name("p2p.kcp_update");
 	p2p_profile_names.streams = profile_trace_name("p2p.streams");
 #endif
+#ifndef HALO_WEB
+	/* pre-warm the DTLS certificate before acquiring p2p_lock so ECDSA P-256 keygen never stalls the UI */
+	{
+		unsigned char unused_fingerprint[P2P_FINGERPRINT_SIZE];
+
+		posix_dtls_fingerprint(unused_fingerprint);
+	}
+#endif
 	pthread_mutex_lock(&p2p_lock);
 #ifndef HALO_ANDROID
 	/* (here: it may wait for a program) */
@@ -4407,7 +4417,9 @@ static DWORD WINAPI p2p_thread(void *unused)
 			int count, maximum;
 
 			hosted_player_counts(&count, &maximum);
-			p2p_lobby_update(p2p.hosting && p2p.has_token ? p2p.token : NULL, count, maximum);
+			/* (the fallback machine count says nothing about bots) */
+			p2p_lobby_update(p2p.hosting && p2p.has_token ? p2p.token : NULL, count, maximum,
+				p2p.game_player_maximum > 0 ? p2p.game_bot_count : -1);
 			if (p2p_lobby_listed())
 			{
 				p2p.token_listed = 1;

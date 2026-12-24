@@ -71,7 +71,8 @@ def main() -> int:
     parser.add_argument("--zip", action="store_true", help="Also write a release zip archive next to dist/<name>/")
     args = parser.parse_args()
 
-    configure = [sys.executable, "configure.py", "--portable"]
+    android = "on" if args.platform == "android" else "off"
+    configure = [sys.executable, "configure.py", "--portable", f"--android={android}"]
     if args.config == "release":
         configure.append("--release")
     else:
@@ -165,6 +166,7 @@ def main() -> int:
     # voice chat's codec (port/third_party/opus), in every build, whose BSD
     # license asks binaries to carry its notice
     shutil.copy2(ROOT / "port/third_party/opus/COPYING", dist / "opus-COPYING.txt")
+    shutil.copy2(ROOT / "port/third_party/recastnavigation/License.txt", dist / "recastnavigation-LICENSE.txt")
     # voice chat's speaker icons and the Mods menu's warning icons
     # (port/assets/icons/lucide, drawn into the menus' bitmaps), whose ISC
     # license asks copies to carry its notice
@@ -190,6 +192,9 @@ def main() -> int:
             shutil.copy2(masters, dist / "masters.txt")
     if args.platform in ("linux", "windows"):
         shutil.copy2(ROOT / "build" / args.platform / "talking-timer.bin", dist)
+        mendicant_weights = ROOT / "port/assets/mendicant/models.aibw"
+        if mendicant_weights.is_file():
+            shutil.copy2(mendicant_weights, dist / "mendicant_models.aibw")
         # the dedicated server's examples: init.txt's commands and gametype
         # files (docs/dedicated_server.md, "Files")
         shutil.copy2(ROOT / "deploy/init.txt.example", dist / "init.txt.example")

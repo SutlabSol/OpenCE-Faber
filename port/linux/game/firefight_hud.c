@@ -50,6 +50,7 @@ Halo 1 CE-styled Firefight HUD module:
 #include "campaign_medals.h"
 #include "ui_maps.h"
 #include "halo_ui_theme.h"
+#include "halo_ui_pointer.h"
 #include "../src/hud_hires.h"
 #include "hud_theme_bridge.h"
 #include "bitmaps/bitmaps.h"
@@ -78,12 +79,47 @@ void custom_render_nav_point(short local_player_index, real_point3d const *posit
 void render_interpolation_object_point(long object_index, real_point3d *point);
 extern int forge_ff_get_zone_markers(unsigned char ff_type, float *out_xyz3, float *out_radius, unsigned char *out_channel, int max_count);
 extern boolean network_chat_typing(void);
+extern boolean network_chat_is_text_typing(void);
+extern boolean network_game_distributed_client(void);
+extern boolean network_replay_playing(void);
+extern boolean faber_social_is_typing(void);
+extern int faber_guide_is_open(void);
+extern int ui_live_editor_active(void);
+extern unsigned char platform_halo_key_is_down(short halo_key_code);
+extern unsigned short platform_raw_gamepad_buttons(short local_player_index);
+extern boolean game_engine_showing_postgame(void);
+extern boolean cinematic_in_progress(void);
 extern FILE *platform_fopen_host(char const *path, char const *mode);
 
-static boolean g_ff_hud_prev_keys[20];
+typedef char verify_ff_key_esc[_key_escape == 0 ? 1 : -1];
+typedef char verify_ff_key_1[_key_1 == 17 ? 1 : -1];
+typedef char verify_ff_key_8[_key_8 == 24 ? 1 : -1];
+typedef char verify_ff_key_q[_key_q == 31 ? 1 : -1];
+typedef char verify_ff_key_w[_key_w == 32 ? 1 : -1];
+typedef char verify_ff_key_e[_key_e == 33 ? 1 : -1];
+typedef char verify_ff_key_a[_key_a == 45 ? 1 : -1];
+typedef char verify_ff_key_s[_key_s == 46 ? 1 : -1];
+typedef char verify_ff_key_d[_key_d == 47 ? 1 : -1];
+typedef char verify_ff_key_ret[_key_return == 56 ? 1 : -1];
+typedef char verify_ff_key_c[_key_c == 60 ? 1 : -1];
+typedef char verify_ff_key_b[_key_b == 62 ? 1 : -1];
+typedef char verify_ff_key_up[_key_up_arrow == 77 ? 1 : -1];
+typedef char verify_ff_key_dn[_key_down_arrow == 78 ? 1 : -1];
+typedef char verify_ff_key_lt[_key_left_arrow == 79 ? 1 : -1];
+typedef char verify_ff_key_rt[_key_right_arrow == 80 ? 1 : -1];
+
+static boolean g_ff_hud_prev_keys[32];
+static unsigned long s_ff_esc_close_ms = 0;
+static boolean s_req_rect_valid = FALSE;
+static real s_req_ox0 = 0.0f, s_req_oy0 = 0.0f, s_req_ow = 0.0f, s_req_oh = 0.0f;
+static real s_req_vp_x0 = 0.0f, s_req_vp_y0 = 0.0f, s_req_scale = 1.0f;
+static boolean s_req_pad_prev[MAXIMUM_NUMBER_OF_LOCAL_PLAYERS][6];
+static long s_req_last_local_p = NONE;
+static boolean s_dir_cam_prev_key = FALSE;
+
 static boolean ff_hud_key_edge(short slot, short key_code)
 {
-	boolean down = input_key_is_down(key_code);
+	boolean down = platform_halo_key_is_down(key_code) != 0;
 	boolean edge = (down && !g_ff_hud_prev_keys[slot]);
 	g_ff_hud_prev_keys[slot] = down;
 	return edge;
@@ -91,15 +127,131 @@ static boolean ff_hud_key_edge(short slot, short key_code)
 
 static void ff_hud_sync_req_keys(void)
 {
-	static short const kcodes[18] = {
-		_key_b, _key_f3, _key_e, _key_escape,
+	static short const kcodes[17] = {
+		_key_b, _key_e, _key_escape,
 		_key_q, _key_right_arrow, _key_left_arrow,
 		_key_up_arrow, _key_down_arrow, _key_return,
 		_key_1, _key_2, _key_3, _key_4, _key_5, _key_6, _key_7, _key_8
 	};
 	short i;
-	for (i = 0; i < 18; i++)
-		g_ff_hud_prev_keys[i] = input_key_is_down(kcodes[i]);
+	for (i = 0; i < 17; i++)
+		g_ff_hud_prev_keys[i] = platform_halo_key_is_down(kcodes[i]) != 0;
+}
+
+boolean firefight_hud_capturing_input(void)
+{
+	return firefight_active() &&
+		!game_engine_showing_postgame() && !cinematic_in_progress() && !skull_active(_skull_blind) &&
+		(ff_state.req_menu_open || ff_state.director_cam_active);
+}
+
+boolean firefight_hud_recently_closed_esc(void)
+{
+	return (s_ff_esc_close_ms != 0 && (system_milliseconds() - s_ff_esc_close_ms) < 250UL);
+}
+
+boolean firefight_hud_req_pointer_active(void)
+{
+	return firefight_active() && ff_state.req_menu_open &&
+		!ui_widgets_active() && !console_is_active() &&
+		!game_engine_showing_postgame() && !cinematic_in_progress() && !skull_active(_skull_blind);
+}
+
+boolean firefight_hud_handle_pointer(struct halo_ui_pointer const *pointer)
+{
+	real scale_use;
+	real mx, my, cx, cy;
+	short item_cnt, scroll_top, vis, ti;
+
+	if (!pointer || !firefight_hud_req_pointer_active() || !s_req_rect_valid)
+		return FALSE;
+
+	scale_use = (s_req_scale > 0.0f) ? s_req_scale : 1.0f;
+	{
+		real px = (real)(pointer->x + (halo_screen_width() - 640) * 0.5f);
+		real py = (real)pointer->y;
+		real pcx = (real)(pointer->click_x + (halo_screen_width() - 640) * 0.5f);
+		real pcy = (real)pointer->click_y;
+		mx = (px - s_req_vp_x0) / scale_use;
+		my = (py - s_req_vp_y0) / scale_use;
+		cx = (pcx - s_req_vp_x0) / scale_use;
+		cy = (pcy - s_req_vp_y0) / scale_use;
+	}
+
+	item_cnt = firefight_req_tab_item_count(ff_state.req_menu_tab);
+	scroll_top = (ff_state.req_menu_cursor >= 8) ? (short)(ff_state.req_menu_cursor - 7) : 0;
+
+	if (pointer->wheel_steps != 0 && item_cnt > 0)
+	{
+		short next = (short)(ff_state.req_menu_cursor - pointer->wheel_steps);
+		ff_state.req_menu_cursor = (short)PIN(next, 0, item_cnt - 1);
+		return TRUE;
+	}
+
+	if (mx >= s_req_ox0 && mx <= s_req_ox0 + s_req_ow &&
+		my >= s_req_oy0 + 40.0f && my <= s_req_oy0 + 40.0f + 8.0f * 16.0f)
+	{
+		short row = (short)((my - (s_req_oy0 + 40.0f)) / 16.0f);
+		if (row >= 0 && row < 8 && (scroll_top + row) < item_cnt)
+			ff_state.req_menu_cursor = (short)(scroll_top + row);
+	}
+
+	if (pointer->right_clicks)
+	{
+		ff_state.req_menu_open = FALSE;
+		s_ff_esc_close_ms = system_milliseconds();
+		return TRUE;
+	}
+
+	if (pointer->left_clicks)
+	{
+		if (cx < s_req_ox0 || cx > s_req_ox0 + s_req_ow ||
+			cy < s_req_oy0 || cy > s_req_oy0 + s_req_oh)
+		{
+			ff_state.req_menu_open = FALSE;
+			s_ff_esc_close_ms = system_milliseconds();
+			return TRUE;
+		}
+		if (cy >= s_req_oy0 + 21.0f && cy <= s_req_oy0 + 35.0f)
+		{
+			real tw_tab = (s_req_ow - 16.0f) * 0.25f;
+			for (ti = 0; ti < 4; ti++)
+			{
+				real tx_t = s_req_ox0 + 8.0f + (real)ti * tw_tab;
+				if (cx >= tx_t && cx <= tx_t + tw_tab - 2.0f)
+				{
+					ff_state.req_menu_tab = ti;
+					ff_state.req_menu_cursor = 0;
+					return TRUE;
+				}
+			}
+		}
+		for (vis = 0; vis < 8 && (scroll_top + vis) < item_cnt; vis++)
+		{
+			real ry_i = s_req_oy0 + 40.0f + (real)vis * 16.0f;
+			if (cy >= ry_i && cy <= ry_i + 15.0f)
+			{
+				short buy_idx = (short)(scroll_top + vis);
+				ff_state.req_menu_cursor = buy_idx;
+				if (game_connection() == _game_connection_network_client)
+				{
+					char cmd[40];
+					short p_slot = (s_req_last_local_p != NONE) ? (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(s_req_last_local_p) : 0;
+					snprintf(cmd, sizeof(cmd), "!FFREQ:%d:%d:%d", (int)p_slot, (int)ff_state.req_menu_tab, (int)buy_idx);
+					firefight_network_send_client_command_for_player(s_req_last_local_p, cmd);
+				}
+				else if (s_req_last_local_p != NONE)
+				{
+					firefight_handle_req_purchase(s_req_last_local_p, ff_state.req_menu_tab, buy_idx);
+				}
+				return TRUE;
+			}
+		}
+		return TRUE;
+	}
+
+	return (mx >= s_req_ox0 && mx <= s_req_ox0 + s_req_ow &&
+		my >= s_req_oy0 && my <= s_req_oy0 + s_req_oh);
 }
 
 /* ---------- constants */
@@ -646,6 +798,8 @@ static void draw_world_navpoint(
 		return;
 	}
 
+	screen_pt.x -= (real)render.camera.viewport_bounds.x0;
+	screen_pt.y -= (real)render.camera.viewport_bounds.y0;
 	dist = distance3d(&render.camera.position, world_pos);
 	snprintf(full_label, sizeof(full_label), "%s [%dm]", label, (int)(dist * 3.0f + 0.5f));
 
@@ -671,8 +825,8 @@ static void draw_world_navpoint(
 				real depth_factor;
 				real fade;
 
-				position.x = (short)fast_ftol(screen_pt.x) - render.camera.viewport_bounds.x0;
-				position.y = (short)fast_ftol(screen_pt.y) - render.camera.viewport_bounds.y0;
+				position.x = (short)fast_ftol(screen_pt.x);
+				position.y = (short)fast_ftol(screen_pt.y);
 				depth_factor = 1.0f -
 					((-view_pt.z - render.frustum.z_near) * 100.0f) /
 					(render.frustum.z_far - render.frustum.z_near);
@@ -976,9 +1130,15 @@ static void draw_wave_progress_pips_and_skulls(
 		cur_x += box_w + 2.5f;
 	}
 
-	/* Active hazard skull badges */
+	/* Active hazard skull badges + overflow count (+N) */
 	{
 		real badge_right = panel_x + panel_w;
+		short total_skulls = 0;
+		for (bit = 0; bit < NUMBER_OF_FIREFIGHT_SKULLS; bit++)
+		{
+			if ((ff_state.active_skulls & (1UL << bit)) != 0)
+				total_skulls++;
+		}
 		for (bit = NUMBER_OF_FIREFIGHT_SKULLS - 1; bit >= 0 && shown_skulls < 4; bit--)
 		{
 			if ((ff_state.active_skulls & (1UL << bit)) == 0)
@@ -1005,6 +1165,20 @@ static void draw_wave_progress_pips_and_skulls(
 					0.42f, _ff_text_center, &skull_txt_col);
 				badge_right = bx0 - 2.0f;
 				shown_skulls++;
+			}
+		}
+		if (total_skulls > shown_skulls)
+		{
+			char ov_buf[12];
+			real ov_w = 18.0f;
+			real ov_x0 = badge_right - ov_w;
+			if (ov_x0 >= cur_x + 2.0f)
+			{
+				snprintf(ov_buf, sizeof(ov_buf), "+%d", (int)(total_skulls - shown_skulls));
+				ff_draw_quad(vx0, vy0, scale, ov_x0, strip_y, ov_x0 + ov_w, strip_y + 13.0f, 0xD80A1424);
+				ff_draw_text(font_index, line_height, vx0, vy0, scale,
+					ov_buf, ov_x0 + 1.0f, ov_x0 + ov_w - 1.0f, strip_y + 1.0f,
+					0.42f, _ff_text_center, &skull_txt_col);
 			}
 		}
 	}
@@ -1045,7 +1219,7 @@ static void format_banner_strings(
 		break;
 	case _ff_banner_bonus_round:
 		snprintf(title_out, title_size, "BONUS ROUND: %s", firefight_bonus_style_name((byte)banner_data));
-		snprintf(sub_out, sub_size, "GRUNT BIRTHDAY ACTIVE — BONUS LIVES & SCORE!");
+		snprintf(sub_out, sub_size, "GRUNT BIRTHDAY ACTIVE - BONUS LIVES & SCORE!");
 		break;
 	case _ff_banner_set_complete:
 		snprintf(title_out, title_size, "SET %d COMPLETE", (int)banner_data);
@@ -1109,7 +1283,7 @@ static void format_banner_strings(
 		break;
 	case _ff_banner_hvt_incoming:
 		snprintf(title_out, title_size, "HVT BOSS INBOUND");
-		snprintf(sub_out, sub_size, "%s — ELIMINATE FOR LOOT", firefight_hvt_title_name(banner_data));
+		snprintf(sub_out, sub_size, "%s - ELIMINATE FOR LOOT", firefight_hvt_title_name(banner_data));
 		break;
 	case _ff_banner_hvt_slain:
 		snprintf(title_out, title_size, "HVT ELIMINATED");
@@ -1162,7 +1336,7 @@ void firefight_hud_draw(void)
 	real panel_y;
 	real_argb_color white = { 1.0f, 0.96f, 0.98f, 1.0f };
 	real_argb_color cyan = { 1.0f, 0.42f, 0.78f, 1.0f };
-	real_argb_color gold = { 1.0f, 0.96f, 0.98f, 1.0f };
+	real_argb_color gold = { 1.0f, 1.0f, 0.85f, 0.25f };
 	real_argb_color red = { 1.0f, 1.0f, 0.35f, 0.35f };
 	real_argb_color green = { 1.0f, 0.35f, 1.0f, 0.45f };
 	char line1_left[48], line1_right[32];
@@ -1184,8 +1358,8 @@ void firefight_hud_draw(void)
 	if (line_height <= 0)
 		return;
 
-	vx0 = (real)render.camera.viewport_bounds.x0;
-	vy0 = (real)render.camera.viewport_bounds.y0;
+	vx0 = 0.0f;
+	vy0 = 0.0f;
 	vw = (real)(render.camera.viewport_bounds.x1 - render.camera.viewport_bounds.x0);
 	vh = (real)(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0);
 	scale = vh / 480.0f;
@@ -1243,7 +1417,7 @@ void firefight_hud_draw(void)
 
 	/* Row 2: LIVES: XX  |  HOSTILES: XX */
 	if (ff_state.shared_lives_remaining < 0)
-		snprintf(line2_left, sizeof(line2_left), "LIVES: INFINITE");
+		snprintf(line2_left, sizeof(line2_left), "LIVES: INF");
 	else
 		snprintf(line2_left, sizeof(line2_left), "LIVES: %d", (int)ff_state.shared_lives_remaining);
 
@@ -1461,6 +1635,28 @@ void firefight_hud_draw(void)
 					&nav_pos, "HOSTILE", FF_HUD_WARN_EDGE, &red, FALSE);
 			}
 		}
+		if (network_game_distributed_client() && ff_state.client_straggler_count > 0)
+		{
+			short si;
+			for (si = 0; si < ff_state.client_straggler_count && si < FIREFIGHT_STRAGGLER_THRESHOLD; si++)
+			{
+				real_point3d sp = ff_state.client_straggler_pos[si];
+				sp.z += 0.9f;
+				draw_world_navpoint(
+					font_index, line_height, scale,
+					&sp, "HOSTILE", FF_HUD_WARN_EDGE, &red, FALSE);
+			}
+		}
+	}
+
+	/* 3D HVT boss navpoint */
+	if (ff_state.hvt_active && ff_state.hvt_world_pos_valid)
+	{
+		real_point3d hp = ff_state.hvt_world_pos;
+		hp.z += 1.4f;
+		draw_world_navpoint(
+			font_index, line_height, scale,
+			&hp, "HVT", FF_HUD_WARN_EDGE, &gold, FALSE);
 	}
 
 	if (ff_state.ordnance_navpoint_ticks > 0)
@@ -1567,21 +1763,95 @@ void firefight_hud_draw(void)
 	/* Requisition credits badge and non-pausing REQ terminal overlay */
 	{
 		struct game_variant_options const *opts = game_variant_options_get();
-		long local_p = local_player_get_player_index(0);
-		short p_slot = (local_p != NONE) ? (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(local_p) : 0;
+		short cur_lp = (render.local_player_index >= 0 && render.local_player_index < MAXIMUM_NUMBER_OF_LOCAL_PLAYERS) ?
+			render.local_player_index : 0;
+		long local_p = local_player_get_player_index(cur_lp);
+		struct player_datum *local_lp = (local_p != NONE) ? player_try_and_get(local_p) : NULL;
+		short p_slot = (local_p != NONE) ? (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(local_p) : NONE;
 		real vwidth = vw / scale;
-		boolean hud_input_allowed = !ui_widgets_active() && !console_is_active() && !network_chat_typing();
+		boolean banner_vis = (prep_phase && ff_state.phase_timer_ticks > 0) ||
+			(ff_state.banner_timer_ticks > 0 && ff_state.banner_type != _ff_banner_none);
+		real side_y_base = (vwidth < 760.0f && banner_vis) ? 134.0f : 82.0f;
+		boolean hud_input_allowed = !ui_widgets_active() && !console_is_active() &&
+			!network_chat_is_text_typing() && !faber_social_is_typing() &&
+			!faber_guide_is_open() && !ui_live_editor_active() && !network_replay_playing();
+		unsigned short raw_pad = platform_raw_gamepad_buttons(cur_lp);
+		boolean pd_up = (raw_pad & 0x01) != 0;
+		boolean pd_dn = (raw_pad & 0x02) != 0;
+		boolean pd_lt = (raw_pad & 0x04) != 0 || (raw_pad & 0x80) != 0;
+		boolean pd_rt = (raw_pad & 0x08) != 0 || (raw_pad & 0x40) != 0;
+		boolean pd_a = (raw_pad & 0x10) != 0;
+		boolean pd_b = (raw_pad & 0x20) != 0;
 
-		if (ui_widgets_active())
+		s_req_last_local_p = local_p;
+		s_req_rect_valid = FALSE;
+
+		if (ui_widgets_active() || game_engine_showing_postgame() || cinematic_in_progress() ||
+			(local_lp && local_lp->unit_index == NONE) ||
+			(local_lp && local_lp->unit_index != NONE && (!unit_try_and_get(local_lp->unit_index) ||
+				TEST_FLAG(unit_try_and_get(local_lp->unit_index)->object.damage_flags, _object_dead_bit))))
+		{
 			ff_state.req_menu_open = FALSE;
+			ff_state.director_cam_active = FALSE;
+		}
+		if (!ff_state.req_menu_open)
+		{
+			s_req_pad_prev[cur_lp][0] = pd_up;
+			s_req_pad_prev[cur_lp][1] = pd_dn;
+			s_req_pad_prev[cur_lp][2] = pd_lt;
+			s_req_pad_prev[cur_lp][3] = pd_rt;
+			s_req_pad_prev[cur_lp][4] = pd_a;
+			s_req_pad_prev[cur_lp][5] = pd_b;
+		}
+
+		/* Downed / Revive HUD & 3D teammate navpoints */
+		if (opts && opts->firefight_revive_enabled && player_data)
+		{
+			struct data_iterator dit;
+			struct player_datum *dp;
+			data_iterator_new(&dit, player_data);
+			while ((dp = (struct player_datum *)data_iterator_next(&dit)) != NULL)
+			{
+				short ds = (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(dit.datum_index);
+				struct unit_datum *du;
+				if (ds < 0 || ds >= HALO_PORT_MAXIMUM_NETWORK_PLAYERS || ff_state.downed_ticks[ds] <= 0)
+					continue;
+				if (!local_lp || dp->quit_out_of_game || dp->team_index != local_lp->team_index)
+					continue;
+				du = (dp->unit_index != NONE) ? unit_try_and_get(dp->unit_index) : NULL;
+				if (dit.datum_index != local_p && du && !TEST_FLAG(du->object.damage_flags, _object_dead_bit))
+				{
+					real_point3d dpos;
+					object_get_origin(dp->unit_index, &dpos);
+					dpos.z += 1.0f;
+					draw_world_navpoint(font_index, line_height, scale, &dpos, "REVIVE [HOLD E]", FF_HUD_WARN_EDGE, &red, TRUE);
+				}
+			}
+			if (p_slot >= 0 && p_slot < HALO_PORT_MAXIMUM_NETWORK_PLAYERS && ff_state.downed_ticks[p_slot] > 0)
+			{
+				real dw_b = 200.0f;
+				real dh_b = 30.0f;
+				real dx_b = (vwidth - dw_b) * 0.5f;
+				real dy_b = 340.0f;
+				real bleed_f = PIN((real)ff_state.downed_ticks[p_slot] / (real)(20 * TICKS_PER_SECOND), 0.0f, 1.0f);
+				real rev_f = PIN((real)ff_state.revive_progress_ticks[p_slot] / (real)(3 * TICKS_PER_SECOND), 0.0f, 1.0f);
+				char db[48];
+				ff_draw_box(vx0, vy0, scale, dx_b, dy_b, dx_b + dw_b, dy_b + dh_b, 0.0f, FF_HUD_WARN_FILL, FF_HUD_WARN_EDGE);
+				snprintf(db, sizeof(db), rev_f > 0.01f ? "BEING REVIVED..." : "DOWNED - BLEEDOUT %ds",
+					(int)((ff_state.downed_ticks[p_slot] + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND));
+				ff_draw_text(font_index, line_height, vx0, vy0, scale, db, dx_b + 6.0f, dx_b + dw_b - 6.0f, dy_b + 3.0f, 0.50f, _ff_text_center, &white);
+				ff_draw_quad(vx0, vy0, scale, dx_b + 8.0f, dy_b + 19.0f, dx_b + dw_b - 8.0f, dy_b + 24.0f, FF_HUD_BAR_BG);
+				ff_draw_quad(vx0, vy0, scale, dx_b + 8.0f, dy_b + 19.0f, dx_b + 8.0f + (dw_b - 16.0f) * (rev_f > 0.01f ? rev_f : bleed_f), dy_b + 24.0f, rev_f > 0.01f ? 0xFF40E070 : 0xFFFF4444);
+			}
+		}
 
 		if (opts && opts->firefight_submode == _ff_submode_requisition)
 		{
 			boolean near_req_pad = FALSE;
 			long credits = (p_slot >= 0 && p_slot < HALO_PORT_MAXIMUM_NETWORK_PLAYERS) ?
 				ff_state.req_credits[p_slot] : 0;
-			real rx0 = vwidth - 178.0f;
-			real ry0 = 82.0f;
+			real rx0 = vwidth - 208.0f;
+			real ry0 = side_y_base;
 			real rw = 164.0f;
 			real rh = 20.0f;
 			char rbuf[64];
@@ -1615,13 +1885,15 @@ void firefight_hud_draw(void)
 
 			if (hud_input_allowed)
 			{
-				if (ff_hud_key_edge(0, _key_b) || ff_hud_key_edge(1, _key_f3) ||
-					(near_req_pad && ff_hud_key_edge(2, _key_e)))
+				if (ff_hud_key_edge(0, _key_b) || (near_req_pad && ff_hud_key_edge(1, _key_e)))
 				{
 					ff_state.req_menu_open = !ff_state.req_menu_open;
 				}
-				if (ff_state.req_menu_open && ff_hud_key_edge(3, _key_escape))
+				if (ff_state.req_menu_open && ff_hud_key_edge(2, _key_escape))
+				{
 					ff_state.req_menu_open = FALSE;
+					s_ff_esc_close_ms = system_milliseconds();
+				}
 			}
 			else
 			{
@@ -1639,23 +1911,59 @@ void firefight_hud_draw(void)
 				short item_cnt;
 				short scroll_top = 0;
 				short ti, vis;
-				real ox0 = vwidth - 246.0f;
-				real oy0 = 106.0f;
+				real ox0 = vwidth - 276.0f;
+				real oy0 = side_y_base + 24.0f;
 				real ow = 232.0f;
 				real oh = 186.0f;
 				char hdr[64];
+				boolean pad_buy = FALSE;
+
+				{
+					real fb_h = (real)(render.camera.window_bounds.y1 - render.camera.window_bounds.y0);
+					real full_scale = (fb_h > 0.0f) ? (fb_h / 480.0f) : 1.0f;
+					s_req_rect_valid = TRUE;
+					s_req_ox0 = ox0;
+					s_req_oy0 = oy0;
+					s_req_ow = ow;
+					s_req_oh = oh;
+					s_req_vp_x0 = (real)render.camera.viewport_bounds.x0 / full_scale;
+					s_req_vp_y0 = (real)render.camera.viewport_bounds.y0 / full_scale;
+					s_req_scale = (full_scale > 0.0f) ? (scale / full_scale) : 1.0f;
+				}
 
 				if (hud_input_allowed)
 				{
-					if (ff_hud_key_edge(4, _key_q) || ff_hud_key_edge(5, _key_right_arrow))
+					if (ff_hud_key_edge(3, _key_q) || ff_hud_key_edge(4, _key_right_arrow))
 					{
 						ff_state.req_menu_tab = (short)((ff_state.req_menu_tab + 1) % 4);
 						ff_state.req_menu_cursor = 0;
 					}
-					if (ff_hud_key_edge(6, _key_left_arrow))
+					if (ff_hud_key_edge(5, _key_left_arrow))
 					{
 						ff_state.req_menu_tab = (short)((ff_state.req_menu_tab + 3) % 4);
 						ff_state.req_menu_cursor = 0;
+					}
+					{
+						if (pd_lt && !s_req_pad_prev[cur_lp][2]) { ff_state.req_menu_tab = (short)((ff_state.req_menu_tab + 3) % 4); ff_state.req_menu_cursor = 0; }
+						if (pd_rt && !s_req_pad_prev[cur_lp][3]) { ff_state.req_menu_tab = (short)((ff_state.req_menu_tab + 1) % 4); ff_state.req_menu_cursor = 0; }
+						if (pd_b && !s_req_pad_prev[cur_lp][5])
+						{
+							ff_state.req_menu_open = FALSE;
+							s_ff_esc_close_ms = system_milliseconds();
+							pad_buy = FALSE;
+						}
+						else if (pd_a && !s_req_pad_prev[cur_lp][4])
+						{
+							pad_buy = TRUE;
+						}
+						s_req_pad_prev[cur_lp][2] = pd_lt; s_req_pad_prev[cur_lp][3] = pd_rt;
+						s_req_pad_prev[cur_lp][4] = pd_a; s_req_pad_prev[cur_lp][5] = pd_b;
+						if (item_cnt = firefight_req_tab_item_count(ff_state.req_menu_tab), item_cnt > 0)
+						{
+							if (pd_up && !s_req_pad_prev[cur_lp][0]) ff_state.req_menu_cursor = (short)((ff_state.req_menu_cursor + item_cnt - 1) % item_cnt);
+							if (pd_dn && !s_req_pad_prev[cur_lp][1]) ff_state.req_menu_cursor = (short)((ff_state.req_menu_cursor + 1) % item_cnt);
+						}
+						s_req_pad_prev[cur_lp][0] = pd_up; s_req_pad_prev[cur_lp][1] = pd_dn;
 					}
 				}
 
@@ -1664,34 +1972,34 @@ void firefight_hud_draw(void)
 				{
 					if (hud_input_allowed)
 					{
-						if (ff_hud_key_edge(7, _key_up_arrow))
+						if (ff_hud_key_edge(6, _key_up_arrow))
 							ff_state.req_menu_cursor = (short)((ff_state.req_menu_cursor + item_cnt - 1) % item_cnt);
-						if (ff_hud_key_edge(8, _key_down_arrow))
+						if (ff_hud_key_edge(7, _key_down_arrow))
 							ff_state.req_menu_cursor = (short)((ff_state.req_menu_cursor + 1) % item_cnt);
 					}
 					ff_state.req_menu_cursor = (short)PIN(ff_state.req_menu_cursor, 0, item_cnt - 1);
 					scroll_top = (ff_state.req_menu_cursor >= 8) ? (short)(ff_state.req_menu_cursor - 7) : 0;
 				}
 
-				if (hud_input_allowed)
+				if (hud_input_allowed && ff_state.req_menu_open)
 				{
 					short buy_idx = -1;
 					short ki;
-					if (ff_hud_key_edge(9, _key_return))
+					if (ff_hud_key_edge(8, _key_return) || pad_buy)
 						buy_idx = ff_state.req_menu_cursor;
 					for (ki = 0; ki < 8; ki++)
 					{
 						short mapped_idx = (short)(scroll_top + ki);
-						if (ff_hud_key_edge((short)(10 + ki), (short)(_key_1 + ki)) && mapped_idx < item_cnt)
+						if (ff_hud_key_edge((short)(9 + ki), (short)(_key_1 + ki)) && mapped_idx < item_cnt)
 							buy_idx = mapped_idx;
 					}
 					if (buy_idx >= 0)
 					{
 						if (game_connection() == _game_connection_network_client)
 						{
-							char cmd[32];
-							snprintf(cmd, sizeof(cmd), "!FFREQ:%d:%d", (int)ff_state.req_menu_tab, (int)buy_idx);
-							firefight_network_send_client_command(cmd);
+							char cmd[40];
+							snprintf(cmd, sizeof(cmd), "!FFREQ:%d:%d:%d", (int)p_slot, (int)ff_state.req_menu_tab, (int)buy_idx);
+							firefight_network_send_client_command_for_player(local_p, cmd);
 						}
 						else if (local_p != NONE)
 						{
@@ -1762,8 +2070,8 @@ void firefight_hud_draw(void)
 			short cur_k = ff_state.esc_tier_kills[p_slot];
 			short req_k = firefight_escalation_required_kills();
 			real efrac = (req_k > 0) ? PIN((real)cur_k / (real)req_k, 0.0f, 1.0f) : 0.0f;
-			real ex0 = vwidth - 206.0f;
-			real ey0 = 82.0f;
+			real ex0 = vwidth - 236.0f;
+			real ey0 = side_y_base;
 			real ew = 192.0f;
 			real eh = 28.0f;
 			char wname[40], ebuf[64], kbuf[16];
@@ -1785,7 +2093,7 @@ void firefight_hud_draw(void)
 		{
 			struct player_datum *lp = (local_p != NONE) ? player_try_and_get(local_p) : NULL;
 			boolean is_raider = (lp && lp->team_index == 1);
-			real vx_b = vwidth - 190.0f;
+			real vx_b = vwidth - 220.0f;
 			real vy_b = 82.0f;
 			real vw_b = 176.0f;
 			real vh_b = 22.0f;
@@ -1840,10 +2148,10 @@ void firefight_hud_draw(void)
 					"[7] HVT BOSS (260)", "[8] SKULL TRAP (120)"
 				};
 				static short const dir_costs[8] = { 40, 60, 100, 160, 140, 220, 260, 120 };
-				real dx0 = vwidth - 266.0f;
-				real dy0 = 82.0f;
+				real dx0 = vwidth - 296.0f;
+				real dy0 = side_y_base;
 				real dw = 252.0f;
-				real dh = 118.0f;
+				real dh = 132.0f;
 				real frac_b = (ff_state.director_max_budget > 0) ?
 					PIN((real)ff_state.director_budget / (real)ff_state.director_max_budget, 0.0f, 1.0f) : 0.0f;
 				char dbuf[64];
@@ -1854,7 +2162,66 @@ void firefight_hud_draw(void)
 				real_point3d aim_pt;
 				int target_status = 0; /* 0=READY, 1=TOO_CLOSE, 2=EXCLUDED */
 
+				/* [C] toggles overhead tactical camera */
+				{
+					boolean c_down = platform_halo_key_is_down(_key_c) != 0;
+					if (hud_input_allowed && c_down && !s_dir_cam_prev_key)
+					{
+						ff_state.director_cam_active = !ff_state.director_cam_active;
+						if (ff_state.director_cam_active)
+						{
+							ff_state.director_cam_pos = render.camera.position;
+							ff_state.director_cam_pos.z += 18.0f;
+							ff_state.director_cam_yaw = (real)atan2((double)render.camera.forward.j, (double)render.camera.forward.i);
+							ff_state.director_cam_pitch = -0.85f;
+						}
+					}
+					s_dir_cam_prev_key = c_down;
+				}
+				if (hud_input_allowed)
+				{
+					if (ff_state.director_cam_active)
+					{
+						real cy = (real)cos((double)ff_state.director_cam_yaw);
+						real sy = (real)sin((double)ff_state.director_cam_yaw);
+						real step = 0.55f;
+						if (platform_halo_key_is_down(_key_w)) { ff_state.director_cam_pos.x += cy * step; ff_state.director_cam_pos.y += sy * step; }
+						if (platform_halo_key_is_down(_key_s)) { ff_state.director_cam_pos.x -= cy * step; ff_state.director_cam_pos.y -= sy * step; }
+						if (platform_halo_key_is_down(_key_a)) { ff_state.director_cam_pos.x -= sy * step; ff_state.director_cam_pos.y += cy * step; }
+						if (platform_halo_key_is_down(_key_d)) { ff_state.director_cam_pos.x += sy * step; ff_state.director_cam_pos.y -= cy * step; }
+						if (platform_halo_key_is_down(_key_e)) ff_state.director_cam_pos.z += 0.35f;
+						if (platform_halo_key_is_down(_key_q)) ff_state.director_cam_pos.z -= 0.35f;
+						if (platform_halo_key_is_down(_key_left_arrow)) ff_state.director_cam_yaw += 0.04f;
+						if (platform_halo_key_is_down(_key_right_arrow)) ff_state.director_cam_yaw -= 0.04f;
+						if (platform_halo_key_is_down(_key_up_arrow)) ff_state.director_cam_pitch = MIN(-0.20f, ff_state.director_cam_pitch + 0.025f);
+						if (platform_halo_key_is_down(_key_down_arrow)) ff_state.director_cam_pitch = MAX(-1.45f, ff_state.director_cam_pitch - 0.025f);
+						if (platform_halo_key_is_down(_key_escape))
+						{
+							ff_state.director_cam_active = FALSE;
+							s_ff_esc_close_ms = system_milliseconds();
+						}
+					}
+				}
+
+				/* Raycast ground drop point */
+				{
+					struct collision_result cr;
+					real_point3d rs = render.camera.position;
+					real_vector3d rv;
+					rv.i = render.camera.forward.i * 120.0f;
+					rv.j = render.camera.forward.j * 120.0f;
+					rv.k = render.camera.forward.k * 120.0f;
+					if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit), &rs, &rv, NONE, &cr))
+					{
+						tx = cr.point.x;
+						ty = cr.point.y;
+						tz = cr.point.z;
+					}
+				}
+
 				aim_pt.x = tx; aim_pt.y = ty; aim_pt.z = tz;
+				ff_state.director_aim_pos = aim_pt;
+				ff_state.director_aim_valid = TRUE;
 				if (player_data)
 				{
 					struct data_iterator pit2;
@@ -1900,14 +2267,14 @@ void firefight_hud_draw(void)
 
 				for (di = 0; di < 8; di++)
 				{
-					boolean down = input_key_is_down((short)(_key_1 + di));
+					boolean down = platform_halo_key_is_down((short)(_key_1 + di)) != 0;
 					if (hud_input_allowed && down && !dir_prev_keys[di])
 					{
 						if (game_connection() == _game_connection_network_client)
 						{
 							char dcmd[64];
 							snprintf(dcmd, sizeof(dcmd), "!FFDIR:%d:%.2f:%.2f:%.2f", (int)di, (double)tx, (double)ty, (double)tz);
-							firefight_network_send_client_command(dcmd);
+							firefight_network_send_client_command_for_player(local_p, dcmd);
 						}
 						else
 						{
@@ -1915,6 +2282,16 @@ void firefight_hud_draw(void)
 						}
 					}
 					dir_prev_keys[di] = down;
+				}
+
+				if (ff_state.director_cam_active)
+				{
+					real_point3d rpt = aim_pt;
+					rpt.z += 0.6f;
+					draw_world_navpoint(font_index, line_height, scale, &rpt,
+						target_status == 1 ? "TOO CLOSE" : (target_status == 2 ? "EXCLUDED" : "DROP HERE"),
+						target_status == 0 ? 0xE040E070 : FF_HUD_WARN_EDGE,
+						target_status == 0 ? &green : &red, FALSE);
 				}
 
 				ff_draw_box(vx0, vy0, scale, dx0, dy0, dx0 + dw, dy0 + dh, 18.0f, FF_HUD_PANEL_FILL, FF_HUD_PANEL_EDGE);
@@ -1946,8 +2323,8 @@ void firefight_hud_draw(void)
 				}
 
 				ff_draw_text(font_index, line_height, vx0, vy0, scale,
-					target_status == 1 ? "DROP TARGET: TOO CLOSE (<12 WU)" :
-					(target_status == 2 ? "DROP TARGET: EXCLUSION ZONE" : "DROP TARGET: READY (16 WU)"),
+					target_status == 1 ? "DROP: TOO CLOSE (<12 WU)  [C] CAM" :
+					(target_status == 2 ? "DROP: EXCLUSION ZONE  [C] CAM" : "DROP: READY  [C] TACTICAL CAM"),
 					dx0 + 8.0f, dx0 + dw - 8.0f, dy0 + dh - 17.0f,
 					0.40f, _ff_text_center, target_status == 0 ? &green : &red);
 			}
@@ -1977,16 +2354,31 @@ void firefight_format_scoreboard_title(
 		return;
 
 	format_elapsed_time(ff_state.session_elapsed_ticks, time_str, sizeof(time_str));
-	snprintf(
-		narrow,
-		sizeof(narrow),
-		"FIREFIGHT | SET %d RND %d WAVE %d | LIVES: %d | TIME: %s | SCORE: %ld",
-		(int)ff_state.current_set,
-		(int)ff_state.current_round,
-		(int)ff_state.current_wave,
-		(int)ff_state.shared_lives_remaining,
-		time_str,
-		campaign_score_team_points());
+	if (ff_state.shared_lives_remaining < 0)
+	{
+		snprintf(
+			narrow,
+			sizeof(narrow),
+			"FIREFIGHT | SET %d RND %d WAVE %d | LIVES: INF | TIME: %s | SCORE: %ld",
+			(int)ff_state.current_set,
+			(int)ff_state.current_round,
+			(int)ff_state.current_wave,
+			time_str,
+			firefight_team_total_score());
+	}
+	else
+	{
+		snprintf(
+			narrow,
+			sizeof(narrow),
+			"FIREFIGHT | SET %d RND %d WAVE %d | LIVES: %d | TIME: %s | SCORE: %ld",
+			(int)ff_state.current_set,
+			(int)ff_state.current_round,
+			(int)ff_state.current_wave,
+			(int)ff_state.shared_lives_remaining,
+			time_str,
+			firefight_team_total_score());
+	}
 
 	for (i = 0; i < count - 1 && narrow[i]; i++)
 		title_string[i] = (wchar_t)(unsigned char)narrow[i];
@@ -2025,7 +2417,7 @@ void firefight_format_postgame_summary(
 		(int)ff_state.current_round,
 		(int)ff_state.current_wave,
 		time_str,
-		campaign_score_team_points());
+		firefight_team_total_score());
 
 	if (firefight_stats_get_map_record(map_name, 0, &best) && best.best_score > 0)
 	{
@@ -2282,16 +2674,22 @@ static void ff_ensure_emblem_atlases_loaded(void)
 	{
 		snprintf(fg_path, sizeof(fg_path), "%s/emblems_fg_atlas.png", cos_dir);
 		snprintf(bg_path, sizeof(bg_path), "%s/emblems_bg_atlas.png", cos_dir);
+		if (fg_path[0])
+			ff_load_png_rgba_file(fg_path, &s_fg_atlas_rgba, &s_fg_atlas_w, &s_fg_atlas_h);
+		if (bg_path[0])
+			ff_load_png_rgba_file(bg_path, &s_bg_atlas_rgba, &s_bg_atlas_w, &s_bg_atlas_h);
 	}
-	else if (!fl_loader_is_hub_managed() && fl_loader_is_ready() && fl_loader_is_signed_in())
+	if ((!s_fg_atlas_rgba || !s_bg_atlas_rgba) &&
+		!fl_loader_is_hub_managed() && fl_loader_is_ready() && fl_loader_is_signed_in())
 	{
+		fg_path[0] = '\0';
+		bg_path[0] = '\0';
 		fl_loader_get_emblem_atlases(fg_path, sizeof(fg_path), bg_path, sizeof(bg_path));
+		if (!s_fg_atlas_rgba && fg_path[0])
+			ff_load_png_rgba_file(fg_path, &s_fg_atlas_rgba, &s_fg_atlas_w, &s_fg_atlas_h);
+		if (!s_bg_atlas_rgba && bg_path[0])
+			ff_load_png_rgba_file(bg_path, &s_bg_atlas_rgba, &s_bg_atlas_w, &s_bg_atlas_h);
 	}
-
-	if (fg_path[0])
-		ff_load_png_rgba_file(fg_path, &s_fg_atlas_rgba, &s_fg_atlas_w, &s_fg_atlas_h);
-	if (bg_path[0])
-		ff_load_png_rgba_file(bg_path, &s_bg_atlas_rgba, &s_bg_atlas_w, &s_bg_atlas_h);
 }
 
 static void ff_hw_validate_device(void)
@@ -3773,7 +4171,6 @@ static boolean ff_resolve_cosmetic_nameplate_png(short id, char *out_path, size_
 			return TRUE;
 		}
 		out_path[0] = '\0';
-		return FALSE;
 	}
 
 	/* On-demand streamed cache via FaberOnlineLite.dll */
@@ -4123,7 +4520,7 @@ void firefight_hud_draw_pgcr_extras(
 
 	/* Left PGCR showcase: local nameplate and top 3 medals */
 	{
-		real lx0 = 45.0f, ly0 = 324.0f, lx1 = 308.0f, ly1 = 404.0f;
+		real lx0 = 45.0f, ly0 = 326.0f, lx1 = 308.0f, ly1 = 406.0f;
 		long target_p = (local_p != NONE) ? local_p : mvp_player_index;
 		long medals_bmp = campaign_medals_bitmap();
 		short m;
@@ -4203,7 +4600,7 @@ void firefight_hud_draw_pgcr_extras(
 
 	/* Right PGCR showcase: Career XP breakdown and rank bar */
 	{
-		real rx0 = 316.0f, ry0 = 324.0f, rx1 = 595.0f, ry1 = 404.0f;
+		real rx0 = 316.0f, ry0 = 326.0f, rx1 = 595.0f, ry1 = 406.0f;
 		char hdr_right[48];
 		char rk_line[64];
 		char xp_line[80];
@@ -4531,11 +4928,13 @@ void firefight_hud_draw_armor_fx(void)
 			if (sz_px < 4.0f) sz_px = 4.0f;
 			if (sz_px > 42.0f) sz_px = 42.0f;
 
+			sp.x -= (real)render.camera.viewport_bounds.x0;
+			sp.y -= (real)render.camera.viewport_bounds.y0;
 			dst.x0 = (short)(sp.x - sz_px * 0.5f);
 			dst.y0 = (short)(sp.y - sz_px * 0.5f);
 			dst.x1 = (short)(sp.x + sz_px * 0.5f);
 			dst.y1 = (short)(sp.y + sz_px * 0.5f);
-			if (dst.x1 <= vx0 || dst.x0 >= vx1 || dst.y1 <= vy0 || dst.y0 >= vy1)
+			if (dst.x1 <= 0 || dst.x0 >= (short)(vx1 - vx0) || dst.y1 <= 0 || dst.y0 >= (short)(vy1 - vy0))
 				continue;
 
 			mix = (i & 1) ? 0.75f : 0.25f;

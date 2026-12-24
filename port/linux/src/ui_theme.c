@@ -58,6 +58,9 @@ struct ui_theme_info
 	int has_colors[UI_THEME_COLOR_SLOT_COUNT];
 	unsigned long colors[UI_THEME_COLOR_SLOT_COUNT];
 	struct ui_theme_asset_map asset_maps[UI_THEME_SECTION_COUNT];
+	int menu_layouts[UI_THEME_LAYOUT_SLOT_COUNT];
+	int map_selection_layout;
+	int map_thumbnail_style;
 };
 
 struct ui_theme_hud_tex_override
@@ -92,6 +95,82 @@ static unsigned long s_trigger_last_poll_ms = 0;
 static unsigned long s_trigger_last_mtime_sec = 0;
 static unsigned long s_trigger_last_mtime_nsec = 0;
 static int s_trigger_seen = 0;
+
+static int s_live_menu_layouts[UI_THEME_LAYOUT_SLOT_COUNT];
+static int s_live_map_strip = UI_THEME_MAP_STRIP_INHERIT;
+static int s_live_map_thumb = UI_THEME_MAP_THUMB_INHERIT;
+static int s_live_layouts_loaded = 0;
+
+static char const *const k_menu_layout_keys[UI_THEME_LAYOUT_SLOT_COUNT] = {
+	"server_browser", "lobby", "map_vote", "map_selection", "video_settings"
+};
+
+static char const *const k_menu_layout_labels[UI_THEME_LAYOUT_SLOT_COUNT] = {
+	"SERVER BROWSER", "LOBBY", "MAP VOTE", "MAP SELECTION", "VIDEO SETTINGS"
+};
+
+static int parse_layout_mode_str(char const *s)
+{
+	if (!s || !*s)
+		return UI_THEME_LAYOUT_MODE_INHERIT;
+	if (!UI_THEME_STRCASECMP(s, "classic"))
+		return UI_THEME_LAYOUT_MODE_CLASSIC;
+	if (!UI_THEME_STRCASECMP(s, "modern"))
+		return UI_THEME_LAYOUT_MODE_MODERN;
+	return UI_THEME_LAYOUT_MODE_INHERIT;
+}
+
+static char const *layout_mode_to_str(int mode)
+{
+	switch (mode)
+	{
+	case UI_THEME_LAYOUT_MODE_CLASSIC: return "classic";
+	case UI_THEME_LAYOUT_MODE_MODERN: return "modern";
+	default: return "inherit";
+	}
+}
+
+static int parse_map_strip_str(char const *s)
+{
+	if (!s || !*s)
+		return UI_THEME_MAP_STRIP_INHERIT;
+	if (!UI_THEME_STRCASECMP(s, "original"))
+		return UI_THEME_MAP_STRIP_ORIGINAL;
+	if (!UI_THEME_STRCASECMP(s, "filmstrip"))
+		return UI_THEME_MAP_STRIP_FILMSTRIP;
+	return UI_THEME_MAP_STRIP_INHERIT;
+}
+
+static char const *map_strip_to_str(int mode)
+{
+	switch (mode)
+	{
+	case UI_THEME_MAP_STRIP_ORIGINAL: return "original";
+	case UI_THEME_MAP_STRIP_FILMSTRIP: return "filmstrip";
+	default: return "inherit";
+	}
+}
+
+static int parse_map_thumb_str(char const *s)
+{
+	if (!s || !*s)
+		return UI_THEME_MAP_THUMB_INHERIT;
+	if (!UI_THEME_STRCASECMP(s, "default"))
+		return UI_THEME_MAP_THUMB_DEFAULT;
+	if (!UI_THEME_STRCASECMP(s, "original"))
+		return UI_THEME_MAP_THUMB_ORIGINAL;
+	return UI_THEME_MAP_THUMB_INHERIT;
+}
+
+static char const *map_thumb_to_str(int mode)
+{
+	switch (mode)
+	{
+	case UI_THEME_MAP_THUMB_DEFAULT: return "default";
+	case UI_THEME_MAP_THUMB_ORIGINAL: return "original";
+	default: return "inherit";
+	}
+}
 
 /* ---------- path & string helpers */
 
@@ -400,6 +479,27 @@ static void theme_parse_toml(struct ui_theme_info *info, char const *folder_path
 				theme_asset_map_add(&info->asset_maps[s], k, val.u.s);
 		}
 	}
+	{
+		toml_datum_t ml = toml_get(res.toptab, "menu_layouts");
+
+		if (ml.type == TOML_TABLE)
+		{
+			toml_datum_t v;
+
+			for (s = 0; s < UI_THEME_LAYOUT_SLOT_COUNT; s++)
+			{
+				v = toml_get(ml, k_menu_layout_keys[s]);
+				if (v.type == TOML_STRING && v.u.s[0])
+					info->menu_layouts[s] = parse_layout_mode_str(v.u.s);
+			}
+			v = toml_get(ml, "map_selection_layout");
+			if (v.type == TOML_STRING && v.u.s[0])
+				info->map_selection_layout = parse_map_strip_str(v.u.s);
+			v = toml_get(ml, "map_thumbnail_style");
+			if (v.type == TOML_STRING && v.u.s[0])
+				info->map_thumbnail_style = parse_map_thumb_str(v.u.s);
+		}
+	}
 	toml_free(res);
 }
 
@@ -486,6 +586,7 @@ void ui_theme_init(void)
 	ui_theme_overlays_reload();
 	ui_theme_menu_edits_reload();
 	ui_theme_map_cards_reload();
+	ui_theme_menu_layouts_reload();
 	trigger_snapshot_mtime();
 }
 
@@ -1195,7 +1296,16 @@ static long ui_theme_populate_full_pack(char const *theme_dir, char const *theme
 		"# panel_bottom = \"#BF050D1C\"\n"
 		"# text = \"#FF2896FF\"\n"
 		"# selected = \"#FFFFFFFF\"\n"
-		"# border = \"#FF2896FF\"\n\n",
+		"# border = \"#FF2896FF\"\n\n"
+		"[menu_layouts]\n"
+		"# Per-menu overrides: \"inherit\" (use global display.ui_layout), \"classic\", or \"modern\":\n"
+		"# server_browser = \"inherit\"\n"
+		"# lobby = \"inherit\"\n"
+		"# map_vote = \"inherit\"\n"
+		"# map_selection = \"inherit\"\n"
+		"# video_settings = \"inherit\"\n"
+		"# map_selection_layout = \"inherit\"  # inherit | original | filmstrip\n"
+		"# map_thumbnail_style = \"inherit\"   # inherit | default | original\n\n",
 		display_name, theme_id, description);
 
 	/* [cursor] */
@@ -1629,6 +1739,7 @@ void ui_theme_reload_all_configs(void)
 	ui_theme_overlays_reload();
 	ui_theme_menu_edits_reload();
 	ui_theme_map_cards_reload();
+	ui_theme_menu_layouts_reload();
 	trigger_snapshot_mtime();
 }
 
@@ -2550,6 +2661,7 @@ static void theme_backup_active_files(void)
 	theme_snapshot_backup_file(dir, "05_hud/hud_layout.xml", "hud_layout.xml");
 	theme_snapshot_backup_file(dir, "overlays/overlays.xml", "overlays.xml");
 	theme_snapshot_backup_file(dir, "map_cards.toml", "map_cards.toml");
+	theme_snapshot_backup_file(dir, "theme.toml", "theme.toml");
 }
 
 static void theme_snapshot_active_file(char const *rel_src, char const *backup_name)
@@ -3045,11 +3157,12 @@ int ui_theme_restore_last_backup(char *status_out, unsigned long status_size)
 {
 	char const *id = ui_theme_active_id();
 	char root[1024], dir[1200];
-	static char const *const pairs[4][2] = {
+	static char const *const pairs[5][2] = {
 		{ "menus_overrides.xml", "menus/overrides.xml" },
 		{ "hud_layout.xml", "05_hud/hud_layout.xml" },
 		{ "overlays.xml", "overlays/overlays.xml" },
 		{ "map_cards.toml", "map_cards.toml" },
+		{ "theme.toml", "theme.toml" },
 	};
 	int restored = 0, i;
 
@@ -3063,7 +3176,7 @@ int ui_theme_restore_last_backup(char *status_out, unsigned long status_size)
 	}
 	themes_root_dir(root, sizeof(root), 0);
 	snprintf(dir, sizeof(dir), "%s/%s", root, id);
-	for (i = 0; i < 4; i++)
+	for (i = 0; i < 5; i++)
 	{
 		char src[1200], dst[1200];
 		snprintf(src, sizeof(src), "%s/backup_last_good/%s", dir, pairs[i][0]);
@@ -3340,4 +3453,353 @@ int ui_theme_sync_repair_active(char *status_out, unsigned long status_size)
 			"SYNCED THEME: +%ld ASSETS, %ld REPAIRED", added_assets, repaired_edits);
 	}
 	return 1;
+}
+
+/* ---------- Per-Menu Classic/Modern Layout Overrides ([menu_layouts]) */
+
+static int theme_resolve_inherited_layout(int slot)
+{
+	char cur_id[UI_THEME_ID_MAX];
+	int hop;
+
+	copy_str(cur_id, sizeof(cur_id), ui_theme_active_id());
+	if (!UI_THEME_STRCASECMP(cur_id, "default"))
+		return UI_THEME_LAYOUT_MODE_INHERIT;
+	for (hop = 0; hop < 4 && cur_id[0] && UI_THEME_STRCASECMP(cur_id, "default"); hop++)
+	{
+		long idx = theme_find_by_id(cur_id);
+		if (idx < 0)
+			break;
+		if (slot >= 0 && slot < UI_THEME_LAYOUT_SLOT_COUNT &&
+			s_themes[idx].menu_layouts[slot] != UI_THEME_LAYOUT_MODE_INHERIT)
+			return s_themes[idx].menu_layouts[slot];
+		if (!s_themes[idx].inherits[0] || !UI_THEME_STRCASECMP(s_themes[idx].inherits, cur_id))
+			break;
+		copy_str(cur_id, sizeof(cur_id), s_themes[idx].inherits);
+	}
+	return UI_THEME_LAYOUT_MODE_INHERIT;
+}
+
+static int theme_resolve_inherited_map_strip(void)
+{
+	char cur_id[UI_THEME_ID_MAX];
+	int hop;
+
+	copy_str(cur_id, sizeof(cur_id), ui_theme_active_id());
+	if (!UI_THEME_STRCASECMP(cur_id, "default"))
+		return UI_THEME_MAP_STRIP_INHERIT;
+	for (hop = 0; hop < 4 && cur_id[0] && UI_THEME_STRCASECMP(cur_id, "default"); hop++)
+	{
+		long idx = theme_find_by_id(cur_id);
+		if (idx < 0)
+			break;
+		if (s_themes[idx].map_selection_layout != UI_THEME_MAP_STRIP_INHERIT)
+			return s_themes[idx].map_selection_layout;
+		if (!s_themes[idx].inherits[0] || !UI_THEME_STRCASECMP(s_themes[idx].inherits, cur_id))
+			break;
+		copy_str(cur_id, sizeof(cur_id), s_themes[idx].inherits);
+	}
+	return UI_THEME_MAP_STRIP_INHERIT;
+}
+
+static int theme_resolve_inherited_map_thumb(void)
+{
+	char cur_id[UI_THEME_ID_MAX];
+	int hop;
+
+	copy_str(cur_id, sizeof(cur_id), ui_theme_active_id());
+	if (!UI_THEME_STRCASECMP(cur_id, "default"))
+		return UI_THEME_MAP_THUMB_INHERIT;
+	for (hop = 0; hop < 4 && cur_id[0] && UI_THEME_STRCASECMP(cur_id, "default"); hop++)
+	{
+		long idx = theme_find_by_id(cur_id);
+		if (idx < 0)
+			break;
+		if (s_themes[idx].map_thumbnail_style != UI_THEME_MAP_THUMB_INHERIT)
+			return s_themes[idx].map_thumbnail_style;
+		if (!s_themes[idx].inherits[0] || !UI_THEME_STRCASECMP(s_themes[idx].inherits, cur_id))
+			break;
+		copy_str(cur_id, sizeof(cur_id), s_themes[idx].inherits);
+	}
+	return UI_THEME_MAP_THUMB_INHERIT;
+}
+
+void ui_theme_menu_layouts_reload(void)
+{
+	int s;
+	long idx;
+
+	memset(s_live_menu_layouts, 0, sizeof(s_live_menu_layouts));
+	s_live_map_strip = UI_THEME_MAP_STRIP_INHERIT;
+	s_live_map_thumb = UI_THEME_MAP_THUMB_INHERIT;
+	s_live_layouts_loaded = 1;
+
+	if (!s_initialized)
+		return;
+	if (ui_theme_is_default_active())
+		return;
+	idx = theme_find_by_id(ui_theme_active_id());
+	if (idx <= 0 || idx >= s_theme_count)
+		return;
+	for (s = 0; s < UI_THEME_LAYOUT_SLOT_COUNT; s++)
+		s_live_menu_layouts[s] = s_themes[idx].menu_layouts[s];
+	s_live_map_strip = s_themes[idx].map_selection_layout;
+	s_live_map_thumb = s_themes[idx].map_thumbnail_style;
+}
+
+int ui_theme_menu_layout_get_override(int slot)
+{
+	if (!s_initialized)
+		ui_theme_init();
+	if (!s_live_layouts_loaded)
+		ui_theme_menu_layouts_reload();
+	if (slot < 0 || slot >= UI_THEME_LAYOUT_SLOT_COUNT)
+		return UI_THEME_LAYOUT_MODE_INHERIT;
+	return s_live_menu_layouts[slot];
+}
+
+void ui_theme_menu_layout_set_override(int slot, int mode)
+{
+	if (!s_initialized)
+		ui_theme_init();
+	if (!s_live_layouts_loaded)
+		ui_theme_menu_layouts_reload();
+	if (slot < 0 || slot >= UI_THEME_LAYOUT_SLOT_COUNT)
+		return;
+	if (mode < UI_THEME_LAYOUT_MODE_INHERIT || mode > UI_THEME_LAYOUT_MODE_MODERN)
+		mode = UI_THEME_LAYOUT_MODE_INHERIT;
+	s_live_menu_layouts[slot] = mode;
+}
+
+int ui_theme_menu_uses_modern(int slot)
+{
+	int mode;
+	char const *global_cfg;
+
+	if (!s_initialized)
+		ui_theme_init();
+	if (!s_live_layouts_loaded)
+		ui_theme_menu_layouts_reload();
+	if (slot >= 0 && slot < UI_THEME_LAYOUT_SLOT_COUNT)
+	{
+		mode = s_live_menu_layouts[slot];
+		if (mode == UI_THEME_LAYOUT_MODE_CLASSIC)
+			return 0;
+		if (mode == UI_THEME_LAYOUT_MODE_MODERN)
+			return 1;
+		mode = theme_resolve_inherited_layout(slot);
+		if (mode == UI_THEME_LAYOUT_MODE_CLASSIC)
+			return 0;
+		if (mode == UI_THEME_LAYOUT_MODE_MODERN)
+			return 1;
+	}
+	global_cfg = config_string("display.ui_layout");
+	return (global_cfg && !UI_THEME_STRCASECMP(global_cfg, "modern")) ? 1 : 0;
+}
+
+char const *ui_theme_menu_layout_slot_key(int slot)
+{
+	if (slot < 0 || slot >= UI_THEME_LAYOUT_SLOT_COUNT)
+		return "";
+	return k_menu_layout_keys[slot];
+}
+
+char const *ui_theme_menu_layout_slot_label(int slot)
+{
+	if (slot < 0 || slot >= UI_THEME_LAYOUT_SLOT_COUNT)
+		return "";
+	return k_menu_layout_labels[slot];
+}
+
+int ui_theme_map_strip_get_override(void)
+{
+	if (!s_initialized)
+		ui_theme_init();
+	if (!s_live_layouts_loaded)
+		ui_theme_menu_layouts_reload();
+	return s_live_map_strip;
+}
+
+void ui_theme_map_strip_set_override(int mode)
+{
+	if (!s_initialized)
+		ui_theme_init();
+	if (!s_live_layouts_loaded)
+		ui_theme_menu_layouts_reload();
+	if (mode < UI_THEME_MAP_STRIP_INHERIT || mode > UI_THEME_MAP_STRIP_FILMSTRIP)
+		mode = UI_THEME_MAP_STRIP_INHERIT;
+	s_live_map_strip = mode;
+}
+
+int ui_theme_map_selection_uses_filmstrip(void)
+{
+	int mode;
+	char const *cfg;
+
+	if (!s_initialized)
+		ui_theme_init();
+	if (!s_live_layouts_loaded)
+		ui_theme_menu_layouts_reload();
+	mode = s_live_map_strip;
+	if (mode == UI_THEME_MAP_STRIP_ORIGINAL)
+		return 0;
+	if (mode == UI_THEME_MAP_STRIP_FILMSTRIP)
+		return 1;
+	mode = theme_resolve_inherited_map_strip();
+	if (mode == UI_THEME_MAP_STRIP_ORIGINAL)
+		return 0;
+	if (mode == UI_THEME_MAP_STRIP_FILMSTRIP)
+		return 1;
+	cfg = config_string("display.map_selection_layout");
+	return (cfg && !UI_THEME_STRCASECMP(cfg, "filmstrip")) ? 1 : 0;
+}
+
+int ui_theme_map_thumb_get_override(void)
+{
+	if (!s_initialized)
+		ui_theme_init();
+	if (!s_live_layouts_loaded)
+		ui_theme_menu_layouts_reload();
+	return s_live_map_thumb;
+}
+
+void ui_theme_map_thumb_set_override(int mode)
+{
+	if (!s_initialized)
+		ui_theme_init();
+	if (!s_live_layouts_loaded)
+		ui_theme_menu_layouts_reload();
+	if (mode < UI_THEME_MAP_THUMB_INHERIT || mode > UI_THEME_MAP_THUMB_ORIGINAL)
+		mode = UI_THEME_MAP_THUMB_INHERIT;
+	s_live_map_thumb = mode;
+}
+
+int ui_theme_map_thumbnails_use_original(void)
+{
+	int mode;
+	char const *cfg;
+
+	if (!s_initialized)
+		ui_theme_init();
+	if (!s_live_layouts_loaded)
+		ui_theme_menu_layouts_reload();
+	mode = s_live_map_thumb;
+	if (mode == UI_THEME_MAP_THUMB_DEFAULT)
+		return 0;
+	if (mode == UI_THEME_MAP_THUMB_ORIGINAL)
+		return 1;
+	mode = theme_resolve_inherited_map_thumb();
+	if (mode == UI_THEME_MAP_THUMB_DEFAULT)
+		return 0;
+	if (mode == UI_THEME_MAP_THUMB_ORIGINAL)
+		return 1;
+	cfg = config_string("display.map_thumbnail_style");
+	return (cfg && !UI_THEME_STRCASECMP(cfg, "original")) ? 1 : 0;
+}
+
+int ui_theme_menu_layouts_save_toml(void)
+{
+	char active_id[UI_THEME_ID_MAX];
+	char root[1024], toml_path[1200];
+	unsigned long sz = 0;
+	unsigned char *raw;
+	struct ui_strbuf sec = { NULL, 0, 0 };
+	struct ui_strbuf out = { NULL, 0, 0 };
+	int s, ok = 0;
+	long idx;
+
+	if (!s_initialized)
+		ui_theme_init();
+	if (!ui_theme_ensure_editable_active(active_id, sizeof(active_id)))
+		return 0;
+	theme_snapshot_active_file("theme.toml", "theme.toml");
+	themes_root_dir(root, sizeof(root), 1);
+	snprintf(toml_path, sizeof(toml_path), "%s/%s/theme.toml", root, active_id);
+
+	sb_appendf(&sec, "[menu_layouts]\n");
+	for (s = 0; s < UI_THEME_LAYOUT_SLOT_COUNT; s++)
+		sb_appendf(&sec, "%s = \"%s\"\n", k_menu_layout_keys[s], layout_mode_to_str(s_live_menu_layouts[s]));
+	sb_appendf(&sec, "map_selection_layout = \"%s\"\n", map_strip_to_str(s_live_map_strip));
+	sb_appendf(&sec, "map_thumbnail_style = \"%s\"\n", map_thumb_to_str(s_live_map_thumb));
+
+	raw = read_disk_file(toml_path, &sz);
+	if (raw)
+	{
+		char *tstr = (char *)malloc((size_t)sz + 1);
+		if (tstr)
+		{
+			char *msec;
+
+			memcpy(tstr, raw, (size_t)sz);
+			tstr[sz] = '\0';
+			msec = find_toml_section_header(tstr, "[menu_layouts]");
+			if (msec)
+			{
+				size_t prefix_len = (size_t)(msec - tstr);
+				char *p = strchr(msec, '\n');
+				char *next_sec = NULL;
+
+				while (p)
+				{
+					char *ls = p + 1;
+					char *ws = ls;
+					while (*ws == ' ' || *ws == '\t')
+						ws++;
+					if (*ws == '[')
+					{
+						next_sec = ls;
+						break;
+					}
+					p = strchr(ls, '\n');
+				}
+				if (prefix_len > 0)
+					sb_append_raw(&out, tstr, prefix_len);
+				sb_append_raw(&out, sec.data, sec.len);
+				if (next_sec)
+				{
+					sb_appendf(&out, "\n");
+					sb_append_raw(&out, next_sec, strlen(next_sec));
+				}
+			}
+			else
+			{
+				sb_append_raw(&out, tstr, (size_t)sz);
+				if (sz > 0 && tstr[sz - 1] != '\n')
+					sb_appendf(&out, "\n");
+				sb_appendf(&out, "\n");
+				sb_append_raw(&out, sec.data, sec.len);
+			}
+			if (out.data)
+				ok = write_text_file(toml_path, out.data);
+			free(tstr);
+		}
+		free(raw);
+	}
+	else
+	{
+		sb_appendf(&out,
+			"name = \"%s\"\n"
+			"id = \"%s\"\n"
+			"author = \"Player\"\n"
+			"version = \"1.0\"\n"
+			"inherits = \"default\"\n"
+			"description = \"Customized UI & HUD layout\"\n\n",
+			active_id, active_id);
+		sb_append_raw(&out, sec.data, sec.len);
+		if (out.data)
+			ok = write_text_file(toml_path, out.data);
+	}
+	free(sec.data);
+	free(out.data);
+
+	ui_theme_scan();
+	idx = theme_find_by_id(active_id);
+	if (idx > 0 && idx < s_theme_count)
+	{
+		for (s = 0; s < UI_THEME_LAYOUT_SLOT_COUNT; s++)
+			s_themes[idx].menu_layouts[s] = s_live_menu_layouts[s];
+		s_themes[idx].map_selection_layout = s_live_map_strip;
+		s_themes[idx].map_thumbnail_style = s_live_map_thumb;
+	}
+	return ok;
 }

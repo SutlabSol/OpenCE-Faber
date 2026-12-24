@@ -87,6 +87,9 @@ enum
 	the Vulkan renderer's debugging rows, which its host reads) */
 	_platform_ps5 = 64,
 #endif
+	/* (desktop Linux / Linux guest: MENDICANT AI's training bridge and logs,
+	compiled out on Windows, Android, and web) */
+	_platform_linux = 128,
 };
 
 /* the Vulkan renderer's debugging rows: Android's, and the PS5's */
@@ -183,6 +186,12 @@ static const struct config_setting config_settings[] =
 	{ "display.max_fps", _config_integer, "0", "HALO_MAX_FPS", _environment_value, _platform_all,
 		"With vsync off, the most frames a second: 0 for twice the display's\n"
 		"refresh rate, -1 for no limit (which can hang some Intel graphics)." },
+#if !defined(HALO_ANDROID) && !defined(HALO_WEB)
+	{ "display.nvidia_threading", _config_string, "\"on\"", "HALO_NVIDIA_THREADING", _environment_value,
+		_platform_desktop,
+		"NVIDIA OpenGL threaded optimisation after a restart. \"on\" requests threading\n"
+		"for FaberCE only. \"auto\" keeps the driver's settings." },
+#endif
 	{ "display.frames_in_flight", _config_integer, "3", "HALO_FRAMES_IN_FLIGHT", _environment_value,
 		_platform_desktop,
 		"The most frames the GPU has queued (1 to 8): a frame waits for the GPU\n"
@@ -338,6 +347,19 @@ static const struct config_setting config_settings[] =
 	{ "display.ui_theme_hud_force", _config_boolean, "false", "HALO_UI_THEME_HUD_FORCE", _environment_value, _platform_all,
 		"When true, loose HUD PNG overrides from the active theme also replace\n"
 		"non-stock or custom map HUD bitmaps (instead of matching stock CRCs only)." },
+	{ "display.ui_layout", _config_string, "\"classic\"", "HALO_UI_LAYOUT", _environment_value, _platform_all,
+		"Menu layout style: \"classic\" (FaberCE / Halo PC) or \"modern\" (OpenCE\n"
+		"redesigned server browser, lobby, map vote, map/gametype selector, and\n"
+		"categorized video settings). Custom UI themes can override each menu\n"
+		"individually via [menu_layouts] in theme.toml." },
+	{ "display.map_selection_layout", _config_string, "\"original\"", "HALO_MAP_SELECTION_LAYOUT", _environment_value,
+		_platform_all,
+		"Map & gametype list layout when Modern UI is active: \"original\" (10\n"
+		"rows) or \"filmstrip\" (5 compact thumbnail cards)." },
+	{ "display.map_thumbnail_style", _config_string, "\"default\"", "HALO_MAP_THUMBNAIL_STYLE", _environment_value,
+		_platform_all,
+		"Map card preview frame style in Modern UI: \"default\" (borderless card)\n"
+		"or \"original\" (classic framed inset)." },
 	{ "display.nameplate_enabled", _config_boolean, "true", "HALO_NAMEPLATE_ENABLED", _environment_value, _platform_all,
 		"Show the active player's nameplate card in the main menu." },
 	{ "display.custom_visors", _config_boolean, "true", "HALO_COSMETICS_VISORS", _environment_value, _platform_all,
@@ -1090,6 +1112,157 @@ static const struct config_setting config_settings[] =
 		"In Standard Multiplayer: true replaces one bot at a time as human players\n"
 		"join when the server is full; false keeps bots in their slots so the\n"
 		"server reads as full once humans + bots reach the player limit." },
+	{ "ai.mendicant.enabled", _config_boolean, "false", "HALO_AI_MENDICANT", _environment_value, _platform_all,
+		"MENDICANT AI: Marines and Covenant fight as units, an Elite or a\n"
+		"sergeant leading each through drills (bounding, flanking, suppressing,\n"
+		"falling back), and each soldier picks its own way of fighting. Runs on\n"
+		"the host in Campaign, Co-op, Firefight, and AI-enabled Forge/MP games.\n"
+		"false: the stock AI." },
+	{ "ai.mendicant.models", _config_boolean, "true", "HALO_AI_MENDICANT_MODELS", _environment_value, _platform_all,
+		"Let the trained models (ai.mendicant.weights) choose the drills and each\n"
+		"soldier's way of fighting; false, or no weights found: the scripted drill." },
+	{ "ai.mendicant.weights", _config_string, "\"mendicant/models.aibw\"", "HALO_AI_MENDICANT_WEIGHTS", _environment_value, _platform_all,
+		"The models' file, looked up in the mods folder's mods as a tag file is\n"
+		"(mods/<mod>/tags/mendicant/models.aibw)." },
+	{ "ai.mendicant.variety", _config_real, "1.0", "HALO_AI_MENDICANT_VARIETY", _environment_value, _platform_all,
+		"How freely the models choose among the drills they rate well: 0 always\n"
+		"the best, 1 as trained, more for more variety." },
+	{ "ai.mendicant.seed", _config_integer, "0", "HALO_AI_MENDICANT_SEED", _environment_value, _platform_all,
+		"The AI's random seed (the models' sampling, the soldiers' characters\n"
+		"and the drills); 0: a new one each map and each launch." },
+	{ "ai.mendicant.individuals", _config_boolean, "true", "HALO_AI_MENDICANT_INDIVIDUALS", _environment_value, _platform_all,
+		"Soldiers not in a unit's drill choose their own way of fighting (the\n"
+		"per-soldier models)." },
+	{ "ai.mendicant.discipline", _config_boolean, "true", "HALO_AI_MENDICANT_DISCIPLINE", _environment_value, _platform_all,
+		"Commanded soldiers hold their nerve: fewer panics, berserk charges and\n"
+		"lone pursuits." },
+	{ "ai.mendicant.targeting", _config_boolean, "true", "HALO_AI_MENDICANT_TARGETING", _environment_value, _platform_all,
+		"Soldiers choose targets by threat: what is hurting them, Elites first." },
+	{ "ai.mendicant.aim", _config_real, "1.0", "HALO_AI_MENDICANT_AIM", _environment_value, _platform_all,
+		"The AI's aim, against the stock game's 1.0." },
+	{ "ai.mendicant.aim_difficulty", _config_boolean, "true", "HALO_AI_MENDICANT_AIM_DIFFICULTY", _environment_value, _platform_all,
+		"Scale ai.mendicant.aim by the difficulty." },
+	{ "ai.mendicant.aim_moving", _config_boolean, "true", "HALO_AI_MENDICANT_AIM_MOVING", _environment_value, _platform_all,
+		"Aim worse at a target that is moving fast." },
+	{ "ai.mendicant.marine_fire", _config_real, "1.8", "HALO_AI_MENDICANT_MARINE_FIRE", _environment_value, _platform_all,
+		"The Marines' rate of fire, against the stock game's 1.0 (0.1 or more)." },
+	{ "ai.mendicant.command_radius", _config_real, "35.0", "HALO_AI_MENDICANT_COMMAND_RADIUS", _environment_value, _platform_all,
+		"How far (world units) from its leader a soldier is still in its unit." },
+	{ "ai.mendicant.status", _config_boolean, "false", "HALO_AI_MENDICANT_STATUS", _environment_value, _platform_all,
+		"Log a line a minute of a map, and at its end, to the log (the standard\n"
+		"error; halo.log on Linux and in a Windows release build): the ticks\n"
+		"the AI ran, the units it led, the models' decisions and the orders\n"
+		"given (tests)." },
+	{ "ai.mendicant.character", _config_boolean, "true", "HALO_AI_MENDICANT_CHARACTER", _environment_value, _platform_all,
+		"Each Covenant soldier and Marine has a character of his own (courage,\n"
+		"aggression, skill, discipline...), drawn for each fight, and some have a\n"
+		"quirk (a coward, a veteran, a duelist). Hunters and the Flood unchanged.\n"
+		"Off in training unless set for the run." },
+	{ "ai.mendicant.personality", _config_real, "1.0", "HALO_AI_MENDICANT_PERSONALITY", _environment_value, _platform_all,
+		"How far soldiers' characters differ from their kind's average: 0 all\n"
+		"alike, 1 as designed, up to 2. The averages stay where they are." },
+	{ "ai.mendicant.quirks", _config_string, "\"normal\"", "HALO_AI_MENDICANT_QUIRKS", _environment_value, _platform_all,
+		"How often and how strongly soldiers have a quirk, and show it once in a\n"
+		"fight: \"off\", \"subtle\", \"normal\" or \"loud\"." },
+	{ "ai.mendicant.fire_personality", _config_boolean, "true", "HALO_AI_MENDICANT_FIRE_PERSONALITY", _environment_value, _platform_all,
+		"With the soldier character on, each soldier aims and fires in his own\n"
+		"way: accuracy, the wait before his first shot (under orders too), burst\n"
+		"length and rhythm, a pause before a new target, a flinch when hit. Each\n"
+		"kind's averages stay. Hunters and the Flood unchanged." },
+	{ "ai.mendicant.lost_target_search", _config_boolean, "true", "HALO_AI_MENDICANT_LOST_TARGET_SEARCH", _environment_value, _platform_all,
+		"With the soldier character on: six seconds after losing sight of its\n"
+		"enemy, an Elite calls the search, Grunts go to where it was last seen,\n"
+		"Jackals and steady Marines hold their aim on it." },
+	{ "ai.mendicant.friend_vehicles", _config_boolean, "true", "HALO_AI_MENDICANT_FRIEND_VEHICLES", _environment_value, _platform_all,
+		"With the soldier character on: soldiers hold fire when a friendly\n"
+		"vehicle with anyone aboard (the Chief's Warthog) is in the line." },
+	{ "ai.mendicant.grenade_reactions", _config_boolean, "true", "HALO_AI_MENDICANT_GRENADE_REACTIONS", _environment_value, _platform_all,
+		"With the soldier character on: each soldier notices a live grenade and\n"
+		"reacts in his own time and way (a dive, a run clear, a step back, a\n"
+		"frightened freeze), and each goes his own way out, so a squad scatters\n"
+		"instead of diving to one side. A Marine with a plasma grenade stuck to\n"
+		"him often runs away from his friends. Hunters and the Flood unchanged." },
+	{ "ai.mendicant.convoy", _config_boolean, "true", "HALO_AI_MENDICANT_CONVOY", _environment_value, _platform_all,
+		"With the soldier character on: when the Chief drives off in a full\n"
+		"vehicle, the Marines left over take the other vehicles nearby and\n"
+		"follow him, each to his own seat in his own time (the best driver at\n"
+		"the wheel, the last seat he had when it is free), never parking in\n"
+		"front of his gun, and get out one by one when he does; a gunner stays\n"
+		"on the gun while an enemy is near. With no seat left, they stay put." },
+	{ "ai.mendicant.spacing", _config_boolean, "true", "HALO_AI_MENDICANT_SPACING", _environment_value, _platform_all,
+		"With the soldier character on: each soldier keeps his own distance\n"
+		"from his friends and from where they are going (Grunts in a herd,\n"
+		"Marines and Elites spread out), Marines and Grunts often in pairs,\n"
+		"Jackals in a shield line, and the squad spreads wider while a grenade,\n"
+		"a grenadier, a heavy weapon or a vehicle threatens it, regrouping\n"
+		"after. Hunters and the Flood unchanged." },
+	{ "ai.mendicant.lane_clearing", _config_boolean, "true", "HALO_AI_MENDICANT_LANE_CLEARING", _environment_value, _platform_all,
+		"With the soldier character on: soldiers who see or hear a vehicle\n"
+		"coming get out of its way early, each in his own time and way:\n"
+		"Marines step off the road (well clear of the Chief's own Warthog),\n"
+		"Elites a beat ahead of their Grunts or standing to shoot the driver,\n"
+		"Grunts late and scattering (some freeze, then bolt), Jackals one short\n"
+		"step with the shield up. The slow still dive at the last second, and\n"
+		"they learn after a pass. Hunters and the Flood unchanged." },
+	{ "ai.mendicant.bridge", _config_string, "\"\"", "HALO_AI_MENDICANT_BRIDGE", _environment_value, _platform_linux,
+		"A file the models are asked through instead (a trainer or brain.py maps\n"
+		"it); empty: the models in the game." },
+	{ "ai.mendicant.training", _config_boolean, "false", "HALO_AI_MENDICANT_TRAINING", _environment_value, _platform_linux,
+		"Run training episodes for the trainer on ai.mendicant.bridge." },
+	{ "ai.mendicant.training_skip", _config_integer, "7", "HALO_AI_MENDICANT_TRAINING_SKIP", _environment_value, _platform_linux,
+		"In training, what is skipped: the sum of 1 the picture, 2 the sound, 4 the mixer." },
+	{ "ai.mendicant.sample_log", _config_string, "\"\"", "HALO_AI_MENDICANT_SAMPLE_LOG", _environment_value, _platform_linux,
+		"A file to log every actor's decisions in (CSV); empty: none." },
+	{ "ai.mendicant.drill_log", _config_string, "\"\"", "HALO_AI_MENDICANT_DRILL_LOG", _environment_value, _platform_linux,
+		"A file to log the units' drills in; empty: none." },
+	{ "ai.mendicant.player_log", _config_string, "\"\"", "HALO_AI_MENDICANT_PLAYER_LOG", _environment_value, _platform_linux,
+		"A file to log the player's fighting in (CSV); empty: none." },
+	{ "ai.mendicant.move_test_log", _config_string, "\"\"", "HALO_AI_MENDICANT_MOVE_TEST_LOG", _environment_value, _platform_linux,
+		"A file to log a free-movement test in; empty: no test." },
+	{ "ai.mendicant.vehicle_test", _config_boolean, "false", "HALO_AI_MENDICANT_VEHICLE_TEST", _environment_value, _platform_linux,
+		"Test boarding: soldiers try the nearest vehicle." },
+	{ "ai.mendicant.grenade_test", _config_real, "0.0", "HALO_AI_MENDICANT_GRENADE_TEST", _environment_value, _platform_linux,
+		"Training: drop a live grenade among soldiers every this many seconds\n"
+		"of each fight (every third a plasma grenade stuck to a Marine or a\n"
+		"Grunt), for the grenade reactions' measures; 0: none." },
+	{ "ai.mendicant.convoy_test_log", _config_string, "\"\"", "HALO_AI_MENDICANT_CONVOY_TEST_LOG", _environment_value, _platform_linux,
+		"Training: once the player has control, set up a convoy scene by the\n"
+		"Chief (six Marines, two spare Warthogs), drive him out and back, and\n"
+		"log the convoy's measures in this file; empty: no test." },
+	{ "ai.mendicant.lane_test_log", _config_string, "\"\"", "HALO_AI_MENDICANT_LANE_TEST_LOG", _environment_value, _platform_linux,
+		"Training: once the player has control, put the Chief at the wheel of a\n"
+		"Warthog, drive him at 15 world units a second through a line of each\n"
+		"species twice, and log the lane clearing's measures in this file;\n"
+		"empty: no test." },
+	{ "ai.mendicant.aim_debug", _config_boolean, "false", "HALO_AI_MENDICANT_AIM_DEBUG", _environment_value, _platform_linux,
+		"Log the aim each actor is given." },
+	{ "ai.mendicant.character_log", _config_string, "\"\"", "HALO_AI_MENDICANT_CHARACTER_LOG", _environment_value, _platform_linux,
+		"A file to log each soldier's drawn character and each fight's mood in\n"
+		"(CSV); empty: none." },
+	{ "ai.mendicant.fire_log", _config_string, "\"\"", "HALO_AI_MENDICANT_FIRE_LOG", _environment_value, _platform_linux,
+		"A file to log the firing personality's bursts, pauses, reactions,\n"
+		"hesitations, flinches and searches in (CSV); empty: none." },
+	{ "ai.recast.enabled", _config_boolean, "false", "HALO_AI_RECAST", _environment_value, _platform_all,
+		"Build a unified Recast/Detour tiled NavMesh across both the static\n"
+		"Structure BSP and placed Forge scenery/machines on the host." },
+	{ "ai.recast.vehicle_mesh", _config_boolean, "true", "HALO_AI_RECAST_VEHICLE_MESH", _environment_value, _platform_all,
+		"Also bake a wider vehicle NavMesh so Warthogs and Ghosts stay clear\n"
+		"of narrow infantry doorways." },
+	{ "ai.recast.cache", _config_boolean, "true", "HALO_AI_RECAST_CACHE", _environment_value, _platform_all,
+		"Cache baked Recast NavMesh tiles under Faber_data/navcache/ keyed by\n"
+		"map, BSP index, and Forge scenery layout." },
+	{ "ai.recast.debug_draw", _config_boolean, "false", "HALO_AI_RECAST_DEBUG_DRAW", _environment_value, _platform_all,
+		"Draw the Recast/Detour NavMesh overlay (Cyan: static BSP, Gold: Forge\n"
+		"scenery, Magenta: off-mesh links)." },
+	{ "ai.recast.smart_follow", _config_boolean, "true", "HALO_AI_RECAST_SMART_FOLLOW", _environment_value, _platform_all,
+		"Allow friendly squads to run/sprint to keep up with moving players,\n"
+		"scaling catch-up assist smoothly with distance when out of combat." },
+	{ "ai.recast.cliff_guard", _config_boolean, "true", "HALO_AI_RECAST_CLIFF_GUARD", _environment_value, _platform_all,
+		"Clamp AI steps and dodges against cliffs, unrailed Forge bridges, and\n"
+		"map drops, with automatic stuck detection and side-step/reverse recovery." },
+	{ "ai.recast.offmesh_links", _config_boolean, "true", "HALO_AI_RECAST_OFFMESH_LINKS", _environment_value, _platform_all,
+		"Generate one-way ledge drop-down links and paired teleporter links on the\n"
+		"Recast NavMesh so AI can drop off balconies and follow through teleporters." },
 	{ "display.viewmodel_shield", _config_boolean, "false", "HALO_VIEWMODEL_SHIELD", _environment_value, _platform_all,
 		"The energy shield's flare on the first-person arms too, as on the body\n"
 		"(the stock game draws it on the body only)." },
@@ -1112,7 +1285,8 @@ static const struct config_setting config_settings[] =
 		"Detailed sun shadows extend to 4, 8, 12, 16 or 20 world units. Applies on the next map load." },
 	{ "display.modern_shadows", _config_string, "\"off\"", "HALO_MODERN_SHADOWS", _environment_value, _platform_desktop,
 		"Rendered shadows for up to eight enabled dynamic lights: \"off\",\n"
-		"\"hard\" or \"soft\". Changes apply on the next map load. Desktop only." },
+		"\"hard\" or \"soft\". AMD GPUs temporarily use Hard for Soft.\n"
+		"Changes apply on the next map load. Desktop only." },
 	{ "display.plasma_occlusion", _config_boolean, "false", "HALO_PLASMA_OCCLUSION", _environment_value, _platform_desktop,
 		"Collision-filtered projectile, Covenant emitter and Shield Glow visibility.\n"
 		"Off preserves unoccluded plasma lighting. At most eight occluded lights." },
@@ -1299,9 +1473,9 @@ static const struct config_setting config_settings[] =
 		"game of this machine's and shows none." },
 	{ "network.advertise_version", _config_integer, "0", "HALO_NET_ADVERTISE_VERSION", _environment_value,
 		_platform_all,
-		"Advertise this build's network version (0), or choose 43 or 44 for\n"
-		"older browsers that require a matching version. Version 45 players\n"
-		"can join either. MCC maps require at least 44." },
+		"Network version shown in the browser (0 advertises 44, or choose\n"
+		"43 to 46). MCC maps require at least 44 and enemy vehicle entry\n"
+		"at least 45. Newer clients negotiate lobby features on joining." },
 	{ "network.host_public", _config_boolean, "true", "HALO_NET_HOST_PUBLIC", _environment_value, _platform_all,
 		"Whether a new game of Create Game > Internet starts as PUBLIC (listed\n"
 		"in everyone's server browser: anyone can see and join it) or, false,\n"
@@ -1508,10 +1682,11 @@ static const struct config_setting config_settings[] =
 		"that asks, to let you in from a VPN), \"always\" or \"never\"." },
 	{ "network.browser_source", _config_string, "\"all\"", "HALO_NET_BROWSER_SOURCE", _environment_value,
 		_platform_all,
-		"The server browser's games: \"all\" (ALL GAMES: the dedicated\n"
-		"servers and the games players host), \"dedicated\" (the\n"
-		"master servers' dedicated servers) or \"players\" (P2P GAMES: games\n"
-		"players host). Its top-left tab changes it." },
+		"The server browser's category: \"all\", \"favourites\", \"bots\", \"humans\",\n"
+		"\"dedicated\", \"players\" (P2P games) or \"coop\"." },
+	{ "network.browser_favourites", _config_string, "\"\"", "HALO_NET_BROWSER_FAVOURITES", _environment_value,
+		_platform_all,
+		"Favourite servers, saved by the browser as space-separated server ids." },
 	{ "network.browser_show_empty", _config_boolean, "true", "HALO_NET_BROWSER_SHOW_EMPTY", _environment_value,
 		_platform_all,
 		"The server browser lists games with no player (its Filters screen)." },
@@ -1529,7 +1704,8 @@ static const struct config_setting config_settings[] =
 		_platform_all,
 		"The server browser's order: \"players\" (the most players first),\n"
 		"\"dedicated\" (dedicated servers first, then by players), \"name\", \"map\",\n"
-		"\"type\" or \"locked\" (a password's first); \"-\" before one reverses it\n"
+		"\"type\", \"bots\", \"ping\" or \"locked\" (password first).\n"
+		"Prefix the name with \"-\" to reverse the order\n"
 		"(\"-players\"). A column title sorts by it, and again the other way." },
 	{ "network.stun_servers", _config_string, "\"stun.l.google.com:19302,stun.cloudflare.com:3478\"",
 		"HALO_NET_STUN", _environment_value, _platform_all,
@@ -1869,13 +2045,21 @@ static const struct config_setting config_settings[] =
 		"True: on a dedicated server, turns the gametype's riding override\n"
 		"off, so multiplayer uses network.vehicle_riding. A map's own choice\n"
 		"still wins. Changes count from the next map." },
+	{ "server.enemy_vehicle_entry", _config_boolean, "false", "HALO_SERVER_ENEMY_VEHICLE_ENTRY",
+		_environment_value, _platform_server,
+		"Allow players to enter empty seats in vehicles occupied by opponents\n"
+		"when server.enemy_vehicle_entry_override_gametype is true." },
+	{ "server.enemy_vehicle_entry_override_gametype", _config_boolean, "false",
+		"HALO_SERVER_ENEMY_VEHICLE_ENTRY_OVERRIDE_GAMETYPE", _environment_value, _platform_server,
+		"Use server.enemy_vehicle_entry in place of the gametype's ENEMY\n"
+		"VEHICLE ENTRY rule in multiplayer. Changes count from the next map." },
 	{ "server.map_vote", _config_boolean, "false", "HALO_SERVER_MAP_VOTE", _environment_value, _platform_server,
 		"As the lobby opens after a game, the players vote for the next among\n"
-		"server.map_vote_choices entries of the rotation picked at random (not\n"
-		"the one just played); the rotation goes on after the winner." },
+		"server.map_vote_choices distinct entries of the rotation picked at\n"
+		"random. Skip the last game when enough other entries are available." },
 	{ "server.map_vote_choices", _config_integer, "4", "HALO_SERVER_MAP_VOTE_CHOICES", _environment_value,
 		_platform_server,
-		"The entries a map vote offers (2 to 8)." },
+		"The entries a map vote offers (2 to 6)." },
 	{ "server.map_vote_seconds", _config_integer, "20", "HALO_SERVER_MAP_VOTE_SECONDS", _environment_value,
 		_platform_server,
 		"How long a map vote runs (5 to 120 seconds); it ends sooner once every\n"
@@ -2444,9 +2628,9 @@ static const struct config_setting config_settings[] =
 #elif defined(HALO_PS5)
 #define CONFIG_BUILD_PLATFORM (_platform_desktop | _platform_guest | _platform_ps5)
 #elif defined(HALO_GUEST)
-#define CONFIG_BUILD_PLATFORM (_platform_desktop | _platform_guest)
+#define CONFIG_BUILD_PLATFORM (_platform_desktop | _platform_guest | _platform_linux)
 #else
-#define CONFIG_BUILD_PLATFORM _platform_desktop
+#define CONFIG_BUILD_PLATFORM (_platform_desktop | _platform_linux)
 #endif
 
 /* a dedicated server (server.enabled, --server, HALO_SERVER: decided as the
@@ -3291,6 +3475,9 @@ static const struct
 {
 	{ "display.mode", { "", "fullscreen", "borderless", "windowed", NULL }, "display.fullscreen's" },
 	{ "display.resolution_scaling", { "native", "original", NULL }, NULL },
+#if !defined(HALO_ANDROID) && !defined(HALO_WEB)
+	{ "display.nvidia_threading", { "auto", "on", NULL }, "the driver default" },
+#endif
 	{ "display.anti_aliasing", { "off", "fxaa", "smaa", "ssaa2x", "msaa2x", "msaa4x", "msaa8x", NULL }, NULL },
 	{ "display.hud_button_style", { "classic", "gems", "menu_gems", "dark_gems", "xbox_modern",
 		"ps_classic", "ps_gems", "ps_dark_gems", "ps_modern", "switch_classic", "switch_gems", "switch_modern", "keyboard", NULL }, NULL },
@@ -3299,6 +3486,9 @@ static const struct
 	{ "display.hud_button_style_ps", { "ps_classic", "ps_gems", "ps_dark_gems", "ps_modern", NULL }, NULL },
 	{ "display.hud_button_style_switch", { "switch_classic", "switch_gems", "switch_modern", NULL }, NULL },
 	{ "display.menus", { "pc", "xbox", NULL }, NULL },
+	{ "display.ui_layout", { "classic", "modern", NULL }, NULL },
+	{ "display.map_selection_layout", { "original", "filmstrip", NULL }, NULL },
+	{ "display.map_thumbnail_style", { "default", "original", NULL }, NULL },
 	{ "display.nameplate_corner", { "top_right", "top_left", "bottom_left", "bottom_right", NULL }, NULL },
 	{ "display.startup_screen", { "launchpad", "xbox", "faberce", "opence", "spv3", NULL }, NULL },
 	{ "display.player_names", { "all", "allies", "enemies", "none", NULL }, NULL },

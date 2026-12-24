@@ -196,6 +196,7 @@ symbols in this file:
 #include "structures/structure_bsp_definitions.h"
 #include "units/units.h"
 #include "structure_culling.h" /* port: port/linux/game/structure_culling.c */
+#include "recast_halo.h" /* port: port/linux/game/recast_halo.c */
 #include "rasterizer/rasterizer.h" /* port: rasterizer_lights_reset_for_new_structure_bsp */
 #include "opensauce_bsp_sets.h"
 
@@ -1339,6 +1340,7 @@ boolean scenario_switch_structure_bsp(
 			global_structure_bsp_index = structure_bsp_index;
 			/* port: cache buckets while the newly current bsp's tags are loaded */
 			structure_culling_structure_bsp_loaded();
+			recast_halo_structure_bsp_loaded(); /* port: port/linux/game/recast_halo.c */
 			/* port: its lens flare markers seen anew (rasterizer_lights.c) */
 			rasterizer_lights_reset_for_new_structure_bsp();
 			opensauce_bsp_sets_apply_bsp(structure_bsp_index);
@@ -1406,6 +1408,7 @@ boolean scenario_rebind_structure_bsp_zero(
 		scenario_globals->structure_bsp_index = 0;
 	global_structure_bsp_index = 0;
 	structure_culling_structure_bsp_loaded();
+	recast_halo_structure_bsp_loaded(); /* port: port/linux/game/recast_halo.c */
 	rasterizer_lights_reset_for_new_structure_bsp();
 	return TRUE;
 }

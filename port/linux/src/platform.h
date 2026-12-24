@@ -315,6 +315,7 @@ int platform_ui_pointer_left_down(void);
 #define PLATFORM_UI_ED_KEY_TAB    (1u << 15)
 #define PLATFORM_UI_ED_KEY_Z      (1u << 16)
 #define PLATFORM_UI_ED_KEY_ALT_F1 (1u << 17)
+#define PLATFORM_UI_ED_KEY_SHIFT_TAB (1u << 18)
 unsigned int platform_ui_editor_poll_keys(unsigned int *pressed_out);
 unsigned int platform_guide_poll_keys(unsigned int *pressed_out);
 

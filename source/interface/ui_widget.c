@@ -632,6 +632,7 @@ struct widget_instance;
 #include "keyboard_glyphs.h" /* port: port/linux/game/keyboard_glyphs.c; HUD prompts only */
 #include "menu_button_glyphs.h" /* port: port/linux/game/menu_button_glyphs.c */
 #include "menu_switch.h" /* port: port/linux/game/menu_switch.c */
+#include "menu_map_selection.h" /* port: port/linux/game/menu_map_selection.c */
 #include "errors.h"
 #include "bitmaps/bitmap_group.h"
 #include "bitmaps/bitmaps.h"
@@ -675,6 +676,7 @@ struct widget_instance;
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
 #include "game/game_engine_firefight.h" /* port: firefight */
 #include "touch_postgame.h" /* port: port/linux/game/touch_postgame.c */
+#include "network_chat.h" /* port: port/linux/game/network_chat.c */
 #include "rasterizer/rasterizer.h"
 #include "saved games/player_profile.h"
 #include "saved games/playlist_profile.h"
@@ -1728,13 +1730,15 @@ static __inline real compute_offset_coordinate(
 		1.0);
 }
 
-void draw_bitmap_in_rect(
+/* port: the PC lobby panels use nine sections of one bitmap. The game's
+ordinary bitmap rectangles specify only the size, always from (0,0). */
+static void draw_bitmap_rectangle(
 	struct bitmap_data *bitmap,
 	rectangle2d *rect,
 	rectangle2d *bitmap_rect,
 	rectangle2d *clip_rect,
 	pixel32 argb,
-	struct rasterizer_dynamic_screen_geometry_parameters *multitexture_params,
+	boolean use_source_origin,
 	boolean no_plasma)
 {
 	if (bitmap && rect)
@@ -1822,6 +1826,12 @@ void draw_bitmap_in_rect(
 				(vertex_index % 3) ? texture_width : 0.0f;
 			vertices[vertex_index].texture_coordinates.y =
 				(vertex_index > 1) ? texture_height : 0.0f;
+			/* port: keep the border widths and corner radii when a panel resizes */
+			if (use_source_origin)
+			{
+				vertices[vertex_index].texture_coordinates.x += bitmap_rect->x0 / bitmap_width;
+				vertices[vertex_index].texture_coordinates.y += bitmap_rect->y0 / bitmap_height;
+			}
 			vertices[vertex_index].position = points[vertex_index];
 		}
 
@@ -1904,6 +1914,34 @@ void draw_bitmap_in_rect(
 	}
 
 	return;
+}
+
+/* port: keep the original drawing contract for the game's callers */
+void draw_bitmap_in_rect(
+	struct bitmap_data *bitmap,
+	rectangle2d *rect,
+	rectangle2d *bitmap_rect,
+	rectangle2d *clip_rect,
+	pixel32 argb,
+	struct rasterizer_dynamic_screen_geometry_parameters *multitexture_params,
+	boolean no_plasma)
+{
+	(void)multitexture_params;
+	draw_bitmap_rectangle(bitmap, rect, bitmap_rect, clip_rect, argb, FALSE, no_plasma);
+}
+
+/* port: a section of the lobby's plasma panel */
+void ui_widget_port_draw_panel_section(
+	struct bitmap_data *bitmap,
+	rectangle2d *bounds,
+	rectangle2d *source)
+{
+	real_argb_color saved = ui_plasma_effect_color;
+
+	/* (the same nifty effect as the original description widget) */
+	set_ui_plasma_effect_color(0.0f, 0.05f, 0.05f, 0.05f);
+	draw_bitmap_rectangle(bitmap, bounds, source, NULL, 0xFFFFFFFFUL, TRUE, FALSE);
+	ui_plasma_effect_color = saved;
 }
 
 void ui_widgets_set_fade_value(
@@ -2091,6 +2129,29 @@ long ui_widget_text_box_string_count(
 	return str_list ? str_list->strings.count : 0;
 }
 
+/* port: Modern lobby/map-vote reserve the right edge for their panels;
+Classic FaberCE lobby keeps chat across the full bottom-left area (0) */
+short ui_widget_lobby_chat_right(void)
+{
+	struct widget_instance *screen;
+	char const *tag_name;
+
+	if (!widget_globals.initialized || widget_globals.initialization_thread)
+		return 0;
+	screen = widget_globals.active_widgets[0];
+	if (!screen || !screen->name || !pc_menu_tag(screen->definition_tag_index))
+		return 0;
+	tag_name = tag_get_name(screen->definition_tag_index);
+	if (!tag_name || !strstr(tag_name, "\\modern\\"))
+		return 0;
+	if (!strcmp(screen->name, "lobby_screen"))
+		/* port: clear the client's three buttons or the host's two columns */
+		return global_network_game_server_get() ? 349 : 231;
+	if (!strcmp(screen->name, "map_vote_screen"))
+		return 472;
+	return 0;
+}
+
 void ui_widget_load_progress_widget(
 	void)
 {
@@ -2105,6 +2166,18 @@ boolean filesystem_check_thread_is_active(
 	void)
 {
 	return widget_globals.initialization_thread != NULL;
+}
+
+/* port: debug.menu_open can edit a profile and enumerate gametypes before
+the first frame. Let the startup scan finish first. process_ui_widgets
+still disposes the thread and reports any filesystem error. */
+boolean ui_widget_port_wait_for_profiles(
+	void)
+{
+	while (widget_globals.initialization_thread && !thread_has_exited(widget_globals.initialization_thread))
+		Sleep(1);
+
+	return widget_globals.filesystem_check_result == 0;
 }
 
 void display_error_when_main_menu_loaded(
@@ -2383,6 +2456,9 @@ static void dispose_widget_stack(
 static struct widget_instance *column_remembered_list = NULL;
 static struct widget_instance *column_remembered_row = NULL;
 
+/* port: preserve live UI editor undo history when toggling layouts in-place */
+static boolean s_layout_reopen_in_progress = FALSE;
+
 void ui_widget_delete(
 	struct widget_instance *widget)
 {
@@ -2501,7 +2577,12 @@ void ui_widget_delete(
 	/* port: scrub deleted widgets from cached mouse targets and live UI editor state */
 	ui_mouse_forget_widget(widget);
 	if (ui_live_editor_active())
-		ui_live_editor_reset_widgets();
+	{
+		if (s_layout_reopen_in_progress)
+			ui_live_editor_clear_widget_refs();
+		else
+			ui_live_editor_reset_widgets();
+	}
 	ui_widget_delete_children_recursive(widget);
 	if (widget->previous)
 		widget->previous->next = widget->next;
@@ -4320,6 +4401,16 @@ short ui_widget_port_list_index(
 	return index;
 }
 
+/* port: Server Setup may have opened from Create Game or from the
+running lobby, whose stack entry it should return to after applying */
+boolean ui_widget_port_previous_screen(struct widget_instance *widget, long tag)
+{
+	short index = widget->local_player_index == NONE ? 0 : widget->local_player_index;
+	struct widget_stack_node *top = widget_globals.widget_stack[index];
+
+	return top && tag != NONE && top->data.previous_widget_tag == tag;
+}
+
 /* port: back to the screen before, for the menus' functions */
 void ui_widget_port_go_back(
 	struct widget_instance *widget)
@@ -4361,6 +4452,9 @@ struct widget_instance *ui_widget_load_by_name_or_tag(
 		(widget_stack>=0) && (widget_stack<MAXIMUM_GAMEPADS));
 	if (tag_index == NONE)
 		tag_index = tag_loaded(UI_WIDGET_DEFINITION_TAG, name);
+	/* port: route top-level screens between Classic and Modern per [menu_layouts] */
+	if (!parent && tag_index != NONE)
+		tag_index = pc_menus_route_layout_tag(tag_index);
 	if (tag_index != NONE)
 	{
 		definition = ui_widget_definition_get(tag_index);
@@ -4835,6 +4929,27 @@ struct widget_instance *ui_widget_port_active_screen(
 	return widget_globals.active_widgets[0];
 }
 
+/* port: reopen the top active screen in-place so [F7] and settings
+layout changes take effect immediately while keeping [F7] undo state */
+void ui_widget_port_reopen_active_screen(
+	void)
+{
+	struct widget_instance *active;
+	long tag_index;
+	short local_player_index;
+
+	if (!widget_globals.initialized)
+		return;
+	active = widget_globals.active_widgets[0];
+	if (!active || active->definition_tag_index == NONE)
+		return;
+	tag_index = active->definition_tag_index;
+	local_player_index = active->local_player_index;
+	s_layout_reopen_in_progress = TRUE;
+	ui_widget_load_by_name_or_tag(NULL, tag_index, NULL, local_player_index, NONE, NONE, NONE);
+	s_layout_reopen_in_progress = FALSE;
+}
+
 /* port: inspect and live-edit a runtime widget & its definition for [F7] UI Forge Mode */
 boolean ui_widget_live_info(
 	struct widget_instance *w,
@@ -4952,7 +5067,7 @@ void ui_widget_theme_hidden_set(
 	}
 }
 
-static struct bitmap_data *ui_widget_live_find_preview_frame(
+struct bitmap_data *ui_widget_live_find_preview_frame(
 	long def_tag_index,
 	short frame_index)
 {
@@ -7309,6 +7424,17 @@ static short ui_mouse_key_button(
 	return NONE;
 }
 
+/* port: nested lists group the lobby buttons and the roster's page arrows */
+static boolean widget_instance_is_lobby_bar(
+	struct widget_instance *widget)
+{
+	return widget->type == _ui_widget_type_column_list && widget->parent && widget->parent->name &&
+		(!strcmp(widget->parent->name, "lobby_list") || !strcmp(widget->parent->name, "preview_list") ||
+		 /* port: all browsers have horizontal controls above and below their rows */
+		 !strcmp(widget->parent->name, "join_game_items_list")) &&
+		pc_menu_tag(widget->definition_tag_index);
+}
+
 /* whether the d-pad moves the focus to a widget: an item of a column list,
 or a child its parent tabs through */
 static boolean ui_mouse_widget_is_item(
@@ -7319,6 +7445,9 @@ static boolean ui_mouse_widget_is_item(
 	long index;
 
 	if (!parent || parent->type == _ui_widget_type_spinner_list)
+		return FALSE;
+	/* port: a click between the buttons must not press the last one focused */
+	if (widget_instance_is_lobby_bar(widget))
 		return FALSE;
 	index = ui_mouse_child_index(widget);
 	if (index == NONE || !widget_instance_can_receive_events(widget))
@@ -7570,6 +7699,8 @@ static void ui_mouse_note_target(
 	else if (ui_mouse_widget_is_item(widget))
 	{
 		kind = _ui_mouse_target_item;
+		/* port: the selection lists share tags but draw rows of different heights */
+		pc_menu_map_selection_hit_bounds(widget, &bounds);
 	}
 	else
 	{
@@ -7606,6 +7737,56 @@ static void ui_mouse_note_target(
 	target->label_bounds = target_label_bounds;
 
 	return;
+}
+
+/* port: Edit Gametypes draws the existing labels, values and help in
+the selection panel. The spinner still owns its value and input. */
+wchar_t const *ui_widget_port_editor_text(struct widget_instance *widget, short index)
+{
+	struct ui_widget_definition *definition;
+	wchar_t const *text;
+	long strings;
+
+	if (!widget)
+		return L"";
+	definition = ui_widget_definition_get(widget->definition_tag_index);
+	strings = definition->text_label_string_list.index;
+	if (widget->type == _ui_widget_type_spinner_list)
+	{
+		index = widget->parameters.list.selected_index;
+		text = ui_widget_port_spinner_string(widget, index);
+		if (!text && strings != NONE)
+			text = spinner_string_list_get_string(strings, index);
+	}
+	else
+	{
+		if (index == NONE)
+			index = widget->parameters.text_box.string_list_index;
+		if (index == NONE)
+			index = definition->string_list_index;
+		if (index >= SPINNER_EXTRA_DESCRIPTION_BASE &&
+			index < SPINNER_EXTRA_DESCRIPTION_BASE + (short)NUMBEROF(kills_to_win_extra_descriptions))
+			return kills_to_win_extra_descriptions[index - SPINNER_EXTRA_DESCRIPTION_BASE];
+		text = strings == NONE ? NULL : unicode_string_list_get_string(strings, index);
+	}
+	return text ? text : L"";
+}
+
+/* port: the visible editor rows have different bounds from the original widgets */
+void ui_widget_port_editor_target(struct widget_instance *widget, rectangle2d const *bounds)
+{
+	struct ui_mouse_target *target;
+
+	if (!ui_mouse_noting_targets || widget->disabled || !widget->visible || ui_mouse_target_count >= UI_MOUSE_MAXIMUM_TARGETS)
+		return;
+	target = &ui_mouse_targets[ui_mouse_target_count++];
+	memset(target, 0, sizeof(*target));
+	target->widget = widget;
+	target->bounds = *bounds;
+	target->kind = widget->type == _ui_widget_type_spinner_list ? _ui_mouse_target_value : _ui_mouse_target_item;
+	target->button_index = NONE;
+	target->split_x = (bounds->x0 + bounds->x1) / 2;
+	target->split_y = (bounds->y0 + bounds->y1) / 2;
 }
 
 /* Splits vertically overlapping column_list item targets at the midpoint
@@ -8207,6 +8388,13 @@ static boolean ui_mouse_menus_active(
 	return virtual_keyboard_active() || ui_mouse_menu() != NULL || game_engine_showing_postgame();
 }
 
+/* port: Q/E and Z/C belong to the format and category tabs only here */
+boolean ui_widget_map_selection_active(void)
+{
+	return widget_globals.initialized && !widget_globals.initialization_thread &&
+		pc_menu_map_selection_active(ui_mouse_menu());
+}
+
 /* port: menu_functions.c: whether a row is the gametype list's scroll row now */
 boolean pc_menu_gametype_scroll_row(struct widget_instance *row);
 /* port: menu_functions.c: a click on one of the gametype list's scroll rows pages the list */
@@ -8370,37 +8558,48 @@ static void ui_widgets_process_mouse(
 	struct widget_instance *previous_hover;
 
 	ui_debug_frame++;
-	/* port: the overlay menu, Live UI Forge Mode, Credits, Faber Guide, or Social Drawer takes the pointer while open */
-	pointer_active = halo_ui_pointer_update(ui_mouse_menus_active() || overlay_menu_open() || ui_live_editor_active() || faber_credits_is_open() || faber_guide_is_open() || faber_social_is_drawer_open(), &pointer) != 0;
-	if (overlay_menu_open())
+	/* port: the overlay menu, Live UI Forge Mode, Credits, Faber Guide, Social Drawer, or Firefight REQ takes the pointer while open */
 	{
-		if (pointer_active)
-			overlay_menu_pointer(&pointer);
-		pointer_active = FALSE;
-	}
-	else if (ui_live_editor_active())
-	{
-		if (pointer_active)
-			ui_live_editor_pointer(&pointer);
-		pointer_active = FALSE;
-	}
-	else if (faber_credits_is_open())
-	{
-		if (pointer_active)
-			faber_credits_handle_pointer(&pointer);
-		pointer_active = FALSE;
-	}
-	else if (faber_guide_is_open())
-	{
-		if (pointer_active)
-			faber_guide_handle_pointer(&pointer);
-		pointer_active = FALSE;
-	}
-	else if (pointer_active)
-	{
-		extern boolean menu_functions_handle_pointer(struct halo_ui_pointer const *pointer);
-		if (menu_functions_handle_pointer(&pointer))
+		extern boolean firefight_hud_req_pointer_active(void);
+		extern boolean firefight_hud_handle_pointer(struct halo_ui_pointer const *pointer);
+		boolean ff_req_ptr = firefight_hud_req_pointer_active();
+		pointer_active = halo_ui_pointer_update(ui_mouse_menus_active() || overlay_menu_open() || ui_live_editor_active() || faber_credits_is_open() || faber_guide_is_open() || faber_social_is_drawer_open() || ff_req_ptr, &pointer) != 0;
+		if (overlay_menu_open())
+		{
+			if (pointer_active)
+				overlay_menu_pointer(&pointer);
 			pointer_active = FALSE;
+		}
+		else if (ui_live_editor_active())
+		{
+			if (pointer_active)
+				ui_live_editor_pointer(&pointer);
+			pointer_active = FALSE;
+		}
+		else if (faber_credits_is_open())
+		{
+			if (pointer_active)
+				faber_credits_handle_pointer(&pointer);
+			pointer_active = FALSE;
+		}
+		else if (faber_guide_is_open())
+		{
+			if (pointer_active)
+				faber_guide_handle_pointer(&pointer);
+			pointer_active = FALSE;
+		}
+		else if (ff_req_ptr)
+		{
+			if (pointer_active)
+				firefight_hud_handle_pointer(&pointer);
+			pointer_active = FALSE;
+		}
+		else if (pointer_active)
+		{
+			extern boolean menu_functions_handle_pointer(struct halo_ui_pointer const *pointer);
+			if (menu_functions_handle_pointer(&pointer))
+				pointer_active = FALSE;
+		}
 	}
 	if (pointer_active)
 		ui_mouse_pointer_is_touch = pointer.touch != 0;
@@ -8417,6 +8616,28 @@ static void ui_widgets_process_mouse(
 	/* the virtual keyboard takes the pointer's clicks itself; a click that
 	closes it (Done) is not also a click on the menu behind */
 	keyboard_active = virtual_keyboard_active();
+	/* port: a drag scrolls the list it began in, even after the finger
+	has left the chat or lifted (touch_menu.c retains the down point) */
+	if (pointer_active && !keyboard_active && pointer.wheel_steps)
+	{
+		short x = pointer.touch ? pointer.down_x : pointer.x;
+		short y = pointer.touch ? pointer.down_y : pointer.y;
+		struct widget_instance *screen = ui_mouse_menu();
+
+		if (network_chat_lobby_scroll(x, y, pointer.wheel_steps))
+			pointer.wheel_steps = 0;
+		else if (pc_menu_lobby_scroll(screen, x, y, pointer.wheel_steps))
+		{
+			/* port: keep the focused row still at either end (list_scroll) */
+			ui_mouse_focused_last = TRUE;
+			pointer.wheel_steps = 0;
+		}
+		/* port: scroll through maps before the footer can take focus */
+		else if (pc_menu_map_selection_scroll(screen, pointer.wheel_steps))
+			pointer.wheel_steps = 0;
+		else if (screen && pc_menu_map_vote_scroll(screen, pointer.wheel_steps))
+			pointer.wheel_steps = 0;
+	}
 	if (pointer_active && keyboard_active && pointer.left_clicks)
 	{
 		long hit;
@@ -8444,6 +8665,8 @@ static void ui_widgets_process_mouse(
 		the PC version's menus, menu_switch.c's) */
 		if (pointer.left_clicks &&
 			(!game_engine_showing_postgame() || !touch_postgame_click(pointer.click_x, pointer.click_y)) &&
+			/* port: the labels and button glyphs change the visible map list */
+			!pc_menu_map_selection_click(ui_mouse_menu(), pointer.click_x, pointer.click_y) &&
 			!(ui_mouse_menu() && menu_switch_click(ui_mouse_menu()->definition_tag_index, pointer.click_x, pointer.click_y)))
 		{
 			ui_mouse_click_pending = TRUE;
@@ -8571,6 +8794,12 @@ static void ui_widgets_process_mouse(
 					if (pc_menu_gametype_scroll_row(target->widget))
 					{
 						pc_menu_gametype_scroll_click(target->widget);
+						break;
+					}
+					/* port: a click on the star must never send Join Game */
+					if (pc_menu_browser_star_click(target->widget, ui_mouse_click_x))
+					{
+						ui_mouse_give_focus(target->widget);
 						break;
 					}
 					/* (a selection list's row: chosen by a click, used by
@@ -8704,13 +8933,28 @@ static void widget_instance_render_recursive(
 	}
 	if (!widget->visible)
 		return;
+	/* port: Edit Gametypes draws the visible rows and their targets
+	together. Render the original footer with its own controls. */
+	if (widget->type == _ui_widget_type_column_list && (child = pc_menu_gametype_editor_draw(widget, offset)) != NULL)
+	{
+		widget_instance_render_recursive(child, clip_rect, offset, child == widget->focused_child, use_nifty_plasma_fx);
+		return;
+	}
 	ui_mouse_note_target(widget, definition, offset);
+	/* port: the map list and preview share one outline. Keep each row's mouse target. */
+	if (pc_menu_map_selection_draw(widget, offset))
+		return;
 	/* port: a Custom Edition map's picture, drawn over the whole widget, or
 	the unknown level's frame for a map without one
 	(port/linux/game/custom_edition_maps.c); and the Tag Injector's preview
 	of the tag chosen, over its tag_preview widget, drawn as such a picture
 	is (port/linux/game/tag_preview.c) */
 	frame_index = widget->animation.current_frame_index;
+	/* port: only the active lobby row receives list updates. Draw the
+	remembered button of an inactive row with its unselected frame. */
+	if (widget->parent && widget_instance_is_lobby_bar(widget->parent) &&
+		widget->parent->parent->focused_child != widget->parent)
+		frame_index = 0;
 	/* port: MCC display indices never enter the CE provider. A failed MCC
 	 * preview retains the existing unknown frame in every menu style. */
 	mcc_picture_index = mcc_menu_preview_index(definition->background_bitmap.index, frame_index);
@@ -9224,7 +9468,7 @@ void render_ui_widgets(
 	if (first_players_render)
 	{
 		ui_live_editor_poll_hotkeys();
-		if (ui_live_editor_active())
+		if (ui_live_editor_should_draw()) /* port: render [F7] blocked/status toasts too */
 			ui_live_editor_draw();
 		faber_guide_update();
 		faber_guide_draw(TRUE);
@@ -9779,8 +10023,18 @@ static void widget_instance_process_one_event_recursive(
 		{
 			extern boolean pc_menu_gamepad_button(struct widget_instance *widget, short button);
 
-			if (custom_edition_menu_widget(widget) && pc_menu_gamepad_button(widget, event->data.button.index))
+			/* port: the map list scrolls past its visible rows before tabbing to the footer */
+			if (pc_menu_map_selection_button(widget, event->data.button.index) ||
+				(custom_edition_menu_widget(widget) && pc_menu_gamepad_button(widget, event->data.button.index)))
 				event_handled = TRUE;
+		}
+		/* port: the stick scrolls the same rows as the D-pad */
+		else if (event_for_this_widget && !event_handled && !widget->parent &&
+			event->type == _event_type_left_stick &&
+			(event->data.stick.y == SHORT_MIN || event->data.stick.y == SHORT_MAX))
+		{
+			event_handled = pc_menu_map_selection_button(widget,
+				event->data.stick.y == SHORT_MIN ? _widget_event_dpad_down : _widget_event_dpad_up);
 		}
 		if (event_for_this_widget && event->type == _event_type_button &&
 			event->data.button.index == _gamepad_analog_button_a && event->data.button.value == 1)
@@ -10541,6 +10795,12 @@ void process_ui_widgets(
 			{
 				event_manager_flush();
 				return;
+			}
+			/* port: a join can replace the browser, so poll before walking its widgets */
+			if (pc_menu_tag(widget->definition_tag_index) && pc_menu_join_update(widget))
+			{
+				widgets_processed = TRUE;
+				continue;
 			}
 			if (widget_globals.processing_inhibited ||
 				!get_next_event(&event, widget_event_controller(widget)))

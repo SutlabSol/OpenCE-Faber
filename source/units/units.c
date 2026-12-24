@@ -684,6 +684,7 @@ symbols in this file:
 #include "objects/damage_effect_definitions.h"
 #include "objects/object_lights.h"
 #include "physics/breakable_surfaces.h"
+#include "mendicant/mendicant.h" /* port: port/linux/game/mendicant (the fire log's hits) */
 #include "physics/collision_bsp.h"
 #include "physics/collision_models.h"
 #include "physics/collision_usage.h"
@@ -3154,7 +3155,9 @@ boolean unit_can_enter_seat(
 			else if (unit->unit.player_index!=NONE &&
 				game_team_is_enemy(
 					unit->object.owner_team_index,
-					child_object->object.owner_team_index))
+					child_object->object.owner_team_index) &&
+				/* port: a vehicle rule must leave enterable bipeds under the map's usual rules */
+				(target_unit->object.type != _object_type_vehicle || !network_game_port_enemy_vehicle_entry()))
 			{
 				result = FALSE;
 			}
@@ -7434,6 +7437,16 @@ void unit_damage_aftermath(
 			damage_data->owner_team_index,
 			damage_data->owner_object_index);
 	}
+
+	/* port: MENDICANT AI's fire log: who hurt whom (port/linux/game/mendicant) */
+	mendicant_unit_damaged(
+		unit_index,
+		damage_data->owner_object_index,
+		damage_data->owner_team_index,
+		shield_damage,
+		body_damage,
+		lethal,
+		damage_definition->category);
 
 	if (!TEST_FLAG(
 			damage_data->flags,

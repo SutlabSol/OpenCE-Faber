@@ -94,6 +94,7 @@ machine (their datum identifiers need not be).
 #include "mcc_load_network.h"
 #include "network_afk.h"
 #include "network_map_vote.h"
+#include "network_lobby.h"
 #include "opensauce_hs.h"
 #include "spv3_coop.h"
 #include "latency_meter.h"
@@ -1841,6 +1842,15 @@ static void distributed_refresh_pings(
 				distributed_own_round_trip, problem ? ", connection problem" : "");
 		}
 	}
+}
+
+/* before joining, the client has no simulation player indices */
+long distributed_machine_measured_ping(long machine_index)
+{
+	if (machine_index < 0 || machine_index >= HALO_PORT_MAXIMUM_NETWORK_MACHINES ||
+		!distributed_round_trips[machine_index].milliseconds_valid)
+		return NONE;
+	return (long)(distributed_round_trips[machine_index].milliseconds + 0.5f);
 }
 
 long distributed_player_measured_ping(
@@ -5323,6 +5333,7 @@ void network_distributed_new_game(
 	network_votekick_new_game();
 	network_afk_new_game();
 	network_map_vote_reset();
+	network_lobby_reset();
 }
 
 /* after each tick (game_time.c) */
@@ -5548,6 +5559,82 @@ void distributed_send_notice(
 	error(_error_log, "%s", message.text);
 	distributed_send(&message, _distributed_message_notice, 0, (word)(sizeof(message.header) + length + 1),
 		_distributed_to_clients_reliably);
+}
+
+/* a run of kills' line, as the announcer names it (game_engine.c's
+messages), with the player's name for its "%s"; NULL for a single kill */
+static char const *distributed_multiple_kills_line(
+	short multiple_kills)
+{
+	if (multiple_kills >= 4)
+		return "%s got a Killtacular!";
+	if (multiple_kills == 3)
+		return "%s got a Triple Kill!";
+	if (multiple_kills == 2)
+		return "%s got a Double Kill!";
+	return NULL;
+}
+
+/* kills in a row's line, as the announcer names it: a Killing Spree at five,
+Running Riot at each five more; NULL between */
+static char const *distributed_kills_in_a_row_line(
+	short kills_in_a_row)
+{
+	if (kills_in_a_row == 5)
+		return "%s is on a Killing Spree!";
+	if (kills_in_a_row > 5 && kills_in_a_row % 5 == 0)
+		return "%s is Running Riot!";
+	return NULL;
+}
+
+/* a line about a player: the player's name as the chat writes it in ASCII
+(player_name_character_ascii: a Latin letter without its mark, '?' for what
+has none) in the line's "%s" */
+static void distributed_kills_text(
+	wchar_t const *name,
+	short length,
+	char const *line,
+	char *text,
+	long size)
+{
+	char plain[16];
+	long count = 0;
+	short index;
+
+	for (index = 0; index < length && name[index] && count + 1 < (long)sizeof(plain); index++)
+		plain[count++] = player_name_character_ascii(name[index]);
+	plain[count] = 0;
+	snprintf(text, size, line, plain);
+}
+
+/* (the host) a player's line among everyone's chat lines, where the chat is
+shown */
+static void distributed_announce_kills(
+	long player_index,
+	char const *line)
+{
+	struct player_datum *player;
+	char text[64];
+
+	if (!line || game_connection() != _game_connection_network_server || player_index == NONE)
+		return;
+	player = player_get(player_index);
+	distributed_kills_text(player->name, (short)NUMBEROF(player->name), line, text, sizeof(text));
+	network_chat_host_say(text);
+}
+
+void distributed_announce_multiple_kills(
+	long player_index,
+	short multiple_kills)
+{
+	distributed_announce_kills(player_index, distributed_multiple_kills_line(multiple_kills));
+}
+
+void distributed_announce_kills_in_a_row(
+	long player_index,
+	short kills_in_a_row)
+{
+	distributed_announce_kills(player_index, distributed_kills_in_a_row_line(kills_in_a_row));
 }
 
 /* (the host) ... on one client's console only, or (NONE) the host's own */
@@ -6380,11 +6467,26 @@ void network_distributed_handle_message(
 			distributed_handling_stream_message : !network_connection_last_read_was_unreliable());
 		return;
 	}
+	if (network_lobby_handles_message(message, size))
+	{
+		if (!distributed_handling_batch && (machine_index != NONE ?
+			distributed_handling_stream_message : !network_connection_last_read_was_unreliable()))
+			network_lobby_handle_message(machine_index, message, size);
+		return;
+	}
 	/* (a dedicated server's map vote's, in the lobby too, over the host's
 	connection alone: network_map_vote.c) */
 	if (network_map_vote_handles_message(message, size))
 	{
 		network_map_vote_handle_message(machine_index, message, size, machine_index != NONE ?
+			distributed_handling_stream_message : !network_connection_last_read_was_unreliable());
+		return;
+	}
+	/* (the text chat's in the lobby, over the host's connection alone:
+	network_chat.c) */
+	if (network_chat_handles_lobby_message(message, size))
+	{
+		network_chat_handle_lobby_message(machine_index, message, size, machine_index != NONE ?
 			distributed_handling_stream_message : !network_connection_last_read_was_unreliable());
 		return;
 	}
@@ -6394,7 +6496,7 @@ void network_distributed_handle_message(
 	csmemcpy(&header, message, sizeof(header));
 	/* MCC messages never execute in an ordinary OpenCE session, except:
 	   - _distributed_message_mcc_grenades (97) when OpenSauce 4-grenade SPV3 maps are loaded
-	   - _distributed_message_spv3_coop (108) / _request (109) strictly on SPV3 maps */
+	   - _distributed_message_spv3_coop (113) / _request (114) strictly on SPV3 maps */
 	if (header.type == _distributed_message_spv3_coop ||
 		header.type == _distributed_message_spv3_coop_request)
 	{

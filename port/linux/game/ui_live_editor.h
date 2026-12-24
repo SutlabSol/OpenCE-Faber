@@ -13,8 +13,12 @@ struct halo_ui_pointer;
 struct widget_instance;
 
 void ui_live_editor_toggle(void);
+int ui_live_editor_blocked_by_modern_layout(void);
 void ui_live_editor_reset_widgets(void);
+void ui_live_editor_clear_widget_refs(void);
 int ui_live_editor_active(void);
+int ui_live_editor_is_typing(void);
+int ui_live_editor_should_draw(void);
 void ui_live_editor_poll_hotkeys(void);
 int ui_live_editor_pointer(struct halo_ui_pointer const *pointer);
 void ui_live_editor_draw(void);

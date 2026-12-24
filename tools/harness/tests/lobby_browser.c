@@ -25,6 +25,7 @@ static void add(const char *name, const char *map, int engine, int players, int 
 	game->open = 1;
 	game->ping = -1;
 	game->network_version = HALO_PORT_NETWORK_VERSION;
+	snprintf(game->favourite_id, sizeof(game->favourite_id), "%016x", count);
 }
 
 /* the standard set: two dedicated servers, three player games */
@@ -62,8 +63,9 @@ static int has(int shown, const char *name)
 }
 
 /* a Custom Edition map is missing; Hugeass can be downloaded */
-static int map_state(const char *map)
+static int map_state(const char *map, int format)
 {
+	(void)format;
 	if (!strcmp(map, "custom_maps\\hugeass"))
 		return P2P_LOBBY_MAP_DOWNLOADABLE;
 	if (!strncmp(map, "custom_maps\\", 12))
@@ -149,7 +151,7 @@ int main(int argc, char **argv)
 			"Charlie empty", "delta full" };
 		static const char *const players[] = { "Bravo dedicated", "delta full", "alpha player", "Charlie empty",
 			"Echo dedicated empty" };
-		static const char *const players_reversed[] = { "Echo dedicated empty", "Charlie empty", "alpha player",
+		static const char *const players_reversed[] = { "Charlie empty", "Echo dedicated empty", "alpha player",
 			"delta full", "Bravo dedicated" };
 
 		p2p_lobby_sort(games, count, P2P_LOBBY_SORT_NAME, 0);

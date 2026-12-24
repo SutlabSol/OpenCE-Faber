@@ -43,6 +43,7 @@ enum
 };
 
 extern struct game_variant global_variant;
+extern boolean network_game_distributed_client(void);
 
 static long g_generator_scenery_indices[FIREFIGHT_MAX_GENERATORS] = { NONE, NONE, NONE };
 
@@ -132,7 +133,12 @@ static void snap_generator_to_ground(real_point3d *pt)
 	real_vector3d ray_down = { 0.0f, 0.0f, -6.0f };
 
 	ray_start.z += 1.0f;
-	if (collision_test_vector(FLAG(_collision_test_structure_bit), &ray_start, &ray_down, NONE, &coll))
+	if (collision_test_vector(
+			FLAG(_collision_test_structure_bit) |
+			FLAG(_collision_test_objects_bit) |
+			FLAG(_collision_test_objects_scenery_bit) |
+			FLAG(_collision_test_objects_machines_bit),
+			&ray_start, &ray_down, NONE, &coll))
 	{
 		pt->z = coll.point.z + 0.05f;
 	}
@@ -280,6 +286,13 @@ static void select_generator_locations(short count, real_point3d *out_points)
 
 /* ---------- public code */
 
+void firefight_generators_dispose_map(void)
+{
+	short i;
+	for (i = 0; i < FIREFIGHT_MAX_GENERATORS; i++)
+		g_generator_scenery_indices[i] = NONE;
+}
+
 void firefight_generators_initialize(
 	short count,
 	short max_health)
@@ -361,6 +374,24 @@ boolean firefight_is_generator_hidden_biped(
 			return TRUE;
 		}
 	}
+	if (network_game_distributed_client())
+	{
+		struct unit_datum *u = (struct unit_datum *)object_try_and_get_and_verify_type(
+			object_index, _object_mask_biped);
+		if (u && u->unit.player_index == NONE && u->object.owner_team_index == _game_team_player)
+		{
+			real_point3d pos;
+			object_get_origin(object_index, &pos);
+			for (i = 0; i < ff_state.generator_count && i < FIREFIGHT_MAX_GENERATORS; i++)
+			{
+				if (ff_state.generators[i].active && ff_state.generators[i].alive &&
+					distance3d(&pos, &ff_state.generators[i].position) <= 1.35f)
+				{
+					return TRUE;
+				}
+			}
+		}
+	}
 	return FALSE;
 }
 
@@ -394,7 +425,7 @@ boolean firefight_apply_generator_damage(
 	if (!gen->alive || gen->lockdown_ticks > 0)
 		return TRUE;
 
-	dmg_points = (short)MAX(1, (long)(damage_amount * 0.45f));
+	dmg_points = (short)PIN((long)(damage_amount * 0.45f), 1L, 30000L);
 	if (gen->under_attack_ticks <= 0)
 		firefight_announce_banner(_ff_banner_generator_under_attack, slot, 3 * TICKS_PER_SECOND);
 	gen->under_attack_ticks = GENERATOR_SHIELD_STUN_TICKS;
@@ -430,13 +461,17 @@ boolean firefight_apply_generator_damage(
 		firefight_evaluate_map_triggers(_ff_trig_cond_generator_lost, (short)(slot + 1));
 		firefight_play_audio_cue(_ff_cue_generator_alert);
 
-		if (ff_state.generators_alive <= 0 ||
-			(fail_mode == _firefight_generator_fail_any && ff_state.generators_alive < ff_state.generator_count))
+		if (!ff_state.match_won && !ff_state.match_lost &&
+			(ff_state.generators_alive <= 0 ||
+				(fail_mode == _firefight_generator_fail_any && ff_state.generators_alive < ff_state.generator_count)))
 		{
 			ff_state.match_lost = TRUE;
+			ff_state.director_cam_active = FALSE;
+			ff_state.req_menu_open = FALSE;
 			ff_state.phase_state = _ff_phase_defeat;
 			ff_state.phase_timer_ticks = 5 * TICKS_PER_SECOND;
 			firefight_announce_banner(_ff_banner_defeat, 0, 5 * TICKS_PER_SECOND);
+			firefight_play_audio_cue(_ff_cue_defeat);
 			if (global_scenario_index != NONE)
 				firefight_stats_record_match_end(tag_get_name(global_scenario_index));
 		}
@@ -457,6 +492,8 @@ void firefight_try_trigger_generator_lockdown(
 
 	player = player_try_and_get(player_index);
 	if (!player || player->unit_index == NONE)
+		return;
+	if (firefight_uses_versus_teams() && player->team_index == 1)
 		return;
 
 	object_get_origin(player->unit_index, &player_pos);
@@ -548,7 +585,7 @@ void firefight_generators_update(void)
 			data_iterator_new(&iter, player_data);
 			while ((player = data_iterator_next(&iter)) != NULL)
 			{
-				if (player->unit_index != NONE)
+				if (player->unit_index != NONE && !(firefight_uses_versus_teams() && player->team_index == 1))
 				{
 					struct unit_datum *u = (struct unit_datum *)object_try_and_get_and_verify_type(
 						player->unit_index, _object_mask_unit);
@@ -604,14 +641,20 @@ void firefight_generators_update(void)
 						data_iterator_new(&p_iter, player_data);
 						while ((pl = data_iterator_next(&p_iter)) != NULL)
 						{
-							if (pl->unit_index != NONE)
+							if (!pl->quit_out_of_game &&
+								!(firefight_uses_versus_teams() && pl->team_index == 1) &&
+								pl->unit_index != NONE)
 							{
-								real_point3d p_pos;
-								object_get_origin(pl->unit_index, &p_pos);
-								if (distance_squared3d(&e_pos, &p_pos) <= 9.0f * 9.0f)
+								struct unit_datum *pu = unit_try_and_get(pl->unit_index);
+								if (pu && !TEST_FLAG(pu->object.damage_flags, _object_dead_bit))
 								{
-									player_close = TRUE;
-									break;
+									real_point3d p_pos;
+									object_get_origin(pl->unit_index, &p_pos);
+									if (distance_squared3d(&e_pos, &p_pos) <= 9.0f * 9.0f)
+									{
+										player_close = TRUE;
+										break;
+									}
 								}
 							}
 						}

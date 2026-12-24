@@ -45,7 +45,8 @@ from .android_build import VARIADIC_PROTOTYPE_FILES
 from .embed_assets import hud_assets_build, hud_configure_inputs
 from .linux_build import (GAME_FLAGS, NO_BUILTIN_WCS_FLAGS, THIRD_PARTY_INCLUDES, XDK_INCLUDE,
                           ZSTD_SINGLE_SOURCE, common_third_party_objects, compile_launcher, configuration_defines,
-                          game_defines_and_includes, game_sources, quote_path, updater_defines, xdk_headers)
+                          game_defines_and_includes, game_sources, quote_path, recast_objects, updater_defines,
+                          xdk_headers)
 from .ninja_syntax import Writer
 from . import talking_timer_pack
 
@@ -115,6 +116,7 @@ WEB_EXCLUDE = {
     "posix_trace_marker.c", # a Linux GPU driver's trace markers
     "posix_dtls.c",         # internet play's WebRTC: the browser's own
     "p2p_webrtc.c",         # (port/web/src/web_p2p.c)
+    "posix_mendicant.c",    # MendicantCE POSIX shared memory bridge (desktop Linux only)
 }
 
 # the web runtime's units that, like posix_*.c, are the C library's side of
@@ -230,6 +232,8 @@ def generate_web_build(n: Writer, sln: Any) -> None:
         add_object(source, cflags)
     for source in sorted(Path(config["game_sources"]).glob("*.c")):
         add_object(source, game_cflags)
+    for source in sorted((Path(config["game_sources"]) / "mendicant").glob("*.c")):
+        add_object(source, game_cflags)
 
     # ---------- the platform layer and the web runtime
 
@@ -258,6 +262,8 @@ def generate_web_build(n: Writer, sln: Any) -> None:
     # ---------- third-party libraries, as the other builds have them
 
     for source, cflags in common_third_party_objects(abi):
+        add_object(source, cflags)
+    for source, cflags in recast_objects(abi):
         add_object(source, cflags)
     add_object(Path("port/faberlite_sdk/faber_lite_loader.c"), platform_cflags)
 

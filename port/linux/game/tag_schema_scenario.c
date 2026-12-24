@@ -922,9 +922,24 @@ static struct tag_schema_definition const recorded_animation_schema =
 
 /* netgame flags and equipment */
 
+static boolean netgame_flag_check(
+	struct tag_validation *validation,
+	void *base)
+{
+	struct scenario_netgame_flag *flag = base;
+
+	/* port: allow Faber Forge baked Firefight spawn marker type (FORGE_NETGAME_FLAG_FIREFIGHT_SPAWN = 15) */
+	if (flag->type < 0 || (flag->type >= NUMBER_OF_NETGAME_FLAG_TYPES && flag->type != 15))
+	{
+		tag_validate_correct(validation, "has invalid netgame flag type %d: 0", (int)flag->type);
+		flag->type = 0;
+	}
+	return TRUE;
+}
+
 static struct tag_schema_field const netgame_flag_fields[] =
 {
-	TAG_SCHEMA_ENUM(struct scenario_netgame_flag, type, NUMBER_OF_NETGAME_FLAG_TYPES, 0),
+	TAG_SCHEMA_CHECK(netgame_flag_check),
 	TAG_SCHEMA_END
 };
 

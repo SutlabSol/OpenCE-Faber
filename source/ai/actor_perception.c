@@ -275,6 +275,7 @@ symbols in this file:
 #include "units/vehicle_definitions.h"
 #include "units/vehicles.h"
 #include "units/biped_definitions.h"
+#include "mendicant/mendicant.h" /* port: port/linux/game/mendicant/mendicant_main.c */
 
 /* ---------- constants */
 
@@ -2228,10 +2229,11 @@ range_weight_done:
 		(knowledge_weight + range_weight);
 
 	/* Preserve January's swapped target/distance scale constants. */
-	return
+	/* port: MENDICANT AI weighs targets by threat (port/linux/game/mendicant) */
+	return mendicant_target_weight(actor_index, prop_index,
 		weights.target_weight * 10.0f +
 		(5.0f / (prop->distance * 0.1f + 1.0f) +
-			weights.bonus_weight);
+			weights.bonus_weight));
 }
 
 
@@ -6201,11 +6203,28 @@ void actor_perception_update(
 		if (actor->danger_zone.danger_type > _actor_danger_zone_none)
 		{
 			boolean acknowledge_danger = FALSE;
+			/* port: MENDICANT AI: each soldier notices a live grenade in his
+			own time, in place of the game's acknowledgement timer: -1 not
+			yet, 1 now, 0 the game's own
+			(port/linux/game/mendicant/mendicant_grenades.c) */
+			short mendicant_notice =
+				actor->danger_zone.attached_to_us || actor->danger_zone.noticed_danger ?
+					0 : mendicant_danger_notice(actor_index);
 
-			if (actor->danger_zone.attached_to_us ||
+			if (mendicant_notice < 0)
+			{
+				/* not yet */
+			}
+			else if (actor->danger_zone.attached_to_us ||
 				actor->danger_zone.hostility != 0)
 			{
 				actor->danger_zone.noticed_danger = TRUE;
+				acknowledge_danger = actor->danger_zone.acknowledgement_timer > 0;
+				actor->danger_zone.acknowledgement_timer = 0;
+			}
+			else if (mendicant_notice > 0)
+			{
+				/* port: his own time came: the game's notice chance decides */
 				acknowledge_danger = actor->danger_zone.acknowledgement_timer > 0;
 				actor->danger_zone.acknowledgement_timer = 0;
 			}

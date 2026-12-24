@@ -567,6 +567,7 @@ over a profile's own `settings.toml`.
 | `display.window_scale` | `2` | `HALO_WINDOW_SCALE` | Used when `display.window_size` is empty: the size of the window, as a multiple of 640x480. |
 | `display.vsync` | `true` | `HALO_NO_VSYNC=1` sets `false` | `true`: each frame waits for the display. |
 | `display.max_fps` | `0` | `HALO_MAX_FPS` | With vsync off, the most frames each second. `0`: twice the display's refresh rate. `-1`: no limit, which can hang some Intel graphics (Raptor Lake), resetting the desktop's graphics too. |
+| `display.nvidia_threading` | `"on"` | `HALO_NVIDIA_THREADING` | NVIDIA OpenGL on Windows and Linux. `"auto"` keeps your driver settings. `"on"` requests threaded optimisation at the next start. See [NVIDIA threading](#nvidia-threading). |
 | `display.anti_aliasing` | `"off"` | `HALO_ANTI_ALIASING` | The smoothing of jagged edges, which the Xbox did not have. `"off"`: none, as on the Xbox. `"fxaa"` or `"smaa"`: a pass over the 3D view after the game draws it. The HUD and the menus stay sharp. SMAA is the sharper and costs more. `"ssaa2x"`: the game draws at two times the resolution in each direction (at most the GPU's largest texture), and the picture is scaled down. The GPU does four times the work. Not with `display.resolution_scaling = "original"`. `"msaa2x"`, `"msaa4x"` or `"msaa8x"`: each pixel of the 3D view has that many samples (at most the GPU's). On Android, `"smaa"` gives FXAA and `"ssaa2x"` none. A change applies from the next frame. Refer to "Anti-aliasing" in "What operates". |
 | `debug.gpu_flush_draws` | `-1` | `HALO_GPU_FLUSH_DRAWS` | Flush the GPU's pipeline every this many draws. `-1`: every 3 on Intel graphics with Mesa's driver, which can otherwise hang in the game's long runs of small draws and reset the desktop's graphics too. `0`: never. |
 | `display.interpolation` | `true` | `HALO_INTERPOLATION` | `true`: one frame for each refresh of the display. `false`: 30 frames each second, as on the Xbox. Refer to "Frame rate". |
@@ -578,6 +579,13 @@ over a profile's own `settings.toml`.
 | `display.viewmodel_fov` | `0.0` | `HALO_VIEWMODEL_FOV` | The first-person weapon's and hands' field of view, in degrees across at 16:9, from 20 to 150. `0`: the weapon's stock view, also when `display.fov` widens the world. Refer to "Field of view". |
 | `display.viewmodel_visible` | `true` | `HALO_VIEWMODEL_VISIBLE` | `true`: the first-person weapon, hands and what is attached to them are drawn. `false`: they are not; firing, animation, sound and lights go on, and other players' models are drawn. |
 | `display.passenger_third_person` | `false` | `HALO_PASSENGER_THIRD_PERSON` | Third-person view for the Warthog's passenger and the Scorpion's four passengers. Uses the gunner's camera on the Warthog and the driver's on the Scorpion, within the passenger's firing arc. Smooth entry and exit; weapon zoom is disabled while riding. The reticle follows the shot's centre ray. Local view only. In the campaign and co-op only: not in multiplayer, where seeing around the vehicle would be an advantage. |
+| `ai.recast.enabled` | `false` | `HALO_AI_RECAST` | Bake a unified Recast/Detour tiled NavMesh across both the static Structure BSP and placed Forge scenery/machines on the host. |
+| `ai.recast.vehicle_mesh` | `true` | `HALO_AI_RECAST_VEHICLE_MESH` | Bake a wider vehicle NavMesh so Warthogs and Ghosts stay clear of narrow infantry doorways. |
+| `ai.recast.cache` | `true` | `HALO_AI_RECAST_CACHE` | Cache baked Recast NavMesh tiles under `Faber_data/navcache/` keyed by map, BSP index, and Forge layout. |
+| `ai.recast.debug_draw` | `false` | `HALO_AI_RECAST_DEBUG_DRAW` | Draw the live Recast/Detour NavMesh overlay (Cyan: static BSP, Gold: Forge scenery, Magenta: off-mesh links, Green: active paths, Orange: synthetic Forge cover). |
+| `ai.recast.smart_follow` | `true` | `HALO_AI_RECAST_SMART_FOLLOW` | Let friendly squads run/sprint with distance-scaled catch-up assist to keep up with moving players out of combat. |
+| `ai.recast.cliff_guard` | `true` | `HALO_AI_RECAST_CLIFF_GUARD` | Clamp AI steps and dodges against cliffs, unrailed Forge bridges, and map drops, with automatic stuck detection and side-step/reverse recovery. |
+| `ai.recast.offmesh_links` | `true` | `HALO_AI_RECAST_OFFMESH_LINKS` | Generate one-way ledge drop-down links and paired teleporter links on the Recast NavMesh so AI can drop off balconies and follow through teleporters. |
 | `display.viewmodel_shield` | `false` | `HALO_VIEWMODEL_SHIELD` | `true`: the energy shield's flare (its hits, its charging, its fall) is drawn on the first-person arms too, as on the body, with the unit's own shield shader, with its final displacement limited by the arms' distance and the viewmodel field of view. The stock game draws it on the body only. |
 | `display.first_person_legs` | `false` | `HALO_FIRST_PERSON_LEGS` | `true`: your own body is drawn from the waist down in first person, so you see your legs when you look down, moving as the body's animation moves them. Refer to "Field of view". |
 | `display.shield_color` | `default` | `HALO_SHIELD_COLOR` | Your energy shield's flare as this machine draws it: `default` (the shield's own) or a multiplayer armor color (`white`, `black`, `red`, `blue`, `gray`, `yellow`, `green`, `pink`, `purple`, `cyan`, `cobalt`, `orange`, `teal`, `sage`, `brown`, `tan`, `maroon`, `salmon`), whatever the armor's, on the body and, with `display.viewmodel_shield`, on the first-person arms. The shield's own shader is drawn with its two colors replaced at their brightness; the flare is added to what is behind it, so `black` is drawn a faint grey. Only this machine sees it. |
@@ -977,6 +985,25 @@ updates.
 The 64-bit ARM build downloads `halo-linux-arm64-release.zip` (or
 `-debug.zip`), not the x86 build. The 64-bit x86 build downloads
 `halo-linux-x86_64-release.zip` (or `-debug.zip`).
+
+## NVIDIA threading
+
+On Windows and Linux, FaberCE requests NVIDIA OpenGL threaded optimisation
+at startup. This can reduce stalls. To leave the decision to your driver,
+set `nvidia_threading = "auto"` under `[display]` in `config.toml` and restart
+the game. Set it to `"on"` to request threading again. An upgrade keeps an
+existing choice. `HALO_NVIDIA_THREADING` overrides the file for one launch.
+
+On Windows, FaberCE sets Threaded optimisation for `FaberCE.exe` in a temporary
+NVIDIA profile. It removes that profile after graphics start and checks
+for interrupted startup on the next launch. It leaves global settings and
+existing application profiles alone. If you already have a profile for
+`FaberCE.exe`, use **NVIDIA Control Panel → Manage 3D settings → Program
+Settings** to change Threaded optimisation for that profile. The same
+profile can apply to copies of `FaberCE.exe` in different folders.
+
+On Linux, FaberCE sets `__GL_THREADED_OPTIMIZATIONS=1` during graphics
+startup only. A value supplied by your launcher takes precedence.
 
 ## Frame rate
 

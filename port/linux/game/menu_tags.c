@@ -43,6 +43,7 @@ menu gets FRIENDLY FIRE too.
 
 #include "halo_menus.h"
 #include "halo_ui_theme.h"
+#include "modern_shadows.h"
 #include "mcc_ui.h"
 #include "mcc_cache.h"
 #include "mcc_menu_preview.h"
@@ -410,11 +411,12 @@ static char const *const port_function_names[] =
 	"port steam init", "port steam close", "port steam choose", "port steam back",
 	"port pause end game", "port coop friendly fire",
 	"port coop begin", "port coop player 2 list initialize", "port coop player 2",
-	"port lobby open", "port lobby add player", "port lobby join", "port lobby leave",
+	"port browser page", "port browser favourite", "port lobby open", "port lobby page", "port lobby setup",
+	"port lobby add player", "port lobby join", "port lobby leave",
 	"port join4 open", "port join4 back", "port join4 done", "port join4 playing", "port join4 opener",
 	"port join4 select", "port join4 join", "port join4 choosing", "port join4 leave", "port join4 ready",
 	"port join4 unready",
-	"port lobby player list initialize", "port lobby player choose",
+	"port lobby player list initialize", "port lobby player choose", "port lobby column",
 	"port lobby preview add", "port lobby preview leave",
 	/* (the gametype editor's: the Xbox's walk their rows by place, which the
 	PC version's screens changed) */
@@ -477,7 +479,10 @@ static char const *const port_function_names[] =
 	"port browser column previous", "port browser column next", "port browser sort decreasing",
 	"port browser sort increasing",
 	/* (a dedicated server's map vote: menu_functions.c) */
-	"port map vote open", "port map vote choose",
+	"port map vote open", "port map vote choose", "port map vote move",
+	/* (LAN direct IP entry and per-menu layout settings: menu_functions.c) */
+	"port lan direct init", "port lan direct submit", "port lan direct dispose",
+	"port ui layout load", "port ui layout save",
 	/* (Gamepad Setup's CONTROLLER REMAPPING: menu_functions.c's controller_*) */
 	"port controller init", "port controller close", "port controller defaults", "port controller save",
 	"port controller bind", "port controller left", "port controller right", "port controller clear",
@@ -989,6 +994,10 @@ static long spinner_split(struct halo_menu_widget const *widget, boolean values,
 
 	count = split(values ? widget->values : widget->strings, pieces);
 
+	/* Soft is the last choice. Trim the labels and saved values together. */
+	if (widget->setting && !strcmp(widget->setting, "display.modern_shadows") &&
+		count == 3 && !modern_shadows_soft_available())
+		return 2;
 	if (widget->setting && !strcmp(widget->setting, "display.reticle_scale") && count < MAXIMUM_STRINGS)
 	{
 		char value[24], label[24];
@@ -4744,7 +4753,10 @@ char const *pc_menus_root_name(
 		if (tag_loaded(UI_WIDGET_DEFINITION_TAG, name) != NONE)
 		{
 			extern boolean pc_menu_profile_edit_begin(void);
+			extern boolean ui_widget_port_wait_for_profiles(void);
 
+			if (!ui_widget_port_wait_for_profiles())
+				return menu_tags_main_menu_name();
 			pc_menu_profile_edit_begin();
 			return name;
 		}
@@ -4883,4 +4895,79 @@ void pc_menu_widget_text_bounds(long tag, rectangle2d *bounds, short *text_offse
     struct ui_widget_definition const *definition = tag_get(UI_WIDGET_DEFINITION_TAG, tag);
     *bounds = definition->bounds;
     *text_offset = definition->horizontal_offset;
+}
+
+/* port: each row/button owns its definition so the hit area adapts to dynamic Modern layouts */
+void pc_menu_widget_set_size(long tag, short width, short height)
+{
+	struct ui_widget_definition *definition;
+
+	if (!pc_menu_tag(tag))
+		return;
+	definition = tag_get(UI_WIDGET_DEFINITION_TAG, tag);
+	definition->bounds.x1 = definition->bounds.x0 + width;
+	definition->bounds.y1 = definition->bounds.y0 + height;
+}
+
+/* port: route root screen loads between Classic and Modern layouts according to
+the active theme's [menu_layouts] override and global display.ui_layout */
+long pc_menus_route_layout_tag(long tag_index)
+{
+	static struct
+	{
+		enum ui_theme_menu_layout_slot slot;
+		char const *classic_path;
+		char const *modern_path;
+	} const routes[] =
+	{
+		{
+			UI_THEME_LAYOUT_SERVER_BROWSER,
+			"pc\\main_menu\\multiplayer_type_select\\join_game\\join_game_screen",
+			"pc\\main_menu\\multiplayer_type_select\\join_game\\internet\\server_browser_screen"
+		},
+		{
+			UI_THEME_LAYOUT_LOBBY,
+			"pc\\main_menu\\multiplayer_type_select\\lobby\\lobby_screen",
+			"pc\\main_menu\\multiplayer_type_select\\lobby\\modern\\lobby_screen"
+		},
+		{
+			UI_THEME_LAYOUT_LOBBY,
+			"pc\\main_menu\\multiplayer_type_select\\lobby\\preview_screen",
+			"pc\\main_menu\\multiplayer_type_select\\lobby\\modern\\preview_screen"
+		},
+		{
+			UI_THEME_LAYOUT_MAP_VOTE,
+			"pc\\main_menu\\multiplayer_type_select\\lobby\\map_vote\\map_vote_screen",
+			"pc\\main_menu\\multiplayer_type_select\\lobby\\map_vote\\modern\\map_vote_screen"
+		},
+		{
+			UI_THEME_LAYOUT_VIDEO_SETTINGS,
+			"pc\\main_menu\\settings_select\\player_setup\\player_profile_edit\\video_settings\\video_settings_screen",
+			"pc\\main_menu\\settings_select\\player_setup\\player_profile_edit\\video_settings\\modern\\video_settings_screen"
+		}
+	};
+	char const *name;
+	short index;
+
+	if (!menu_tags.loaded || tag_index == NONE || !pc_menu_tag(tag_index))
+		return tag_index;
+	name = tag_get_name(tag_index);
+	if (!name)
+		return tag_index;
+	for (index = 0; index < (short)NUMBEROF(routes); index++)
+	{
+		boolean match_classic = strcmp(name, routes[index].classic_path) == 0;
+		boolean match_modern = !match_classic && strcmp(name, routes[index].modern_path) == 0;
+
+		if (!match_classic && !match_modern)
+			continue;
+		{
+			boolean want_modern = ui_theme_menu_uses_modern(routes[index].slot) != 0;
+			char const *target = want_modern ? routes[index].modern_path : routes[index].classic_path;
+			long routed = tag_loaded(UI_WIDGET_DEFINITION_TAG, target);
+
+			return routed != NONE ? routed : tag_index;
+		}
+	}
+	return tag_index;
 }

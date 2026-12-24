@@ -303,7 +303,7 @@ def test_v301_centralized_lite_cosmetics_and_dll_v320():
     assert b"faber_lite_get_extra_cosmetic" in dll_bytes
     assert b"faber_lite_fetch_lobby_armor" in dll_bytes
     assert b"faber_lite_set_local_armor" in dll_bytes
-    assert b"5.2.1" in dll_bytes
+    assert b"5.4.0" in dll_bytes
     staged_dll = ROOT / "build/windows/FaberOnlineLite.dll"
     if staged_dll.is_file():
         assert dll_bytes == staged_dll.read_bytes()
@@ -313,7 +313,7 @@ def test_v311_startup_join_and_lite_dll_v400(tmp_path):
     dll_path = ROOT / "port/faberlite_sdk/bin/x86/FaberOnlineLite.dll"
     assert (
         hashlib.sha256(dll_path.read_bytes()).hexdigest().upper()
-        == "39A569AE19D81E9658E4E734CAC344140B11BE6348C36D70BCCE50907A3D3672"
+        == "032B289B0E50D40F9092D8CB401B9292845E0E8E0DEF1B795D58D014AB5D20E2"
     )
 
     p2p_h = _read("port/linux/src/p2p.h")
@@ -340,7 +340,7 @@ def test_v311_startup_join_and_lite_dll_v400(tmp_path):
         'getenv("HALO_JOIN_INVITE")',
         'getenv("HALO_JOIN_ADDR")',
         'config_boolean("network.online")',
-        "input_key_is_down(_key_escape)",
+        "platform_halo_key_is_down(_key_escape)",
         "p2p_join_invite_target_id(",
         "p2p_join_invite(",
         "xnet_set_direct_join_target(",

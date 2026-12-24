@@ -197,9 +197,23 @@ enum
 	It must stay dispatched before the MCC-only id filter (network_distributed_handle_message), which drops
 	ids from _distributed_message_mcc_grenades up outside MCC games */
 	_distributed_message_vehicle_riding_map = 107,
-	/* Mode-isolated SPV3 Co-op & Firefight state sync packets (SPV3 maps only). */
-	_distributed_message_spv3_coop = 108,
-	_distributed_message_spv3_coop_request = 109,
+	/* the text chat in the lobby (network_chat.c), over the host's connection
+	alone: a client's line to the host, the line sent on to every
+	machine that hears it, reliably; and the host's chat settings, to every
+	client, reliably. Dispatched before the MCC-only id filter, as the riding
+	choice's; a build without them drops them, its players neither seeing nor
+	sending lines in the lobby */
+	_distributed_message_lobby_chat_up = 108,
+	_distributed_message_lobby_chat_down = 109,
+	_distributed_message_lobby_chat_config = 110,
+	/* lobby roster latency and the host's co-op settings (network_lobby.c) */
+	_distributed_message_lobby_status = 111,
+	_distributed_message_lobby_reply = 112,
+
+	/* Mode-isolated SPV3 Co-op & Firefight state sync packets (SPV3 maps only;
+	renumbered to 113..114 right after OpenCE v46 lobby IDs 108..112). */
+	_distributed_message_spv3_coop = 113,
+	_distributed_message_spv3_coop_request = 114,
 
 	NUMBER_OF_DISTRIBUTED_MESSAGES
 };
@@ -377,6 +391,7 @@ long distributed_own_ping(void);
 (its own players' 0), a client its own players'; NONE for another's, or
 before it is known */
 long distributed_player_measured_ping(short player_index);
+long distributed_machine_measured_ping(long machine_index);
 /* (the host) its slowest client's, NONE for none */
 long distributed_slowest_client_ping(void);
 /* (a client) the host has sent nothing for two seconds */
@@ -422,6 +437,14 @@ real distributed_vitality_unpack(word value);
 (machine_index; NONE: the host's own) */
 void distributed_send_notice(char const *text);
 void distributed_send_notice_to_machine(long machine_index, char const *text);
+/* (the host) a player's multi-kill among everyone's chat lines, as the
+announcer names it (game_engine.c): two kills a Double Kill, three a Triple
+Kill, four or more a Killtacular; nothing on a client */
+void distributed_announce_multiple_kills(long player_index, short multiple_kills);
+/* (the host) a player's kills in a row among everyone's chat lines, as the
+announcer names them: five a Killing Spree, each five more Running Riot;
+nothing on a client */
+void distributed_announce_kills_in_a_row(long player_index, short kills_in_a_row);
 /* (the host: a dedicated server's ban command) the next ban's reason and end
 (seconds since 1970; 0: for ever), written in its bans.txt line */
 void network_distributed_ban_details(char const *reason, unsigned long until);

@@ -565,6 +565,25 @@ void draw_quad(
 	rectangle2d *rectangle,
 	pixel32 color)
 {
+	/* port: the original solid quad has the same colour at both ends */
+	draw_gradient_quad(rectangle, color, color, FALSE);
+}
+
+/* port: the lobby uses the same untextured quad with a colour at each end */
+void draw_gradient_quad(rectangle2d const *rectangle, pixel32 start, pixel32 end, boolean vertical)
+{
+	real_rectangle2d bounds;
+
+	bounds.x0 = (real)rectangle->x0;
+	bounds.x1 = (real)rectangle->x1;
+	bounds.y0 = (real)rectangle->y0;
+	bounds.y1 = (real)rectangle->y1;
+	draw_screen_quad(&bounds, start, end, vertical);
+}
+
+/* port: keep fractional menu coordinates until the display scales them */
+void draw_screen_quad(real_rectangle2d const *rectangle, pixel32 start, pixel32 end, boolean vertical)
+{
 	struct bitmap_data *map;
 	real_point2d positions[4];
 	struct rasterizer_dynamic_screen_geometry_parameters parameters;
@@ -590,21 +609,22 @@ void draw_quad(
 
 	rasterizer_globals.current_lock_operation = _rasterizer_lock_cinematics;
 
-	positions[0].x = (real)rectangle->x0;
-	positions[0].y = (real)rectangle->y0;
-	positions[1].x = (real)rectangle->x1;
-	positions[1].y = (real)rectangle->y0;
-	positions[2].x = (real)rectangle->x1;
-	positions[2].y = (real)rectangle->y1;
-	positions[3].x = (real)rectangle->x0;
-	positions[3].y = (real)rectangle->y1;
+	positions[0].x = rectangle->x0;
+	positions[0].y = rectangle->y0;
+	positions[1].x = rectangle->x1;
+	positions[1].y = rectangle->y0;
+	positions[2].x = rectangle->x1;
+	positions[2].y = rectangle->y1;
+	positions[3].x = rectangle->x0;
+	positions[3].y = rectangle->y1;
 
 	position = positions;
 	vertex = vertices;
 	for (vertex_index = 0; vertex_index < NUMBEROF(vertices); vertex_index++)
 	{
 		vertex->position.x = position->x;
-		vertex->color = color;
+		/* port: top left, top right, bottom right, bottom left */
+		vertex->color = (vertical ? vertex_index >= 2 : vertex_index == 1 || vertex_index == 2) ? end : start;
 		vertex->texture_coordinates.x = 0.0f;
 		vertex->texture_coordinates.y = 0.0f;
 		vertex->position.y = position->y;
