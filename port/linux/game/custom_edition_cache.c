@@ -767,18 +767,38 @@ static struct
 	unsigned long looked_at;
 } custom_edition_version_lookup;
 
+#define CUSTOM_EDITION_FLG1_CACHE_SIZE 256
+
 static struct
 {
 	char level_name[MAP_PATH_SIZE];
 	boolean is_flg1;
 	unsigned long looked_at;
-} custom_edition_flg1_lookup;
+} custom_edition_flg1_cache[CUSTOM_EDITION_FLG1_CACHE_SIZE];
+
+static unsigned int flg1_cache_slot(
+	char const *level_name)
+{
+	unsigned int hash = 2166136261u;
+	unsigned char const *p = (unsigned char const *)level_name;
+
+	while (*p)
+	{
+		unsigned char c = *p++;
+
+		if (c >= 'A' && c <= 'Z')
+			c = (unsigned char)(c + ('a' - 'A'));
+		hash ^= (unsigned int)c;
+		hash *= 16777619u;
+	}
+	return hash & (CUSTOM_EDITION_FLG1_CACHE_SIZE - 1);
+}
 
 void custom_edition_map_paths_forget(
 	void)
 {
 	custom_edition_version_lookup.looked_at = 0;
-	custom_edition_flg1_lookup.looked_at = 0;
+	csmemset(custom_edition_flg1_cache, 0, sizeof(custom_edition_flg1_cache));
 }
 
 /* the file that holds the map `map_name` names (a level name or a file
@@ -1997,6 +2017,8 @@ boolean custom_edition_level_name(
 	static boolean s_in_flg1_check = FALSE;
 	char path[MAP_PATH_SIZE];
 	unsigned long now;
+	unsigned int slot;
+	boolean is_flg1;
 
 	if (!level_name || !custom_edition_level_split(level_name, NULL))
 	{
@@ -2007,20 +2029,21 @@ boolean custom_edition_level_name(
 		return TRUE;
 	}
 	now = GetTickCount() | 1;
-	if (custom_edition_flg1_lookup.looked_at &&
-		now - custom_edition_flg1_lookup.looked_at < 2000 &&
-		!csstrcasecmp(custom_edition_flg1_lookup.level_name, level_name))
+	slot = flg1_cache_slot(level_name);
+	if (custom_edition_flg1_cache[slot].looked_at &&
+		now - custom_edition_flg1_cache[slot].looked_at < 30000 &&
+		!csstrcasecmp(custom_edition_flg1_cache[slot].level_name, level_name))
 	{
-		return !custom_edition_flg1_lookup.is_flg1;
+		return !custom_edition_flg1_cache[slot].is_flg1;
 	}
 	s_in_flg1_check = TRUE;
-	custom_edition_flg1_lookup.is_flg1 =
-		(custom_edition_map_named(level_name, path) && is_xbox_flg1_forge_map(path)) ? TRUE : FALSE;
-	strcpy(custom_edition_flg1_lookup.level_name, level_name);
-	custom_edition_flg1_lookup.looked_at = now;
+	is_flg1 = (custom_edition_map_named(level_name, path) && is_xbox_flg1_forge_map(path)) ? TRUE : FALSE;
+	custom_edition_flg1_cache[slot].is_flg1 = is_flg1;
+	strcpy(custom_edition_flg1_cache[slot].level_name, level_name);
+	custom_edition_flg1_cache[slot].looked_at = now;
 	s_in_flg1_check = FALSE;
 
-	return !custom_edition_flg1_lookup.is_flg1;
+	return !is_flg1;
 }
 
 boolean custom_edition_map_file_path(

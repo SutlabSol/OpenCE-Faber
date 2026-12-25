@@ -8671,6 +8671,8 @@ void forge_3d_update(float dt)
 			{
 				if (g_forge.grabbed_live_index >= 0)
 					forge_cancel_or_release_held_item();
+				if (g_forge.edit_state.ff_config.starting_lives == 0)
+					g_forge.edit_state.ff_config.starting_lives = 7;
 				g_forge.active_modal = _forge_modal_firefight_config;
 			}
 		}

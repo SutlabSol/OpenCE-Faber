@@ -326,6 +326,15 @@ static boolean group_kept(long group_tag)
 
 static void fields_move(struct species_kit *kit, short kit_idx, byte *base, struct tag_schema_definition const *definition);
 
+static long chief_tag_handle(long offset)
+{
+	unsigned long salt = (unsigned long)(chief.first_salt + offset) & 0xFFFFUL;
+
+	if (salt == 0UL || salt == 0xFFFFUL)
+		salt = 1UL;
+	return (long)((salt << 16) | ((unsigned long)(chief.first_index + offset) & 0xFFFFUL));
+}
+
 static long tag_keep(struct species_kit *kit, short kit_idx, long source_index)
 {
 	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(source_index);
@@ -346,7 +355,7 @@ static long tag_keep(struct species_kit *kit, short kit_idx, long source_index)
 	for (kept = 0; kept < chief.kept_count; kept++)
 	{
 		if (chief.kept[kept].kit_index == kit_idx && chief.kept[kept].source_absolute == absolute)
-			return ((chief.first_salt + kept) << 16) | (chief.first_index + kept);
+			return chief_tag_handle(kept);
 	}
 	group = schema_of(source->group_tag);
 	data = moved(kit, source->base_address, group ? (unsigned long)group->definition->size : 0);
@@ -361,7 +370,7 @@ static long tag_keep(struct species_kit *kit, short kit_idx, long source_index)
 	chief.kept[kept].kit_index = kit_idx;
 	chief.kept[kept].source_absolute = absolute;
 	fields_move(kit, kit_idx, data, group->definition);
-	return ((chief.first_salt + kept) << 16) | (chief.first_index + kept);
+	return chief_tag_handle(kept);
 }
 
 static void field_move(struct species_kit *kit, short kit_idx, byte *place, struct tag_schema_field const *field)
@@ -979,7 +988,7 @@ static boolean kit_load_from_map(
 
 		if (source->group_tag == 'bitm' && !pictures_keep(kit,
 				moved(kit, source->base_address, 0),
-				((chief.first_salt + i) << 16) | (chief.first_index + i)))
+				chief_tag_handle(i)))
 		{
 			goto fail;
 		}
@@ -1145,6 +1154,8 @@ void menu_chief_tags_loaded(char const *map_name)
 			salt = instance_salt;
 	}
 	chief.first_salt = salt + 1;
+	if (chief.first_salt <= 0 || chief.first_salt + MAXIMUM_KEPT_TAGS >= 0xFFFF)
+		chief.first_salt = 1;
 	chief.menu_instances = menu_instances;
 	if (!create_thread(1, chief_read_thread, NULL, &chief.thread))
 		chief.thread = NULL;
@@ -1202,7 +1213,7 @@ static boolean chief_finish(void)
 		struct cache_file_tag_instance *instance = &chief.instances[count + index];
 
 		*instance = *source;
-		instance->tag_index = ((chief.first_salt + index) << 16) | (chief.first_index + index);
+		instance->tag_index = chief_tag_handle(index);
 		instance->name = moved(kit, source->name, 1);
 		instance->base_address = moved(kit, source->base_address, 0);
 	}
@@ -1562,6 +1573,8 @@ boolean menu_chief_draw_loadout(
 	if (x1 <= x0 || y1 <= y0 || !chief_finish())
 		return FALSE;
 
+	firefight_stats_poll_cosmetics_live();
+
 	kit = &chief.kits[sp];
 	if (!kit->ready)
 		return FALSE;
@@ -1692,6 +1705,7 @@ boolean menu_chief_draw(short x0, short y0, short x1, short y1, short color_inde
 	struct faber_armor_loadout lo;
 	long pid = player_ui_get_edit_player_profile() ? player_ui_get_edit_profile_index() : NONE;
 
+	firefight_stats_poll_cosmetics_live();
 	faber_armor_get_loadout(pid, &lo);
 	lo.primary_color = (byte)PIN(color_index, 0, 17);
 	lo.secondary_color = lo.primary_color;

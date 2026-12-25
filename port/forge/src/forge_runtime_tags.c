@@ -1369,9 +1369,22 @@ static int forge_browse_for_folder(char const *title, char const *default_dir, c
 
 #endif
 
+extern FILE *platform_fopen_host(char const *path, char const *mode);
+
+static FILE *rt_fopen_host_or_xbox(char const *path, char const *mode)
+{
+	FILE *fp;
+	if (!path || !path[0])
+		return NULL;
+	fp = platform_fopen_host(path, mode);
+	if (fp)
+		return fp;
+	return fopen(path, mode);
+}
+
 static int is_xbox_version5_map_file(char const *map_path)
 {
-	FILE *fp = fopen(map_path, "rb");
+	FILE *fp = rt_fopen_host_or_xbox(map_path, "rb");
 	uint32_t hdr[2];
 	if (!fp)
 		return 0;
@@ -1420,7 +1433,7 @@ static int ensure_xbox_map_decompressed_cache(
 		return 0;
 	out_cache_path[0] = 0;
 
-	in_fp = fopen(map_path, "rb");
+	in_fp = rt_fopen_host_or_xbox(map_path, "rb");
 	if (!in_fp)
 		return 0;
 	if (fread(hdr, 1, sizeof(hdr), in_fp) != sizeof(hdr))
@@ -1468,7 +1481,7 @@ static int ensure_xbox_map_decompressed_cache(
 				snprintf(z_xbox, sizeof(z_xbox), "z:\\cache_donor.map");
 			platform_translate_path(z_xbox, z_path, sizeof(z_path));
 		}
-		zf = fopen(z_path, "rb");
+		zf = rt_fopen_host_or_xbox(z_path, "rb");
 		if (zf)
 		{
 			uint8_t zhdr[2048];
@@ -1525,11 +1538,11 @@ static int ensure_xbox_map_decompressed_cache(
 		int zret = Z_OK;
 		int decomp_ok = 0;
 
-		tmp_out = fopen(out_cache_path, "wb");
+		tmp_out = platform_fopen_host(out_cache_path, "wb");
 		if (!tmp_out)
 		{
 			platform_translate_path("z:\\cache_donor.map", out_cache_path, out_cache_sz);
-			tmp_out = fopen(out_cache_path, "wb");
+			tmp_out = platform_fopen_host(out_cache_path, "wb");
 		}
 
 		if (!tmp_out)
@@ -7666,6 +7679,7 @@ static long load_native_ocetags_package_runtime(
 		"custom_tags",
 		"Faber_data/ocetags",
 		"Faber_data/cached_tags",
+		"Faber_data/cosmetics/elites",
 		"Faber_data",
 		"ocetags",
 		"custom_maps",
@@ -7720,6 +7734,42 @@ static long load_native_ocetags_package_runtime(
 		else
 		{
 			free(ubuf);
+		}
+	}
+
+	/* Also check SharedForge root when launched from FaberOnline */
+	{
+		char const *shared_root = getenv("HALO_FORGE_SHARED_ROOT");
+		if (shared_root && shared_root[0])
+		{
+			static char const *const s_shared_subdirs[] = {
+				"cosmetics/elites",
+				"custom_tags",
+				"cached_tags"
+			};
+			int sd;
+			for (sd = 0; sd < 3; sd++)
+			{
+				char direct_path[512];
+				size_t ulen = 0;
+				int was_c = 0;
+				uint8_t *ubuf;
+				snprintf(direct_path, sizeof(direct_path), "%s/%s/%s.ocetags",
+					shared_root, s_shared_subdirs[sd], safe_stem);
+				ubuf = forge_read_and_decompress_ocetags_file(direct_path, &ulen, &was_c);
+				if (ubuf && ulen > 32u)
+				{
+					long hdl = load_native_ocetags_package_from_json(
+						(char const *)ubuf, ulen, req_group, req_path, out_actual_group);
+					free(ubuf);
+					if (hdl != NONE)
+						return hdl;
+				}
+				else
+				{
+					free(ubuf);
+				}
+			}
 		}
 	}
 
@@ -7963,7 +8013,7 @@ uint8_t *forge_read_and_decompress_ocetags_file(char const *path, size_t *out_le
 	if (out_was_compressed) *out_was_compressed = 0;
 	if (!path || !path[0])
 		return NULL;
-	fp = fopen(path, "rb");
+	fp = rt_fopen_host_or_xbox(path, "rb");
 	if (!fp)
 		return NULL;
 	fseek(fp, 0, SEEK_END);
@@ -10920,7 +10970,7 @@ static int forge_sentinel_file_exists(char const *path)
 	FILE *fp;
 	if (!path || !path[0])
 		return 0;
-	fp = fopen(path, "rb");
+	fp = rt_fopen_host_or_xbox(path, "rb");
 	if (fp)
 	{
 		fclose(fp);
@@ -11839,21 +11889,21 @@ static FILE *forge_open_companion_map(char const *donor_map_path, char const *co
 		{
 			memcpy(path, donor_map_path, dlen);
 			snprintf(path + dlen, sizeof(path) - dlen, "/%s", companion_name);
-			fp = fopen(path, "rb");
+			fp = rt_fopen_host_or_xbox(path, "rb");
 			if (fp) return fp;
 		}
 	}
 	snprintf(path, sizeof(path), "maps/%s", companion_name);
-	fp = fopen(path, "rb");
+	fp = rt_fopen_host_or_xbox(path, "rb");
 	if (fp) return fp;
 	snprintf(path, sizeof(path), "custom_maps/%s", companion_name);
-	fp = fopen(path, "rb");
+	fp = rt_fopen_host_or_xbox(path, "rb");
 	if (fp) return fp;
 	snprintf(path, sizeof(path), "mcc_maps/%s", companion_name);
-	fp = fopen(path, "rb");
+	fp = rt_fopen_host_or_xbox(path, "rb");
 	if (fp) return fp;
 	snprintf(path, sizeof(path), "C:/Program Files (x86)/Microsoft Games/Halo Custom Edition/maps/%s", companion_name);
-	fp = fopen(path, "rb");
+	fp = rt_fopen_host_or_xbox(path, "rb");
 	if (fp) return fp;
 	snprintf(path, sizeof(path), "C:/Program Files/Microsoft Games/Halo Custom Edition/maps/%s", companion_name);
 	return fopen(path, "rb");
@@ -11881,7 +11931,7 @@ static int forge_donor_map_open(char const *donor_map_path, struct forge_donor_m
 		ctx->is_xbox_v5 = 0;
 	}
 
-	ctx->map_fp = fopen(open_path, "rb");
+	ctx->map_fp = rt_fopen_host_or_xbox(open_path, "rb");
 	if (!ctx->map_fp)
 		return 0;
 	if (fread(hdr, 1, sizeof(hdr), ctx->map_fp) != sizeof(hdr))

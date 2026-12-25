@@ -114,7 +114,10 @@ def synth_floor_hum() -> np.ndarray:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--suite-root", default=r"C:\Users\LeviB\Projects\FaberSuite")
+    ap.add_argument(
+        "--suite-root",
+        default=str(Path(__file__).resolve().parent.parent.parent.parent / "FaberOnline" / "FaberOnline - Testing"),
+    )
     args = ap.parse_args()
 
     clips = {

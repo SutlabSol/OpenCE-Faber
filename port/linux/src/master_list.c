@@ -594,6 +594,7 @@ static int take_list(const char *body, unsigned long size, const unsigned char *
 	if (!server_json_parse_tokens(&document, body, (int)size, 16, SERVER_JSON_MAXIMUM_LIST_TOKENS))
 		return 0;
 	servers = server_json_member(&document, 0, "servers");
+	p2p_lobby_master_batch_begin();
 	for (index = 0; index < MAXIMUM_ENTRIES && server_json_element(&document, servers, index) >= 0; index++)
 	{
 		int entry = server_json_element(&document, servers, index);
@@ -642,6 +643,7 @@ static int take_list(const char *body, unsigned long size, const unsigned char *
 		taken += p2p_lobby_take_master_listing(listing, listing_size, publisher, region, (int)version, dedicated,
 			master_key_id, server_id);
 	}
+	p2p_lobby_master_batch_end();
 	server_json_document_free(&document);
 	return taken;
 }

@@ -12,7 +12,22 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-FABER_SUITE = Path(r"C:\Users\LeviB\Projects\FaberSuite")
+
+
+def _resolve_faber_suite() -> Path:
+    candidates = [
+        ROOT.parent.parent / "FaberOnline" / "FaberOnline - Testing",
+        ROOT.parent.parent / "FaberOnline" / "FaberOnline - Main",
+        ROOT.parent / "FaberOnline",
+        Path(r"C:\Users\LeviB\Projects\FaberSuite"),
+    ]
+    for cand in candidates:
+        if (cand / "port/faberlite_sdk").is_dir():
+            return cand
+    return candidates[0]
+
+
+FABER_SUITE = _resolve_faber_suite()
 
 
 def _read(rel: str) -> str:
@@ -303,7 +318,7 @@ def test_v301_centralized_lite_cosmetics_and_dll_v320():
     assert b"faber_lite_get_extra_cosmetic" in dll_bytes
     assert b"faber_lite_fetch_lobby_armor" in dll_bytes
     assert b"faber_lite_set_local_armor" in dll_bytes
-    assert b"5.4.0" in dll_bytes
+    assert b"5.7.3" in dll_bytes
     staged_dll = ROOT / "build/windows/FaberOnlineLite.dll"
     if staged_dll.is_file():
         assert dll_bytes == staged_dll.read_bytes()
@@ -313,7 +328,7 @@ def test_v311_startup_join_and_lite_dll_v400(tmp_path):
     dll_path = ROOT / "port/faberlite_sdk/bin/x86/FaberOnlineLite.dll"
     assert (
         hashlib.sha256(dll_path.read_bytes()).hexdigest().upper()
-        == "032B289B0E50D40F9092D8CB401B9292845E0E8E0DEF1B795D58D014AB5D20E2"
+        == "FB8A0271B3E44BDDFFD34A376094AE0062B5824D93610A7D22E52EF67764D212"
     )
 
     p2p_h = _read("port/linux/src/p2p.h")

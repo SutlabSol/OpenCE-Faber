@@ -1,5 +1,38 @@
 # Changelog
 
+## FaberCE v3.22.1
+- Upgraded Sangheili Elite 3D body bone retargeting to use rest-pose delta matrices (`s_elite_rel_mat`, `matrix4x3_inverse`, `matrix4x3_transform_point`) keyed per active cyborg model (`s_bone_map_cyborg_model`), keeping folded first-person bones collapsed while replacing the old `+0.045f` mandible offset hack (`faber_armor.c`).
+- Added first-person Sangheili Elite arms support (`faber_armor_get_custom_fp_hands_model`, `faber_armor_apply_unit_colors`, `faber_armor_fp_hands_override`) with native `characters\elite\fp\fp` loading and fallback retargeted Elite arms (`R_x90` / `R_x180` / `R_id`, `0.77f` scale, `"arms"` region isolation, `lod_pixels = 1000.0f`), preserving `viewmodel_shield_apply()` and FP hands skin flags (`first_person_weapons.c`).
+- Synced bundled `FaberOnlineLite.dll` to `v5.7.3` (frozen ABI `1U`, `693,760` bytes, SHA-256 `fb8a0271b3e44bddffd34a376094ae0062b5824d93610a7d22e52ef67764d212`).
+
+## FaberCE v3.22.0
+- Restricted Live UI Edit Mode (`[F7]`) and UI theme hot-reload (`[F8]`) strictly to Main Menu screens, eliminating the `[F8]` collision with Forge's Firefight Builder and draining `[F7]`/`[F8]` inputs in-game so they never queue up.
+- Fixed the use-after-free crash on theme reload (`text_hires_reload_theme()` now zeroes tag font slots and validates `font < font_count`, and `rasterizer_text_invalidate_hires_fonts()` clears cached font handles), invalidated deleted GL texture handles in `hud_hires_reload_theme()`, and ensured `main_menu_load()` unloads the active map before running a deferred menu XML reload (fixing invisible menus after exiting Forge).
+- Removed Single Player campaign levels from appearing in Forge (`FORGE → SINGLE PLAYER` and `MULTIPLAYER`) in both Classic and Modern UI layouts so Solo Forge defaults directly to Multiplayer/Custom/MCC/YELO MP maps and launches offline solo without hosting.
+- Added theme-linked custom UI maps (`ui_map` and optional `ui_style` in `theme.toml`, supporting `inherits`, bare stem lookup, and self-contained `.map` files bundled inside the theme folder) plus a one-click `LINK MAP` button in the `[F7]` main-menu toolbar.
+- Updated Forge Monitor optical visor HUD overlays (`monitor_hud_blue.png` and `monitor_hud_yellow.png` plus the C89 procedural fallback) to OpenForge v1.38.2's **Option B — Soft Visor Veil** design (`R_INNER=0.600`, `R_OUTER=0.650`, `ALPHA_SCALE=0.72`, `peak_alpha=173`, `edge_alpha=21`, smooth veil extending to all four screen edges/corners with a clear interior).
+- Defaulted unconfigured Firefight Builder `starting_lives` to `7` when opened.
+
+## FaberCE v3.21.10
+- Fixed Elite corpses reverting on the death camera by falling back to `owner_player_index`, local `dead_unit_index`, and remote `player_data` `dead_unit_index` iteration (`faber_armor.c`).
+- Enabled first-person Elite legs by allowing `faber_armor_render_override()` on the legs pass while keeping `!legs` guards on visor tint, widgets, and child objects (`render_objects.c`), and guarded mandible offset against folded FP bones (`dst_mats[i].scale > 0.05f`, `faber_armor.c`).
+- Synced bundled `FaberOnlineLite.dll` to `v5.7.2` (frozen ABI `1U`, `693,760` bytes, SHA-256 `811e6cfd769c29698a4a519a590e13fa57cac3151f5b39e04f1e2f6424603e4a`).
+
+## FaberCE v3.21.9
+- Fixed freezing and stuttering in both Classic and Modern server browsers as servers load:
+  - Replaced the single-entry custom-map `FLG1` lookup cache with a 256-entry hash cache (`custom_edition_cache.c`) so browsing multiple Custom Edition servers no longer rescans `custom_maps/` on every row and frame.
+  - Added a dedicated browser snapshot lock (`p2p_lobby.c`, `p2p_signal.c`, `master_list.c`) so the UI never blocks on `p2p_lock` while the background thread runs crypto checks, Discord IPC (`p2p_discord.c`), or LAN address lookups (`p2p.c`), and batched master server list updates into a single publish per master.
+  - Replaced stock Xbox map lookups with a static zero-disk-I/O list (`ui_widget_port_xbox_multiplayer_maps`), removed the per-server disk probe in `browser_resolve_spv3_map()`, and switched ellipsis truncation in `menu_map_vote.c` to binary search.
+  - Gated redundant per-frame layout, row, details, thumbnail, and sort-arrow work behind dirty checks in both Classic and Modern server browsers (`menu_functions.c`, `menu_lobby.h`, `menu_lobby.c`).
+
+## FaberCE v3.21.8
+- Fixed Sangheili Elite biped extraction from compressed Xbox v5 donor maps (`faber_armor_ensure_xbox_elites_extracted()` now passes every existing fallback candidate through `forge_get_readable_donor_map_path()`, checks `HALO_FORGE_SHARED_ROOT/xbox_cache/`, trusts `extracted_v1.flag` only when a `bipd_elite_*.ocetags` file actually exists, and mirrors extracted Elite `.ocetags` to `HALO_FORGE_SHARED_ROOT/cosmetics/elites/`).
+- Added `Faber_data/cosmetics/elites` and `HALO_FORGE_SHARED_ROOT/{cosmetics/elites,custom_tags,cached_tags}` direct lookups to `load_native_ocetags_package_runtime()` in `forge_runtime_tags.c`.
+- Added `firefight_stats_sync_cosmetics_now()` and wired startup/map-load cosmetics sync before `menu_chief_draw()` and inside `faber_armor_on_map_load()`, plus cleared `s_elite_resolve_attempted[0..1]` on Elite species switches when a model isn't cached yet.
+
+## FaberCE v3.21.7
+- Fixed the animated 3D Spartan & Sangheili Elite character preview staying stuck on `LOADING 3D MODEL...` on Custom Edition and SPV3 UI maps: `source/cache/cache_files.c` now calls `menu_chief_tags_loaded()` on both Custom Edition and SPV3 main-menu load paths, and `port/linux/game/menu_chief.c` guards appended donor tag handles against 16-bit salt wraparound (`0x0000` / `0xFFFF`).
+
 ## FaberCE v3.21.6
 - Fixed `Alt+F1` opening the main-menu Quit confirmation dialog behind the FaberOnline overlay: `Alt+F1` (and standalone `Shift+Tab`) are now swallowed completely before `input_state.keys`, `keys_pressed`, and `queue_keystroke()`, and `xinput_sdl.c` guards `F1`/`Tab` against `Alt`/`Shift` (`sdl_platform.c`, `platform.h`, `xinput_sdl.c`, `faber_guide.c`).
 - Fixed `SDL_EVENT_WINDOW_FOCUS_LOST` failing to clear `keys_pressed[]` and `mouse_buttons_down`, moved key-rebinding capture ahead of `F7`/`F8`/`F9` hotkeys, and blocked `F6`/`F9` hub return while typing at the main menu (`sdl_platform.c`, `launchpad_mode.c`).

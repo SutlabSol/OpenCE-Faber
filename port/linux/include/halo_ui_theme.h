@@ -273,4 +273,10 @@ int ui_theme_map_thumbnails_use_original(void);
 int ui_theme_menu_layouts_save_toml(void);
 void ui_theme_menu_layouts_reload(void);
 
+/* Theme-linked custom UI map & style (ui_map / ui_style in theme.toml) */
+int ui_theme_linked_ui_map(char *out_id, unsigned long out_size);
+int ui_theme_linked_ui_style(char *out_style, unsigned long out_size);
+int ui_theme_resolve_ui_map_file(char const *map_spec, char *out_path, unsigned long out_size);
+int ui_theme_set_linked_ui_map(char const *ui_map_id, char const *ui_style_str, char *status_out, unsigned long status_size);
+
 #endif /* HALO_UI_THEME_H */

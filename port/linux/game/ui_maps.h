@@ -105,6 +105,9 @@ void ui_maps_test_set_roots(
 	char const *maps_dir,
 	char const *custom_maps_dir,
 	char const *ce_install_maps_dir);
+void ui_maps_test_set_theme_link(
+	char const *ui_map,
+	char const *ui_style);
 #endif
 
 #endif

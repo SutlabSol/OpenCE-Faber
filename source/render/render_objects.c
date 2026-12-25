@@ -876,7 +876,8 @@ static void render_object_list(
 					real_rgb_color armor_colors[4];
 					real_matrix4x3 armor_nodes[MAXIMUM_NODES_PER_MODEL];
 
-					if (!legs && object->object.type == _object_type_biped && draw_model != NONE)
+					/* port: allow Elite model swap for first-person legs too (folded bones stay safe via scale guard) */
+					if (object->object.type == _object_type_biped && draw_model != NONE)
 					{
 						faber_armor_render_override(
 							object_index,

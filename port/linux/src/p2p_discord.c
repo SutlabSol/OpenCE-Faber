@@ -339,6 +339,7 @@ void p2p_discord_update(void)
 	if (discord.handle < 0)
 	{
 		char handshake[128];
+		int handle;
 		int size;
 
 		/* (unsigned, as the clock wraps) */
@@ -346,9 +347,17 @@ void p2p_discord_update(void)
 			return;
 		discord.attempted = 1;
 		discord.attempt_time = p2p_now();
-		discord.handle = posix_discord_connect();
-		if (discord.handle < 0)
+		pthread_mutex_unlock(&p2p_lock);
+		handle = posix_discord_connect();
+		pthread_mutex_lock(&p2p_lock);
+		if (handle < 0)
 			return;
+		if (!discord.enabled || discord.handle >= 0)
+		{
+			posix_discord_close(handle);
+			return;
+		}
+		discord.handle = handle;
 		size = snprintf(handshake, sizeof(handshake), "{\"v\":1,\"client_id\":\"%s\"}", discord.application);
 		discord_send(_opcode_handshake, handshake, size);
 		if (discord.handle < 0)

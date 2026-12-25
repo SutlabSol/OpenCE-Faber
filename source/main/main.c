@@ -418,9 +418,11 @@ symbols in this file:
 #include "launchpad_mode.h" /* port: port/linux/game/launchpad_mode.c */
 
 extern void text_hires_reload_theme(void); /* port: port/linux/src/text_hires.c */
+extern void rasterizer_text_invalidate_hires_fonts(void); /* port: source/rasterizer/rasterizer_text.c */
 extern void hud_hires_reload_theme(void); /* port: port/linux/src/hud_hires.c */
 extern void platform_menu_cursor_reload(void); /* port: port/linux/src/sdl_platform.c */
 static boolean s_menus_reload_deferred = FALSE; /* port: defer halo_menus_reload() while in-game map still references s_menus_cached */
+static boolean main_map_load_failed; /* port: forward declaration for main_menu_load() */
 
 #if defined(HALO_WINDOWS) || defined(HALO_ANDROID) || defined(__linux__)
 #define HALO_NATIVE_BUILD_INFO 1
@@ -1296,9 +1298,24 @@ void main_menu_unload(
 void main_menu_load(
 	void)
 {
-	/* port: apply any deferred menu XML reload before opening ui.map / menu_tags_loaded */
+	/* port: apply any deferred menu XML reload after unloading the active map so menu_tags_unloaded() runs first */
 	if (s_menus_reload_deferred)
 	{
+		if (main_globals.main_menu_scenario_loaded)
+		{
+			ui_widgets_close_all();
+			if (!main_map_load_failed)
+				game_dispose_from_old_map();
+			main_map_load_failed = TRUE;
+			game_unload();
+			main_menu_unload();
+		}
+		else if (!main_map_load_failed)
+		{
+			game_dispose_from_old_map();
+			main_map_load_failed = TRUE;
+			game_unload();
+		}
 		halo_menus_reload();
 		s_menus_reload_deferred = FALSE;
 	}
@@ -1646,7 +1663,7 @@ boolean main_menu_is_loaded(
 /* port: a Custom Edition map that could not load (main_new_map): the old
 map was disposed of before it, and nothing of the new one was made, so the
 main menu's map is loaded without disposing of one again */
-static boolean main_map_load_failed = FALSE;
+static boolean main_map_load_failed;
 
 /* port: says `text` (ASCII) when the main menu loads */
 static void main_queue_ascii_error_for_menu(
@@ -4193,6 +4210,7 @@ static boolean main_loop_iteration(
 					s_menus_reload_deferred = TRUE;
 				}
 				hud_hires_reload_theme();
+				rasterizer_text_invalidate_hires_fonts();
 				text_hires_reload_theme();
 				platform_menu_cursor_reload();
 				firefight_social_reload_theme();

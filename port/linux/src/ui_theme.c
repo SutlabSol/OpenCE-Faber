@@ -55,6 +55,8 @@ struct ui_theme_info
 	char version[32];
 	char description[256];
 	char inherits[UI_THEME_ID_MAX];
+	char ui_map[128];
+	char ui_style[32];
 	int has_colors[UI_THEME_COLOR_SLOT_COUNT];
 	unsigned long colors[UI_THEME_COLOR_SLOT_COUNT];
 	struct ui_theme_asset_map asset_maps[UI_THEME_SECTION_COUNT];
@@ -452,6 +454,12 @@ static void theme_parse_toml(struct ui_theme_info *info, char const *folder_path
 	d = toml_get(res.toptab, "inherits");
 	if (d.type == TOML_STRING && d.u.s[0])
 		copy_str(info->inherits, sizeof(info->inherits), d.u.s);
+	d = toml_get(res.toptab, "ui_map");
+	if (d.type == TOML_STRING && d.u.s[0])
+		copy_str(info->ui_map, sizeof(info->ui_map), d.u.s);
+	d = toml_get(res.toptab, "ui_style");
+	if (d.type == TOML_STRING && d.u.s[0])
+		copy_str(info->ui_style, sizeof(info->ui_style), d.u.s);
 	colors = toml_get(res.toptab, "colors");
 	if (colors.type == TOML_TABLE)
 	{
@@ -1288,7 +1296,11 @@ static long ui_theme_populate_full_pack(char const *theme_dir, char const *theme
 		"author = \"Player\"\n"
 		"version = \"1.0\"\n"
 		"inherits = \"default\"\n"
-		"description = \"%s\"\n\n"
+		"description = \"%s\"\n"
+		"# Optional: link a custom main-menu UI map to auto-load with this theme\n"
+		"# (reference a map in custom_maps/ or maps/, or drop a .map file inside this theme folder):\n"
+		"# ui_map = \"custom_maps/my_ui\"\n"
+		"# ui_style = \"opence\"  # auto | opence | map\n\n"
 		"[colors]\n"
 		"# Uncomment and edit hex #AARRGGBB values to customize UI chrome colors:\n"
 		"# accent = \"#FF2896FF\"\n"
@@ -3800,6 +3812,293 @@ int ui_theme_menu_layouts_save_toml(void)
 			s_themes[idx].menu_layouts[s] = s_live_menu_layouts[s];
 		s_themes[idx].map_selection_layout = s_live_map_strip;
 		s_themes[idx].map_thumbnail_style = s_live_map_thumb;
+	}
+	return ok;
+}
+
+/* ---------- theme-linked custom UI map & style */
+
+int ui_theme_linked_ui_map(char *out_id, unsigned long out_size)
+{
+	char cur_id[UI_THEME_ID_MAX];
+	int hop;
+
+	if (out_id && out_size)
+		out_id[0] = 0;
+	if (!s_initialized)
+		ui_theme_init();
+	copy_str(cur_id, sizeof(cur_id), ui_theme_active_id());
+	for (hop = 0; hop < 8 && cur_id[0] && UI_THEME_STRCASECMP(cur_id, "default"); hop++)
+	{
+		long idx = theme_find_by_id(cur_id);
+		if (idx <= 0 || idx >= s_theme_count)
+			break;
+		if (s_themes[idx].ui_map[0])
+		{
+			if (out_id && out_size)
+				copy_str(out_id, out_size, s_themes[idx].ui_map);
+			return 1;
+		}
+		copy_str(cur_id, sizeof(cur_id), s_themes[idx].inherits);
+	}
+	return 0;
+}
+
+int ui_theme_linked_ui_style(char *out_style, unsigned long out_size)
+{
+	char cur_id[UI_THEME_ID_MAX];
+	int hop;
+
+	if (out_style && out_size)
+		out_style[0] = 0;
+	if (!s_initialized)
+		ui_theme_init();
+	copy_str(cur_id, sizeof(cur_id), ui_theme_active_id());
+	for (hop = 0; hop < 8 && cur_id[0] && UI_THEME_STRCASECMP(cur_id, "default"); hop++)
+	{
+		long idx = theme_find_by_id(cur_id);
+		if (idx <= 0 || idx >= s_theme_count)
+			break;
+		if (s_themes[idx].ui_style[0])
+		{
+			if (out_style && out_size)
+				copy_str(out_style, out_size, s_themes[idx].ui_style);
+			return 1;
+		}
+		copy_str(cur_id, sizeof(cur_id), s_themes[idx].inherits);
+	}
+	return 0;
+}
+
+static int theme_ui_map_spec_safe(char const *spec)
+{
+	char const *p;
+
+	if (!spec || !spec[0])
+		return 0;
+	if (spec[0] == '/' || spec[0] == '\\')
+		return 0;
+	if (strchr(spec, ':') != NULL)
+		return 0;
+	for (p = spec; *p; p++)
+	{
+		if (p[0] == '.' && p[1] == '.' && (p == spec || p[-1] == '/' || p[-1] == '\\'))
+			return 0;
+	}
+	return 1;
+}
+
+int ui_theme_resolve_ui_map_file(char const *map_spec, char *out_path, unsigned long out_size)
+{
+	char clean[256];
+	char cur_id[UI_THEME_ID_MAX];
+	char root[1024];
+	char candidate[1400];
+	struct posix_file_information info;
+	size_t i, len;
+	int hop;
+
+	if (out_path && out_size)
+		out_path[0] = 0;
+	if (!theme_ui_map_spec_safe(map_spec))
+		return 0;
+	if (!s_initialized)
+		ui_theme_init();
+	copy_str(clean, sizeof(clean), map_spec);
+	for (i = 0; clean[i]; i++)
+	{
+		if (clean[i] == '\\')
+			clean[i] = '/';
+	}
+	len = strlen(clean);
+	themes_root_dir(root, sizeof(root), 0);
+	copy_str(cur_id, sizeof(cur_id), ui_theme_active_id());
+	for (hop = 0; hop < 8 && cur_id[0] && UI_THEME_STRCASECMP(cur_id, "default"); hop++)
+	{
+		long idx = theme_find_by_id(cur_id);
+		int pass;
+
+		if (idx <= 0 || idx >= s_theme_count)
+			break;
+		for (pass = 0; pass < 4; pass++)
+		{
+			if (pass == 0)
+				snprintf(candidate, sizeof(candidate), "%s/%s/%s", root, cur_id, clean);
+			else if (pass == 1)
+			{
+				if (len > 4 && !UI_THEME_STRCASECMP(clean + len - 4, ".map"))
+					continue;
+				snprintf(candidate, sizeof(candidate), "%s/%s/%s.map", root, cur_id, clean);
+			}
+			else if (pass == 2)
+				snprintf(candidate, sizeof(candidate), "%s/%s/maps/%s", root, cur_id, clean);
+			else
+			{
+				if (len > 4 && !UI_THEME_STRCASECMP(clean + len - 4, ".map"))
+					continue;
+				snprintf(candidate, sizeof(candidate), "%s/%s/maps/%s.map", root, cur_id, clean);
+			}
+			if (posix_stat(candidate, &info) == 0 && !(info.flags & _posix_file_is_directory))
+			{
+				if (out_path && out_size)
+					copy_str(out_path, out_size, candidate);
+				return 1;
+			}
+		}
+		copy_str(cur_id, sizeof(cur_id), s_themes[idx].inherits);
+	}
+	return 0;
+}
+
+static int toml_line_is_key(char const *line, char const *key)
+{
+	char const *p = line;
+	size_t klen = strlen(key);
+
+	while (*p == ' ' || *p == '\t')
+		p++;
+	if (strncmp(p, key, klen) != 0)
+		return 0;
+	p += klen;
+	while (*p == ' ' || *p == '\t')
+		p++;
+	return (*p == '=') ? 1 : 0;
+}
+
+int ui_theme_set_linked_ui_map(char const *ui_map_id, char const *ui_style_str, char *status_out, unsigned long status_size)
+{
+	char active_id[UI_THEME_ID_MAX];
+	char root[1024], toml_path[1200];
+	unsigned long sz = 0;
+	unsigned char *raw;
+	struct ui_strbuf out = { NULL, 0, 0 };
+	int ok = 0;
+	int wrote_map = 0;
+	int wrote_style = 0;
+	int in_section = 0;
+	int has_map = (ui_map_id && ui_map_id[0]) ? 1 : 0;
+	int has_style = (ui_style_str && ui_style_str[0]) ? 1 : 0;
+
+	if (!s_initialized)
+		ui_theme_init();
+	copy_str(active_id, sizeof(active_id), ui_theme_active_id());
+	if (!active_id[0] || !UI_THEME_STRCASECMP(active_id, "default"))
+	{
+		if (status_out && status_size)
+			copy_str(status_out, status_size, "Switch to or create a custom theme first to link a UI map.");
+		return 0;
+	}
+	theme_snapshot_active_file("theme.toml", "theme.toml");
+	themes_root_dir(root, sizeof(root), 1);
+	snprintf(toml_path, sizeof(toml_path), "%s/%s/theme.toml", root, active_id);
+	raw = read_disk_file(toml_path, &sz);
+	if (raw)
+	{
+		char *tstr = (char *)malloc((size_t)sz + 1);
+		if (tstr)
+		{
+			char *line = tstr;
+
+			memcpy(tstr, raw, (size_t)sz);
+			tstr[sz] = '\0';
+			while (*line)
+			{
+				char *nl = strchr(line, '\n');
+				size_t line_len = nl ? (size_t)(nl - line + 1) : strlen(line);
+				char *ws = line;
+
+				while (*ws == ' ' || *ws == '\t')
+					ws++;
+				if (!in_section && *ws == '[')
+				{
+					if (has_map && !wrote_map)
+					{
+						sb_appendf(&out, "ui_map = \"%s\"\n", ui_map_id);
+						wrote_map = 1;
+					}
+					if (has_style && !wrote_style)
+					{
+						sb_appendf(&out, "ui_style = \"%s\"\n", ui_style_str);
+						wrote_style = 1;
+					}
+					if (out.len > 0 && out.data[out.len - 1] != '\n')
+						sb_appendf(&out, "\n");
+					in_section = 1;
+				}
+				if (!in_section && toml_line_is_key(line, "ui_map"))
+				{
+					if (has_map && !wrote_map)
+					{
+						sb_appendf(&out, "ui_map = \"%s\"\n", ui_map_id);
+						wrote_map = 1;
+					}
+				}
+				else if (!in_section && toml_line_is_key(line, "ui_style"))
+				{
+					if (has_style && !wrote_style)
+					{
+						sb_appendf(&out, "ui_style = \"%s\"\n", ui_style_str);
+						wrote_style = 1;
+					}
+				}
+				else
+				{
+					sb_append_raw(&out, line, line_len);
+				}
+				line = nl ? (nl + 1) : (line + line_len);
+			}
+			if (has_map && !wrote_map)
+			{
+				if (out.len > 0 && out.data[out.len - 1] != '\n')
+					sb_appendf(&out, "\n");
+				sb_appendf(&out, "ui_map = \"%s\"\n", ui_map_id);
+			}
+			if (has_style && !wrote_style)
+			{
+				if (out.len > 0 && out.data[out.len - 1] != '\n')
+					sb_appendf(&out, "\n");
+				sb_appendf(&out, "ui_style = \"%s\"\n", ui_style_str);
+			}
+			if (out.data)
+				ok = write_text_file(toml_path, out.data);
+			free(tstr);
+		}
+		free(raw);
+	}
+	else
+	{
+		sb_appendf(&out,
+			"name = \"%s\"\n"
+			"id = \"%s\"\n"
+			"author = \"Player\"\n"
+			"version = \"1.0\"\n"
+			"inherits = \"default\"\n"
+			"description = \"Customized UI & HUD layout\"\n",
+			active_id, active_id);
+		if (has_map)
+			sb_appendf(&out, "ui_map = \"%s\"\n", ui_map_id);
+		if (has_style)
+			sb_appendf(&out, "ui_style = \"%s\"\n", ui_style_str);
+		if (out.data)
+			ok = write_text_file(toml_path, out.data);
+	}
+	free(out.data);
+	if (ok)
+	{
+		ui_theme_scan();
+		if (status_out && status_size)
+		{
+			if (has_map)
+				snprintf(status_out, (size_t)status_size, "LINKED THEME '%s' TO %s", active_id, ui_map_id);
+			else
+				snprintf(status_out, (size_t)status_size, "UNLINKED THEME UI MAP (STOCK UI.MAP)");
+		}
+		platform_log("ui_theme: theme '%s' linked ui_map='%s' ui_style='%s'",
+			active_id, has_map ? ui_map_id : "", has_style ? ui_style_str : "");
+	}
+	else if (status_out && status_size)
+	{
+		copy_str(status_out, status_size, "Failed to update theme.toml");
 	}
 	return ok;
 }

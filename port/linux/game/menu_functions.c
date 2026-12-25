@@ -148,6 +148,7 @@ their handlers open opens.
 #include "text_filter.h"
 #include "halo_firefight.h"
 #include "halo_skulls.h"
+extern int g_forge_session_enabled;
 #include "campaign_score.h"
 #include "bots.h"
 #include "mendicant/mendicant.h" /* port: Campaign AI's settings: mendicant_settings_changed */
@@ -1590,6 +1591,7 @@ enum
 
 static void visible_set(struct widget_instance *widget, boolean visible);
 short ui_widget_port_multiplayer_maps(char const *const **names, short *last_used);
+short ui_widget_port_xbox_multiplayer_maps(char const *const **names);
 
 static boolean map_kind_singleplayer(short kind)
 {
@@ -2464,6 +2466,40 @@ static boolean level_list_initialize(struct widget_instance *list, short control
 
 	if (!campaign_profile(controller, &profile))
 		return FALSE;
+	if (g_forge_session_enabled)
+	{
+		level_list.map_count = ui_widget_port_multiplayer_maps(&level_list.map_names, &last_used);
+		map_browse_forget();
+		level_list.category[0] = 0;
+		level_list.category_entry = 0;
+		level_list.chosen = 0;
+		level_list.first = 0;
+		if (mcc_kind == MAP_KIND_MCC_MULTIPLAYER)
+		{
+			level_list.kind = MAP_KIND_MCC_MULTIPLAYER;
+			mcc_solo_list.campaign = FALSE;
+			mcc_map_browser_open(&mcc_solo_browsers[0], FALSE);
+			map_kind_set(list, level_list.kind);
+			mcc_browser_focus(list, &mcc_solo_browsers[0],
+				&mcc_solo_list.first, &mcc_solo_list.chosen);
+		}
+		else if (mcc_kind == MAP_KIND_YELO_MULTIPLAYER)
+		{
+			level_list.kind = MAP_KIND_YELO_MULTIPLAYER;
+			yelo_solo_list.campaign = FALSE;
+			yelo_map_browser_open(&yelo_solo_browsers[0], FALSE);
+			map_kind_set(list, level_list.kind);
+			yelo_browser_focus(list, &yelo_solo_browsers[0],
+				&yelo_solo_list.first, &yelo_solo_list.chosen);
+		}
+		else
+		{
+			level_list.kind = MAP_KIND_MULTIPLAYER;
+			map_kind_set(list, level_list.kind);
+			map_kind_focus(list, 0, 0);
+		}
+		return TRUE;
+	}
 	campaign_levels_read(&profile);
 	level = PIN(profile.last_single_player_map_played, 0, NUMBER_OF_SINGLE_PLAYER_LEVELS - 1);
 	if (campaign.saved_level != NONE)
@@ -2564,8 +2600,17 @@ static void level_list_update(struct widget_instance *list)
 {
 	struct widget_instance *description = list->parameters.list.extended_description;
 	short kind = pc_menu_map_selection_active(screen_of(list)) ? level_list.kind :
-		map_kind_shown(list, TRUE, level_list.kind);
+		map_kind_shown(list, !g_forge_session_enabled, level_list.kind);
 	short count, entry, level;
+
+	if (g_forge_session_enabled && map_kind_singleplayer(kind))
+	{
+		kind = (short)(kind | 1);
+		level_list.kind = kind;
+		level_list.category[0] = 0;
+		level_list.first = level_list.chosen = 0;
+		map_kind_set(list, kind);
+	}
 
 	if (kind != level_list.kind)
 	{
@@ -3061,7 +3106,7 @@ static void settings_help(struct widget_instance *list)
 		}
 		else if (row && !strcmp(row->name, "op_ui_edit_mode"))
 		{
-			msg = "Toggle Live UI Forge Mode [F7] to drag, resize, recolor, or swap PNGs\ndirectly on menus over 3D ui.map or on the in-game HUD.";
+			msg = "Toggle Live UI Edit Mode [F7] on Main Menu screens (Classic UI layout)\nto drag, resize, recolor, swap PNGs, or link a custom UI map.";
 		}
 		else if (row && !strcmp(row->name, "op_ui_theme_export"))
 		{
@@ -6608,6 +6653,7 @@ typedef char verify_advertised_game_open_offset[offsetof(struct advertised_game,
 
 /* the engine's (port) */
 short ui_widget_port_multiplayer_maps(char const *const **names, short *last_used);
+short ui_widget_port_xbox_multiplayer_maps(char const *const **names);
 boolean ui_widget_port_multiplayer_map_choose(short level_index);
 boolean ui_widget_port_cooperative_level_choose(char const *map_name, short difficulty);
 boolean ui_widget_port_campaign_map_for_gametype_choose(char const *map_name);
@@ -7672,19 +7718,19 @@ static boolean map_list_initialize(struct widget_instance *list)
 	}
 	map_kind_set(list, map_list.kind);
 	map_step_open(list, MAP_STEP_MAPS, last_used);
-	if (map_kind_mcc(mcc_kind) && (map_list.hosting || mcc_kind == MAP_KIND_MCC_MULTIPLAYER))
+	if (map_kind_mcc(mcc_kind) && ((!g_forge_session_enabled && map_list.hosting) || mcc_kind == MAP_KIND_MCC_MULTIPLAYER))
 	{
 		map_list.kind = mcc_kind;
-		mcc_host_list.campaign = mcc_kind == MAP_KIND_MCC_SINGLEPLAYER;
+		mcc_host_list.campaign = !g_forge_session_enabled && (mcc_kind == MAP_KIND_MCC_SINGLEPLAYER);
 		mcc_map_browser_open(&mcc_host_browsers[mcc_host_list.campaign], mcc_host_list.campaign);
 		map_kind_set(list, mcc_kind);
 		mcc_browser_focus(list, &mcc_host_browsers[mcc_host_list.campaign],
 			&mcc_host_list.first, &mcc_host_list.chosen);
 	}
-	else if (map_kind_yelo(mcc_kind) && (map_list.hosting || mcc_kind == MAP_KIND_YELO_MULTIPLAYER))
+	else if (map_kind_yelo(mcc_kind) && ((!g_forge_session_enabled && map_list.hosting) || mcc_kind == MAP_KIND_YELO_MULTIPLAYER))
 	{
 		map_list.kind = mcc_kind;
-		yelo_host_list.campaign = mcc_kind == MAP_KIND_YELO_SINGLEPLAYER;
+		yelo_host_list.campaign = !g_forge_session_enabled && (mcc_kind == MAP_KIND_YELO_SINGLEPLAYER);
 		yelo_map_browser_open(&yelo_host_browsers[yelo_host_list.campaign], yelo_host_list.campaign);
 		map_kind_set(list, mcc_kind);
 		yelo_browser_focus(list, &yelo_host_browsers[yelo_host_list.campaign],
@@ -7824,7 +7870,9 @@ static void map_list_update(struct widget_instance *list)
 		profile_name_show(description);
 		return;
 	}
-	kind = pc_menu_map_selection_active(screen_of(list)) ? map_list.kind : map_kind_shown(list, TRUE, map_list.kind);
+	kind = pc_menu_map_selection_active(screen_of(list)) ? map_list.kind : map_kind_shown(list, !g_forge_session_enabled, map_list.kind);
+	if (g_forge_session_enabled && map_kind_singleplayer(kind))
+		kind = (short)(kind | 1);
 	own_screen = custom_edition_menu_widget(list) && !strcmp(list->name, "select_screen_list_template");
 
 	if (own_screen)
@@ -9523,10 +9571,12 @@ static boolean map_selection_change(struct widget_instance *screen, boolean cate
 
 	if (gametype_selection_screen(screen))
 		return list && !category && gametype_selection_change(list, tab);
-	if (!list || map_selection_difficulty(solo) || (category && (solo || !map_list.hosting)))
+	if (!list || map_selection_difficulty(solo) || (category && (solo || !map_list.hosting || g_forge_session_enabled)))
 		return FALSE;
 	previous = solo ? level_list.kind : map_list.kind;
 	kind = map_kind_tab(previous, category, tab);
+	if (g_forge_session_enabled && map_kind_singleplayer(kind))
+		kind = (short)(kind | 1);
 	if (kind == previous)
 		return TRUE;
 	if (solo)
@@ -9913,8 +9963,10 @@ static void map_selection_draw_list(struct widget_instance *list, point2d offset
 	short chosen = solo ? level_list.chosen : map_list.chosen;
 	char const *category = solo ? level_list.category : map_list.category;
 
-	view.solo = solo;
-	view.campaign = map_kind_singleplayer(kind);
+	if (g_forge_session_enabled && map_kind_singleplayer(kind))
+		kind = (short)(kind | 1);
+	view.solo = solo || g_forge_session_enabled;
+	view.campaign = g_forge_session_enabled ? FALSE : map_kind_singleplayer(kind);
 	view.hosting = !solo && map_list.hosting;
 	view.first = solo ? level_list.first : map_list.first;
 	view.format = (short)(P2P_MAP_XBOX + kind / 2);
@@ -10915,8 +10967,7 @@ static char const *browser_resolve_spv3_map(
 	if (spv3_mode_active())
 	{
 		snprintf(resolved, size, SPV3_LEVEL_NAME_PREFIX "%s", map);
-		if (spv3_maps_find_display_index(resolved) != NONE ||
-			custom_edition_map_file_present(resolved))
+		if (spv3_maps_find_display_index(resolved) != NONE)
 			return resolved;
 	}
 	return map;
@@ -10944,7 +10995,7 @@ static void map_display_name(char const *map_name, wchar_t *text)
 	char const *resolved;
 	char const *const *names;
 	short index;
-	short count = xbox_multiplayer_map_count(ui_widget_port_multiplayer_maps(&names, NULL));
+	short count = ui_widget_port_xbox_multiplayer_maps(&names);
 
 	if (mcc_level_name(map_name))
 	{
@@ -11271,11 +11322,14 @@ static struct
 	boolean dirty;
 	boolean ui_dirty;
 	short last_ui_first, last_ui_chosen, last_ui_count;
-	short last_ui_source, last_ui_order;
+	short last_ui_source, last_ui_order, last_ui_column;
 	boolean last_ui_reverse, last_ui_joining, last_ui_ready, last_ui_masters_down;
 	boolean last_ui_failed, last_ui_refreshing, last_ui_looking;
 	unsigned long last_ui_dots_phase, last_ui_join_seconds;
 	int last_ui_join_stage;
+	short last_modern_margin, last_modern_focused, last_modern_hovered;
+	short last_modern_header_focus, last_modern_nav_focus;
+	boolean last_modern_internet;
 } lobby_browser;
 
 /* whether the game this machine joined last is a dedicated server's: its
@@ -11440,6 +11494,7 @@ static void lobby_browser_modern_begin(void)
 	lobby_browser.password_joined = FALSE;
 	lobby_browser.begin_time = system_milliseconds();
 	lobby_browser.last_poll_time = 0;
+	lobby_browser.last_modern_margin = -1;
 	lobby_browser.dirty = TRUE;
 	lobby_browser.ui_dirty = TRUE;
 	if (multiplayer.mode != _multiplayer_mode_server_browser)
@@ -11513,6 +11568,7 @@ static void lobby_browser_begin(void)
 	lobby_browser.password_joined = FALSE;
 	lobby_browser.begin_time = system_milliseconds();
 	lobby_browser.last_poll_time = 0;
+	lobby_browser.last_ui_column = -2;
 	lobby_browser.dirty = TRUE;
 	lobby_browser.ui_dirty = TRUE;
 	/* (the host's game refused the join posted last time: why, now) */
@@ -11653,7 +11709,7 @@ static int lobby_browser_map_state(char const *map, int format)
 			return P2P_LOBBY_MAP_INSTALLED;
 		return config_boolean("network.map_download") ? P2P_LOBBY_MAP_DOWNLOADABLE : P2P_LOBBY_MAP_MISSING;
 	}
-	count = xbox_multiplayer_map_count(ui_widget_port_multiplayer_maps(&names, NULL));
+	count = ui_widget_port_xbox_multiplayer_maps(&names);
 	for (index = 0; index < count; index++)
 	{
 		if (!_stricmp(scenario_name(names[index]), scenario_name(map)))
@@ -12355,7 +12411,7 @@ static boolean browser_page(struct widget_instance *widget, struct event_record 
 
 void pc_menu_widget_set_size(long tag, short width, short height);
 
-static void browser_layout(struct widget_instance *list, struct browser_view *view)
+static void browser_layout(struct widget_instance *list, struct browser_view *view, boolean layout_dirty)
 {
 	struct widget_instance *bar, *button;
 	short margin = 22 - (short)PIN((halo_screen_ui_offset_current() - 64) * 33 / 42, 0, 33);
@@ -12369,10 +12425,13 @@ static void browser_layout(struct widget_instance *list, struct browser_view *vi
 	bar = named(list, "join_game_header", 0);
 	for (i = 0, button = bar ? bar->child : NULL; button && i < NUMBEROF(modern_sort_headers); button = button->next, i++)
 	{
-		short left = menu_browser_edge(i, margin);
+		if (layout_dirty)
+		{
+			short left = menu_browser_edge(i, margin);
 
-		button->horizontal_offset = left;
-		pc_menu_widget_set_size(button->definition_tag_index, menu_browser_edge(i + 1, margin) - left, 27);
+			button->horizontal_offset = left;
+			pc_menu_widget_set_size(button->definition_tag_index, menu_browser_edge(i + 1, margin) - left, 27);
+		}
 		if (modern_sort_headers[i].order == lobby_browser.order)
 			view->sorted = i;
 		if (list->focused_child == bar && bar->focused_child == button)
@@ -12381,26 +12440,32 @@ static void browser_layout(struct widget_instance *list, struct browser_view *vi
 	bar = named(list, "browser_navigation", 0);
 	for (i = 0, button = bar ? bar->child : NULL; button; button = button->next, i++)
 	{
-		short x = i < 2 ? margin + 20 + i * 124 : 640 - margin - 104 + (i - 2) * 84;
+		if (layout_dirty)
+		{
+			short x = i < 2 ? margin + 20 + i * 124 : 640 - margin - 104 + (i - 2) * 84;
 
-		button->horizontal_offset = i == 1 ? margin + 36 : x - 16;
-		if (i == 1)
-			pc_menu_widget_set_size(button->definition_tag_index, 124, 28);
+			button->horizontal_offset = i == 1 ? margin + 36 : x - 16;
+			if (i == 1)
+				pc_menu_widget_set_size(button->definition_tag_index, 124, 28);
+		}
 		if (list->focused_child == bar && bar->focused_child == button)
 			view->nav_focus = i;
 	}
-	bar = named(list, "join_game_button_bar", 0);
-	/* Refresh and the connection button share the first position. */
-	for (i = 0, button = bar ? bar->child : NULL; button; button = button->next, i++)
-		button->horizontal_offset = i < 2 ? margin : 640 - margin - 128 - (4 - i) * 136;
-	for (button = list->child; button; button = button->next)
+	if (layout_dirty)
 	{
-		i = browser_row_index(button);
-		if (i == NONE)
-			continue;
-		button->horizontal_offset = margin;
-		pc_menu_widget_set_size(button->definition_tag_index, width, menu_browser_row_top(i + 1) - menu_browser_row_top(i));
-		button->visible = lobby_browser.first + i < lobby_browser.count;
+		bar = named(list, "join_game_button_bar", 0);
+		/* Refresh and the connection button share the first position. */
+		for (i = 0, button = bar ? bar->child : NULL; button; button = button->next, i++)
+			button->horizontal_offset = i < 2 ? margin : 640 - margin - 128 - (4 - i) * 136;
+		for (button = list->child; button; button = button->next)
+		{
+			i = browser_row_index(button);
+			if (i == NONE)
+				continue;
+			button->horizontal_offset = margin;
+			pc_menu_widget_set_size(button->definition_tag_index, width, menu_browser_row_top(i + 1) - menu_browser_row_top(i));
+			button->visible = lobby_browser.first + i < lobby_browser.count;
+		}
 	}
 }
 
@@ -12580,6 +12645,8 @@ static void browser_details(struct browser_view *view, unsigned long now, int st
 	wchar_t text[32];
 
 	view->notice[0] = view->reason[0] = 0;
+	view->map = NULL;
+	view->map_display_index = NONE;
 	if (lobby_browser.joining)
 	{
 		short word = stage == P2P_JOIN_CONNECTED ? _browser_word_connected :
@@ -12638,6 +12705,7 @@ static void browser_details(struct browser_view *view, unsigned long now, int st
 		if (masters_down)
 			browser_word(_browser_word_masters_down, view->reason, length);
 		view->map = game->local ? game->local->level : browser_map_level(game->map, game->map_format);
+		view->map_display_index = view->map ? menu_map_display_index(view->map) : NONE;
 		view->mode = !game->engine_type ? L"CO-OP CAMPAIGN" :
 			game->engine_type == 1 && !game->kind ? L"CAPTURE THE FLAG" :
 			game->engine_type == 2 && !game->kind && game->has_teams ? L"TEAM SLAYER" :
@@ -12661,7 +12729,12 @@ static void lobby_browser_modern_update(struct widget_instance *list)
 	int policy = internet ? master_list_policy() : 0;
 	unsigned long lobby_gen = internet ? p2p_lobby_generation() : 0;
 	boolean should_poll;
-	boolean masters_down;
+	boolean masters_down = FALSE;
+	boolean failed_active, refreshing_active, looking_active;
+	boolean layout_dirty, modern_ui_dirty;
+	boolean any_visible_probing = FALSE;
+	unsigned long dots_phase = 0, join_seconds = 0;
+	short margin;
 	short index;
 
 	should_poll = !internet || lobby_browser.dirty || !lobby_browser.last_poll_time ||
@@ -12713,63 +12786,127 @@ static void lobby_browser_modern_update(struct widget_instance *list)
 		}
 		lobby_browser.changed_favourite[0] = 0;
 	}
-	browser_layout(list, view);
-	browser_population(view, lobby_browser.games, lobby_browser.count);
+	if (internet)
+	{
+		if (lobby_browser.joining)
+		{
+			char reason[16];
+
+			p2p_join_progress(&join_stage, reason, sizeof(reason));
+			if (now - lobby_browser.join_time > LOBBY_BROWSER_JOIN_TIMEOUT || join_stage == P2P_JOIN_FAILED)
+			{
+				short word = join_stage == P2P_JOIN_FAILED ? join_failure_word(reason) : NONE;
+
+				if (word == NONE)
+				{
+					word = (join_stage == P2P_JOIN_CONNECTED || join_stage == P2P_JOIN_ANSWERED) ?
+						(p2p_nat_strict() ? _browser_word_strict_nat : _browser_word_no_route) :
+						_browser_word_no_answer;
+				}
+				p2p_lobby_mark_failed(lobby_browser.identifier);
+				csmemcpy(lobby_browser.failed_name, lobby_browser.name, sizeof(lobby_browser.failed_name));
+				lobby_browser.failed_time = now ? now : 1;
+				lobby_browser.failed_word = word;
+				browser_stop_join();
+				forge_set_ocem_lobby_client(0);
+				lobby_browser.ui_dirty = TRUE;
+				platform_log("menus: server browser join failed after %lu ms (%s)", now - lobby_browser.join_time,
+					join_stage == P2P_JOIN_CONNECTED ? "connected, no matching game advertisement" :
+					join_stage == P2P_JOIN_FAILED ? reason : "host not reached");
+				ui_play_audio_feedback_sound(SOUND_ERROR);
+			}
+		}
+		if (!lobby_browser.error_shown && !config_boolean("network.online"))
+			lobby_browser_error(screen, _browser_word_error_online_off);
+		master_list_counts(&masters, &masters_answered, &masters_asked);
+		masters_down = policy != _master_listings_brokers && masters > 0 && masters_asked >= masters &&
+			!masters_answered;
+		if (!lobby_browser.error_shown && !lobby_browser.found && config_boolean("network.online") &&
+			config_boolean("network.public_lobby") && now - lobby_browser.begin_time > LOBBY_BROWSER_UNREACHABLE_TIME)
+		{
+			boolean brokers = policy != _master_listings_masters && p2p_lobby_brokers_reached();
+			boolean masters_reached = policy != _master_listings_brokers && masters > 0 && !masters_down;
+
+			if (!brokers && !masters_reached)
+				lobby_browser_error(screen, _browser_word_error_unreachable);
+		}
+	}
+	margin = 22 - (short)PIN((halo_screen_ui_offset_current() - 64) * 33 / 42, 0, 33);
+	layout_dirty = lobby_browser.ui_dirty ||
+		margin != lobby_browser.last_modern_margin ||
+		lobby_browser.first != lobby_browser.last_ui_first ||
+		lobby_browser.count != lobby_browser.last_ui_count ||
+		lobby_browser.order != lobby_browser.last_ui_order ||
+		lobby_browser.reverse != lobby_browser.last_ui_reverse;
+	browser_layout(list, view, layout_dirty);
 	view->first = lobby_browser.first;
 	view->selected = browser_chosen_row(TRUE);
 	view->focused = browser_row_index(list->focused_child);
 	view->hovered = ui_widget_port_hover_focused() ? focused : NONE;
 	view->source = browser_sources[lobby_browser.source].label;
-	for (index = 0; index < BROWSER_ROWS && view->first + index < view->count; index++)
-		browser_show_row(&view->rows[index], &lobby_browser.games[view->first + index], now);
-	browser_modern_focus(list);
-	if (!internet)
+	failed_active = lobby_browser.failed_time && now - lobby_browser.failed_time < LOBBY_BROWSER_FAILED_TIME;
+	refreshing_active = internet && now - lobby_browser.begin_time < LOBBY_BROWSER_REFRESH_TIME && browser_refreshing();
+	looking_active = internet && now - lobby_browser.begin_time < LOBBY_BROWSER_LOOK_TIME;
+	for (index = 0; index < BROWSER_ROWS && view->first + index < lobby_browser.count; index++)
 	{
-		browser_details(view, now, P2P_JOIN_NONE, FALSE);
-		return;
-	}
-	if (lobby_browser.joining)
-	{
-		char reason[16];
-
-		p2p_join_progress(&join_stage, reason, sizeof(reason));
-		if (now - lobby_browser.join_time > LOBBY_BROWSER_JOIN_TIMEOUT || join_stage == P2P_JOIN_FAILED)
+		if (browser_ping_dots(&lobby_browser.games[view->first + index]))
 		{
-			short word = join_stage == P2P_JOIN_FAILED ? join_failure_word(reason) : NONE;
-
-			if (word == NONE)
-			{
-				word = (join_stage == P2P_JOIN_CONNECTED || join_stage == P2P_JOIN_ANSWERED) ?
-					(p2p_nat_strict() ? _browser_word_strict_nat : _browser_word_no_route) :
-					_browser_word_no_answer;
-			}
-			p2p_lobby_mark_failed(lobby_browser.identifier);
-			csmemcpy(lobby_browser.failed_name, lobby_browser.name, sizeof(lobby_browser.failed_name));
-			lobby_browser.failed_time = now ? now : 1;
-			lobby_browser.failed_word = word;
-			browser_stop_join();
-			forge_set_ocem_lobby_client(0);
-			platform_log("menus: server browser join failed after %lu ms (%s)", now - lobby_browser.join_time,
-				join_stage == P2P_JOIN_CONNECTED ? "connected, no matching game advertisement" :
-				join_stage == P2P_JOIN_FAILED ? reason : "host not reached");
-			ui_play_audio_feedback_sound(SOUND_ERROR);
+			any_visible_probing = TRUE;
+			break;
 		}
 	}
-	if (!lobby_browser.error_shown && !config_boolean("network.online"))
-		lobby_browser_error(screen, _browser_word_error_online_off);
-	master_list_counts(&masters, &masters_answered, &masters_asked);
-	masters_down = policy != _master_listings_brokers && masters > 0 && masters_asked >= masters &&
-		!masters_answered;
-	if (!lobby_browser.error_shown && !lobby_browser.found && config_boolean("network.online") &&
-		config_boolean("network.public_lobby") && now - lobby_browser.begin_time > LOBBY_BROWSER_UNREACHABLE_TIME)
+	dots_phase = any_visible_probing ? (now / 300) : 0;
+	join_seconds = lobby_browser.joining ? (now - lobby_browser.join_time) / 1000 : 0;
+	modern_ui_dirty = lobby_browser.ui_dirty ||
+		lobby_browser.last_ui_first != lobby_browser.first ||
+		lobby_browser.last_ui_chosen != lobby_browser.chosen ||
+		lobby_browser.last_ui_count != lobby_browser.count ||
+		lobby_browser.last_ui_source != lobby_browser.source ||
+		lobby_browser.last_ui_order != lobby_browser.order ||
+		lobby_browser.last_ui_reverse != lobby_browser.reverse ||
+		lobby_browser.last_modern_internet != internet ||
+		lobby_browser.last_modern_margin != margin ||
+		lobby_browser.last_modern_focused != view->focused ||
+		lobby_browser.last_modern_hovered != view->hovered ||
+		lobby_browser.last_modern_header_focus != view->header_focus ||
+		lobby_browser.last_modern_nav_focus != view->nav_focus ||
+		lobby_browser.last_ui_joining != lobby_browser.joining ||
+		lobby_browser.last_ui_masters_down != masters_down ||
+		lobby_browser.last_ui_failed != failed_active ||
+		lobby_browser.last_ui_refreshing != refreshing_active ||
+		lobby_browser.last_ui_looking != looking_active ||
+		lobby_browser.last_ui_dots_phase != dots_phase ||
+		lobby_browser.last_ui_join_seconds != join_seconds ||
+		lobby_browser.last_ui_join_stage != join_stage;
+	if (modern_ui_dirty)
 	{
-		boolean brokers = policy != _master_listings_masters && p2p_lobby_brokers_reached();
-		boolean masters_reached = policy != _master_listings_brokers && masters > 0 && !masters_down;
-
-		if (!brokers && !masters_reached)
-			lobby_browser_error(screen, _browser_word_error_unreachable);
+		lobby_browser.ui_dirty = FALSE;
+		lobby_browser.last_ui_first = lobby_browser.first;
+		lobby_browser.last_ui_chosen = lobby_browser.chosen;
+		lobby_browser.last_ui_count = lobby_browser.count;
+		lobby_browser.last_ui_source = lobby_browser.source;
+		lobby_browser.last_ui_order = lobby_browser.order;
+		lobby_browser.last_ui_reverse = lobby_browser.reverse;
+		lobby_browser.last_modern_internet = internet;
+		lobby_browser.last_modern_margin = margin;
+		lobby_browser.last_modern_focused = view->focused;
+		lobby_browser.last_modern_hovered = view->hovered;
+		lobby_browser.last_modern_header_focus = view->header_focus;
+		lobby_browser.last_modern_nav_focus = view->nav_focus;
+		lobby_browser.last_ui_joining = lobby_browser.joining;
+		lobby_browser.last_ui_masters_down = masters_down;
+		lobby_browser.last_ui_failed = failed_active;
+		lobby_browser.last_ui_refreshing = refreshing_active;
+		lobby_browser.last_ui_looking = looking_active;
+		lobby_browser.last_ui_dots_phase = dots_phase;
+		lobby_browser.last_ui_join_seconds = join_seconds;
+		lobby_browser.last_ui_join_stage = join_stage;
+		browser_population(view, lobby_browser.games, lobby_browser.count);
+		for (index = 0; index < BROWSER_ROWS && view->first + index < view->count; index++)
+			browser_show_row(&view->rows[index], &lobby_browser.games[view->first + index], now);
+		browser_details(view, now, internet ? join_stage : P2P_JOIN_NONE, internet ? masters_down : FALSE);
 	}
-	browser_details(view, now, join_stage, masters_down);
+	browser_modern_focus(list);
 }
 
 /* "gamespy screen update" for the server browser: the games shown, the
@@ -12950,6 +13087,7 @@ static void lobby_browser_update(struct widget_instance *list)
 		lobby_browser.last_ui_count != lobby_browser.count ||
 		lobby_browser.last_ui_source != source ||
 		lobby_browser.last_ui_order != lobby_browser.order ||
+		lobby_browser.last_ui_column != lobby_browser.column ||
 		lobby_browser.last_ui_reverse != lobby_browser.reverse ||
 		lobby_browser.last_ui_joining != lobby_browser.joining ||
 		lobby_browser.last_ui_ready != lobby_browser.ready ||
@@ -12967,6 +13105,7 @@ static void lobby_browser_update(struct widget_instance *list)
 		lobby_browser.last_ui_count = lobby_browser.count;
 		lobby_browser.last_ui_source = source;
 		lobby_browser.last_ui_order = lobby_browser.order;
+		lobby_browser.last_ui_column = lobby_browser.column;
 		lobby_browser.last_ui_reverse = lobby_browser.reverse;
 		lobby_browser.last_ui_joining = lobby_browser.joining;
 		lobby_browser.last_ui_ready = lobby_browser.ready;
@@ -13178,8 +13317,8 @@ static void lobby_browser_update(struct widget_instance *list)
 		}
 		text_set(named(stats, "server_count_label", 0), text);
 	}
-	}
 	lobby_browser_sort_arrows(list);
+	}
 	browser_focus(list, browser_chosen_row(FALSE));
 }
 
@@ -14192,7 +14331,7 @@ short menu_map_display_index(char const *map_name)
 	if (index != NONE || custom_edition_level_name(map_name) ||
 		_strnicmp(map_name, CUSTOM_EDITION_LEVEL_NAME_PREFIX, csstrlen(CUSTOM_EDITION_LEVEL_NAME_PREFIX)) == 0)
 		return index;
-	count = xbox_multiplayer_map_count(ui_widget_port_multiplayer_maps(&names, NULL));
+	count = ui_widget_port_xbox_multiplayer_maps(&names);
 	for (index = 0; index < count; index++)
 	{
 		if (!_stricmp(scenario_name(names[index]), scenario_name(map_name)))
@@ -14205,7 +14344,7 @@ short menu_map_display_index(char const *map_name)
 static void lobby_map_show(struct widget_instance *description, char const *map_name)
 {
 	char const *const *names;
-	short count = xbox_multiplayer_map_count(ui_widget_port_multiplayer_maps(&names, NULL)), map = 19, index;
+	short count = ui_widget_port_xbox_multiplayer_maps(&names), map = 19, index;
 	short level = campaign_level_of(map_name);
 	struct widget_instance *widget;
 	short mcc_index = mcc_maps_find(map_name);

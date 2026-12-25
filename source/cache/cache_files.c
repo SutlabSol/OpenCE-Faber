@@ -1485,6 +1485,7 @@ long scenario_tags_load(
 				extern void menu_tags_loaded(char const *map_name);
 				extern void hud_hires_tags_loaded(long scenario_index);
 				extern void mods_tags_loaded(char const *map_name);
+				extern void menu_chief_tags_loaded(char const *map_name);
 
 				global_tag_instances = cache_file_globals.tag_header->tag_instances;
 				global_tag_count = cache_file_globals.tag_header->tag_count;
@@ -1492,6 +1493,8 @@ long scenario_tags_load(
 				menu_tags_loaded(cache_file_globals.header.name);
 				hud_hires_tags_loaded(cache_file_globals.tag_header->scenario_tag_index);
 				mods_tags_loaded("ui");
+				/* port: load animated 3D Spartan & Sangheili Elite donor kits on SPV3 UI maps */
+				menu_chief_tags_loaded(cache_file_globals.header.name);
 				return cache_file_globals.tag_header->scenario_tag_index;
 			}
 			error(_error_silent, "spv3 ui: failed to load spv3_maps\\ui; returning to Launchpad");
@@ -1553,6 +1556,12 @@ long scenario_tags_load(
 				extern void mods_tags_loaded(char const *map_name);
 
 				mods_tags_loaded(stripped_scenario_name);
+			}
+			/* port: load animated 3D Spartan & Sangheili Elite donor kits on Custom Edition UI maps */
+			{
+				extern void menu_chief_tags_loaded(char const *map_name);
+
+				menu_chief_tags_loaded(cache_file_globals.header.name);
 			}
 			result = cache_file_globals.tag_header->scenario_tag_index;
 		}

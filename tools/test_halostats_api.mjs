@@ -9,7 +9,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const WEB_ROOT = "C:/Users/LeviB/Projects/FaberCE/halostats-web";
+const WEB_ROOT = [
+  "C:/Users/LeviB/Projects/FaberSuite/FaberOnline/FaberOnline - Testing/web/faberlive",
+  "C:/Users/LeviB/Projects/FaberSuite/FaberOnline/FaberOnline - Main/web/faberlive",
+  "C:/Users/LeviB/Projects/FaberCE/halostats-web",
+].find((p) => fs.existsSync(path.join(p, "functions/_lib/security.js"))) || "C:/Users/LeviB/Projects/FaberCE/halostats-web";
 const secUrl = pathToFileURL(path.join(WEB_ROOT, "functions/_lib/security.js")).href;
 const statsUrl = pathToFileURL(path.join(WEB_ROOT, "functions/api/stats.js")).href;
 const socialUrl = pathToFileURL(path.join(WEB_ROOT, "functions/api/social.js")).href;

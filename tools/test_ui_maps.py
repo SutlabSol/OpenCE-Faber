@@ -333,6 +333,17 @@ int main(int argc, char **argv) {
     strcpy(g_ui_map, "custom_maps/ui_ce_140mb");
     assert_true(!strcmp(ui_maps_selected_level_name(), "custom_maps\\ui_ce_140mb"), "140 MB Custom Edition v609 UI map stays uncapped");
 
+    /* Theme-linked ui_map & ui_style override display.ui_map non-destructively, including bare stem lookup */
+    strcpy(g_ui_map, "");
+    ui_maps_test_set_theme_link("ui_hd_42mb", "map");
+    assert_true(!strcmp(ui_maps_selected_level_name(), "levels\\ui\\ui_hd_42mb"), "theme-linked bare stem resolves Xbox UI map");
+    assert_true(ui_maps_use_map_style(), "theme-linked ui_style=map overrides display.ui_style");
+    ui_maps_test_set_theme_link("custom_maps/nonexistent_theme_ui", "opence");
+    assert_true(!strcmp(ui_maps_selected_level_name(), "levels\\ui\\ui"), "missing theme-linked UI map falls back to stock ui.map");
+    assert_true(!ui_maps_use_map_style(), "theme-linked ui_style=opence overrides display.ui_style");
+    ui_maps_test_set_theme_link("", "");
+    assert_true(!strcmp(ui_maps_selected_level_name(), "levels\\ui\\ui"), "clearing theme link restores user setting (stock ui.map)");
+
     return 0;
 }
 """

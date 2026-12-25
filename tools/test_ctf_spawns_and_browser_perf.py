@@ -102,3 +102,87 @@ def test_browse_disposes_orphaned_host_server():
     assert "global_network_game_server_get()" in fn
     assert "dispose_global_network_game_server();" in fn
     assert "dispose_global_network_game_client();" in fn
+
+
+def test_custom_edition_flg1_cache_is_multi_entry():
+    src = _read("port/linux/game/custom_edition_cache.c")
+    assert "CUSTOM_EDITION_FLG1_CACHE_SIZE 256" in src
+    assert "custom_edition_flg1_cache[CUSTOM_EDITION_FLG1_CACHE_SIZE]" in src
+    assert "flg1_cache_slot(" in src
+    assert "csmemset(custom_edition_flg1_cache, 0, sizeof(custom_edition_flg1_cache));" in src
+
+
+def test_p2p_lobby_snapshot_lock_and_nonblocking_reads():
+    lobby_c = _read("port/linux/src/p2p_lobby.c")
+    assert "lobby_snapshot_lock" in lobby_c
+    assert "lobby_snapshot_publish(" in lobby_c
+    assert "p2p_lobby_master_batch_begin(void)" in lobby_c
+    assert "p2p_lobby_master_batch_end(void)" in lobby_c
+    assert "lobby_consume_shown(void)" in lobby_c
+
+    for fn_name in ("p2p_lobby_games(", "p2p_lobby_hidden_games(", "p2p_lobby_shown("):
+        start = lobby_c.index(fn_name)
+        body = lobby_c[start : start + 500]
+        assert "lobby_snapshot_lock" in body
+        assert "p2p_lock" not in body
+
+    brokers_start = lobby_c.index("int p2p_lobby_brokers_reached(void)")
+    brokers_body = lobby_c[brokers_start : brokers_start + 120]
+    assert "p2p_lock" not in brokers_body
+    assert "p2p_signal_connected()" in brokers_body
+
+    upd_start = lobby_c.index("static void update_browsing(void)")
+    upd_end = lobby_c.index("void p2p_lobby_probed(", upd_start)
+    upd_body = lobby_c[upd_start:upd_end]
+    unlock_idx = upd_body.index("pthread_mutex_unlock(&p2p_lock);")
+    hash_idx = upd_body.index("signing_key_hash(listing.key, key_hash)")
+    relock_idx = upd_body.index("pthread_mutex_lock(&p2p_lock);", hash_idx)
+    assert unlock_idx < hash_idx < relock_idx
+
+    ml = _read("port/linux/src/master_list.c")
+    assert "p2p_lobby_master_batch_begin();" in ml
+    assert "p2p_lobby_master_batch_end();" in ml
+
+    disc = _read("port/linux/src/p2p_discord.c")
+    d_start = disc.index("posix_discord_connect();")
+    d_window = disc[d_start - 80 : d_start + 80]
+    assert "pthread_mutex_unlock(&p2p_lock);" in d_window
+    assert "pthread_mutex_lock(&p2p_lock);" in d_window
+
+
+def test_stock_xbox_map_lookup_and_browser_dirty_gating():
+    ui_src = _read("source/interface/ui_widget_event_handler_functions.c")
+    assert "short ui_widget_port_xbox_multiplayer_maps(" in ui_src
+
+    mf = _read("port/linux/game/menu_functions.c")
+    for fn_name in (
+        "static void map_display_name(",
+        "static int lobby_browser_map_state(",
+        "short menu_map_display_index(",
+        "static void lobby_map_show(",
+    ):
+        start = mf.index(fn_name)
+        body = mf[start : start + 1400]
+        assert "ui_widget_port_xbox_multiplayer_maps(&names)" in body
+
+    spv3_start = mf.index("static char const *browser_resolve_spv3_map(")
+    spv3_body = mf[spv3_start : spv3_start + 450]
+    assert "custom_edition_map_file_present(" not in spv3_body
+
+    mod_start = mf.index("static void lobby_browser_modern_update(struct widget_instance *list)")
+    mod_end = mf.index("static void lobby_browser_update(struct widget_instance *list)", mod_start)
+    mod_body = mf[mod_start:mod_end]
+    assert "if (modern_ui_dirty)" in mod_body
+    assert "browser_layout(list, view, layout_dirty);" in mod_body
+
+    cls_start = mod_end
+    cls_end = mf.index("static boolean lobby_browser_join(", cls_start)
+    cls_body = mf[cls_start:cls_end]
+    arrows_idx = cls_body.index("lobby_browser_sort_arrows(list);")
+    focus_idx = cls_body.index("browser_focus(list, browser_chosen_row(FALSE));")
+    assert arrows_idx < focus_idx
+    assert "last_ui_column" in cls_body
+
+    ml = _read("port/linux/game/menu_lobby.c")
+    assert "menu_map_thumbnail_index(view->map_display_index," in ml
+

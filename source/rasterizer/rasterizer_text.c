@@ -382,6 +382,15 @@ rasterizer_text_cache_flush(
 	return;
 }
 
+/* port: clear cached high-res font handles on theme reload so freed TTF buffers are never reused */
+void
+rasterizer_text_invalidate_hires_fonts(
+	void)
+{
+	memset(hires_text_fonts, 0, sizeof(hires_text_fonts));
+	hires_text_next_font = 0;
+}
+
 void
 rasterizer_text_cache_dispose(
 	void)

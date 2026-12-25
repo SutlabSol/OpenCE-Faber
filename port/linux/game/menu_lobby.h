@@ -31,6 +31,7 @@ struct browser_view
 	boolean ascending;
 	long players, bots;
 	char const *map;
+	short map_display_index;
 	wchar_t const *source, *mode, *status;
 	wchar_t notice[128], reason[128];
 };

@@ -1,4 +1,4 @@
-"""OpenForge v1.26.1 Monitor Mode parity tests for FaberCE v3.21.6.
+"""OpenForge v1.26.1 Monitor Mode parity tests for FaberCE v3.22.1.
 
 Covers:
 1. Optical Visor HUD gating (Monitor mode vs Play/Menu/Widgets/HudMode)
@@ -75,10 +75,12 @@ int main(void) {
 
         openforge_monitor_hud_generate_rgba(buf, 512, 288, OF_MON_HUD_THEME_BLUE);
         CHECK(buf[(144 * 512 + 256) * 4 + 3] == 0, "expected transparent center pixel on blue visor");
-        CHECK(buf[(230 * 512 + 56) * 4 + 3] == 0, "expected radar area transparent on blue visor");
-        CHECK(buf[(31 * 512 + 440) * 4 + 3] == 0, "expected shield area transparent on blue visor");
-        CHECK(buf[(57 * 512 + 440) * 4 + 3] == 0, "expected forge counter area transparent on blue visor");
-        CHECK(buf[(31 * 512 + 61) * 4 + 3] == 0, "expected ammo area transparent on blue visor");
+        CHECK(buf[(144 * 512 + 0) * 4 + 3] > 0 && buf[(144 * 512 + 0) * 4 + 3] < 45, "expected soft blue left edge veil");
+        CHECK(buf[(144 * 512 + 511) * 4 + 3] > 0 && buf[(144 * 512 + 511) * 4 + 3] < 45, "expected soft blue right edge veil");
+        CHECK(buf[(230 * 512 + 56) * 4 + 3] > 0 && buf[(230 * 512 + 56) * 4 + 3] < 45, "expected radar area lightly translucent on blue visor");
+        CHECK(buf[(31 * 512 + 440) * 4 + 3] > 0 && buf[(31 * 512 + 440) * 4 + 3] < 45, "expected shield area lightly translucent on blue visor");
+        CHECK(buf[(57 * 512 + 440) * 4 + 3] > 0 && buf[(57 * 512 + 440) * 4 + 3] < 45, "expected forge counter area lightly translucent on blue visor");
+        CHECK(buf[(31 * 512 + 61) * 4 + 3] > 0 && buf[(31 * 512 + 61) * 4 + 3] < 45, "expected ammo area lightly translucent on blue visor");
 
         for (y = 32; y < 256; y += 32) {
             for (x = 0; x < 256; x += 8) {
@@ -88,28 +90,30 @@ int main(void) {
                       "expected symmetric left/right visor pixels at (%d,%d)", x, y);
             }
         }
-        for (x = 64; x <= 115; x++) {
+        for (x = 60; x <= 115; x++) {
             const unsigned char *px = &buf[(144 * 512 + x) * 4];
             if ((int)px[3] > max_blue_a) {
                 max_blue_a = (int)px[3];
                 CHECK(px[2] > px[0], "expected B > R on blue visor arc");
             }
         }
-        CHECK(max_blue_a > 120, "expected crisp blue dual-arc peak alpha (%d)", max_blue_a);
-        CHECK(buf[(144 * 512 + 68) * 4 + 3] < buf[(144 * 512 + 80) * 4 + 3], "expected outer wash fade to decay");
+        CHECK(max_blue_a > 100 && max_blue_a < 210, "expected crisp blue dual-arc peak alpha (%d)", max_blue_a);
+        CHECK(buf[(144 * 512 + 0) * 4 + 3] < buf[(144 * 512 + 58) * 4 + 3] &&
+              buf[(144 * 512 + 58) * 4 + 3] < buf[(144 * 512 + 66) * 4 + 3], "expected monotonic outer wash decay");
 
         openforge_monitor_hud_generate_rgba(buf, 512, 288, OF_MON_HUD_THEME_YELLOW);
         CHECK(buf[(144 * 512 + 256) * 4 + 3] == 0, "expected transparent center pixel on yellow visor");
-        CHECK(buf[(230 * 512 + 56) * 4 + 3] == 0, "expected radar area transparent on yellow visor");
-        CHECK(buf[(31 * 512 + 440) * 4 + 3] == 0, "expected shield area transparent on yellow visor");
-        for (x = 64; x <= 115; x++) {
+        CHECK(buf[(144 * 512 + 0) * 4 + 3] > 0 && buf[(144 * 512 + 0) * 4 + 3] < 45, "expected soft yellow left edge veil");
+        CHECK(buf[(230 * 512 + 56) * 4 + 3] > 0 && buf[(230 * 512 + 56) * 4 + 3] < 45, "expected radar area lightly translucent on yellow visor");
+        CHECK(buf[(31 * 512 + 440) * 4 + 3] > 0 && buf[(31 * 512 + 440) * 4 + 3] < 45, "expected shield area lightly translucent on yellow visor");
+        for (x = 60; x <= 115; x++) {
             const unsigned char *px = &buf[(144 * 512 + x) * 4];
             if ((int)px[3] > max_yellow_a) {
                 max_yellow_a = (int)px[3];
                 CHECK(px[0] > px[2], "expected R > B on yellow visor arc");
             }
         }
-        CHECK(max_yellow_a > 120, "expected crisp yellow dual-arc peak alpha (%d)", max_yellow_a);
+        CHECK(max_yellow_a > 100 && max_yellow_a < 210, "expected crisp yellow dual-arc peak alpha (%d)", max_yellow_a);
         free(buf);
     }
 
@@ -159,7 +163,7 @@ def test_monitor_hud_png_assets_and_provenance():
     from PIL import Image
 
     prov = _read("ASSET_PROVENANCE.json")
-    assert '"version": "3.21.6"' in prov
+    assert '"version": "3.22.1"' in prov
     assert "monitor_hud_*.png" in prov
     assert "tools/generate_monitor_hud_assets.py" in prov
 
@@ -176,20 +180,24 @@ def test_monitor_hud_png_assets_and_provenance():
             assert img.size == (1920, 1080)
             px = img.load()
             assert px[960, 540][3] == 0
-            # Corner HUD clearances: radar, shield/counter, ammo
+            # Soft extended veil reaches edges cleanly (Option B: edge_alpha=21, monotonic outward decay)
+            assert px[0, 540][3] == 21
+            assert px[1919, 540][3] == 21
+            assert px[0, 540][3] < px[int(1920 * 0.13), 540][3]
+            # Corner HUD regions stay lightly translucent: radar, shield/counter, ammo
             for cx, cy in ((200, 880), (1680, 140), (1680, 220), (220, 140)):
-                assert px[cx, cy][3] == 0, f"Non-zero alpha at HUD spot ({cx},{cy}) in {p}"
+                assert 0 < px[cx, cy][3] < 45, f"Unexpected alpha at HUD spot ({cx},{cy}) in {p}: {px[cx, cy][3]}"
             # Left/right symmetry
             assert px[360, 540] == px[1919 - 360, 540]
             # Midline peak alpha and tint channel dominance
             peak_a = 0
             peak_px = (0, 0, 0, 0)
-            for x in range(250, 440):
+            for x in range(200, 420):
                 c = px[x, 540]
                 if c[3] > peak_a:
                     peak_a = c[3]
                     peak_px = c
-            assert peak_a > 160, f"Peak alpha too low in {p}: {peak_a}"
+            assert 120 < peak_a < 210, f"Peak alpha out of range in {p}: {peak_a}"
             if want_blue:
                 assert peak_px[2] > peak_px[0]
             else:
@@ -219,7 +227,7 @@ def test_monitor_hud_unit_render_and_counter_hooks():
 
 def test_sentinel_avatar_shield_hide_and_coop_sync():
     eng_h = _read("port/forge/include/forge_engine.h")
-    assert '#define FORGE_VERSION_STRING "3.21.6"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.22.1"' in eng_h
     assert "_forge_modal_monitor_avatar" in eng_h
     assert "_forge_avatar_guilty_spark = 0" in eng_h
     assert "_forge_avatar_sentinel = 1" in eng_h

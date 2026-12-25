@@ -26,6 +26,7 @@ custom_edition_cache.c / custom_edition_maps.c.
 #include "cache/cache_files.h"
 #include "custom_edition_cache.h"
 #include "cache_file_formats.h"
+#include "halo_ui_theme.h"
 #include "ui_maps.h"
 #ifndef _scenario_type_main_menu
 #define _scenario_type_main_menu 2
@@ -168,6 +169,8 @@ static long ui_identity_cache_count;
 static char test_maps_dir[UI_MAP_PATH_MAX];
 static char test_custom_maps_dir[UI_MAP_PATH_MAX];
 static char test_ce_install_maps_dir[UI_MAP_PATH_MAX];
+static char test_theme_ui_map[UI_MAP_PATH_MAX];
+static char test_theme_ui_style[32];
 #endif
 
 /* ---------- private code */
@@ -834,6 +837,14 @@ static struct ui_map_entry const *ui_find_by_id(char const *id)
 		if (ui_stricmp(ui_maps_globals.entries[i].id, norm) == 0)
 			return &ui_maps_globals.entries[i];
 	}
+	if (!strchr(norm, '/'))
+	{
+		for (i = 1; i < ui_maps_globals.count; i++)
+		{
+			if (ui_stricmp(ui_maps_globals.entries[i].stem, norm) == 0)
+				return &ui_maps_globals.entries[i];
+		}
+	}
 	return NULL;
 }
 
@@ -917,12 +928,131 @@ static boolean ui_entry_playable(struct ui_map_entry const *entry, char *reason,
 
 /* ---------- public code */
 
+#ifndef UI_MAPS_TEST
+static boolean ui_stage_theme_bundled_map(
+	char const *bundled_path,
+	char *out_id,
+	size_t out_id_size)
+{
+	FILE *src = NULL;
+	FILE *dst = NULL;
+	long src_len;
+	struct cache_file_source source;
+	struct cache_file_identity identity;
+	char const *leaf;
+	char stem[UI_MAP_STEM_MAX + 1];
+	char dst_path[UI_MAP_PATH_MAX];
+	unsigned char buf[65536];
+	size_t nread;
+	size_t slen;
+	boolean is_ce;
+	long dst_len = -1;
+
+	if (!bundled_path || !bundled_path[0] || !out_id || !out_id_size)
+		return FALSE;
+	out_id[0] = 0;
+	src = fopen(bundled_path, "rb");
+	if (!src)
+		return FALSE;
+	if (fseek(src, 0, SEEK_END) != 0 || (src_len = ftell(src)) <= 0 || fseek(src, 0, SEEK_SET) != 0)
+	{
+		fclose(src);
+		return FALSE;
+	}
+	source.context = src;
+	source.size = (uint64_t)src_len;
+	source.read = ui_stdio_read;
+	if (cache_file_identify(&source, &identity) != _cache_file_status_ok ||
+		identity.scenario_type != _scenario_type_main_menu)
+	{
+		fclose(src);
+		return FALSE;
+	}
+	is_ce = (identity.format == _cache_file_format_custom_edition_cache);
+	if (!is_ce && identity.format != _cache_file_format_xbox_cache)
+	{
+		fclose(src);
+		return FALSE;
+	}
+	leaf = strrchr(bundled_path, '/');
+	if (!leaf)
+		leaf = strrchr(bundled_path, '\\');
+	leaf = leaf ? (leaf + 1) : bundled_path;
+	ui_strcpy_safe(stem, sizeof(stem), leaf);
+	slen = strlen(stem);
+	if (slen > 4 && ui_stricmp(stem + slen - 4, ".map") == 0)
+		stem[slen - 4] = 0;
+	if (!stem[0])
+	{
+		fclose(src);
+		return FALSE;
+	}
+	snprintf(dst_path, sizeof(dst_path), "%s%s.map",
+		is_ce ? ui_maps_root_ce() : ui_maps_root_xbox(), stem);
+	dst = fopen(dst_path, "rb");
+	if (dst)
+	{
+		if (fseek(dst, 0, SEEK_END) == 0)
+			dst_len = ftell(dst);
+		fclose(dst);
+	}
+	if (dst_len != src_len)
+	{
+		if (fseek(src, 0, SEEK_SET) != 0)
+		{
+			fclose(src);
+			return FALSE;
+		}
+		dst = fopen(dst_path, "wb");
+		if (!dst)
+		{
+			fclose(src);
+			return FALSE;
+		}
+		while ((nread = fread(buf, 1, sizeof(buf), src)) > 0)
+		{
+			if (fwrite(buf, 1, nread, dst) != nread)
+			{
+				fclose(dst);
+				fclose(src);
+				return FALSE;
+			}
+		}
+		fclose(dst);
+	}
+	fclose(src);
+	snprintf(out_id, out_id_size, "%s/%s", is_ce ? "custom_maps" : "maps", stem);
+	ui_maps_globals.scanned = FALSE;
+	ui_maps_scan();
+	return TRUE;
+}
+#endif
+
 char const *ui_maps_selected_level_name(void)
 {
 	char const *configured = config_string("display.ui_map");
+	char theme_map[UI_MAP_PATH_MAX];
+#ifndef UI_MAPS_TEST
+	boolean from_theme = FALSE;
+#endif
 	char norm[UI_MAP_PATH_MAX];
 	struct ui_map_entry const *entry;
 	char reason[256];
+
+	theme_map[0] = 0;
+#ifndef UI_MAPS_TEST
+	if (ui_theme_linked_ui_map(theme_map, (unsigned long)sizeof(theme_map)) && theme_map[0])
+	{
+		configured = theme_map;
+		from_theme = TRUE;
+	}
+#else
+	if (test_theme_ui_map[0])
+	{
+		ui_strcpy_safe(theme_map, sizeof(theme_map), test_theme_ui_map);
+		configured = theme_map;
+	}
+#endif
 
 	ui_maps_globals.fallback_reason[0] = 0;
 	ui_normalize_id(configured, norm, sizeof(norm));
@@ -934,6 +1064,19 @@ char const *ui_maps_selected_level_name(void)
 
 	ui_maps_scan();
 	entry = ui_find_by_id(norm);
+#ifndef UI_MAPS_TEST
+	if (!entry && from_theme)
+	{
+		char bundled_path[UI_MAP_PATH_MAX];
+		char staged_id[UI_MAP_ID_MAX];
+
+		if (ui_theme_resolve_ui_map_file(theme_map, bundled_path, (unsigned long)sizeof(bundled_path)) &&
+			ui_stage_theme_bundled_map(bundled_path, staged_id, sizeof(staged_id)))
+		{
+			entry = ui_find_by_id(staged_id);
+		}
+	}
+#endif
 	if (!entry)
 	{
 		snprintf(ui_maps_globals.fallback_reason, sizeof(ui_maps_globals.fallback_reason),
@@ -1019,8 +1162,20 @@ boolean ui_maps_active_is_custom(void)
 
 boolean ui_maps_use_map_style(void)
 {
+	char theme_style[32];
 	char const *style = config_string("display.ui_style");
 
+	theme_style[0] = 0;
+#ifndef UI_MAPS_TEST
+	if (ui_theme_linked_ui_style(theme_style, (unsigned long)sizeof(theme_style)) && theme_style[0])
+		style = theme_style;
+#else
+	if (test_theme_ui_style[0])
+	{
+		ui_strcpy_safe(theme_style, sizeof(theme_style), test_theme_ui_style);
+		style = theme_style;
+	}
+#endif
 	if (style && ui_stricmp(style, "map") == 0)
 		return TRUE;
 	if (style && ui_stricmp(style, "opence") == 0)
@@ -1140,8 +1295,18 @@ void ui_maps_test_set_roots(
 	ui_strcpy_safe(test_maps_dir, sizeof(test_maps_dir), maps_dir ? maps_dir : "");
 	ui_strcpy_safe(test_custom_maps_dir, sizeof(test_custom_maps_dir), custom_maps_dir ? custom_maps_dir : "");
 	ui_strcpy_safe(test_ce_install_maps_dir, sizeof(test_ce_install_maps_dir), ce_install_maps_dir ? ce_install_maps_dir : "");
+	test_theme_ui_map[0] = 0;
+	test_theme_ui_style[0] = 0;
 	memset(ui_identity_cache, 0, sizeof(ui_identity_cache));
 	ui_identity_cache_count = 0;
 	memset(&ui_maps_globals, 0, sizeof(ui_maps_globals));
+}
+
+void ui_maps_test_set_theme_link(
+	char const *ui_map,
+	char const *ui_style)
+{
+	ui_strcpy_safe(test_theme_ui_map, sizeof(test_theme_ui_map), ui_map ? ui_map : "");
+	ui_strcpy_safe(test_theme_ui_style, sizeof(test_theme_ui_style), ui_style ? ui_style : "");
 }
 #endif

@@ -942,13 +942,13 @@ void menu_browser_draw(rectangle2d const *screen, struct browser_view const *vie
 	if (menu_original_thumbnails())
 	{
 		box = lobby_box(screen, left + 9, 385, left + 65, 431);
-		menu_map_thumbnail(view->map, &box, MENU_THUMBNAIL_BORDERED, 0, 0);
+		menu_map_thumbnail_index(view->map_display_index, &box, MENU_THUMBNAIL_BORDERED, 0, 0);
 		left += 75;
 	}
 	else
 	{
 		box = lobby_box(screen, left, 383, left + 101, 433);
-		menu_map_thumbnail(view->map, &box, MENU_THUMBNAIL_ROW, 0, 0);
+		menu_map_thumbnail_index(view->map_display_index, &box, MENU_THUMBNAIL_ROW, 0, 0);
 		left += 90;
 	}
 	end = right - (row->bots < 0 ? 308 : 167);

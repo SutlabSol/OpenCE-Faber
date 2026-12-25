@@ -182,11 +182,33 @@ static short panel_text(rectangle2d const *bounds, wchar_t const *text, boolean 
 	line[length] = 0;
 	set_rectangle2d(&measure, 0, 0, 4096, 1024);
 	rasterizer_unicode_string_ink_bounds(&measure, line, &ink);
-	while (length && (ink.x1 - ink.x0) * scale * 0.72f > width)
+	if (length && (ink.x1 - ink.x0) * scale * 0.72f > width)
 	{
-		length--;
-		line[length] = line[length + 1] = line[length + 2] = L'.';
-		line[length + 3] = 0;
+		wchar_t original[128];
+		short low = 0, high = length, best = 0;
+
+		csmemcpy(original, line, (size_t)(length + 1) * sizeof(wchar_t));
+		while (low <= high)
+		{
+			short mid = (short)((low + high) / 2);
+
+			csmemcpy(line, original, (size_t)mid * sizeof(wchar_t));
+			line[mid] = line[mid + 1] = line[mid + 2] = L'.';
+			line[mid + 3] = 0;
+			rasterizer_unicode_string_ink_bounds(&measure, line, &ink);
+			if ((ink.x1 - ink.x0) * scale * 0.72f <= width)
+			{
+				best = mid;
+				low = (short)(mid + 1);
+			}
+			else
+			{
+				high = (short)(mid - 1);
+			}
+		}
+		csmemcpy(line, original, (size_t)best * sizeof(wchar_t));
+		line[best] = line[best + 1] = line[best + 2] = L'.';
+		line[best + 3] = 0;
 		rasterizer_unicode_string_ink_bounds(&measure, line, &ink);
 	}
 	if (ink.x1 > ink.x0 && ink.y1 > ink.y0)
@@ -491,12 +513,17 @@ struct thumbnail_stop
 	short alpha;
 };
 
-void menu_map_thumbnail(char const *map_name, rectangle2d const *box, short style, short join_top, short join_bottom)
+void menu_map_thumbnail_index(short display_index, rectangle2d const *box, short style, short join_top, short join_bottom)
 {
 	rectangle2d source = { 0 };
-	struct bitmap_data *bitmap = menu_map_picture(map_name ? menu_map_display_index(map_name) : NONE, &source);
+	struct bitmap_data *bitmap = menu_map_picture(display_index, &source);
 
 	menu_panel_picture(bitmap, source, box, style, join_top, join_bottom);
+}
+
+void menu_map_thumbnail(char const *map_name, rectangle2d const *box, short style, short join_top, short join_bottom)
+{
+	menu_map_thumbnail_index(map_name ? menu_map_display_index(map_name) : NONE, box, style, join_top, join_bottom);
 }
 
 void menu_panel_picture(struct bitmap_data *bitmap, rectangle2d source, rectangle2d const *box, short style,

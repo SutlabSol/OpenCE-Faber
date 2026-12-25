@@ -405,6 +405,8 @@ static struct
 	unsigned short tunnel6_port;
 	unsigned char tunnel6_address[16];
 	unsigned long tunnel6_time;
+	unsigned long cached_lan_address;
+	unsigned long cached_lan_time;
 
 	struct peer peers[P2P_MAXIMUM_PEERS];
 	struct retired_session retired[MAXIMUM_RETIRED_SESSIONS];
@@ -1960,9 +1962,16 @@ static void tunnel6_update(void)
 
 int p2p_local_candidates(struct p2p_candidate *candidates, int maximum_count)
 {
-	unsigned long lan = posix_local_ipv4_address();
+	unsigned long lan;
 	int count = 0;
 	int index;
+
+	if (!p2p.cached_lan_time || elapsed(p2p.cached_lan_time, 5000))
+	{
+		p2p.cached_lan_address = posix_local_ipv4_address();
+		p2p.cached_lan_time = p2p_now() | 1;
+	}
+	lan = p2p.cached_lan_address;
 
 	/* (network.public_address first: the operator's word for it) */
 	if (p2p.has_public && count < maximum_count)

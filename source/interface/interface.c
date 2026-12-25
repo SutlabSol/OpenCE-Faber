@@ -421,14 +421,12 @@ void interface_draw_fullscreen_overlays(
 	terminal_draw();
 	main_framerate_render();
 	render_debug_profile();
-	/* port: hotkey polling & in-game HUD Live UI Forge Mode [F7] + Faber Guide Blade [F9] */
+	/* port: drain editor hotkeys in-game so F7/F8 never queue into Main Menu (editing is Main Menu only) */
 	{
 		extern struct widget_instance *ui_widget_port_active_screen(void);
 		if (!ui_widget_port_active_screen())
 		{
 			ui_live_editor_poll_hotkeys();
-			if (ui_live_editor_should_draw()) /* port: render [F7] blocked/status toasts too */
-				ui_live_editor_draw();
 			faber_guide_update();
 			faber_guide_draw(FALSE);
 			faber_credits_update();

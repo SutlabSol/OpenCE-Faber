@@ -34,6 +34,8 @@ Supports:
 #include "../src/hud_hires.h"
 #include "hud_theme_bridge.h"
 #include "ui_live_editor.h"
+#include "ui_maps.h"
+#include "../src/port_config.h"
 
 extern int menu_functions_get_selected_map_card_context(
 	char *out_map_id, unsigned long id_size,
@@ -42,6 +44,10 @@ extern int menu_functions_get_selected_map_card_context(
 	struct widget_instance **out_pic_widget);
 extern void menu_functions_invalidate_map_card_cache(void);
 extern void platform_log(char const *format, ...);
+extern short cache_files_loaded_scenario_type(void);
+#ifndef _scenario_type_main_menu
+#define _scenario_type_main_menu 2
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,6 +62,11 @@ extern void platform_log(char const *format, ...);
 
 struct widget_instance;
 extern struct widget_instance *ui_widget_port_active_screen(void);
+static int ed_is_main_menu_context(void)
+{
+	return (cache_files_loaded_scenario_type() == _scenario_type_main_menu &&
+		ui_widget_port_active_screen() != NULL) ? 1 : 0;
+}
 extern void ui_widget_port_reopen_active_screen(void);
 extern boolean ui_widget_live_info(struct widget_instance *w, long *def_tag, char const **name_out,
 	short *x_off, short *y_off, boolean *visible_out, rectangle2d *bounds_out,
@@ -182,7 +193,8 @@ enum
 	_ed_act_mc_toggle,
 	_ed_act_menu_layout,
 	_ed_act_map_strip,
-	_ed_act_map_thumb
+	_ed_act_map_thumb,
+	_ed_act_link_ui_map
 };
 
 enum
@@ -1754,6 +1766,15 @@ int ui_live_editor_blocked_by_modern_layout(void)
 
 void ui_live_editor_toggle(void)
 {
+	if (!ed_is_main_menu_context())
+	{
+		s_active = 0;
+		s_dragging = 0;
+		s_confirm_close = 0;
+		s_mc_focus = 0;
+		platform_log("ui_editor: Live UI Edit Mode [F7] is only available on the Main Menu");
+		return;
+	}
 	if (s_active)
 	{
 		ed_request_close();
@@ -1883,6 +1904,16 @@ void ui_live_editor_poll_hotkeys(void)
 		return;
 	s_last_poll_ms = now;
 
+	if (!ed_is_main_menu_context())
+	{
+		s_active = 0;
+		s_dragging = 0;
+		s_confirm_close = 0;
+		s_mc_focus = 0;
+		platform_ui_editor_poll_keys(&pressed);
+		return;
+	}
+
 	if (s_picking_png)
 	{
 		char picked[1024];
@@ -1938,7 +1969,7 @@ void ui_live_editor_poll_hotkeys(void)
 	shift = (held & PLATFORM_UI_ED_KEY_SHIFT) != 0;
 	ctrl = (held & PLATFORM_UI_ED_KEY_CTRL) != 0;
 
-	if ((pressed & PLATFORM_UI_ED_KEY_F7) && (!g_forge_session_enabled || shift))
+	if ((pressed & PLATFORM_UI_ED_KEY_F7) && !g_forge_session_enabled)
 		ui_live_editor_toggle();
 	if ((pressed & PLATFORM_UI_ED_KEY_F8) && !faber_social_has_active_invite())
 	{
@@ -2546,6 +2577,17 @@ static void ed_execute_button(int act, int in_menu)
 		ui_theme_reset_to_default(status, sizeof(status));
 		ed_set_status(status);
 	}
+	else if (act == _ed_act_link_ui_map)
+	{
+		char map_id[128];
+		char status[160];
+		char const *style = config_string("display.ui_style");
+
+		map_id[0] = 0;
+		ui_maps_normalize_id(config_string("display.ui_map"), map_id, (long)sizeof(map_id));
+		ui_theme_set_linked_ui_map(map_id, style, status, sizeof(status));
+		ed_set_status(status);
+	}
 	else if (act == _ed_act_hidden_next && in_menu)
 	{
 		long start = (s_selected_widget >= 0 && s_selected_widget < s_widget_count) ? s_selected_widget : -1;
@@ -2969,6 +3011,8 @@ static void ed_add_btn(short x, short y, short w, short h, char const *label, in
 
 int ui_live_editor_should_draw(void)
 {
+	if (!ed_is_main_menu_context())
+		return 0;
 	return s_active || (s_status_msg[0] && system_milliseconds() < s_status_until);
 }
 
@@ -2992,6 +3036,8 @@ void ui_live_editor_draw(void)
 	char align_lbl[16];
 	int dirty;
 
+	if (!ed_is_main_menu_context())
+		return;
 	if (!s_active)
 	{
 		if (system_milliseconds() < s_status_until && s_status_msg[0])
@@ -3248,6 +3294,7 @@ void ui_live_editor_draw(void)
 
 		bx = (short)(bx - 72); ed_add_btn(bx, by, 72, 19, "DEFAULT UI", _ed_act_reset_default, font_idx, &gold);
 		bx = (short)(bx - 4 - 72); ed_add_btn(bx, by, 72, 19, "NEW THEME", _ed_act_new_theme, font_idx, &cyan);
+		bx = (short)(bx - 4 - 64); ed_add_btn(bx, by, 64, 19, "LINK MAP", _ed_act_link_ui_map, font_idx, &gold);
 		bx = (short)(bx - 4 - 46); ed_add_btn(bx, by, 46, 19, "SYNC", _ed_act_sync_theme, font_idx, &cyan);
 		bx = (short)(bx - 4 - 52); ed_add_btn(bx, by, 52, 19, "REVERT", _ed_act_revert_backup, font_idx, &gold);
 		if (in_menu)

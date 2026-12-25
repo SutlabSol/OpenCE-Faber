@@ -1138,6 +1138,7 @@ void hud_hires_reload_theme(void)
 		if (textures[asset].texture && gl_ready)
 		{
 			GLuint tex = (GLuint)textures[asset].texture;
+			xgpu_gl_texture_deleted((unsigned int)tex);
 			glDeleteTextures(1, &tex);
 		}
 		textures[asset].texture = 0;

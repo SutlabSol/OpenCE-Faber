@@ -1878,6 +1878,8 @@ static void sync_lite_profile_cosmetics(void)
 	}
 }
 
+static boolean s_initial_cosmetics_synced = FALSE;
+
 static void load_profile_records(long profile_index)
 {
 	char path[300];
@@ -1927,7 +1929,12 @@ static void load_profile_records(long profile_index)
 	reset_extended_profile_state();
 
 	if (!get_profile_file_path(profile_index, FIREFIGHT_RECORDS_FILE, path, sizeof(path)))
+	{
+		g_career_loaded = FALSE;
+		g_loaded_profile_index = NONE;
+		firefight_stats_sync_cosmetics_now();
 		return;
+	}
 
 	if (!read_xbox_text_file(path, &file_buf) || !file_buf)
 	{
@@ -2469,6 +2476,7 @@ static void load_profile_records(long profile_index)
 		needs_identity_save = TRUE;
 
 	sync_lite_profile_cosmetics();
+	s_initial_cosmetics_synced = TRUE;
 
 	if (needs_identity_save)
 		save_profile_records(profile_index);
@@ -2773,8 +2781,17 @@ static boolean sync_suite_cosmetics_file(void)
 	return TRUE;
 }
 
+void firefight_stats_sync_cosmetics_now(void)
+{
+	sync_suite_cosmetics_file();
+	sync_lite_profile_cosmetics();
+	s_initial_cosmetics_synced = TRUE;
+}
+
 void firefight_stats_poll_cosmetics_live(void)
 {
+	if (!s_initial_cosmetics_synced)
+		firefight_stats_sync_cosmetics_now();
 	maybe_reload_suite_cosmetics_live(NONE);
 }
 
@@ -3329,7 +3346,7 @@ static char *serialize_telemetry_json_payload(
 			"{\n"
 			"  \"game\": \"FaberCE\",\n"
 			"  \"schema_version\": 4,\n"
-			"  \"client_version\": \"3.21.6\",\n"
+			"  \"client_version\": \"3.22.1\",\n"
 			"  \"category\": \"%s\",\n"
 			"  \"player_id\": \"%s\",\n"
 			"  \"device_id\": \"%s\",\n"

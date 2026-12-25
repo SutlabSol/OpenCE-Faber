@@ -7,8 +7,8 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED_V540_SIZE = 690688
-EXPECTED_V540_SHA256 = "032B289B0E50D40F9092D8CB401B9292845E0E8E0DEF1B795D58D014AB5D20E2"
+EXPECTED_V540_SIZE = 693760
+EXPECTED_V540_SHA256 = "FB8A0271B3E44BDDFFD34A376094AE0062B5824D93610A7D22E52EF67764D212"
 
 
 def _read(rel: str) -> str:
@@ -114,4 +114,56 @@ def test_social_side_tab_removed_and_alt_f1_overlay_intact():
 
     loader_h = _read("port/faberlite_sdk/faber_lite_loader.h")
     assert re.search(r"#define\s+FABER_LITE_ABI_VERSION\s+1U\b", loader_h)
+
+
+def test_v572_elite_death_cam_and_fp_legs():
+    armor = _read("port/linux/game/faber_armor.c")
+    assert '#include "memory/data.h"' in armor
+    res_start = armor.index("static boolean resolve_unit_loadout(")
+    res_end = armor.index("long faber_armor_resolve_spawn_biped_tag(", res_start)
+    res_fn = armor[res_start:res_end]
+    assert "obj->object.owner_player_index" in res_fn
+    assert "lp->dead_unit_index == object_index" in res_fn
+    assert "data_iterator_new(&it, player_data);" in res_fn
+    assert "cand->dead_unit_index == object_index" in res_fn
+
+    ro = _read("source/render/render_objects.c")
+    fn_start = ro.index("void render_object_list(")
+    ovr_idx = ro.index("faber_armor_render_override(", fn_start)
+    assert "if (object->object.type == _object_type_biped && draw_model != NONE)" in ro[ovr_idx - 120 : ovr_idx]
+    visor_idx = ro.index("faber_armor_visor_render_begin_object(", fn_start)
+    assert "if (!legs && object->object.type == _object_type_biped && draw_model != NONE)" in ro[visor_idx - 120 : visor_idx]
+    assert "if (!data->shadow && !legs && object->object.first_widget_index != NONE)" in ro
+    assert "if (object->object.first_child_object_index != NONE && !legs)" in ro
+
+
+def test_v573_elite_retargeting_and_fp_arms():
+    armor_h = _read("port/linux/include/faber_armor.h")
+    armor_c = _read("port/linux/game/faber_armor.c")
+    fpw_c = _read("source/interface/first_person_weapons.c")
+
+    for sym in (
+        "faber_armor_get_custom_fp_hands_model",
+        "faber_armor_apply_unit_colors",
+        "faber_armor_fp_hands_override",
+    ):
+        assert sym in armor_h
+        assert sym in armor_c
+
+    for token in (
+        "FABER_ELITE_FP_TAG_PATH",
+        "s_elite_rel_mat",
+        "s_bone_map_cyborg_model",
+        "matrix4x3_inverse",
+        "matrix4x3_transform_point",
+        "src_mats[cb].scale < 0.05f",
+        "*in_out_lod_pixels = 1000.0f",
+    ):
+        assert token in armor_c
+
+    assert '#include "faber_armor.h"' in fpw_c
+    assert "faber_armor_get_custom_fp_hands_model(unit_index)" in fpw_c
+    assert "faber_armor_fp_hands_override(" in fpw_c
+    assert "viewmodel_shield_apply(" in fpw_c
+
 

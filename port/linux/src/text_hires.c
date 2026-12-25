@@ -473,9 +473,16 @@ long text_hires_font(char const *tag_name, float cap_height, short const *letter
 	return fonts[font].scale > 0.0f ? font : -1;
 }
 
+static int text_hires_font_valid(long font)
+{
+	return font >= 0 && font < MAXIMUM_FONTS &&
+		(font < font_count || font == CHAT_FONT_INDEX) &&
+		fonts[font].scale > 0.0f;
+}
+
 int text_hires_covers(long font, unsigned long code)
 {
-	if (font < 0 || font >= MAXIMUM_FONTS || fonts[font].scale <= 0.0f)
+	if (!text_hires_font_valid(font))
 		return 0;
 	/* (control characters are never drawn) */
 	return code < 32 || code == ' ' || stbtt_FindGlyphIndex(&fonts[font].info, (int)code) != 0;
@@ -531,7 +538,7 @@ int text_hires_glyph(long font, unsigned long code, struct text_hires_glyph *gly
 	unsigned long slot;
 	long probe;
 
-	if (font < 0 || font >= MAXIMUM_FONTS || fonts[font].scale <= 0.0f || !placeholder_data || scale <= 0.0f)
+	if (!text_hires_font_valid(font) || !placeholder_data || scale <= 0.0f)
 		return 0;
 	if (!atlas || scale != atlas_scale)
 		atlas_reset(scale);
@@ -673,6 +680,7 @@ void text_hires_reload_theme(void)
 	if (reset_hook && atlas)
 		reset_hook();
 	font_count = 0;
+	memset(fonts, 0, sizeof(fonts[0]) * MAXIMUM_TAG_FONTS);
 	theme_fonts_free();
 	if (atlas_scale > 0.0f)
 		atlas_reset(atlas_scale);

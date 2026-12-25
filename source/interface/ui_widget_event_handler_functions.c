@@ -6118,6 +6118,14 @@ static boolean solo_level_initialize_list_single_player(
 /* port: the PC version's multiplayer menus (port/linux/game/menu_functions.c),
 on our lists rather than the Xbox's spinners: */
 
+/* port: static Xbox multiplayer map list without scanning custom_maps/ on disk */
+short ui_widget_port_xbox_multiplayer_maps(
+	char const *const **names)
+{
+	*names = (char const *const *)event_handler_functions.multiplayer_levels;
+	return 13;
+}
+
 /* the multiplayer maps (the Xbox's 13), and the one used last (else 0),
 unless last_used is NULL: it is read from a file of the save root, which the
 menus that name maps each frame need not do */

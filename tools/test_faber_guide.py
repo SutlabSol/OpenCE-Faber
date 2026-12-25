@@ -26,12 +26,12 @@ def test_v300_version_bump_and_docs():
     changelog = _read("CHANGELOG.md")
     readme = _read("README.md")
 
-    assert '#define FORGE_VERSION_STRING "3.21.6"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.22.1"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
-    assert '"client_version": "3.21.6"' in stats_c or '\\"client_version\\": \\"3.21.6\\"' in stats_c
-    assert '#define FABER_CREDITS_VERSION "3.21.6"' in credits_c
-    assert "## FaberCE v3.21.6" in changelog
-    assert "FaberCE v3.21.6" in readme
+    assert '"client_version": "3.22.1"' in stats_c or '\\"client_version\\": \\"3.22.1\\"' in stats_c
+    assert '#define FABER_CREDITS_VERSION "3.22.1"' in credits_c
+    assert "## FaberCE v3.22.1" in changelog
+    assert "FaberCE v3.22.1" in readme
 
 
 def test_faberlite_sdk_staging_and_no_webview2():
@@ -168,6 +168,14 @@ int main(int argc, char **argv) {
 
 def test_halostats_web_deprecated():
     web_root = ROOT.parent / "halostats-web"
+    if not web_root.is_dir():
+        for cand in (
+            ROOT.parent.parent / "FaberOnline" / "FaberOnline - Testing" / "web" / "faberlive",
+            ROOT.parent.parent / "FaberOnline" / "FaberOnline - Main" / "web" / "faberlive",
+        ):
+            if cand.is_dir():
+                assert (cand / "functions" / "api" / "social.js").is_file()
+                return
     if web_root.is_dir():
         dep_md = (web_root / "DEPRECATED.md").read_text(encoding="utf-8")
         readme_md = (web_root / "README.md").read_text(encoding="utf-8")

@@ -327,7 +327,10 @@ function loadImg(u){{return new Promise((res,rej)=>{{const i=new Image();i.onloa
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--suite-root", default=r"C:\Users\LeviB\Projects\FaberSuite")
+    ap.add_argument(
+        "--suite-root",
+        default=str(Path(__file__).resolve().parent.parent.parent.parent / "FaberOnline" / "FaberOnline - Testing"),
+    )
     args = ap.parse_args()
 
     medal_svgs = [medal_svg(n) for n in MEDALS]

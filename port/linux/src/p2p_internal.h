@@ -383,6 +383,9 @@ int p2p_lobby_browse_ended(void);
 /* a message on a slot (its key hash in hex) through a broker; retained: the
 slot's retained copy, sent on subscribing */
 void p2p_lobby_slot_heard(const char *hash_text, const unsigned char *payload, int size, int retained);
+/* batches master server listing commits into a single snapshot publish */
+void p2p_lobby_master_batch_begin(void);
+void p2p_lobby_master_batch_end(void);
 /* a query was heard */
 void p2p_lobby_query_heard(void);
 /* a query was published to a broker; under p2p_lock */

@@ -457,6 +457,27 @@ static void make_topic(const unsigned char *token, const char *label, const unsi
 
 /* ---------- MQTT */
 
+static volatile int signal_connected_atomic;
+
+static void signal_sync_connected(void)
+{
+	int index, connected = 0;
+
+	for (index = 0; index < signalling.broker_count; index++)
+	{
+		if (signalling.brokers[index].state == _broker_ready)
+		{
+			connected = 1;
+			break;
+		}
+	}
+#if defined(__clang__) || defined(__GNUC__)
+	__atomic_store_n(&signal_connected_atomic, connected, __ATOMIC_RELEASE);
+#else
+	signal_connected_atomic = connected;
+#endif
+}
+
 static void broker_close(struct broker *broker, int failed)
 {
 	if (broker->socket >= 0)
@@ -464,6 +485,7 @@ static void broker_close(struct broker *broker, int failed)
 	broker->socket = -1;
 	broker->state = _broker_idle;
 	broker->state_time = p2p_now();
+	signal_sync_connected();
 	broker->input_size = 0;
 	broker->output_size = 0;
 	memset(broker->topics, 0, sizeof(broker->topics));
@@ -1687,6 +1709,7 @@ static int broker_acknowledged(struct broker *broker, const unsigned char *body,
 	}
 	broker->state = _broker_ready;
 	broker->failures = 0;
+	signal_sync_connected();
 	broker->publish_tokens = PUBLISH_BURST;
 	broker->publish_time = p2p_now();
 	broker_sync_topics(broker);
@@ -2058,14 +2081,11 @@ void p2p_signal_update(const int *read, int read_count, const int *write, int wr
 
 int p2p_signal_connected(void)
 {
-	int index;
-
-	for (index = 0; index < signalling.broker_count; index++)
-	{
-		if (signalling.brokers[index].state == _broker_ready)
-			return 1;
-	}
-	return 0;
+#if defined(__clang__) || defined(__GNUC__)
+	return __atomic_load_n(&signal_connected_atomic, __ATOMIC_ACQUIRE);
+#else
+	return signal_connected_atomic;
+#endif
 }
 
 int p2p_signal_stop_if_idle(void)

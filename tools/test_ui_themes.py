@@ -71,11 +71,11 @@ def _http_request(url: str, method: str = "GET", payload: dict | None = None) ->
 
 def test_source_invariants_and_version_bump():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.21.6"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.22.1"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
-    assert '\\"client_version\\": \\"3.21.6\\"' in stats_c or '"client_version": "3.21.6"' in stats_c
+    assert '\\"client_version\\": \\"3.22.1\\"' in stats_c or '"client_version": "3.22.1"' in stats_c
 
     png_h = (ROOT / "port/linux/src/png_decode.h").read_text(encoding="utf-8")
     png_c = (ROOT / "port/linux/src/png_decode.c").read_text(encoding="utf-8")
@@ -132,6 +132,45 @@ def test_source_invariants_and_version_bump():
     wb_py = (ROOT / "tools/windows_build.py").read_text(encoding="utf-8")
     assert "ui_theme_studio" in wb_py
     assert "Launch_UI_Studio.bat" in wb_py
+
+
+def test_v3220_main_menu_editor_uaf_forge_mp_only_and_theme_ui_map():
+    ed_c = (ROOT / "port/linux/game/ui_live_editor.c").read_text(encoding="utf-8")
+    assert "static int ed_is_main_menu_context(void)" in ed_c
+    assert "_ed_act_link_ui_map" in ed_c
+    assert '"LINK MAP"' in ed_c
+    assert "ui_theme_set_linked_ui_map(" in ed_c
+    assert "if (!ed_is_main_menu_context())" in ed_c
+
+    iface_c = (ROOT / "source/interface/interface.c").read_text(encoding="utf-8")
+    assert "ui_live_editor_draw();" not in iface_c
+
+    th_c = (ROOT / "port/linux/src/text_hires.c").read_text(encoding="utf-8")
+    assert "text_hires_font_valid(" in th_c
+    assert "memset(fonts, 0, sizeof(fonts[0]) * MAXIMUM_TAG_FONTS);" in th_c
+
+    rt_c = (ROOT / "source/rasterizer/rasterizer_text.c").read_text(encoding="utf-8")
+    assert "rasterizer_text_invalidate_hires_fonts(" in rt_c
+
+    main_c = (ROOT / "source/main/main.c").read_text(encoding="utf-8")
+    assert "rasterizer_text_invalidate_hires_fonts();" in main_c
+    assert "if (s_menus_reload_deferred)" in main_c
+    defer_blk = main_c.split("if (s_menus_reload_deferred)", 1)[1].split("halo_menus_reload();", 1)[0]
+    assert "game_unload();" in defer_blk
+
+    hh_c = (ROOT / "port/linux/src/hud_hires.c").read_text(encoding="utf-8")
+    assert "xgpu_gl_texture_deleted((unsigned int)tex);" in hh_c
+
+    mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
+    assert "extern int g_forge_session_enabled;" in mf_c
+    assert "map_kind_shown(list, !g_forge_session_enabled, level_list.kind)" in mf_c
+    assert "view.solo = solo || g_forge_session_enabled;" in mf_c
+
+    theme_h = (ROOT / "port/linux/include/halo_ui_theme.h").read_text(encoding="utf-8")
+    theme_c = (ROOT / "port/linux/src/ui_theme.c").read_text(encoding="utf-8")
+    for fn in ("ui_theme_linked_ui_map", "ui_theme_linked_ui_style", "ui_theme_resolve_ui_map_file", "ui_theme_set_linked_ui_map"):
+        assert fn in theme_h
+        assert fn in theme_c
 
 
 def test_studio_files_exist():

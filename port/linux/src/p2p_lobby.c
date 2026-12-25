@@ -285,7 +285,24 @@ static struct
 		int used;
 		int reason;
 	} hidden[MAXIMUM_GAMES];
+	int master_batch_depth;
+	int master_batch_dirty;
 } lobby;
+
+/* dedicated lock for UI browser snapshots: lock order is ALWAYS
+p2p_lock -> lobby_snapshot_lock, never the reverse */
+static pthread_mutex_t lobby_snapshot_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct
+{
+	struct p2p_listing games[MAXIMUM_GAMES];
+	int count;
+	int hidden_newer;
+	int hidden_clock;
+	unsigned char shown_ids[MAXIMUM_GAMES][P2P_IDENTIFIER_SIZE];
+	int shown_count;
+	int shown_dirty;
+} lobby_snapshot;
+static struct p2p_listing lobby_publish_tmp[MAXIMUM_GAMES];
 
 static int elapsed(unsigned long since, unsigned long time)
 {
@@ -686,6 +703,15 @@ static int identifier_failed(const unsigned char *identifier)
 
 static int listing_wanted(const unsigned char *payload, int size, int retained, const unsigned char *key_hash);
 
+static int hex_nibble(char character)
+{
+	if (character >= '0' && character <= '9')
+		return character - '0';
+	if (character >= 'a' && character <= 'f')
+		return character - 'a' + 10;
+	return -1;
+}
+
 void p2p_lobby_slot_heard(const char *hash_text, const unsigned char *payload, int size, int retained)
 {
 	unsigned char key_hash[P2P_KEY_HASH_SIZE];
@@ -693,15 +719,17 @@ void p2p_lobby_slot_heard(const char *hash_text, const unsigned char *payload, i
 	struct queued *queued;
 	int index;
 
-	if (strlen(hash_text) != 2 * P2P_KEY_HASH_SIZE || strspn(hash_text, "0123456789abcdef") != 2 * P2P_KEY_HASH_SIZE)
-		return;
 	for (index = 0; index < P2P_KEY_HASH_SIZE; index++)
 	{
-		unsigned int byte;
+		int high = hex_nibble(hash_text[2 * index]);
+		int low = high >= 0 ? hex_nibble(hash_text[2 * index + 1]) : -1;
 
-		sscanf(hash_text + 2 * index, "%2x", &byte);
-		key_hash[index] = (unsigned char)byte;
+		if (low < 0)
+			return;
+		key_hash[index] = (unsigned char)((high << 4) | low);
 	}
+	if (hash_text[2 * P2P_KEY_HASH_SIZE] != 0)
+		return;
 	{
 		unsigned char own[P2P_KEY_HASH_SIZE];
 
@@ -743,8 +771,41 @@ enum
 
 static volatile unsigned long lobby_generation;
 
+static void game_listed(const struct game *game, struct p2p_listing *listing);
+static int listing_order(const void *first, const void *second);
+
+/* must be called under p2p_lock */
+static void lobby_snapshot_publish(void)
+{
+	int count = 0;
+	int newer = 0, wrong_clock = 0;
+	int index;
+
+	for (index = 0; index < MAXIMUM_GAMES; index++)
+	{
+		if (lobby.games[index].used)
+			game_listed(&lobby.games[index], &lobby_publish_tmp[count++]);
+		if (lobby.hidden[index].used)
+			++*(lobby.hidden[index].reason == _hidden_newer ? &newer : &wrong_clock);
+	}
+	qsort(lobby_publish_tmp, (size_t)count, sizeof(lobby_publish_tmp[0]), listing_order);
+	pthread_mutex_lock(&lobby_snapshot_lock);
+	if (count > 0)
+		memcpy(lobby_snapshot.games, lobby_publish_tmp, (size_t)count * sizeof(lobby_publish_tmp[0]));
+	lobby_snapshot.count = count;
+	lobby_snapshot.hidden_newer = newer;
+	lobby_snapshot.hidden_clock = wrong_clock;
+	pthread_mutex_unlock(&lobby_snapshot_lock);
+}
+
 static void lobby_touch(void)
 {
+	if (lobby.master_batch_depth > 0)
+	{
+		lobby.master_batch_dirty = 1;
+		return;
+	}
+	lobby_snapshot_publish();
 #if defined(__clang__) || defined(__GNUC__)
 	__atomic_add_fetch(&lobby_generation, 1UL, __ATOMIC_RELEASE);
 #else
@@ -917,13 +978,48 @@ static void game_listed(const struct game *game, struct p2p_listing *listing)
 	listing->refreshing = (unsigned char)game->refreshing;
 }
 
+static void lobby_consume_shown(void)
+{
+	unsigned char shown_ids[MAXIMUM_GAMES][P2P_IDENTIFIER_SIZE];
+	int shown_count = 0;
+	int dirty = 0;
+	int place, index;
+
+	pthread_mutex_lock(&lobby_snapshot_lock);
+	if (lobby_snapshot.shown_dirty)
+	{
+		shown_count = lobby_snapshot.shown_count;
+		if (shown_count > 0)
+			memcpy(shown_ids, lobby_snapshot.shown_ids, (size_t)shown_count * sizeof(shown_ids[0]));
+		lobby_snapshot.shown_dirty = 0;
+		dirty = 1;
+	}
+	pthread_mutex_unlock(&lobby_snapshot_lock);
+	if (!dirty)
+		return;
+	for (index = 0; index < MAXIMUM_GAMES; index++)
+		lobby.games[index].shown = 0;
+	for (place = 0; place < shown_count; place++)
+	{
+		for (index = 0; index < MAXIMUM_GAMES; index++)
+		{
+			struct game *game = &lobby.games[index];
+
+			if (game->used && !memcmp(game->listing.identifier, shown_ids[place], P2P_IDENTIFIER_SIZE))
+				game->shown = place + 1;
+		}
+	}
+}
+
 /* the hosts' pings: those not known lately probed, in the order shown,
 while there is room (a few refused, and the rest wait for a later pass) */
 static void update_probes(void)
 {
 	unsigned char started[MAXIMUM_GAMES] = { 0 };
 	int refused = 0;
+	int started_any = 0;
 
+	lobby_consume_shown();
 	while (refused < P2P_MAXIMUM_PROBES)
 	{
 		struct game *next = NULL;
@@ -955,7 +1051,13 @@ static void update_probes(void)
 			next->probed_time = 0;
 			refused++;
 		}
+		else
+		{
+			started_any = 1;
+		}
 	}
+	if (started_any)
+		lobby_snapshot_publish();
 }
 
 /* whether a listing heard is worth a queue place: one this version can show,
@@ -1019,14 +1121,15 @@ static void update_browsing(void)
 		if (!listing_read(queued.payload, queued.size, &listing) || !HALO_PORT_NETWORK_VERSION_PLAYS(listing.version, 0) ||
 			(listing.modded && listing.mod_version != HALO_PORT_MOD_NETWORK_VERSION &&
 				!(listing.flags & _listing_closed)) ||
-			!signing_key_hash(listing.key, key_hash) || memcmp(key_hash, queued.key_hash, P2P_KEY_HASH_SIZE) ||
 			!listing_current(&listing, queued.retained))
 		{
 			continue;
 		}
-		/* (the work, without the lock: the game's threads need not wait) */
+		/* (the crypto work, without the lock: the game's threads need not wait) */
 		pthread_mutex_unlock(&p2p_lock);
-		good = listing_signed(queued.payload, &listing);
+		good = signing_key_hash(listing.key, key_hash) &&
+			!memcmp(key_hash, queued.key_hash, P2P_KEY_HASH_SIZE) &&
+			listing_signed(queued.payload, &listing);
 		pthread_mutex_lock(&p2p_lock);
 		if (good && lobby.browsing)
 			listing_take(&queued, &listing);
@@ -1184,6 +1287,28 @@ int p2p_lobby_take_master_listing(const unsigned char *payload, int size, const 
 	}
 	pthread_mutex_unlock(&p2p_lock);
 	return taken;
+}
+
+void p2p_lobby_master_batch_begin(void)
+{
+	pthread_mutex_lock(&p2p_lock);
+	lobby.master_batch_depth++;
+	pthread_mutex_unlock(&p2p_lock);
+}
+
+void p2p_lobby_master_batch_end(void)
+{
+	pthread_mutex_lock(&p2p_lock);
+	if (lobby.master_batch_depth > 0)
+	{
+		lobby.master_batch_depth--;
+		if (lobby.master_batch_depth == 0 && lobby.master_batch_dirty)
+		{
+			lobby.master_batch_dirty = 0;
+			lobby_touch();
+		}
+	}
+	pthread_mutex_unlock(&p2p_lock);
 }
 
 void p2p_lobby_masters_heard(void)
@@ -1387,40 +1512,30 @@ static int listing_order(const void *first, const void *second)
 
 int p2p_lobby_games(struct p2p_listing *games, int maximum_count)
 {
-	int count = 0;
-	int index;
+	int count;
 
-	pthread_mutex_lock(&p2p_lock);
-	for (index = 0; index < MAXIMUM_GAMES && count < maximum_count; index++)
-	{
-		if (!lobby.games[index].used)
-			continue;
-		game_listed(&lobby.games[index], &games[count]);
-		count++;
-	}
-	pthread_mutex_unlock(&p2p_lock);
-	qsort(games, (size_t)count, sizeof(*games), listing_order);
+	pthread_mutex_lock(&lobby_snapshot_lock);
+	count = lobby_snapshot.count < maximum_count ? lobby_snapshot.count : maximum_count;
+	if (count > 0)
+		memcpy(games, lobby_snapshot.games, (size_t)count * sizeof(games[0]));
+	pthread_mutex_unlock(&lobby_snapshot_lock);
 	return count;
 }
 
 void p2p_lobby_shown(const struct p2p_listing *games, int count)
 {
-	int place, index;
+	int place;
 
-	pthread_mutex_lock(&p2p_lock);
-	for (index = 0; index < MAXIMUM_GAMES; index++)
-		lobby.games[index].shown = 0;
+	if (count < 0)
+		count = 0;
+	if (count > MAXIMUM_GAMES)
+		count = MAXIMUM_GAMES;
+	pthread_mutex_lock(&lobby_snapshot_lock);
 	for (place = 0; place < count; place++)
-	{
-		for (index = 0; index < MAXIMUM_GAMES; index++)
-		{
-			struct game *game = &lobby.games[index];
-
-			if (game->used && !memcmp(game->listing.identifier, games[place].identifier, P2P_IDENTIFIER_SIZE))
-				game->shown = place + 1;
-		}
-	}
-	pthread_mutex_unlock(&p2p_lock);
+		memcpy(lobby_snapshot.shown_ids[place], games[place].identifier, P2P_IDENTIFIER_SIZE);
+	lobby_snapshot.shown_count = count;
+	lobby_snapshot.shown_dirty = 1;
+	pthread_mutex_unlock(&lobby_snapshot_lock);
 }
 
 int p2p_listing_unlock(struct p2p_listing *listing, const char *password)
@@ -1447,16 +1562,10 @@ int p2p_listing_unlock(struct p2p_listing *listing, const char *password)
 
 int p2p_lobby_hidden_games(int *newer, int *wrong_clock)
 {
-	int index;
-
-	*newer = *wrong_clock = 0;
-	pthread_mutex_lock(&p2p_lock);
-	for (index = 0; index < MAXIMUM_GAMES; index++)
-	{
-		if (lobby.hidden[index].used)
-			++*(lobby.hidden[index].reason == _hidden_newer ? newer : wrong_clock);
-	}
-	pthread_mutex_unlock(&p2p_lock);
+	pthread_mutex_lock(&lobby_snapshot_lock);
+	*newer = lobby_snapshot.hidden_newer;
+	*wrong_clock = lobby_snapshot.hidden_clock;
+	pthread_mutex_unlock(&lobby_snapshot_lock);
 	return *newer + *wrong_clock;
 }
 
@@ -1488,12 +1597,7 @@ void p2p_lobby_mark_failed(const unsigned char *identifier)
 
 int p2p_lobby_brokers_reached(void)
 {
-	int reached;
-
-	pthread_mutex_lock(&p2p_lock);
-	reached = p2p_signal_connected();
-	pthread_mutex_unlock(&p2p_lock);
-	return reached;
+	return p2p_signal_connected();
 }
 
 /* ---------- what the server browser shows (pure: the harness tests these) */

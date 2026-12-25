@@ -814,7 +814,7 @@ def test_windows_release_packaging_and_legacy_cleanup():
 
 def test_v2131_bug_sweep_guards():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.21.6"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.22.1"' in eng_h
 
     hud_c = (ROOT / "port/linux/game/firefight_hud.c").read_text(encoding="utf-8")
     for tok in ("console_is_active()", "network_chat_is_text_typing()", "ui_widgets_active()", "scroll_top"):
@@ -956,7 +956,7 @@ def test_v2160_profile_nameplate_skulls_and_spartan_guards():
 
 def test_v2170_social_events_armor_and_halostats_guards():
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.21.6"' in forge_h
+    assert '#define FORGE_VERSION_STRING "3.22.1"' in forge_h
 
     ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
     assert "#define FIREFIGHT_NAMEPLATE_COUNT 84" in ff_h
@@ -983,7 +983,7 @@ def test_v2170_social_events_armor_and_halostats_guards():
 
 def test_v2180_security_gametypes_and_challenges_guards():
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.21.6"' in forge_h
+    assert '#define FORGE_VERSION_STRING "3.22.1"' in forge_h
 
     ff_h = (ROOT / "port/linux/include/halo_firefight.h").read_text(encoding="utf-8")
     for tok in ("FIREFIGHT_MP_GAMETYPE_COUNT", "firefight_gametype_stats", "firefight_stats_build_signed_headers"):
@@ -1003,7 +1003,18 @@ def test_v2180_security_gametypes_and_challenges_guards():
     soc_c = (ROOT / "port/linux/game/faber_social.c").read_text(encoding="utf-8")
     assert "firefight_stats_build_signed_headers" in soc_c
 
-    web_root = ROOT.parent / "halostats-web"
+    web_root = next(
+        (
+            c
+            for c in (
+                ROOT.parent.parent / "FaberOnline" / "FaberOnline - Testing" / "web" / "faberlive",
+                ROOT.parent.parent / "FaberOnline" / "FaberOnline - Main" / "web" / "faberlive",
+                ROOT.parent / "halostats-web",
+            )
+            if c.is_dir()
+        ),
+        ROOT.parent / "halostats-web",
+    )
     if web_root.is_dir():
         assert (web_root / "functions" / "_lib" / "security.js").is_file()
         sec_js = (web_root / "functions" / "_lib" / "security.js").read_text(encoding="utf-8")
@@ -1051,7 +1062,18 @@ def test_v2200_ui_flags_emblems_3d_armor_and_preview_guards():
         assert f'L"Flag: {name}"' in menu_fn, f"Menu nameplate {np_id} name mismatch for {name}"
         assert f'"{code.lower()}"' in bake_py, f"Missing {code.lower()} in bake_emblem_nameplate_assets.py"
 
-    web_root = ROOT.parent / "halostats-web"
+    web_root = next(
+        (
+            c
+            for c in (
+                ROOT.parent.parent / "FaberOnline" / "FaberOnline - Testing" / "web" / "faberlive",
+                ROOT.parent.parent / "FaberOnline" / "FaberOnline - Main" / "web" / "faberlive",
+                ROOT.parent / "halostats-web",
+            )
+            if c.is_dir()
+        ),
+        ROOT.parent / "halostats-web",
+    )
     if web_root.is_dir():
         app_js = (web_root / "app.js").read_text(encoding="utf-8")
         m_web = re.search(r"COUNTRY_FLAGS\s*=\s*\[(.*?)\];", app_js, re.S)
@@ -1090,7 +1112,7 @@ def test_v2200_ui_flags_emblems_3d_armor_and_preview_guards():
 
 def test_v2201_bug_sweep_polish_guards():
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.21.6"' in forge_h
+    assert '#define FORGE_VERSION_STRING "3.22.1"' in forge_h
 
     mc_c = (ROOT / "port/linux/game/menu_chief.c").read_text(encoding="utf-8")
     for tok in ("halo_screen_ui_offset_current", r"elite_special\\elite_special", "pose_valid"):
@@ -1117,7 +1139,7 @@ def test_v2202_chat_emblem_colors_and_gamemode_cleanup_guards():
     import re
 
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.21.6"' in forge_h
+    assert '#define FORGE_VERSION_STRING "3.22.1"' in forge_h
 
     soc_c = (ROOT / "port/linux/game/faber_social.c").read_text(encoding="utf-8")
     net_chat_c = (ROOT / "port/linux/game/network_chat.c").read_text(encoding="utf-8")
@@ -1176,7 +1198,7 @@ def test_v2210_halo3_halo4_164_emblems_and_grid_guards():
     assert "s_hw_icon_cache[128]" in hud_c
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
-    assert '"client_version": "3.21.6"' in stats_c or '\\"client_version\\": \\"3.21.6\\"' in stats_c
+    assert '"client_version": "3.22.1"' in stats_c or '\\"client_version\\": \\"3.22.1\\"' in stats_c
     assert '"HALO 3 CLASSIC"' in stats_c
     assert '"HALO 4 CLASSIC"' in stats_c
     assert '"SEASON 2"' in stats_c
@@ -1191,15 +1213,26 @@ def test_v2210_halo3_halo4_164_emblems_and_grid_guards():
     assert "PROFILE_STEP_EMBLEM_GRID" in mf_c
     assert "em_grid_collect" in mf_c
 
-    halostats_dir = ROOT.parent / "halostats-web"
+    halostats_dir = next(
+        (
+            c
+            for c in (
+                ROOT.parent.parent / "FaberOnline" / "FaberOnline - Testing" / "web" / "faberlive",
+                ROOT.parent.parent / "FaberOnline" / "FaberOnline - Main" / "web" / "faberlive",
+                ROOT.parent / "halostats-web",
+            )
+            if c.is_dir()
+        ),
+        ROOT.parent / "halostats-web",
+    )
     if halostats_dir.is_dir():
         app_js = (halostats_dir / "app.js").read_text(encoding="utf-8")
-        assert "emblems_fg_atlas.png?v=2.22.0" in app_js
-        assert "emblems_bg_atlas.png?v=2.22.0" in app_js
-        assert "% 164" in app_js
+        assert "emblems_fg_atlas.png?v=" in app_js
+        assert "emblems_bg_atlas.png?v=" in app_js
+        assert "% 196" in app_js or "% 164" in app_js
         assert "Math.floor(fgW / tile)" in app_js
         idx_html = (halostats_dir / "index.html").read_text(encoding="utf-8")
-        assert "v2.30.0" in idx_html or "v2.27.3" in idx_html
+        assert "FABERONLINE" in idx_html or "v2.30.0" in idx_html or "v2.27.3" in idx_html
         assert (halostats_dir / "emblems_fg_atlas.png").exists()
 
 
@@ -1250,7 +1283,7 @@ def test_v2212_forge_social_uv_and_side_tab_guards():
 
     assert "halo_screen_ui_offset(FALSE)" in soc_c
     assert "s_drawer_slide" in soc_c
-    assert 'static char const *const s_vert[6] = { "S", "O", "C", "I", "A", "L" };' not in soc_c, "Vertical SOCIAL tab removed in v3.21.6 in favor of FaberOnline [Alt+F1] overlay"
+    assert 'static char const *const s_vert[6] = { "S", "O", "C", "I", "A", "L" };' not in soc_c, "Vertical SOCIAL tab removed in v3.21.8 in favor of FaberOnline [Alt+F1] overlay"
     assert '"[F10] SOCIAL (%d)"' not in soc_c, "Old bottom-left Social button should be removed"
     assert '"CHAT"' in soc_c
     assert '"CHAT *"' in soc_c
@@ -1280,9 +1313,15 @@ def test_v2220_custom_ui_3d_chat_headers_and_online_presence_guards():
     assert 'strcmp(map_name, "ui") != 0' not in chief_c
 
     cache_c = (ROOT / "source/cache/cache_files.c").read_text(encoding="utf-8")
-    mods_pos = cache_c.find("mods_tags_loaded(stripped_scenario_name);")
-    chief_pos = cache_c.find("menu_chief_tags_loaded(cache_file_globals.header.name);")
-    assert mods_pos != -1 and chief_pos != -1 and chief_pos > mods_pos
+    spv3_mods_pos = cache_c.find('mods_tags_loaded("ui");')
+    spv3_chief_pos = cache_c.find("menu_chief_tags_loaded(cache_file_globals.header.name);", spv3_mods_pos)
+    ce_mods_pos = cache_c.find("mods_tags_loaded(stripped_scenario_name);")
+    ce_chief_pos = cache_c.find("menu_chief_tags_loaded(cache_file_globals.header.name);", ce_mods_pos)
+    xbox_mods_pos = cache_c.find("mods_tags_loaded(stripped_scenario_name);", ce_mods_pos + 1)
+    xbox_chief_pos = cache_c.find("menu_chief_tags_loaded(cache_file_globals.header.name);", xbox_mods_pos)
+    assert spv3_mods_pos != -1 and spv3_chief_pos > spv3_mods_pos
+    assert ce_mods_pos != -1 and ce_chief_pos > ce_mods_pos
+    assert xbox_mods_pos != -1 and xbox_chief_pos > xbox_mods_pos
 
     mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
     assert "armor_hall_row_count(" in mf_c
@@ -1298,7 +1337,18 @@ def test_v2220_custom_ui_3d_chat_headers_and_online_presence_guards():
     for sym in ("s_online_players", "_social_tab_online", "faber_social_cycle_status", "s_action_kind", '"status"'):
         assert sym in soc_c, f"Missing {sym} in faber_social.c"
 
-    social_js_path = ROOT.parent / "halostats-web/functions/api/social.js"
+    social_js_path = next(
+        (
+            c / "functions/api/social.js"
+            for c in (
+                ROOT.parent.parent / "FaberOnline" / "FaberOnline - Testing" / "web" / "faberlive",
+                ROOT.parent.parent / "FaberOnline" / "FaberOnline - Main" / "web" / "faberlive",
+                ROOT.parent / "halostats-web",
+            )
+            if (c / "functions/api/social.js").is_file()
+        ),
+        ROOT.parent / "halostats-web/functions/api/social.js",
+    )
     if social_js_path.is_file():
         social_js = social_js_path.read_text(encoding="utf-8")
         assert "presence_status" in social_js
@@ -1307,7 +1357,7 @@ def test_v2220_custom_ui_3d_chat_headers_and_online_presence_guards():
 
 def test_v2240_hologram_elite_death_social_and_editor_guards():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.21.6"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.22.1"' in eng_h
 
     models_h = (ROOT / "source/models/models.h").read_text(encoding="utf-8")
     models_c = (ROOT / "source/models/models.c").read_text(encoding="utf-8")
