@@ -1,5 +1,9 @@
 # Changelog
 
+## FaberCE v3.22.2
+
+- **In-Game Safety Parity & Profile Masking:** Added standalone chat slash commands (`/mute <name> [voice|chat|both]`, `/unmute <name>`, `/block <name>`, `/report <name> [notes]`) routed via signed requests to `/api/messages` and `/api/reports`, and passed `viewer_id` on remote profile inspections so blocked viewers receive deterministic placeholder masking (`Spartan #XXXX`).
+
 ## FaberCE v3.22.1
 - Upgraded Sangheili Elite 3D body bone retargeting to use rest-pose delta matrices (`s_elite_rel_mat`, `matrix4x3_inverse`, `matrix4x3_transform_point`) keyed per active cyborg model (`s_bone_map_cyborg_model`), keeping folded first-person bones collapsed while replacing the old `+0.045f` mandible offset hack (`faber_armor.c`).
 - Added first-person Sangheili Elite arms support (`faber_armor_get_custom_fp_hands_model`, `faber_armor_apply_unit_colors`, `faber_armor_fp_hands_override`) with native `characters\elite\fp\fp` loading and fallback retargeted Elite arms (`R_x90` / `R_x180` / `R_id`, `0.77f` scale, `"arms"` region isolation, `lod_pixels = 1000.0f`), preserving `viewmodel_shield_apply()` and FP hands skin flags (`first_person_weapons.c`).

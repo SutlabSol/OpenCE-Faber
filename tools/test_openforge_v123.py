@@ -1,4 +1,4 @@
-"""OpenForge v1.26.1 Monitor Mode parity tests for FaberCE v3.22.1.
+"""OpenForge v1.26.1 Monitor Mode parity tests for FaberCE v3.22.2.
 
 Covers:
 1. Optical Visor HUD gating (Monitor mode vs Play/Menu/Widgets/HudMode)
@@ -163,7 +163,7 @@ def test_monitor_hud_png_assets_and_provenance():
     from PIL import Image
 
     prov = _read("ASSET_PROVENANCE.json")
-    assert '"version": "3.22.1"' in prov
+    assert '"version": "3.22.2"' in prov
     assert "monitor_hud_*.png" in prov
     assert "tools/generate_monitor_hud_assets.py" in prov
 
@@ -227,7 +227,7 @@ def test_monitor_hud_unit_render_and_counter_hooks():
 
 def test_sentinel_avatar_shield_hide_and_coop_sync():
     eng_h = _read("port/forge/include/forge_engine.h")
-    assert '#define FORGE_VERSION_STRING "3.22.1"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.22.2"' in eng_h
     assert "_forge_modal_monitor_avatar" in eng_h
     assert "_forge_avatar_guilty_spark = 0" in eng_h
     assert "_forge_avatar_sentinel = 1" in eng_h
