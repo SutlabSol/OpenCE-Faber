@@ -13606,11 +13606,20 @@ static boolean lan_direct_submit(struct widget_instance *screen)
 	return campaign_fail();
 }
 
+static boolean sr_pending_hub_redirect = FALSE;
+
 /* opening the preview or lobby replaces this screen before the UI walks it */
 boolean pc_menu_join_update(struct widget_instance *screen)
 {
 	struct widget_instance *row;
 
+	if (sr_pending_hub_redirect)
+	{
+		sr_pending_hub_redirect = FALSE;
+		ui_play_audio_feedback_sound(SOUND_FORWARD);
+		ui_widget_port_go_back(screen);
+		return TRUE;
+	}
 	if (!screen || !screen->name)
 		return FALSE;
 	if (lobby_browser.joining && !strcmp(screen->name, "server_browser_screen"))
@@ -17947,6 +17956,14 @@ static void service_record_set_status(char const *status_ascii)
 
 static boolean service_record_init(struct widget_instance *list)
 {
+	sr_pending_hub_redirect = FALSE;
+	if (faber_guide_open_service_record())
+	{
+		sr_pending_hub_redirect = TRUE;
+		if (list)
+			visible_set(list, FALSE);
+		return TRUE;
+	}
 	sr_selected_tab = 0;
 	sr_medal_page = 0;
 	sr_dossier_tab = 0;
@@ -18158,6 +18175,9 @@ static void service_record_update(struct widget_instance *list)
 	short i;
 
 	if (!list || !desc)
+		return;
+
+	if (sr_pending_hub_redirect)
 		return;
 
 	/* Hide legacy XML controls & right-hand box so background fonts never bleed behind the Dossier */
@@ -20831,6 +20851,9 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 		boolean fullscreen_glass =
 			named(screen, "header_skulls", 0) || named(screen, "skull_anger", 0) ||
 			named(screen, "header_service_record", 0) || named(screen, "sr_tab_0", 0) ||
+			named(screen, "header_join_game", 0) || named(screen, "join_game_items_list", 0) ||
+			named(screen, "lobby_list", 0) || named(screen, "bots_options_menu", 0) ||
+			named(screen, "gametype_select_list_2", 0) ||
 			(named(screen, "profile_manager_select_list_2", 0) &&
 			 (profile_list.step == PROFILE_STEP_NAMEPLATE ||
 			  profile_list.step == PROFILE_STEP_EMBLEM_GRID ||

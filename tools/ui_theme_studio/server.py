@@ -18,6 +18,7 @@ import pathlib
 import re
 import shutil
 import socket
+import struct
 import threading
 import time
 import tomllib
@@ -255,8 +256,48 @@ def normalize_menu_layouts(raw: dict | None) -> dict[str, str]:
     return out
 
 
+def _identify_ui_map(path: Path) -> dict | None:
+    """Validates a Halo Xbox (v5) or Custom Edition (v609) main-menu UI .map header."""
+    try:
+        size = path.stat().st_size
+        if size < 0x800:
+            return None
+        with path.open("rb") as f:
+            hdr = f.read(0x800)
+        if len(hdr) < 0x800:
+            return None
+        if hdr[0:4] != b"daeh" or hdr[0x7FC:0x800] != b"toof":
+            return None
+        version = struct.unpack_from("<i", hdr, 0x04)[0]
+        scenario_type = struct.unpack_from("<h", hdr, 0x60)[0]
+        if version not in (5, 609) or scenario_type != 2:
+            return None
+        raw_name = hdr[0x20:0x40].split(b"\x00", 1)[0]
+        internal_name = raw_name.decode("latin-1", errors="ignore").strip() or path.stem
+        is_stock = (version == 5 and path.name.lower() == "ui.map")
+        return {
+            "kind": "ce" if version == 609 else "xbox",
+            "version": int(version),
+            "internal_name": internal_name,
+            "size_bytes": int(size),
+            "is_stock": is_stock,
+        }
+    except OSError:
+        return None
+
+
 def parse_simple_toml(text: str) -> dict:
-    data: dict = {"name": "", "author": "", "version": "1.0", "inherits": "default", "description": "", "colors": {}, "sections": {}}
+    data: dict = {
+        "name": "",
+        "author": "",
+        "version": "1.0",
+        "inherits": "default",
+        "description": "",
+        "ui_map": "",
+        "ui_style": "",
+        "colors": {},
+        "sections": {},
+    }
     section = ""
     for raw in text.splitlines():
         line = raw.strip()
@@ -301,9 +342,17 @@ def format_theme_toml(meta: dict) -> str:
         f'version = "{esc(meta.get("version", "1.0"))}"',
         f'inherits = "{esc(meta.get("inherits", "default") or "default")}"',
         f'description = "{esc(meta.get("description", "Custom FaberCE UI & HUD theme pack."))}"',
+    ]
+    ui_map_val = str(meta.get("ui_map", "") or "").strip()
+    ui_style_val = str(meta.get("ui_style", "") or "").strip()
+    if ui_map_val:
+        lines.append(f'ui_map = "{esc(ui_map_val)}"')
+    if ui_style_val:
+        lines.append(f'ui_style = "{esc(ui_style_val)}"')
+    lines.extend([
         "",
         "[colors]",
-    ]
+    ])
     colors = meta.get("colors") or {}
     for slot in ("accent", "panel_fill", "panel_bottom", "text", "selected", "border"):
         val = (colors.get(slot) or "").strip()
@@ -478,12 +527,18 @@ class ThemeStudioService:
         tdir = self.theme_dir(tid)
         if not tdir.is_dir():
             raise ValueError(f"Theme '{tid}' not found")
-        meta = {"id": tid, "name": tid, "author": "User", "version": "1.0", "inherits": "default", "description": "", "colors": {}, "sections": {}}
+        meta = {"id": tid, "name": tid, "author": "User", "version": "1.0", "inherits": "default", "description": "", "ui_map": "", "ui_style": "", "colors": {}, "sections": {}}
         tf = tdir / "theme.toml"
         if tf.is_file():
             meta.update(parse_simple_toml(tf.read_text(encoding="utf-8", errors="ignore")))
         meta["id"] = tid
         meta["menu_layouts"] = normalize_menu_layouts(meta.get("sections", {}).get("menu_layouts"))
+        ui_map_spec = str(meta.get("ui_map", "") or "").strip()
+        bundled_path, is_stock = self._resolve_linked_ui_map_disk_path(tid, ui_map_spec) if ui_map_spec else (None, False)
+        meta["ui_map_bundled"] = bool(
+            bundled_path is not None and not is_stock and bundled_path.resolve().is_relative_to(tdir.resolve())
+        )
+        meta["ui_map_size_bytes"] = int(bundled_path.stat().st_size) if (bundled_path and bundled_path.is_file() and not is_stock) else 0
         return meta
 
     def save_manifest(self, tid: str, payload: dict) -> dict:
@@ -493,15 +548,18 @@ class ThemeStudioService:
         tdir = self.theme_dir(tid)
         tdir.mkdir(parents=True, exist_ok=True)
         tf = tdir / "theme.toml"
+        existing_meta = parse_simple_toml(tf.read_text(encoding="utf-8", errors="ignore")) if tf.is_file() else {}
         existing_sections = {}
         if "sections" in payload and isinstance(payload["sections"], dict):
             existing_sections = dict(payload["sections"])
         elif tf.is_file():
-            existing_sections = parse_simple_toml(tf.read_text(encoding="utf-8", errors="ignore")).get("sections", {})
+            existing_sections = existing_meta.get("sections", {})
         if "menu_layouts" in payload and isinstance(payload["menu_layouts"], dict):
             existing_sections["menu_layouts"] = normalize_menu_layouts(payload["menu_layouts"])
         elif "menu_layouts" in existing_sections and isinstance(existing_sections["menu_layouts"], dict):
             existing_sections["menu_layouts"] = normalize_menu_layouts(existing_sections["menu_layouts"])
+        ui_map_val = payload.get("ui_map", existing_meta.get("ui_map", ""))
+        ui_style_val = payload.get("ui_style", existing_meta.get("ui_style", ""))
         meta = {
             "id": tid,
             "name": payload.get("name", tid),
@@ -509,13 +567,172 @@ class ThemeStudioService:
             "version": payload.get("version", "1.0"),
             "inherits": payload.get("inherits", "default"),
             "description": payload.get("description", ""),
+            "ui_map": str(ui_map_val or "").strip(),
+            "ui_style": str(ui_style_val or "").strip(),
             "colors": payload.get("colors", {}),
             "sections": existing_sections,
         }
         tf.write_text(format_theme_toml(meta), encoding="utf-8")
         meta["menu_layouts"] = normalize_menu_layouts(existing_sections.get("menu_layouts"))
+        bundled_path, is_stock = self._resolve_linked_ui_map_disk_path(tid, meta["ui_map"]) if meta["ui_map"] else (None, False)
+        meta["ui_map_bundled"] = bool(
+            bundled_path is not None and not is_stock and bundled_path.resolve().is_relative_to(tdir.resolve())
+        )
+        meta["ui_map_size_bytes"] = int(bundled_path.stat().st_size) if (bundled_path and bundled_path.is_file() and not is_stock) else 0
         self.touch_reload_trigger()
         return meta
+
+    def _resolve_linked_ui_map_disk_path(self, tid: str, ui_map_spec: str) -> tuple[Path | None, bool]:
+        spec = str(ui_map_spec or "").replace("\\", "/").strip()
+        if not spec:
+            return None, True
+        if spec.startswith("/") or ":" in spec or any(p == ".." for p in spec.split("/")):
+            return None, False
+        stripped = spec
+        for prefix in ("custom_maps/", "maps/"):
+            if stripped.lower().startswith(prefix):
+                stripped = stripped[len(prefix):]
+                break
+        leaf_stem = stripped[:-4] if stripped.lower().endswith(".map") else stripped
+        if leaf_stem.lower() == "ui" and not spec.lower().startswith("custom_maps/"):
+            stock_path = self.data_root / "maps/ui.map"
+            return (stock_path if stock_path.is_file() else None), True
+
+        candidates: list[Path] = []
+        if tid and tid.lower() != "default":
+            tdir = self.themes_root / safe_theme_id(tid)
+            candidates.extend([
+                tdir / spec,
+                tdir / f"{spec}.map",
+                tdir / "maps" / spec,
+                tdir / "maps" / f"{spec}.map",
+                tdir / "maps" / stripped,
+                tdir / "maps" / f"{stripped}.map",
+                tdir / stripped,
+                tdir / f"{stripped}.map",
+            ])
+        candidates.extend([
+            self.data_root / "custom_maps" / stripped,
+            self.data_root / "custom_maps" / f"{stripped}.map",
+            self.data_root / "maps" / stripped,
+            self.data_root / "maps" / f"{stripped}.map",
+            self.data_root / spec,
+            self.data_root / f"{spec}.map",
+        ])
+        seen: set[str] = set()
+        for cand in candidates:
+            key = str(cand).lower()
+            if key in seen or cand.suffix.lower() != ".map" or not cand.is_file():
+                continue
+            seen.add(key)
+            info = _identify_ui_map(cand)
+            if info:
+                return cand, bool(info["is_stock"])
+        return None, False
+
+    def list_ui_maps(self, tid: str | None = None) -> dict:
+        items: list[dict] = []
+        seen_ids: set[str] = set()
+
+        def add_map(path: Path, map_id: str, bundled: bool) -> None:
+            info = _identify_ui_map(path)
+            if not info or info["is_stock"]:
+                return
+            key = map_id.lower()
+            if key in seen_ids:
+                return
+            seen_ids.add(key)
+            mb = info["size_bytes"] / (1024.0 * 1024.0)
+            tag = "BUNDLED" if bundled else info["kind"].upper()
+            items.append({
+                "id": map_id,
+                "label": f"{path.stem} [{tag}, {mb:.1f} MB]",
+                "path_rel": f"maps/{path.name}" if bundled else map_id,
+                "filename": path.name,
+                "kind": info["kind"],
+                "size_bytes": info["size_bytes"],
+                "is_stock": False,
+                "bundled": bundled,
+            })
+
+        if tid and tid.lower() != "default":
+            tdir = self.themes_root / safe_theme_id(tid)
+            for d in (tdir / "maps", tdir):
+                if d.is_dir():
+                    for p in sorted(d.glob("*.map"), key=lambda x: x.name.lower()):
+                        add_map(p, f"maps/{p.name}", True)
+
+        cm_dir = self.data_root / "custom_maps"
+        if cm_dir.is_dir():
+            for p in sorted(cm_dir.glob("*.map"), key=lambda x: x.name.lower()):
+                add_map(p, f"custom_maps/{p.stem}", False)
+            for sub in sorted(cm_dir.iterdir(), key=lambda x: x.name.lower()):
+                if sub.is_dir():
+                    for p in sorted(sub.glob("*.map"), key=lambda x: x.name.lower()):
+                        add_map(p, f"custom_maps/{p.stem}", False)
+
+        xm_dir = self.data_root / "maps"
+        if xm_dir.is_dir():
+            for p in sorted(xm_dir.glob("*.map"), key=lambda x: x.name.lower()):
+                if p.name.lower() != "ui.map":
+                    add_map(p, f"maps/{p.stem}", False)
+
+        return {"maps": items}
+
+    def bundle_ui_map(self, tid: str, ui_map_spec: str, ui_style: str = "") -> dict:
+        if tid.lower() == "default":
+            raise ValueError("Built-in default theme cannot be modified")
+        tdir = self.theme_dir(tid)
+        if not tdir.is_dir():
+            raise ValueError(f"Theme '{tid}' not found")
+        spec = str(ui_map_spec or "").strip()
+        style = str(ui_style or "").strip()
+        tf = tdir / "theme.toml"
+        meta = parse_simple_toml(tf.read_text(encoding="utf-8", errors="ignore")) if tf.is_file() else {}
+        meta["id"] = tid
+
+        if not spec:
+            meta["ui_map"] = ""
+            if style:
+                meta["ui_style"] = style
+            tf.write_text(format_theme_toml(meta), encoding="utf-8")
+            self.touch_reload_trigger()
+            out = self.get_manifest(tid)
+            out["bundled"] = False
+            out["message"] = "Unlinked custom UI map (reverted to stock ui.map)."
+            return out
+
+        src_path, is_stock = self._resolve_linked_ui_map_disk_path(tid, spec)
+        if is_stock:
+            meta["ui_map"] = ""
+            if style:
+                meta["ui_style"] = style
+            tf.write_text(format_theme_toml(meta), encoding="utf-8")
+            self.touch_reload_trigger()
+            out = self.get_manifest(tid)
+            out["bundled"] = False
+            out["message"] = "Stock ui.map is never bundled; unlinked custom UI map."
+            return out
+        if not src_path or not src_path.is_file():
+            raise ValueError(f"UI map '{spec}' was not found or failed main-menu header validation")
+
+        maps_dir = tdir / "maps"
+        maps_dir.mkdir(parents=True, exist_ok=True)
+        dst_path = maps_dir / src_path.name
+        if src_path.resolve() != dst_path.resolve():
+            shutil.copy2(src_path, dst_path)
+
+        meta["ui_map"] = f"maps/{src_path.name}"
+        if style:
+            meta["ui_style"] = style
+        tf.write_text(format_theme_toml(meta), encoding="utf-8")
+        self.touch_reload_trigger()
+        out = self.get_manifest(tid)
+        out["bundled"] = True
+        out["bundled_file"] = f"maps/{src_path.name}"
+        out["bundled_size_bytes"] = int(dst_path.stat().st_size)
+        out["message"] = f"Bundled '{src_path.name}' into theme folder!"
+        return out
 
     def _resolve_menus_files(self, tid: str) -> dict[str, Path]:
         files: dict[str, Path] = {}
@@ -1057,7 +1274,27 @@ class ThemeStudioService:
         tdir = self.theme_dir(tid)
         if not tdir.is_dir():
             raise ValueError(f"Theme '{tid}' not found")
+        tf = tdir / "theme.toml"
+        meta = parse_simple_toml(tf.read_text(encoding="utf-8", errors="ignore")) if tf.is_file() else {}
+        ui_map_spec = str(meta.get("ui_map", "") or "").strip()
+        extra_map_src: Path | None = None
+        extra_map_arc = ""
+        normalized_toml: str | None = None
+        if ui_map_spec:
+            src_map, is_stock = self._resolve_linked_ui_map_disk_path(tid, ui_map_spec)
+            if src_map and not is_stock:
+                arc_name = f"maps/{src_map.name}"
+                already_inside = src_map.resolve().is_relative_to(tdir.resolve())
+                if not already_inside:
+                    extra_map_src = src_map
+                    extra_map_arc = arc_name
+                if meta.get("ui_map") != arc_name:
+                    meta["id"] = tid
+                    meta["ui_map"] = arc_name
+                    normalized_toml = format_theme_toml(meta)
+
         buf = io.BytesIO()
+        written_rels: set[str] = set()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for item in sorted(tdir.rglob("*")):
                 if not item.is_file():
@@ -1065,13 +1302,19 @@ class ThemeStudioService:
                 rel = item.relative_to(tdir).as_posix()
                 if rel.startswith("backup_last_good/"):
                     continue
-                zf.write(item, rel)
+                if normalized_toml is not None and rel.lower() == "theme.toml":
+                    zf.writestr("theme.toml", normalized_toml.encode("utf-8"))
+                else:
+                    zf.write(item, rel)
+                written_rels.add(rel.lower())
+            if extra_map_src is not None and extra_map_arc.lower() not in written_rels:
+                zf.write(extra_map_src, extra_map_arc)
         return buf.getvalue()
 
     def import_theme_zip(self, tid_hint: str, data_b64: str) -> dict:
         raw = base64.b64decode(data_b64, validate=True)
-        if len(raw) > (40 << 20):
-            raise ValueError("ZIP archive exceeds 40MB limit")
+        if len(raw) > (128 << 20):
+            raise ValueError("ZIP archive exceeds 128MB limit")
         clean_id = safe_theme_id(re.sub(r"[^A-Za-z0-9_-]+", "_", (tid_hint or "imported_theme").strip()).strip("_") or "imported_theme")
         if clean_id.lower() == "default":
             clean_id = "imported_default_custom"
@@ -1086,8 +1329,9 @@ class ThemeStudioService:
         buf = io.BytesIO(raw)
         dst_resolved = dst_dir.resolve()
         total_uncompressed = 0
-        max_total_bytes = 128 << 20
+        max_total_bytes = 256 << 20
         max_entries = 2000
+        bundled_ui_maps: list[str] = []
         try:
             with zipfile.ZipFile(buf, "r") as zf:
                 infos = zf.infolist()
@@ -1113,13 +1357,15 @@ class ThemeStudioService:
                     if not target.is_relative_to(dst_resolved):
                         raise ValueError("Archive path escapes theme folder")
                     if info.file_size > max_total_bytes or total_uncompressed + info.file_size > max_total_bytes:
-                        raise ValueError("ZIP archive uncompressed content exceeds 128MB limit")
+                        raise ValueError("ZIP archive uncompressed content exceeds 256MB limit")
                     data = zf.read(info)
                     total_uncompressed += len(data)
                     if total_uncompressed > max_total_bytes:
-                        raise ValueError("ZIP archive uncompressed content exceeds 128MB limit")
+                        raise ValueError("ZIP archive uncompressed content exceeds 256MB limit")
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(data)
+                    if rel.lower().endswith(".map"):
+                        bundled_ui_maps.append(rel)
         except (zipfile.BadZipFile, zlib.error) as exc:
             shutil.rmtree(dst_dir, ignore_errors=True)
             raise ValueError("Invalid or corrupt ZIP archive") from exc
@@ -1128,7 +1374,9 @@ class ThemeStudioService:
             raise
         if not (dst_dir / "theme.toml").is_file():
             self.save_manifest(final_id, {"name": final_id, "author": "Imported", "version": "1.0", "inherits": "default"})
-        return self.get_manifest(final_id)
+        out = self.get_manifest(final_id)
+        out["bundled_ui_maps"] = bundled_ui_maps
+        return out
 
     def get_fonts(self, tid: str) -> dict:
         tdir = self.theme_dir(tid) if tid.lower() != "default" else None
@@ -1240,13 +1488,14 @@ def make_handler(service: ThemeStudioService):
 
         def _read_json_body(self) -> dict:
             length = int(self.headers.get("Content-Length", "0") or "0")
-            if length <= 0 or length > (60 << 20):
+            if length <= 0 or length > (180 << 20):
                 raise ValueError("Invalid request body length")
             return json.loads(self.rfile.read(length).decode("utf-8"))
 
         def do_GET(self):
             parsed = urllib.parse.urlparse(self.path)
             path = urllib.parse.unquote(parsed.path)
+            qs = urllib.parse.parse_qs(parsed.query)
             try:
                 if path in ("/", "/index.html"):
                     return self._send_file(STUDIO_DIR / "index.html", "text/html; charset=utf-8")
@@ -1256,6 +1505,11 @@ def make_handler(service: ThemeStudioService):
                     return self._send_file(STUDIO_DIR / "app.js", "application/javascript; charset=utf-8")
                 if path == "/api/themes":
                     return self._send_json(200, service.list_themes())
+                if path == "/api/ui-maps":
+                    t_param = (qs.get("theme") or [""])[0].strip() or None
+                    if t_param:
+                        t_param = safe_theme_id(t_param)
+                    return self._send_json(200, service.list_ui_maps(t_param))
                 if path.startswith("/api/theme/"):
                     parts = path.split("/", 4)
                     if len(parts) < 5:
@@ -1331,6 +1585,13 @@ def make_handler(service: ThemeStudioService):
                     parts = path.split("/")
                     tid = safe_theme_id(parts[3])
                     return self._send_json(200, service.restore_backup(tid))
+                if path.startswith("/api/theme/") and path.endswith("/bundle-ui-map"):
+                    parts = path.split("/")
+                    tid = safe_theme_id(parts[3])
+                    return self._send_json(200, service.bundle_ui_map(
+                        tid,
+                        body.get("ui_map", ""),
+                        body.get("ui_style", "")))
                 if path == "/api/themes/import-zip":
                     return self._send_json(200, service.import_theme_zip(
                         body.get("theme_id", body.get("filename", "imported_theme")),

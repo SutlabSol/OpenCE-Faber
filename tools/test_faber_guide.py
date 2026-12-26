@@ -26,12 +26,12 @@ def test_v300_version_bump_and_docs():
     changelog = _read("CHANGELOG.md")
     readme = _read("README.md")
 
-    assert '#define FORGE_VERSION_STRING "3.22.2"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.24.1"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
-    assert '"client_version": "3.22.2"' in stats_c or '\\"client_version\\": \\"3.22.2\\"' in stats_c
-    assert '#define FABER_CREDITS_VERSION "3.22.2"' in credits_c
-    assert "## FaberCE v3.22.2" in changelog
-    assert "FaberCE v3.22.2" in readme
+    assert '"client_version": "3.24.1"' in stats_c or '\\"client_version\\": \\"3.24.1\\"' in stats_c
+    assert '#define FABER_CREDITS_VERSION "3.24.1"' in credits_c
+    assert "## FaberCE v3.24.1" in changelog
+    assert "FaberCE v3.24.1" in readme
 
 
 def test_faberlite_sdk_staging_and_no_webview2():
@@ -74,6 +74,23 @@ def test_faber_guide_delegates_to_lite_sdk_and_overlay():
     assert "faber_guide_open_profile" in mf_c
     assert "fl_loader_submit_stats" in stats_c
     assert "fl_loader_generate_device_code" in stats_c
+
+
+def test_service_record_hub_redirect_and_nameplate_anti_overlap():
+    plat_h = _read("port/linux/src/platform.h")
+    sdl_c = _read("port/linux/src/sdl_platform.c")
+    fg_h = _read("port/linux/include/faber_guide.h")
+    fg_c = _read("port/linux/game/faber_guide.c")
+    mf_c = _read("port/linux/game/menu_functions.c")
+
+    assert "int platform_overlay_signal_service_record(void);" in plat_h
+    assert "Local\\\\FaberOnline_OverlayServiceRecord_%s" in sdl_c
+    assert "int faber_guide_open_service_record(void);" in fg_h
+    assert "platform_overlay_signal_service_record()" in fg_c
+    assert "sr_pending_hub_redirect" in mf_c
+    assert "faber_guide_open_service_record()" in mf_c
+    for wname in ("header_join_game", "join_game_items_list", "lobby_list", "bots_options_menu", "gametype_select_list_2"):
+        assert f'named(screen, "{wname}", 0)' in mf_c
 
 
 def test_engine_hooks_and_service_record_controls():

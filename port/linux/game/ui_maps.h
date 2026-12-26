@@ -81,6 +81,14 @@ void ui_maps_normalize_id(
 	char *out,
 	long out_size);
 
+/* Resolves the real on-disk file path for a canonical UI map ID. Sets
+*out_is_default to TRUE when the ID selects stock maps/ui.map. */
+boolean ui_maps_resolve_disk_path(
+	char const *id,
+	char *out_path,
+	long out_size,
+	boolean *out_is_default);
+
 /* Requests a live main-menu reload (consumed by main_loop_iteration() when at
 the main menu, or applied on next return to the main menu). */
 void ui_maps_request_reload(

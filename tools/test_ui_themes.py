@@ -71,11 +71,11 @@ def _http_request(url: str, method: str = "GET", payload: dict | None = None) ->
 
 def test_source_invariants_and_version_bump():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.22.2"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.24.1"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
-    assert '\\"client_version\\": \\"3.22.2\\"' in stats_c or '"client_version": "3.22.2"' in stats_c
+    assert '\\"client_version\\": \\"3.24.1\\"' in stats_c or '"client_version": "3.24.1"' in stats_c
 
     png_h = (ROOT / "port/linux/src/png_decode.h").read_text(encoding="utf-8")
     png_c = (ROOT / "port/linux/src/png_decode.c").read_text(encoding="utf-8")
@@ -139,7 +139,7 @@ def test_v3220_main_menu_editor_uaf_forge_mp_only_and_theme_ui_map():
     assert "static int ed_is_main_menu_context(void)" in ed_c
     assert "_ed_act_link_ui_map" in ed_c
     assert '"LINK MAP"' in ed_c
-    assert "ui_theme_set_linked_ui_map(" in ed_c
+    assert "ui_theme_link_and_bundle_ui_map(" in ed_c
     assert "if (!ed_is_main_menu_context())" in ed_c
 
     iface_c = (ROOT / "source/interface/interface.c").read_text(encoding="utf-8")
@@ -781,3 +781,132 @@ def test_v330_per_frame_sequence_bitmap_and_editor_snapping_fixes():
         "e->x_off - e->parent_x_off",
     ):
         assert tok in live_c, f"Missing v3.3.0 token {tok} in ui_live_editor.c"
+
+
+def _write_synthetic_ui_map(path: Path, version: int = 609, scenario_type: int = 2, name: str = "ui") -> bytes:
+    buf = bytearray(0x880)
+    buf[0:4] = b"daeh"
+    struct.pack_into("<i", buf, 0x04, version)
+    struct.pack_into("<I", buf, 0x08, len(buf))
+    struct.pack_into("<I", buf, 0x10, 0x800)
+    struct.pack_into("<I", buf, 0x14, 0x80)
+    nb = name.encode("latin-1")[:31]
+    buf[0x20 : 0x20 + len(nb)] = nb
+    struct.pack_into("<h", buf, 0x60, scenario_type)
+    buf[0x7FC:0x800] = b"toof"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = bytes(buf)
+    path.write_bytes(data)
+    return data
+
+
+def test_v3230_theme_linked_ui_map_bundling_and_zip_roundtrip():
+    import zipfile
+    import io
+
+    # Static C invariants
+    ui_theme_h = (ROOT / "port/linux/include/halo_ui_theme.h").read_text(encoding="utf-8")
+    ui_theme_c = (ROOT / "port/linux/src/ui_theme.c").read_text(encoding="utf-8")
+    ui_maps_h = (ROOT / "port/linux/game/ui_maps.h").read_text(encoding="utf-8")
+    ui_maps_c = (ROOT / "port/linux/game/ui_maps.c").read_text(encoding="utf-8")
+    ed_c = (ROOT / "port/linux/game/ui_live_editor.c").read_text(encoding="utf-8")
+    assert "ui_theme_link_and_bundle_ui_map" in ui_theme_h
+    assert "ui_theme_link_and_bundle_ui_map" in ui_theme_c
+    assert 'UI_THEME_STRCASECMP(leaf, "ui.map") != 0' in ui_theme_c
+    assert 'UI_THEME_STRNCASECMP(clean, "custom_maps/", 12)' in ui_theme_c
+    assert "ui_maps_resolve_disk_path" in ui_maps_h
+    assert "ui_maps_resolve_disk_path" in ui_maps_c
+    assert "ui_maps_resolve_disk_path(" in ed_c
+    assert "ui_theme_link_and_bundle_ui_map(" in ed_c
+
+    # Studio API round-trip: list, bundle, manifest preserve, auto-bundle export (skip stock ui.map), import
+    mod = _load_studio_server()
+    with tempfile.TemporaryDirectory() as tmp:
+        data_root = Path(tmp)
+        (data_root / "Faber_data/themes").mkdir(parents=True, exist_ok=True)
+        _write_synthetic_ui_map(data_root / "maps/ui.map", version=5, scenario_type=2, name="ui")
+        custom_bytes = _write_synthetic_ui_map(data_root / "custom_maps/halo3_ui.map", version=609, scenario_type=2, name="ui")
+        _write_synthetic_ui_map(data_root / "custom_maps/bloodgulch.map", version=609, scenario_type=1, name="bloodgulch")
+
+        service = mod.ThemeStudioService(data_root, ROOT / "port/assets")
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), mod.make_handler(service))
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            st, _ = _http_request(f"{base}/api/themes/create", "POST", {"id": "h3_pack", "name": "H3 Pack"})
+            assert st == 200
+
+            # 1. GET /api/ui-maps lists custom UI map only (excludes stock ui.map and MP bloodgulch)
+            st, maps_resp = _http_request(f"{base}/api/ui-maps?theme=h3_pack")
+            assert st == 200
+            ids = [m["id"] for m in maps_resp["maps"]]
+            assert "custom_maps/halo3_ui" in ids
+            assert not any(m["filename"].lower() == "ui.map" for m in maps_resp["maps"])
+            assert not any(m["filename"].lower() == "bloodgulch.map" for m in maps_resp["maps"])
+
+            # 2. Saving manifest preserves ui_map/ui_style even when omitted from payload
+            st, b_res = _http_request(
+                f"{base}/api/theme/h3_pack/bundle-ui-map",
+                "POST",
+                {"ui_map": "custom_maps/halo3_ui", "ui_style": "map"},
+            )
+            assert st == 200
+            assert b_res["bundled"] is True
+            assert b_res["ui_map"] == "maps/halo3_ui.map"
+            assert b_res["ui_style"] == "map"
+            assert (data_root / "Faber_data/themes/h3_pack/maps/halo3_ui.map").read_bytes() == custom_bytes
+
+            st, m_saved = _http_request(f"{base}/api/theme/h3_pack/manifest", "PUT", {"name": "H3 Pack v2"})
+            assert st == 200
+            assert m_saved["ui_map"] == "maps/halo3_ui.map"
+            assert m_saved["ui_style"] == "map"
+
+            # 3. Export ZIP includes bundled custom UI map
+            st, zraw = _http_request(f"{base}/api/theme/h3_pack/export-zip")
+            assert st == 200
+            with zipfile.ZipFile(io.BytesIO(zraw), "r") as zf:
+                assert "maps/halo3_ui.map" in zf.namelist()
+                assert zf.read("maps/halo3_ui.map") == custom_bytes
+
+            # 4. Auto-bundle on Export ZIP even if theme points to custom_maps/<stem> without prior copy
+            st, _ = _http_request(f"{base}/api/themes/create", "POST", {"id": "auto_pack", "name": "Auto Pack"})
+            assert st == 200
+            st, _ = _http_request(
+                f"{base}/api/theme/auto_pack/manifest",
+                "PUT",
+                {"name": "Auto Pack", "ui_map": "custom_maps/halo3_ui", "ui_style": "map"},
+            )
+            assert st == 200
+            st, zauto = _http_request(f"{base}/api/theme/auto_pack/export-zip")
+            assert st == 200
+            with zipfile.ZipFile(io.BytesIO(zauto), "r") as zf:
+                assert "maps/halo3_ui.map" in zf.namelist()
+                toml_in_zip = zf.read("theme.toml").decode("utf-8")
+                assert 'ui_map = "maps/halo3_ui.map"' in toml_in_zip
+
+            # 5. Stock ui.map is NEVER bundled
+            st, stock_res = _http_request(
+                f"{base}/api/theme/auto_pack/bundle-ui-map",
+                "POST",
+                {"ui_map": "maps/ui", "ui_style": ""},
+            )
+            assert st == 200
+            assert stock_res["bundled"] is False
+            assert stock_res["ui_map"] == ""
+            assert not (data_root / "Faber_data/themes/auto_pack/maps/ui.map").exists()
+
+            # 6. Import ZIP extracts theme + bundled .map and reports bundled_ui_maps
+            st, imp = _http_request(
+                f"{base}/api/themes/import-zip",
+                "POST",
+                {"theme_id": "imported_h3", "data_base64": base64.b64encode(zraw).decode("ascii")},
+            )
+            assert st == 200
+            assert "maps/halo3_ui.map" in imp["bundled_ui_maps"]
+            assert imp["ui_map"] == "maps/halo3_ui.map"
+            assert (data_root / f"Faber_data/themes/{imp['id']}/maps/halo3_ui.map").read_bytes() == custom_bytes
+        finally:
+            httpd.shutdown()
+            httpd.server_close()

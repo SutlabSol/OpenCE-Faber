@@ -341,6 +341,22 @@ int main(int argc, char **argv) {
     ui_maps_test_set_theme_link("custom_maps/nonexistent_theme_ui", "opence");
     assert_true(!strcmp(ui_maps_selected_level_name(), "levels\\ui\\ui"), "missing theme-linked UI map falls back to stock ui.map");
     assert_true(!ui_maps_use_map_style(), "theme-linked ui_style=opence overrides display.ui_style");
+    /* Disk path resolution for bundling into theme folders */
+    {
+        char disk_path[512];
+        boolean is_def = 0;
+        assert_true(!ui_maps_resolve_disk_path("", disk_path, sizeof(disk_path), &is_def) && is_def,
+            "empty id reports stock default");
+        assert_true(ui_maps_resolve_disk_path("maps/ui_hd_42mb", disk_path, sizeof(disk_path), &is_def) &&
+            !is_def && strstr(disk_path, "ui_hd_42mb.map") != NULL,
+            "Xbox custom UI map resolves disk path and is not stock");
+        assert_true(ui_maps_resolve_disk_path("custom_maps/ui_ce_140mb", disk_path, sizeof(disk_path), &is_def) &&
+            !is_def && strstr(disk_path, "ui_ce_140mb.map") != NULL,
+            "CE custom UI map resolves disk path and is not stock");
+        assert_true(!ui_maps_resolve_disk_path("maps/ui", disk_path, sizeof(disk_path), &is_def) && is_def,
+            "stock ui.map reports is_default=TRUE and FALSE so it is never bundled");
+    }
+
     ui_maps_test_set_theme_link("", "");
     assert_true(!strcmp(ui_maps_selected_level_name(), "levels\\ui\\ui"), "clearing theme link restores user setting (stock ui.map)");
 

@@ -1,4 +1,4 @@
-"""Forge Ergonomics, Physics, Weld Groups, Undo/Redo, FLG1 v2, and MP Security verification (v3.22.2)."""
+"""Forge Ergonomics, Physics, Weld Groups, Undo/Redo, FLG1 v2, and MP Security verification (v3.24.1)."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def _find_clang() -> str | None:
 
 def test_version_and_protocol_isolation():
     eng_h = _read("port/forge/include/forge_engine.h")
-    assert '#define FORGE_VERSION_STRING "3.22.2"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.24.1"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     net_c = _read("port/forge/src/forge_network.c")

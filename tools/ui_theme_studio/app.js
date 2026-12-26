@@ -27,6 +27,7 @@
     fontsData: { fonts: [], available_ttf: [] },
     assetsData: { theme_pngs: [], stock_pngs: [] },
     mapCards: [],
+    uiMaps: [],
     hasBackup: false,
     selectedMapId: "a10",
     mapCategory: "all",
@@ -91,7 +92,7 @@
   async function loadCurrentThemeData() {
     const tid = encodeURIComponent(state.currentTheme);
     setStatus(`Loading ${state.currentTheme}...`);
-    const [manifest, menus, hud, overlays, forge, fonts, assets, mapCardsResp, guideResp] = await Promise.all([
+    const [manifest, menus, hud, overlays, forge, fonts, assets, mapCardsResp, uiMapsResp, guideResp] = await Promise.all([
       api(`/api/theme/${tid}/manifest`),
       api(`/api/theme/${tid}/menus`),
       api(`/api/theme/${tid}/hud`),
@@ -100,9 +101,11 @@
       api(`/api/theme/${tid}/fonts`),
       api(`/api/theme/${tid}/assets`),
       api(`/api/theme/${tid}/map-cards`),
+      api(`/api/ui-maps?theme=${tid}`),
       api(`/api/theme/${tid}/guide`),
     ]);
     state.manifest = manifest;
+    state.uiMaps = uiMapsResp.maps || [];
     state.screens = menus.screens || [];
     state.allWidgets = menus.all_widgets || {};
     state.menuOverrides = {};
@@ -883,6 +886,24 @@
         <div class="field"><label>Panel Fill</label><input id="cFill" value="${cols.panel_fill || ""}" placeholder="#BF0A2649" /></div>
         <div class="field"><label>Panel Bottom</label><input id="cBot" value="${cols.panel_bottom || ""}" placeholder="#BF050D1C" /></div>
         <hr style="border-color:#1e3554;margin:10px 0;" />
+        <div class="field"><label><strong>Linked Custom UI Map (Auto-Activated &amp; Bundled)</strong></label></div>
+        <div class="field"><label>UI Map</label>
+          <select id="mUiMap">
+            <option value="">Default (Stock ui.map — never bundled)</option>
+            ${(state.uiMaps || []).map((um) => `<option value="${escHtml(um.id)}" ${(m.ui_map === um.id || m.ui_map === um.path_rel) ? "selected" : ""}>${escHtml(um.label)}</option>`).join("")}
+            ${m.ui_map && !(state.uiMaps || []).some((um) => um.id === m.ui_map || um.path_rel === m.ui_map) ? `<option value="${escHtml(m.ui_map)}" selected>${escHtml(m.ui_map)} (configured)</option>` : ""}
+          </select>
+        </div>
+        <div class="field"><label>UI Style</label>
+          <select id="mUiStyle">
+            ${["auto", "map", "opence"].map((st) => `<option value="${st}" ${(m.ui_style || "auto") === st ? "selected" : ""}>${st.toUpperCase()}</option>`).join("")}
+          </select>
+        </div>
+        <div class="field" style="display:flex;flex-direction:column;gap:6px;">
+          <button id="btnBundleUiMap" class="btn btn-gold" type="button">Bundle Map into Theme Folder</button>
+          <span class="muted" id="uiMapBundleStatus">${m.ui_map ? (m.ui_map_bundled ? `Bundled inside theme/maps/ (${((m.ui_map_size_bytes || 0) / (1024 * 1024)).toFixed(1)} MB) — auto-included in ZIP exports.` : `Linked to ${escHtml(m.ui_map)} — will be auto-bundled on Export ZIP.`) : "No custom UI map linked (uses stock Xbox ui.map)."}</span>
+        </div>
+        <hr style="border-color:#1e3554;margin:10px 0;" />
         <div class="field"><label><strong>Per-Menu Layout Overrides ([menu_layouts])</strong></label></div>
         <div class="field"><label>Server Browser</label><select id="mlBrowser">${opts(modeChoices, ml.server_browser)}</select></div>
         <div class="field"><label>Pregame Lobby</label><select id="mlLobby">${opts(modeChoices, ml.lobby)}</select></div>
@@ -896,6 +917,8 @@
         m.name = $("mName").value;
         m.author = $("mAuth").value;
         m.inherits = $("mInh").value;
+        m.ui_map = $("mUiMap").value;
+        m.ui_style = $("mUiStyle").value === "auto" ? "" : $("mUiStyle").value;
         m.colors = { ...cols, accent: $("cAcc").value.trim(), panel_fill: $("cFill").value.trim(), panel_bottom: $("cBot").value.trim() };
         m.menu_layouts = {
           server_browser: $("mlBrowser").value,
@@ -909,7 +932,20 @@
         m.sections = { ...(m.sections || {}), menu_layouts: { ...m.menu_layouts } };
       };
       ["mName", "mAuth", "mInh", "cAcc", "cFill", "cBot"].forEach((id) => $(id).oninput = sync);
-      ["mlBrowser", "mlLobby", "mlMapVote", "mlMapSel", "mlVideo", "mlStrip", "mlThumb"].forEach((id) => $(id).onchange = sync);
+      ["mUiMap", "mUiStyle", "mlBrowser", "mlLobby", "mlMapVote", "mlMapSel", "mlVideo", "mlStrip", "mlThumb"].forEach((id) => $(id).onchange = sync);
+      $("btnBundleUiMap").onclick = async () => {
+        if (!ensureEditableThemeNotice()) return;
+        const tid = encodeURIComponent(state.currentTheme);
+        const selMap = $("mUiMap").value;
+        const selStyle = $("mUiStyle").value === "auto" ? "" : $("mUiStyle").value;
+        setStatus(selMap ? `Bundling ${selMap} into theme folder...` : "Unlinking custom UI map...");
+        const res = await api(`/api/theme/${tid}/bundle-ui-map`, {
+          method: "POST",
+          body: JSON.stringify({ ui_map: selMap, ui_style: selStyle }),
+        });
+        setStatus(res.message || "Updated linked UI map!");
+        await loadCurrentThemeData();
+      };
     } else if (state.tab === "maps") {
       const sel = state.mapCards.find((c) => c.map_id === state.selectedMapId);
       if (!sel) {
@@ -1032,6 +1068,7 @@
   };
   $("btnExportZip").onclick = () => {
     if (!ensureEditableThemeNotice()) return;
+    setStatus(state.manifest.ui_map ? `Exporting '${state.currentTheme}.zip' (auto-bundling linked UI map)...` : `Exporting '${state.currentTheme}.zip'...`);
     window.location.href = `/api/theme/${encodeURIComponent(state.currentTheme)}/export-zip`;
   };
   $("inpImportZip").onchange = async (ev) => {
@@ -1039,13 +1076,17 @@
     if (!file) return;
     const buf = await file.arrayBuffer();
     let bin = "";
-    new Uint8Array(buf).forEach((b) => (bin += String.fromCharCode(b)));
+    const bytes = new Uint8Array(buf);
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
     const hint = file.name.replace(/\.zip$/i, "");
     const res = await api("/api/themes/import-zip", {
       method: "POST",
       body: JSON.stringify({ theme_id: hint, filename: file.name, data_base64: btoa(bin) }),
     });
-    setStatus(`Imported theme '${res.id}' from ZIP!`);
+    const bm = (res.bundled_ui_maps && res.bundled_ui_maps.length) ? ` (with ${res.bundled_ui_maps.join(", ")})` : "";
+    setStatus(`Imported theme '${res.id}' from ZIP${bm}!`);
     await loadThemes(res.id);
   };
   $("btnActivateTheme").onclick = async () => {

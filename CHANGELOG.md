@@ -1,5 +1,20 @@
 # Changelog
 
+## FaberCE v3.24.1
+- **Bug Sweep & Polish:**
+  - Fixed Service Record redirect use-after-free crash by deferring `ui_widget_port_go_back()` out of `service_record_update()` (which runs inside `ui_widget_render()`) into the safe frame update loop `pc_menu_join_update()` (`port/linux/game/menu_functions.c`).
+  - Synced bundled `FaberOnlineLite.dll` to `v5.17.1` (frozen ABI `1U`, `694,272` bytes, SHA-256 `e3c5dc3d9fea4ca91c5df4664f989acb48422cc65baf90d3a0bdb3f7c7481411`) and updated the 5 pinned DLL sync regression tests.
+
+## FaberCE v3.24.0
+- **FaberOnline Guide Sub-Blade Service Record Redirect (Option A):** Added `platform_overlay_signal_service_record()` (`Local\FaberOnline_OverlayServiceRecord_<pid>` with OverlayGuide fallback) and `faber_guide_open_service_record()` so clicking SERVICE RECORD when connected to FaberOnline smoothly opens the curved 360 Guide Sub-Blade directly to FaberCE's Service Record, with seamless offline local fallback when disconnected or standalone (`menu_functions.c`, `faber_guide.{h,c}`, `sdl_platform.c`, `platform.h`).
+- **Menu Nameplate Anti-Overlap:** Suppressed the corner menu nameplate on dense screens (`header_join_game`, `join_game_items_list`, `lobby_list`, `bots_options_menu`, `gametype_select_list_2`) so it never overlaps menu headers or player rosters (`menu_functions.c`).
+
+## FaberCE v3.23.0
+- **Theme-Linked Custom `ui.map` Auto-Bundling & Sharing:**
+  - Upgraded `[F7]` **`LINK MAP`** (`ui_live_editor.c`, `ui_theme.c`, `ui_maps.{h,c}`) to automatically copy the active custom Xbox/CE UI `.map` into `Faber_data/themes/<theme>/maps/<name>.map` and write `ui_map = "maps/<name>.map"` to `theme.toml` (never copying or bundling stock `maps/ui.map`).
+  - Fixed `ui_theme_resolve_ui_map_file()` and `ui_maps_selected_level_name()` so linked specs like `custom_maps/<name>`, `maps/<name>.map`, or bare `<name>` resolve and stage bundled `.map` files cleanly whenever a theme is activated.
+  - Added **Linked Custom UI Map (`ui_map` / `ui_style`)** controls in UI Theme Studio (`GET /api/ui-maps`, `POST /api/theme/<id>/bundle-ui-map`), preserved `ui_map`/`ui_style` across manifest saves, auto-bundled linked custom `.map` files on **Export ZIP**, and raised ZIP import limits to 128 MB compressed / 256 MB uncompressed (reporting `bundled_ui_maps`).
+
 ## FaberCE v3.22.2
 
 - **In-Game Safety Parity & Profile Masking:** Added standalone chat slash commands (`/mute <name> [voice|chat|both]`, `/unmute <name>`, `/block <name>`, `/report <name> [notes]`) routed via signed requests to `/api/messages` and `/api/reports`, and passed `viewer_id` on remote profile inspections so blocked viewers receive deterministic placeholder masking (`Spartan #XXXX`).

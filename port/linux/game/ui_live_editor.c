@@ -2580,12 +2580,16 @@ static void ed_execute_button(int act, int in_menu)
 	else if (act == _ed_act_link_ui_map)
 	{
 		char map_id[128];
+		char disk_path[512];
 		char status[160];
+		boolean is_stock = FALSE;
 		char const *style = config_string("display.ui_style");
 
 		map_id[0] = 0;
+		disk_path[0] = 0;
 		ui_maps_normalize_id(config_string("display.ui_map"), map_id, (long)sizeof(map_id));
-		ui_theme_set_linked_ui_map(map_id, style, status, sizeof(status));
+		ui_maps_resolve_disk_path(map_id, disk_path, (long)sizeof(disk_path), &is_stock);
+		ui_theme_link_and_bundle_ui_map(map_id, style, disk_path, is_stock ? 1 : 0, status, sizeof(status));
 		ed_set_status(status);
 	}
 	else if (act == _ed_act_hidden_next && in_menu)

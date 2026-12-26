@@ -29,9 +29,11 @@ extern const unsigned long platform_menu_cursor_size;
 
 #ifdef HALO_WINDOWS
 #define UI_THEME_STRCASECMP _stricmp
+#define UI_THEME_STRNCASECMP _strnicmp
 #else
 #include <strings.h>
 #define UI_THEME_STRCASECMP strcasecmp
+#define UI_THEME_STRNCASECMP strncasecmp
 #endif
 
 struct ui_theme_asset_entry
@@ -3891,11 +3893,12 @@ static int theme_ui_map_spec_safe(char const *spec)
 int ui_theme_resolve_ui_map_file(char const *map_spec, char *out_path, unsigned long out_size)
 {
 	char clean[256];
+	char stripped[256];
 	char cur_id[UI_THEME_ID_MAX];
 	char root[1024];
 	char candidate[1400];
 	struct posix_file_information info;
-	size_t i, len;
+	size_t i, len, slen;
 	int hop;
 
 	if (out_path && out_size)
@@ -3911,6 +3914,14 @@ int ui_theme_resolve_ui_map_file(char const *map_spec, char *out_path, unsigned 
 			clean[i] = '/';
 	}
 	len = strlen(clean);
+	if (len > 12 && !UI_THEME_STRNCASECMP(clean, "custom_maps/", 12))
+		copy_str(stripped, sizeof(stripped), clean + 12);
+	else if (len > 5 && !UI_THEME_STRNCASECMP(clean, "maps/", 5))
+		copy_str(stripped, sizeof(stripped), clean + 5);
+	else
+		stripped[0] = 0;
+	slen = strlen(stripped);
+
 	themes_root_dir(root, sizeof(root), 0);
 	copy_str(cur_id, sizeof(cur_id), ui_theme_active_id());
 	for (hop = 0; hop < 8 && cur_id[0] && UI_THEME_STRCASECMP(cur_id, "default"); hop++)
@@ -3920,7 +3931,7 @@ int ui_theme_resolve_ui_map_file(char const *map_spec, char *out_path, unsigned 
 
 		if (idx <= 0 || idx >= s_theme_count)
 			break;
-		for (pass = 0; pass < 4; pass++)
+		for (pass = 0; pass < 8; pass++)
 		{
 			if (pass == 0)
 				snprintf(candidate, sizeof(candidate), "%s/%s/%s", root, cur_id, clean);
@@ -3932,11 +3943,37 @@ int ui_theme_resolve_ui_map_file(char const *map_spec, char *out_path, unsigned 
 			}
 			else if (pass == 2)
 				snprintf(candidate, sizeof(candidate), "%s/%s/maps/%s", root, cur_id, clean);
-			else
+			else if (pass == 3)
 			{
 				if (len > 4 && !UI_THEME_STRCASECMP(clean + len - 4, ".map"))
 					continue;
 				snprintf(candidate, sizeof(candidate), "%s/%s/maps/%s.map", root, cur_id, clean);
+			}
+			else if (pass == 4)
+			{
+				if (!stripped[0] || !theme_ui_map_spec_safe(stripped))
+					continue;
+				snprintf(candidate, sizeof(candidate), "%s/%s/maps/%s", root, cur_id, stripped);
+			}
+			else if (pass == 5)
+			{
+				if (!stripped[0] || !theme_ui_map_spec_safe(stripped) ||
+					(slen > 4 && !UI_THEME_STRCASECMP(stripped + slen - 4, ".map")))
+					continue;
+				snprintf(candidate, sizeof(candidate), "%s/%s/maps/%s.map", root, cur_id, stripped);
+			}
+			else if (pass == 6)
+			{
+				if (!stripped[0] || !theme_ui_map_spec_safe(stripped))
+					continue;
+				snprintf(candidate, sizeof(candidate), "%s/%s/%s", root, cur_id, stripped);
+			}
+			else
+			{
+				if (!stripped[0] || !theme_ui_map_spec_safe(stripped) ||
+					(slen > 4 && !UI_THEME_STRCASECMP(stripped + slen - 4, ".map")))
+					continue;
+				snprintf(candidate, sizeof(candidate), "%s/%s/%s.map", root, cur_id, stripped);
 			}
 			if (posix_stat(candidate, &info) == 0 && !(info.flags & _posix_file_is_directory))
 			{
@@ -4099,6 +4136,127 @@ int ui_theme_set_linked_ui_map(char const *ui_map_id, char const *ui_style_str, 
 	else if (status_out && status_size)
 	{
 		copy_str(status_out, status_size, "Failed to update theme.toml");
+	}
+	return ok;
+}
+
+int ui_theme_link_and_bundle_ui_map(
+	char const *ui_map_id,
+	char const *ui_style_str,
+	char const *disk_map_path,
+	int is_default_stock,
+	char *status_out,
+	unsigned long status_size)
+{
+	char active_id[UI_THEME_ID_MAX];
+	char root[1024];
+	char dst_path[1280];
+	char linked_spec[256];
+	char leaf[160];
+	char const *slash;
+	size_t llen;
+	int bundled = 0;
+	int ok;
+
+	if (!s_initialized)
+		ui_theme_init();
+	copy_str(active_id, sizeof(active_id), ui_theme_active_id());
+	if (!active_id[0] || !UI_THEME_STRCASECMP(active_id, "default"))
+	{
+		if (status_out && status_size)
+			copy_str(status_out, status_size, "Switch to or create a custom theme first to link a UI map.");
+		return 0;
+	}
+
+	/* Never copy or bundle stock Xbox ui.map; unlink instead. */
+	if (!ui_map_id || !ui_map_id[0] || is_default_stock)
+		return ui_theme_set_linked_ui_map("", ui_style_str, status_out, status_size);
+
+	copy_str(linked_spec, sizeof(linked_spec), ui_map_id);
+	leaf[0] = 0;
+
+	if (disk_map_path && disk_map_path[0])
+	{
+		slash = strrchr(disk_map_path, '/');
+		if (!slash)
+			slash = strrchr(disk_map_path, '\\');
+		copy_str(leaf, sizeof(leaf), slash ? (slash + 1) : disk_map_path);
+		llen = strlen(leaf);
+		if (theme_ui_map_spec_safe(leaf) &&
+			strchr(leaf, '/') == NULL && strchr(leaf, '\\') == NULL &&
+			llen > 4 && !UI_THEME_STRCASECMP(leaf + llen - 4, ".map") &&
+			UI_THEME_STRCASECMP(leaf, "ui.map") != 0)
+		{
+			FILE *src = NULL;
+			FILE *dst = NULL;
+			long src_len = -1;
+			long dst_len = -1;
+			unsigned char buf[65536];
+			size_t nread;
+
+			themes_root_dir(root, sizeof(root), 1);
+			snprintf(dst_path, sizeof(dst_path), "%s/%s/maps/%s", root, active_id, leaf);
+			make_parent_dirs(dst_path);
+
+			src = fopen(disk_map_path, "rb");
+			if (src)
+			{
+				if (fseek(src, 0, SEEK_END) == 0)
+					src_len = ftell(src);
+				if (src_len > 0)
+				{
+					if (UI_THEME_STRCASECMP(disk_map_path, dst_path) != 0)
+					{
+						dst = fopen(dst_path, "rb");
+						if (dst)
+						{
+							if (fseek(dst, 0, SEEK_END) == 0)
+								dst_len = ftell(dst);
+							fclose(dst);
+							dst = NULL;
+						}
+						if (dst_len == src_len)
+						{
+							bundled = 1;
+						}
+						else if (fseek(src, 0, SEEK_SET) == 0)
+						{
+							dst = fopen(dst_path, "wb");
+							if (dst)
+							{
+								bundled = 1;
+								while ((nread = fread(buf, 1, sizeof(buf), src)) > 0)
+								{
+									if (fwrite(buf, 1, nread, dst) != nread)
+									{
+										bundled = 0;
+										break;
+									}
+								}
+								fclose(dst);
+								dst = NULL;
+								if (!bundled)
+									remove(dst_path);
+							}
+						}
+					}
+					else
+					{
+						bundled = 1;
+					}
+				}
+				fclose(src);
+			}
+			if (bundled)
+				snprintf(linked_spec, sizeof(linked_spec), "maps/%s", leaf);
+		}
+	}
+
+	ok = ui_theme_set_linked_ui_map(linked_spec, ui_style_str, status_out, status_size);
+	if (ok && bundled && status_out && status_size)
+	{
+		snprintf(status_out, (size_t)status_size,
+			"LINKED + BUNDLED '%s' INTO THEME '%s'", leaf, active_id);
 	}
 	return ok;
 }

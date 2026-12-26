@@ -118,6 +118,7 @@ struct ui_map_entry
 	char id[UI_MAP_ID_MAX];
 	char level_name[UI_MAP_ID_MAX];
 	char display_path[UI_MAP_PATH_MAX];
+	char full_path[UI_MAP_PATH_MAX];
 	char label[UI_MAP_LABEL_MAX];
 };
 
@@ -538,6 +539,7 @@ static void ui_consider_file(
 	/* Stock ui.map is always represented by the fixed index-0 DEFAULT (XBOX) slot. */
 	if (expected_kind == _ui_map_kind_xbox && ui_stricmp(stem, "ui") == 0)
 	{
+		ui_strcpy_safe(ui_maps_globals.entries[0].full_path, sizeof(ui_maps_globals.entries[0].full_path), full_path);
 		ui_probe_file(full_path, file_size, file_mtime, &info);
 		if (ui_xbox_header_valid(&info))
 		{
@@ -584,6 +586,7 @@ static void ui_consider_file(
 		snprintf(entry->id, sizeof(entry->id), "maps/%s", stem);
 		snprintf(entry->level_name, sizeof(entry->level_name), "%s%s", XBOX_UI_LEVEL_NAME_PREFIX, stem);
 		snprintf(entry->display_path, sizeof(entry->display_path), "%s%s.map", display_prefix, stem);
+		ui_strcpy_safe(entry->full_path, sizeof(entry->full_path), full_path);
 		ui_format_spinner_label(stem, " (XBOX)", entry->label, sizeof(entry->label));
 	}
 	else
@@ -614,6 +617,7 @@ static void ui_consider_file(
 			snprintf(entry->display_path, sizeof(entry->display_path), "%s%s/%s.map", display_prefix, subfolder, stem);
 		else
 			snprintf(entry->display_path, sizeof(entry->display_path), "%s%s.map", display_prefix, stem);
+		ui_strcpy_safe(entry->full_path, sizeof(entry->full_path), full_path);
 		ui_format_spinner_label(stem, " (CE)", entry->label, sizeof(entry->label));
 	}
 }
@@ -1063,9 +1067,9 @@ char const *ui_maps_selected_level_name(void)
 		return STOCK_UI_LEVEL_NAME;
 
 	ui_maps_scan();
-	entry = ui_find_by_id(norm);
+	entry = NULL;
 #ifndef UI_MAPS_TEST
-	if (!entry && from_theme)
+	if (from_theme)
 	{
 		char bundled_path[UI_MAP_PATH_MAX];
 		char staged_id[UI_MAP_ID_MAX];
@@ -1077,6 +1081,8 @@ char const *ui_maps_selected_level_name(void)
 		}
 	}
 #endif
+	if (!entry)
+		entry = ui_find_by_id(norm);
 	if (!entry)
 	{
 		snprintf(ui_maps_globals.fallback_reason, sizeof(ui_maps_globals.fallback_reason),
@@ -1106,6 +1112,37 @@ char const *ui_maps_last_fallback_reason(void)
 	ui_strcpy_safe(copy, sizeof(copy), ui_maps_globals.fallback_reason);
 	ui_maps_globals.fallback_reason[0] = 0;
 	return copy;
+}
+
+boolean ui_maps_resolve_disk_path(
+	char const *id,
+	char *out_path,
+	long out_size,
+	boolean *out_is_default)
+{
+	char norm[UI_MAP_PATH_MAX];
+	struct ui_map_entry const *entry;
+
+	if (out_path && out_size > 0)
+		out_path[0] = 0;
+	if (out_is_default)
+		*out_is_default = FALSE;
+	ui_normalize_id(id, norm, sizeof(norm));
+	if (!norm[0])
+	{
+		if (out_is_default)
+			*out_is_default = TRUE;
+		return FALSE;
+	}
+	ui_maps_scan();
+	entry = ui_find_by_id(norm);
+	if (!entry)
+		return FALSE;
+	if (out_is_default)
+		*out_is_default = (entry->is_default || ui_stricmp(entry->stem, "ui") == 0) ? TRUE : FALSE;
+	if (out_path && out_size > 0)
+		ui_strcpy_safe(out_path, (size_t)out_size, entry->full_path);
+	return entry->full_path[0] != 0 ? TRUE : FALSE;
 }
 
 boolean ui_maps_selected_playable(char const *level_name, char *reason, long reason_size)

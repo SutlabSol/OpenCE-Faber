@@ -333,6 +333,7 @@ int platform_credits_poll_gamepad(float *scroll_axis_out, int *close_pressed_out
 /* ---------- FaberOnline Lite SDK & Hub overlay bridge (sdl_platform.c) */
 int platform_overlay_host_active(void);
 int platform_overlay_signal_host(int open_guide);
+int platform_overlay_signal_service_record(void);
 void platform_faber_lite_poll(void);
 void platform_faber_lite_shutdown(void);
 

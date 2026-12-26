@@ -1828,6 +1828,56 @@ int platform_overlay_signal_host(int open_guide)
 	return open_guide ? fl_loader_open_guide(0) : fl_loader_open_auth(0);
 }
 
+int platform_overlay_signal_service_record(void)
+{
+#ifdef HALO_WINDOWS
+	__declspec(dllimport) void *__stdcall GetModuleHandleA(char const *);
+	__declspec(dllimport) void *__stdcall GetProcAddress(void *, char const *);
+	typedef void *(__stdcall *open_ev_fn)(unsigned long, int, char const *);
+	typedef int (__stdcall *set_ev_fn)(void *);
+	typedef int (__stdcall *close_h_fn)(void *);
+	char const *pid = getenv("HALO_FABERLIVE_OVERLAY_PID");
+	size_t i = 0;
+
+	if (pid && pid[0])
+	{
+		int digits = 1;
+		for (i = 0; pid[i]; i++)
+		{
+			if (pid[i] < '0' || pid[i] > '9' || i >= 16)
+			{
+				digits = 0;
+				break;
+			}
+		}
+		if (digits)
+		{
+			void *k32 = GetModuleHandleA("kernel32.dll");
+			open_ev_fn fn_open = k32 ? (open_ev_fn)GetProcAddress(k32, "OpenEventA") : NULL;
+			set_ev_fn fn_set = k32 ? (set_ev_fn)GetProcAddress(k32, "SetEvent") : NULL;
+			close_h_fn fn_close = k32 ? (close_h_fn)GetProcAddress(k32, "CloseHandle") : NULL;
+			if (fn_open && fn_set && fn_close)
+			{
+				char ev_name[96];
+				void *ev;
+				snprintf(ev_name, sizeof(ev_name), "Local\\FaberOnline_OverlayServiceRecord_%s", pid);
+				ev = fn_open(0x0002UL, 0, ev_name);
+				if (ev)
+				{
+					int ok = fn_set(ev);
+					fn_close(ev);
+					if (ok)
+						return 1;
+				}
+			}
+		}
+	}
+	return platform_overlay_signal_host(1);
+#else
+	return 0;
+#endif
+}
+
 void platform_faber_lite_poll(void)
 {
 	fl_loader_poll();

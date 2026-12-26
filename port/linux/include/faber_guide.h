@@ -37,6 +37,7 @@ void faber_guide_draw(boolean in_main_menu);
 boolean faber_guide_handle_pointer(struct halo_ui_pointer const *pointer);
 int faber_overlay_host_active(void);
 int faber_overlay_signal_host(int open_guide);
+int faber_guide_open_service_record(void);
 
 #ifdef __cplusplus
 }

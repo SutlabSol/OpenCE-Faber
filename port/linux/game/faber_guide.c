@@ -36,6 +36,18 @@ int faber_overlay_signal_host(int open_guide)
 	return platform_overlay_signal_host(open_guide);
 }
 
+int faber_guide_open_service_record(void)
+{
+	if (faber_overlay_host_active())
+		return platform_overlay_signal_service_record() ? 1 : 0;
+	if (fl_loader_is_ready() && fl_loader_is_signed_in())
+	{
+		fl_loader_open_guide(_faber_guide_tab_profile);
+		return 1;
+	}
+	return 0;
+}
+
 void faber_guide_open_url(char const *url, int tab_index)
 {
 	if (tab_index >= 0 && tab_index < FABER_GUIDE_TAB_COUNT)
