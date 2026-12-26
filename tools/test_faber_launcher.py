@@ -125,7 +125,7 @@ static void on_cos(void) {}
 
 int main(void) {
     struct fl_host_callbacks cb = { on_toast, on_cos };
-    if (fl_loader_init(&cb, "faberce", "3.24.1") != 1) return 10;
+    if (fl_loader_init(&cb, "faberce", "3.24.2") != 1) return 10;
     if (fl_loader_is_hub_managed() != 0) return 11;
     if (fl_loader_is_ready() != 1) return 12;
 
@@ -188,7 +188,7 @@ def test_launcher_modules_and_version_isolation_present():
     eng_h = _read("port/forge/include/forge_engine.h")
     net_h = _read("port/linux/game/network_distributed.h")
 
-    assert '#define FORGE_VERSION_STRING "3.24.1"' in eng_h
+    assert '#define FORGE_VERSION_STRING "3.24.2"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     for rel in (

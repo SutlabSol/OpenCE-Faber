@@ -180,7 +180,7 @@ __declspec(dllexport) int __cdecl faber_lite_set_local_armor(const char *armor_l
 int main(void) {
     struct fl_host_callbacks cb = { NULL, NULL };
     char buf[512] = "";
-    if (!fl_loader_init(&cb, "faberce", "3.24.1")) return 10;
+    if (!fl_loader_init(&cb, "faberce", "3.24.2")) return 10;
     if (!fl_loader_is_ready()) return 11;
     if (!fl_loader_get_extra_cosmetic("armor_line", buf, sizeof(buf))) return 12;
     if (strcmp(buf, "1:2:0:10:5:9:1:0:1:0:0:0:0:0") != 0) return 13;
@@ -355,7 +355,7 @@ int main(void) {
     if (!GetProcAddress(h, "faber_lite_set_local_armor")) return 15;
     FreeLibrary(h);
 
-    if (!fl_loader_init(&cb, "faberce", "3.24.1")) return 16;
+    if (!fl_loader_init(&cb, "faberce", "3.24.2")) return 16;
     if (!fl_loader_is_ready()) return 17;
     if (!fl_loader_set_local_armor("ARMOR:1:2:0:10:5:9:1:0:1:0:0:0:0:0")) return 18;
     if (!fl_loader_get_extra_cosmetic("armor_line", buf, sizeof(buf))) return 19;

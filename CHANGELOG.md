@@ -1,5 +1,9 @@
 # Changelog
 
+## FaberCE v3.24.2
+- Synced bundled `FaberOnlineLite.dll` to `v5.19.0` (frozen ABI `1U`, `694,272` bytes, SHA-256 `bdaba13d8c6054ffd5a4c95f63178f5385993a1b66d8b991962f736c4207adb4`) and updated pinned SHA-256 tests.
+- Fixed `CREDITS.MD` license/link label for `FaberOnline Lite SDK` (`FaberOnlineLite.dll`) from stale `Proprietary / SDK Interface` (`SutlabSol/FaberOnline`) to `AGPL-3.0-or-later` (`SutlabSol/FaberSuite`).
+
 ## FaberCE v3.24.1
 - **Bug Sweep & Polish:**
   - Fixed Service Record redirect use-after-free crash by deferring `ui_widget_port_go_back()` out of `service_record_update()` (which runs inside `ui_widget_render()`) into the safe frame update loop `pc_menu_join_update()` (`port/linux/game/menu_functions.c`).
