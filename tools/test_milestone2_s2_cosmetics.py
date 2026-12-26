@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 EXPECTED_LITE_DLL_SIZE = 694272
-EXPECTED_LITE_DLL_SHA256 = "E0E09606BD5C9B8A8A7D1428E6084603F20BAF52EADD1F87FDFAD0F740DDF017"
+EXPECTED_LITE_DLL_SHA256 = "BDABA13D8C6054FFD5A4C95F63178F5385993A1B66D8B991962F736C4207ADB4"
 
 S2_EMBLEM_NAMES = [
     "Spartan Visor", "Energy Blade", "Orbital Ring", "Drop Pod",
@@ -303,7 +303,7 @@ int main(void) {
     if (!q) return 11;
     const struct fl_api_v1 *api = q(FABER_LITE_ABI_VERSION);
     if (!api || api->abi_version != 1U) return 12;
-    if (!api->runtime_version || strcmp(api->runtime_version, "5.18.1") != 0) {
+    if (!api->runtime_version || strcmp(api->runtime_version, "5.19.0") != 0) {
         fprintf(stderr, "unexpected runtime_version: %s\n", api->runtime_version ? api->runtime_version : "<null>");
         return 13;
     }
