@@ -102,8 +102,12 @@ def test_credits_menu_wiring_and_version_sync():
     xin_c = _read("port/linux/src/xinput_sdl.c")
     wb_py = _read("tools/windows_build.py")
 
-    assert '#define FORGE_VERSION_STRING "3.24.2"' in eng_h
-    assert '#define FABER_CREDITS_VERSION "3.24.2"' in credits_c
+    from faberce_bump import check_sync, read_forge_version
+    ver = read_forge_version()
+    assert f'#define FORGE_VERSION_STRING "{ver}"' in eng_h
+    assert f'#define FABER_CREDITS_VERSION "{ver}"' in credits_c
+    ok, errs, _ = check_sync(quiet=True)
+    assert ok, f"Version sync errors: {errs}"
 
     for sym in (
         "faber_credits_open",

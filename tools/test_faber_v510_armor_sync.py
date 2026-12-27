@@ -13,7 +13,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 EXPECTED_V510_SIZE = 694272
-EXPECTED_V510_SHA256 = "BDABA13D8C6054FFD5A4C95F63178F5385993A1B66D8B991962F736C4207ADB4"
+EXPECTED_V510_SHA256 = "90F17B05B08E8C3A8E09609493AB25355ABB8937CB074F566B16D40739C34173"
 
 
 def _read(rel: str) -> str:
@@ -180,7 +180,7 @@ __declspec(dllexport) int __cdecl faber_lite_set_local_armor(const char *armor_l
 int main(void) {
     struct fl_host_callbacks cb = { NULL, NULL };
     char buf[512] = "";
-    if (!fl_loader_init(&cb, "faberce", "3.24.2")) return 10;
+    if (!fl_loader_init(&cb, "faberce", "3.0.0")) return 10;
     if (!fl_loader_is_ready()) return 11;
     if (!fl_loader_get_extra_cosmetic("armor_line", buf, sizeof(buf))) return 12;
     if (strcmp(buf, "1:2:0:10:5:9:1:0:1:0:0:0:0:0") != 0) return 13;
@@ -349,13 +349,13 @@ int main(void) {
     q = (fl_query_api_fn)GetProcAddress(h, "faber_lite_query_api");
     if (!q) return 11;
     api = q(FABER_LITE_ABI_VERSION);
-    if (!api || !api->runtime_version || strcmp(api->runtime_version, "5.19.0") != 0) return 12;
+    if (!api || !api->runtime_version || strcmp(api->runtime_version, "5.20.1") != 0) return 12;
     if (!GetProcAddress(h, "faber_lite_get_extra_cosmetic")) return 13;
     if (!GetProcAddress(h, "faber_lite_fetch_lobby_armor")) return 14;
     if (!GetProcAddress(h, "faber_lite_set_local_armor")) return 15;
     FreeLibrary(h);
 
-    if (!fl_loader_init(&cb, "faberce", "3.24.2")) return 16;
+    if (!fl_loader_init(&cb, "faberce", "3.0.0")) return 16;
     if (!fl_loader_is_ready()) return 17;
     if (!fl_loader_set_local_armor("ARMOR:1:2:0:10:5:9:1:0:1:0:0:0:0:0")) return 18;
     if (!fl_loader_get_extra_cosmetic("armor_line", buf, sizeof(buf))) return 19;

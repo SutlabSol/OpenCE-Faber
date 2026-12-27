@@ -18,7 +18,8 @@ def _png_dims(path: Path) -> tuple[int, int]:
 
 def test_provenance_manifest_valid() -> None:
     prov = json.loads((ROOT / "ASSET_PROVENANCE.json").read_text(encoding="utf-8"))
-    assert prov["version"] == "3.24.2"
+    from faberce_bump import read_forge_version
+    assert prov["version"] == read_forge_version()
     assert len(prov["assets"]) >= 7
 
 

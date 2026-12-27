@@ -1,5 +1,15 @@
 # Changelog
 
+## FaberCE v3.24.5
+- Synced bundled `FaberOnlineLite.dll` to `v5.20.1` (frozen ABI `1U`, `694,272` bytes, SHA-256 `90f17b05b08e8c3a8e09609493ab25355abb8937cb074f566b16d40739c34173`), updated pinned DLL regression tests, and synchronized `ASSET_PROVENANCE.json` to `3.24.5`.
+
+## FaberCE v3.24.4
+- Hardened Windows `shell32.dll` lookup in `forge_runtime_tags.c` to use `LoadLibraryExA(..., LOAD_LIBRARY_SEARCH_SYSTEM32)`.
+
+## FaberCE v3.24.3
+- Added `tools/faberce_bump.py` SemVer check/bump automation and refactored 13 version regression tests to read `FORGE_VERSION_STRING` dynamically.
+- Synced bundled `FaberOnlineLite.dll` to `v5.19.1` (`92bb16660b443683e7843392ea44df2b1a9a15723eb625b1f3c3f09831147407`), updated `README.md`, and added `docs/LINUX_STEAM_DECK.md`.
+
 ## FaberCE v3.24.2
 - Synced bundled `FaberOnlineLite.dll` to `v5.19.0` (frozen ABI `1U`, `694,272` bytes, SHA-256 `bdaba13d8c6054ffd5a4c95f63178f5385993a1b66d8b991962f736c4207adb4`) and updated pinned SHA-256 tests.
 - Fixed `CREDITS.MD` license/link label for `FaberOnline Lite SDK` (`FaberOnlineLite.dll`) from stale `Proprietary / SDK Interface` (`SutlabSol/FaberOnline`) to `AGPL-3.0-or-later` (`SutlabSol/FaberSuite`).

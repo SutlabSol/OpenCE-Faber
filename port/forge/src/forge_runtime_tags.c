@@ -1320,6 +1320,7 @@ void forge_runtime_reload_catalogs(void)
 int __stdcall CreateDirectoryA(char const *lpPathName, void *lpSecurityAttributes);
 __declspec(dllimport) int __stdcall MessageBoxA(void *hWnd, char const *lpText, char const *lpCaption, unsigned int uType);
 __declspec(dllimport) void *__stdcall LoadLibraryA(char const *lpLibFileName);
+__declspec(dllimport) void *__stdcall LoadLibraryExA(char const *lpLibFileName, void *hFile, unsigned long dwFlags);
 __declspec(dllimport) void *__stdcall GetProcAddress(void *hModule, char const *lpProcName);
 
 struct forge_browseinfo_a
@@ -1338,7 +1339,7 @@ static int forge_browse_for_folder(char const *title, char const *default_dir, c
 {
 	typedef void *(__stdcall *sh_browse_fn)(struct forge_browseinfo_a *);
 	typedef int (__stdcall *sh_get_path_fn)(void *, char *);
-	void *shell32 = LoadLibraryA("shell32.dll");
+	void *shell32 = LoadLibraryExA("shell32.dll", NULL, 0x00000800u); /* LOAD_LIBRARY_SEARCH_SYSTEM32 */
 	if (shell32)
 	{
 		sh_browse_fn pBrowse = (sh_browse_fn)GetProcAddress(shell32, "SHBrowseForFolderA");

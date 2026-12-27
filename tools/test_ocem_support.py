@@ -51,7 +51,8 @@ def test_mantle_ocem_binary_markers_present() -> None:
 
 def test_ocem_source_invariants_and_version_isolation() -> None:
     eng_h = _read("port/forge/include/forge_engine.h")
-    assert '#define FORGE_VERSION_STRING "3.24.2"' in eng_h
+    from faberce_bump import read_forge_version
+    assert f'#define FORGE_VERSION_STRING "{read_forge_version()}"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     limits_h = _read("port/linux/include/halo_port_limits.h")

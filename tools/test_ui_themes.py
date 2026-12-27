@@ -71,11 +71,14 @@ def _http_request(url: str, method: str = "GET", payload: dict | None = None) ->
 
 def test_source_invariants_and_version_bump():
     eng_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.24.2"' in eng_h
+    from faberce_bump import read_forge_version
+    assert f'#define FORGE_VERSION_STRING "{read_forge_version()}"' in eng_h
     assert "#define FORGE_NETWORK_VERSION 0x4631" in eng_h
 
     stats_c = (ROOT / "port/linux/game/firefight_stats.c").read_text(encoding="utf-8")
-    assert '\\"client_version\\": \\"3.24.2\\"' in stats_c or '"client_version": "3.24.2"' in stats_c
+    from faberce_bump import read_forge_version
+    _fv = read_forge_version()
+    assert f'\\"client_version\\": \\"{_fv}\\"' in stats_c or f'"client_version": "{_fv}"' in stats_c
 
     png_h = (ROOT / "port/linux/src/png_decode.h").read_text(encoding="utf-8")
     png_c = (ROOT / "port/linux/src/png_decode.c").read_text(encoding="utf-8")

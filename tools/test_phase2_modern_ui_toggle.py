@@ -158,7 +158,8 @@ def test_network_and_forge_versions_preserved():
     forge_h = (ROOT / "port/forge/include/forge_engine.h").read_text(encoding="utf-8")
     assert re.search(r"#define\s+HALO_PORT_NETWORK_VERSION\s+46\b", limits_h)
     assert re.search(r"#define\s+FORGE_NETWORK_VERSION\s+0x4631\b", forge_h)
-    assert '#define FORGE_VERSION_STRING "3.24.2"' in forge_h
+    from faberce_bump import read_forge_version
+    assert f'#define FORGE_VERSION_STRING "{read_forge_version()}"' in forge_h
 
 
 def test_live_editor_disabled_on_modern_layout():
