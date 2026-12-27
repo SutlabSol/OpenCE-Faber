@@ -13,7 +13,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 EXPECTED_V510_SIZE = 694272
-EXPECTED_V510_SHA256 = "90F17B05B08E8C3A8E09609493AB25355ABB8937CB074F566B16D40739C34173"
+EXPECTED_V510_SHA256 = "7FCAA7F59885AA3991940C9F9641342B23C8D9113030191BC3FD4C7929D3407A"
 
 
 def _read(rel: str) -> str:
@@ -349,7 +349,7 @@ int main(void) {
     q = (fl_query_api_fn)GetProcAddress(h, "faber_lite_query_api");
     if (!q) return 11;
     api = q(FABER_LITE_ABI_VERSION);
-    if (!api || !api->runtime_version || strcmp(api->runtime_version, "5.20.1") != 0) return 12;
+    if (!api || !api->runtime_version || strcmp(api->runtime_version, "5.20.2") != 0) return 12;
     if (!GetProcAddress(h, "faber_lite_get_extra_cosmetic")) return 13;
     if (!GetProcAddress(h, "faber_lite_fetch_lobby_armor")) return 14;
     if (!GetProcAddress(h, "faber_lite_set_local_armor")) return 15;

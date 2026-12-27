@@ -1,5 +1,8 @@
 # Changelog
 
+## FaberCE v3.24.6
+- Synced bundled `FaberOnlineLite.dll` to `v5.20.2` (frozen ABI `1U`, `694,272` bytes, SHA-256 `7fcaa7f59885aa3991940c9f9641342b23c8d9113030191bc3fd4c7929d3407a`) and updated pinned DLL tests.
+
 ## FaberCE v3.24.5
 - Synced bundled `FaberOnlineLite.dll` to `v5.20.1` (frozen ABI `1U`, `694,272` bytes, SHA-256 `90f17b05b08e8c3a8e09609493ab25355abb8937cb074f566b16d40739c34173`), updated pinned DLL regression tests, and synchronized `ASSET_PROVENANCE.json` to `3.24.5`.
 

@@ -318,7 +318,7 @@ def test_v301_centralized_lite_cosmetics_and_dll_v320():
     assert b"faber_lite_get_extra_cosmetic" in dll_bytes
     assert b"faber_lite_fetch_lobby_armor" in dll_bytes
     assert b"faber_lite_set_local_armor" in dll_bytes
-    assert b"5.20.1" in dll_bytes
+    assert b"5.20.2" in dll_bytes
     staged_dll = ROOT / "build/windows/FaberOnlineLite.dll"
     if staged_dll.is_file():
         assert dll_bytes == staged_dll.read_bytes()
@@ -328,7 +328,7 @@ def test_v311_startup_join_and_lite_dll_v400(tmp_path):
     dll_path = ROOT / "port/faberlite_sdk/bin/x86/FaberOnlineLite.dll"
     assert (
         hashlib.sha256(dll_path.read_bytes()).hexdigest().upper()
-        == "90F17B05B08E8C3A8E09609493AB25355ABB8937CB074F566B16D40739C34173"
+        == "7FCAA7F59885AA3991940C9F9641342B23C8D9113030191BC3FD4C7929D3407A"
     )
 
     p2p_h = _read("port/linux/src/p2p.h")
