@@ -1,5 +1,8 @@
 # Changelog
 
+## FaberCE v3.24.7
+- Maintenance release.
+
 ## FaberCE v3.24.6
 - Synced bundled `FaberOnlineLite.dll` to `v5.20.2` (frozen ABI `1U`, `694,272` bytes, SHA-256 `7fcaa7f59885aa3991940c9f9641342b23c8d9113030191bc3fd4c7929d3407a`) and updated pinned DLL tests.
 
