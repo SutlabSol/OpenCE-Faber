@@ -43,6 +43,7 @@ as a recording starts).
 #include "game/players.h"
 #include "network_distributed.h"
 #include "network_replay.h"
+#include "faber_theater_ce.h" /* port: FaberTheater FTHTR001 sidecar tap */
 #include "../src/posix.h" /* port: port/linux/src/posix.c */
 
 #include <stdio.h>
@@ -363,6 +364,12 @@ static boolean replay_start(
 	network_replay_record(_network_replay_game, game, sizeof(*game));
 	if (!replay.file)
 		return FALSE;
+	{
+		char ft_server[REPLAY_SERVER_SIZE + 1];
+		csmemcpy(ft_server, header + REPLAY_SERVER_OFFSET, REPLAY_SERVER_SIZE);
+		ft_server[REPLAY_SERVER_SIZE] = 0;
+		faber_theater_ce_start(map, variant, ft_server, client ? 1 : 0);
+	}
 	error(_error_log, "replay: recording %s (%s) to %s", map, variant, replay.path);
 	return TRUE;
 }
@@ -593,11 +600,13 @@ void network_replay_client_tick(
 		network_replay_host_tick();
 		return;
 	}
-	/* (not a replay's playback, which is a client too) */
+	/* (a replay's playback, which is a client too) */
 	if (replay.considered || network_replay_playing())
 		return;
 	replay.considered = TRUE;
-	if (config_boolean("network.record_replays"))
+	/* port: unified FaberTheater auto_record toggle governs recording */
+	if (faber_theater_ce_is_enabled() ||
+		(config_boolean("network.record_replays") && faber_theater_ce_get_auto_record()))
 	{
 		replay.client = TRUE;
 		if (!replay_start(TRUE))
@@ -634,6 +643,7 @@ void network_replay_host_tick(
 {
 	if (replay.file)
 	{
+		faber_theater_ce_tick();
 		if (game_time_get() - replay.last_flush_time >= REPLAY_FLUSH_TICKS)
 		{
 			replay.last_flush_time = game_time_get();
@@ -654,7 +664,9 @@ void network_replay_host_tick(
 	if (replay.considered)
 		return;
 	replay.considered = TRUE;
-	if (config_boolean("network.record_replays"))
+	/* port: unified FaberTheater auto_record toggle governs recording */
+	if (faber_theater_ce_is_enabled() ||
+		(config_boolean("network.record_replays") && faber_theater_ce_get_auto_record()))
 	{
 		replay.client = FALSE;
 		replay_start(FALSE);
@@ -705,12 +717,14 @@ void network_replay_stop(
 		/* (a game of a few seconds, left at once, is no replay) */
 		if (ticks < REPLAY_MINIMUM_TICKS)
 		{
+			faber_theater_ce_stop(NULL);
 			error(_error_log, "replay: %s was %ld ticks long, under %d seconds: %s", replay.path, ticks,
 				REPLAY_MINIMUM_TICKS / TICKS_PER_SECOND, platform_remove_host(replay.path) == 0 ? "deleted" : "NOT deleted");
 			replay.considered = FALSE;
 			replay.client = FALSE;
 			return;
 		}
+		faber_theater_ce_stop(replay.path);
 		error(_error_log,
 			"replay: %s %s: %ld seconds, %ld KB (%lu KB before compression: %lu datagrams %lu KB, %lu reliable %lu KB, "
 			"%lu to the recorder %lu KB, %lu game messages %lu KB)",

@@ -6173,9 +6173,21 @@ void main_screen_shell_load(
 		{
 			extern char const *pc_menus_root_name(void);
 			extern boolean network_replay_theater_wanted(void);
+			/* port: direct CLI replay boot (--theater-play <path.ocreplay>) from FaberTheater. */
+			extern char const *faber_theater_ce_get_cli_play_path(void);
+			extern boolean network_replay_watch(char const *path, char *why, long why_size);
+			static boolean s_cli_theater_started = FALSE;
+			char const *cli_play = s_cli_theater_started ? NULL : faber_theater_ce_get_cli_play_path();
 
 			if (!ui_widget_load_by_name_or_tag(pc_menus_root_name(), NONE, NULL, NONE, NONE, NONE, NONE))
 				error(_error_silent, "failed to load main screen shell window");
+			else if (cli_play && cli_play[0])
+			{
+				char why[128] = "";
+				s_cli_theater_started = TRUE;
+				if (!network_replay_watch(cli_play, why, sizeof(why)))
+					error(_error_silent, "failed to start --theater-play replay '%s': %s", cli_play, why[0] ? why : "unknown");
+			}
 			/* (port: back from a replay, the Theater it was played from,
 			over the main menu, which B goes back to:
 			port/linux/game/network_replay_playback.c) */

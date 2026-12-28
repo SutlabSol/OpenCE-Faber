@@ -34,34 +34,62 @@ int crash_reporter_process(void);
 
 /* mcc_memory.c retains failures from before the log was available. */
 void mcc_memory_log_startup(void);
+/* faber_theater_ce.c: offline .ocreplay -> FTHTR001 converter */
+int faber_theater_ce_convert_ocreplay(const char *ocreplay_path, const char *out_root);
+
+static char s_theater_convert_in[512] = "";
+static char s_theater_convert_out[512] = "";
+
+static int next_cmd_token(const char **pcmd, char *tok, size_t cap)
+{
+	const char *cmd = *pcmd;
+	size_t n = 0;
+	BOOL quoted = FALSE;
+
+	while (*cmd == ' ' || *cmd == '\t')
+		cmd++;
+	if (!*cmd)
+	{
+		*pcmd = cmd;
+		return 0;
+	}
+	while (*cmd && (quoted || (*cmd != ' ' && *cmd != '\t')))
+	{
+		if (*cmd == '"')
+			quoted = !quoted;
+		else if (n + 1 < cap)
+			tok[n++] = *cmd;
+		cmd++;
+	}
+	tok[n] = '\0';
+	*pcmd = cmd;
+	return 1;
+}
 
 static void windows_parse_cmdline(void)
 {
 	const char *cmd = GetCommandLineA();
+	char tok[512];
+	char val[512];
 
 	if (!cmd)
 		return;
-	while (*cmd)
+	while (next_cmd_token(&cmd, tok, sizeof(tok)))
 	{
-		char tok[256];
-		size_t n = 0;
-		BOOL quoted = FALSE;
-
-		while (*cmd == ' ' || *cmd == '\t')
-			cmd++;
-		if (!*cmd)
-			break;
-		while (*cmd && (quoted || (*cmd != ' ' && *cmd != '\t')))
-		{
-			if (*cmd == '"')
-				quoted = !quoted;
-			else if (n + 1 < sizeof(tok))
-				tok[n++] = *cmd;
-			cmd++;
-		}
-		tok[n] = '\0';
 		if (_stricmp(tok, "--forge-menu") == 0)
 			_putenv_s("HALO_FORGE_MENU", "1");
+		else if (_stricmp(tok, "--theater-play") == 0 && next_cmd_token(&cmd, val, sizeof(val)))
+			_putenv_s("HALO_THEATER_PLAY", val);
+		else if (_stricmp(tok, "--theater-seek-ms") == 0 && next_cmd_token(&cmd, val, sizeof(val)))
+			_putenv_s("HALO_THEATER_SEEK_MS", val);
+		else if (_stricmp(tok, "--theater-pov") == 0 && next_cmd_token(&cmd, val, sizeof(val)))
+			_putenv_s("HALO_THEATER_POV", val);
+		else if (_stricmp(tok, "--theater-project") == 0 && next_cmd_token(&cmd, val, sizeof(val)))
+			_putenv_s("HALO_THEATER_PROJECT", val);
+		else if (_stricmp(tok, "--theater-convert") == 0 && next_cmd_token(&cmd, val, sizeof(val)))
+			snprintf(s_theater_convert_in, sizeof(s_theater_convert_in), "%s", val);
+		else if (_stricmp(tok, "--theater-out") == 0 && next_cmd_token(&cmd, val, sizeof(val)))
+			snprintf(s_theater_convert_out, sizeof(s_theater_convert_out), "%s", val);
 	}
 }
 
@@ -73,6 +101,14 @@ static void windows_startup(void)
 	char *slash = (length && length < sizeof(path)) ? strrchr(path, '\\') : NULL;
 
 	windows_parse_cmdline();
+	if (s_theater_convert_in[0])
+	{
+		const char *out_root = s_theater_convert_out[0] ? s_theater_convert_out : getenv("HALO_THEATER_SHARED_ROOT");
+		int rc = faber_theater_ce_convert_ocreplay(s_theater_convert_in, out_root ? out_root : ".");
+		fflush(stdout);
+		fflush(stderr);
+		ExitProcess((UINT)(rc == 0 ? 0 : rc));
+	}
 
 	/* files are binary unless opened otherwise, as on the Xbox (the C
 	runtime's default text mode would translate line ends) */

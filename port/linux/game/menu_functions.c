@@ -7240,9 +7240,11 @@ static boolean theater_watch(struct widget_instance *widget)
 
 static boolean theater_record(void)
 {
+	extern int faber_theater_ce_set_auto_record(int enabled);
 	boolean next = !config_boolean("network.record_replays");
 
 	config_write("network.record_replays", next ? "true" : "false");
+	faber_theater_ce_set_auto_record(next ? 1 : 0);
 	theater.shown[0] = 0;
 	ui_play_audio_feedback_sound(SOUND_FORWARD);
 	return TRUE;
@@ -17724,12 +17726,12 @@ static boolean gamemode_menu_init(struct widget_instance *list)
 	}
 
 	gamemode_apply_disabled_rows(list);
+	if (multiplayer.gamemode == _gamemode_theater)
+		multiplayer.gamemode = _gamemode_standard;
 	if (multiplayer.gamemode == _gamemode_firefight && named(list, "gm_firefight_item", 0))
 		list->focused_child = named(list, "gm_firefight_item", 0);
 	else if (multiplayer.gamemode == _gamemode_forge && named(list, "gm_forge_item", 0))
 		list->focused_child = named(list, "gm_forge_item", 0);
-	else if (multiplayer.gamemode == _gamemode_theater && named(list, "gm_theater_item", 0))
-		list->focused_child = named(list, "gm_theater_item", 0);
 	else if (named(list, "gm_standard_item", 0))
 		list->focused_child = named(list, "gm_standard_item", 0);
 	return TRUE;

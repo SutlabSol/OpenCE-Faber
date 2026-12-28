@@ -14,7 +14,6 @@
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/multiplayer_type_button_bar" type="column_list" width="640" height="28" flags="pass_unhandled_to_focused_child left_right_tabs_items">
 		<data input="common button bar update"/>
-		<child widget="main_menu/multiplayer_type_select/multiplayer_button_service_record" x="2" y="1"/>
 		<child widget="common_button_back" x="510" y="1"/>
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/multiplayer_type_create_internet_item" type="text" left="51" width="232" height="32" bitmap="bitmaps/list_item_bkd" string_list="main_menu/multiplayer_type_select/multiplayer_options" string_index="2" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="5">
@@ -128,7 +127,6 @@
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/gamemode/gamemode_button_bar" type="column_list" width="640" height="28" flags="pass_unhandled_to_focused_child left_right_tabs_items">
 		<data input="common button bar update"/>
-		<child widget="main_menu/multiplayer_type_select/multiplayer_button_service_record" x="2" y="1"/>
 		<child widget="common_button_back" x="510" y="1"/>
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/gamemode/gamemode_select_list" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_items" description="main_menu/multiplayer_type_select/gamemode/gamemode_ext_desc">
@@ -138,7 +136,6 @@
 		<child widget="main_menu/multiplayer_type_select/gamemode/gm_ranked_item" y="111"/>
 		<child widget="main_menu/multiplayer_type_select/gamemode/gm_firefight_item" y="144"/>
 		<child widget="main_menu/multiplayer_type_select/gamemode/gm_forge_item" y="177"/>
-		<child widget="main_menu/multiplayer_type_select/gamemode/gm_theater_item" y="210"/>
 		<child widget="main_menu/multiplayer_type_select/gamemode/gamemode_button_bar" y="414"/>
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/gamemode/gamemode_select_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">

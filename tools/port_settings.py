@@ -3810,7 +3810,6 @@ def _gamemode_screen() -> list:
                       f'<child widget="{base}/gm_ranked_item" y="111"/>',
                       f'<child widget="{base}/gm_firefight_item" y="144"/>',
                       f'<child widget="{base}/gm_forge_item" y="177"/>',
-                      f'<child widget="{base}/gm_theater_item" y="210"/>',
                       f'<child widget="{base}/gamemode_button_bar" y="414"/>'])
     lines += _widget(f"{base}/gamemode_select_screen",
                      [("width", 640), ("height", 480), ("flags", "pass_unhandled_to_focused_child"),

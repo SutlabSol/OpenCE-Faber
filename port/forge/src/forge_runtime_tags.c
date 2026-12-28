@@ -1933,6 +1933,65 @@ static void forge_delete_files_matching(char const *dir_path, char const *patter
 #endif
 }
 
+static void forge_save_xbox_maps_dir(char const *maps_dir)
+{
+	FILE *fp;
+	if (!maps_dir || !maps_dir[0])
+		return;
+	fp = fopen("Faber_data/cached_tags/xbox_maps_dir.txt", "wb");
+	if (!fp)
+		return;
+	fprintf(fp, "%s\n", maps_dir);
+	fclose(fp);
+}
+
+static int forge_load_xbox_maps_dir(char *out_dir, size_t out_sz)
+{
+	FILE *fp;
+	size_t n;
+	if (!out_dir || out_sz == 0)
+		return 0;
+	out_dir[0] = '\0';
+	fp = fopen("Faber_data/cached_tags/xbox_maps_dir.txt", "rb");
+	if (!fp)
+		return 0;
+	if (!fgets(out_dir, (int)out_sz, fp))
+	{
+		fclose(fp);
+		out_dir[0] = '\0';
+		return 0;
+	}
+	fclose(fp);
+	n = strlen(out_dir);
+	while (n > 0 && (out_dir[n - 1] == '\r' || out_dir[n - 1] == '\n' || out_dir[n - 1] == ' ' || out_dir[n - 1] == '\t'))
+		out_dir[--n] = '\0';
+	return out_dir[0] ? 1 : 0;
+}
+
+static int forge_try_rip_maps_dir(char const *candidate, char *used_dir, size_t used_sz)
+{
+	char sub[512];
+	int n;
+	if (!candidate || !candidate[0])
+		return 0;
+	n = forge_rip_maps_folder_to_cached_tags(candidate);
+	if (n > 0)
+	{
+		if (used_dir && used_sz)
+			snprintf(used_dir, used_sz, "%s", candidate);
+		return n;
+	}
+	snprintf(sub, sizeof(sub), "%s\\maps", candidate);
+	n = forge_rip_maps_folder_to_cached_tags(sub);
+	if (n > 0)
+	{
+		if (used_dir && used_sz)
+			snprintf(used_dir, used_sz, "%s", sub);
+		return n;
+	}
+	return 0;
+}
+
 static void forge_ensure_local_tag_cache_built(void)
 {
 	{
@@ -1975,27 +2034,44 @@ static void forge_ensure_local_tag_cache_built(void)
 	CreateDirectoryA("Faber_data/cached_tags", NULL);
 
 	{
+		char const *env_root = getenv("HALO_DATA_ROOT");
+		char saved_maps[512];
 		char d_maps[512];
 		char h_maps[512];
-		int extracted_total = forge_rip_maps_folder_to_cached_tags("maps");
+		char used_dir[512];
+		int extracted_total = 0;
+
+		used_dir[0] = '\0';
+		if (env_root && env_root[0])
+			extracted_total = forge_try_rip_maps_dir(env_root, used_dir, sizeof(used_dir));
+		if (extracted_total <= 0 && forge_load_xbox_maps_dir(saved_maps, sizeof(saved_maps)))
+			extracted_total = forge_try_rip_maps_dir(saved_maps, used_dir, sizeof(used_dir));
+		if (extracted_total <= 0)
+			extracted_total = forge_try_rip_maps_dir("maps", used_dir, sizeof(used_dir));
 		if (extracted_total <= 0)
 		{
 			d_maps[0] = '\0';
 			platform_translate_path("d:\\maps", d_maps, sizeof(d_maps));
 			if (d_maps[0] && _stricmp(d_maps, "maps") != 0)
-				extracted_total = forge_rip_maps_folder_to_cached_tags(d_maps);
+				extracted_total = forge_try_rip_maps_dir(d_maps, used_dir, sizeof(used_dir));
 		}
 		if (extracted_total <= 0)
 		{
 			h_maps[0] = '\0';
 			platform_translate_path("h:\\maps", h_maps, sizeof(h_maps));
 			if (h_maps[0] && _stricmp(h_maps, "maps") != 0)
-				extracted_total = forge_rip_maps_folder_to_cached_tags(h_maps);
+				extracted_total = forge_try_rip_maps_dir(h_maps, used_dir, sizeof(used_dir));
 		}
 		if (extracted_total <= 0)
-			extracted_total = forge_rip_maps_folder_to_cached_tags("FORGE CODE/GAME MAPS/XBOX MAPS");
+			extracted_total = forge_try_rip_maps_dir("FORGE CODE/GAME MAPS/XBOX MAPS", used_dir, sizeof(used_dir));
 		if (extracted_total <= 0)
-			extracted_total = forge_rip_maps_folder_to_cached_tags("../FORGE CODE/GAME MAPS/XBOX MAPS");
+			extracted_total = forge_try_rip_maps_dir("../FORGE CODE/GAME MAPS/XBOX MAPS", used_dir, sizeof(used_dir));
+
+		if (extracted_total > 0 && used_dir[0])
+		{
+			forge_save_xbox_maps_dir(used_dir);
+			return;
+		}
 
 		if (extracted_total <= 0)
 		{
@@ -2018,12 +2094,16 @@ static void forge_ensure_local_tag_cache_built(void)
 				{
 					char maps_dir[260];
 					snprintf(maps_dir, sizeof(maps_dir), "maps");
-					forge_browse_for_folder(
+					if (forge_browse_for_folder(
 						"Select your Halo Xbox 'maps' folder (containing Xbox .map files):",
 						"maps",
 						maps_dir,
-						sizeof(maps_dir));
-					extracted_total = forge_rip_maps_folder_to_cached_tags(maps_dir);
+						sizeof(maps_dir)))
+					{
+						extracted_total = forge_try_rip_maps_dir(maps_dir, used_dir, sizeof(used_dir));
+						if (extracted_total > 0 && used_dir[0])
+							forge_save_xbox_maps_dir(used_dir);
+					}
 				}
 			}
 		}

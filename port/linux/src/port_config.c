@@ -4654,6 +4654,12 @@ int config_write(const char *name, const char *value)
 	config_change_count++;
 	pthread_mutex_unlock(&config_lock);
 	free(line_text);
+	/* port: keep FaberTheater shared auto_record synced when toggling network.record_replays */
+	if (succeeded && strcmp(name, "network.record_replays") == 0)
+	{
+		extern int faber_theater_ce_set_auto_record(int enabled);
+		faber_theater_ce_set_auto_record(config_values[index].boolean ? 1 : 0);
+	}
 	return succeeded;
 }
 

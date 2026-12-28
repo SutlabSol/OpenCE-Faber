@@ -1983,6 +1983,8 @@ static long pack_copy(struct donor *donor, long offset, long size, void *buffer)
 	return filled;
 }
 
+static int donor_materialize_uncompressed(struct donor *donor);
+
 /* the tag bytes only. datum_of stays, so a tag found while the file was open
 still retargets after the bytes are gone */
 static int load_donor_bytes(struct donor *donor)
@@ -2045,8 +2047,12 @@ static int load_donor_bytes(struct donor *donor)
 	donor->tag_offset = tag_offset;
 	physical = GetFileSize(donor->file, NULL);
 	donor->compressed = physical == INVALID_FILE_SIZE || (long)physical < file_length;
-	error(_error_silent, "randomizer: unpacking %s (%ld byte map, file is %lu, tags %ld at %ld)",
-		path, file_length, (unsigned long)physical, tag_size, tag_offset);
+	/* port: reuse or materialize z:\faberce_donor_<leaf>.tmp before reading tags so each
+	compressed donor map is inflated at most once across evictions and Firefight runs */
+	if (donor->compressed)
+		donor_materialize_uncompressed(donor);
+	error(_error_silent, "randomizer: unpacking %s (%ld byte map, file is %lu, compressed %d, tags %ld at %ld)",
+		path, file_length, (unsigned long)physical, donor->compressed, tag_size, tag_offset);
 	donor->bytes = malloc((unsigned long)tag_size);
 	donor->size = (unsigned long)tag_size;
 	if (!donor->bytes)
@@ -2689,6 +2695,159 @@ static long extras_copy(struct donor *donor, long offset, long size, unsigned ch
 	return 0;
 }
 
+/* port: materialize a kept compressed donor map once to a temp file so runtime
+bitmap/sound reads seek directly instead of re-inflating up to 154 MB of zlib on the main thread */
+static int donor_materialize_uncompressed(struct donor *donor)
+{
+	char temp_path[512];
+	HANDLE existing;
+	HANDLE temp_file;
+	unsigned char header[0x800];
+	unsigned char *in_buf = NULL;
+	unsigned char *out_buf = NULL;
+	z_stream stream;
+	DWORD got;
+	DWORD written;
+	DWORD existing_size;
+	unsigned long started;
+	long total_written = 0;
+	long next_progress = 8L * 1024L * 1024L;
+	int result;
+	int ok = 0;
+
+	if (!donor || donor->from_pack || !donor->compressed)
+		return 0;
+	if (!donor->file || donor->file == INVALID_HANDLE_VALUE || donor->file_length <= 0x800)
+		return 0;
+	/* Use Xbox scratch drive z:\ because CreateFileA goes through platform_translate_path(). */
+	snprintf(temp_path, sizeof(temp_path), "z:\\faberce_donor_%s.tmp", donor->leaf);
+	existing = CreateFileA(temp_path, GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (existing != INVALID_HANDLE_VALUE)
+	{
+		existing_size = GetFileSize(existing, NULL);
+		if (existing_size == (DWORD)donor->file_length &&
+			donor_file_at(existing, 0) &&
+			donor_file_read(existing, header, 16))
+		{
+			unsigned long esig = 0;
+			long ever = 0;
+			long elen = 0;
+			memcpy(&esig, header + 0, 4);
+			memcpy(&ever, header + 4, 4);
+			memcpy(&elen, header + 8, 4);
+			if (esig == 'head' && ever == 5 && elen == donor->file_length)
+			{
+				CloseHandle(donor->file);
+				donor->file = existing;
+				donor->compressed = 0;
+				error(_error_silent, "randomizer: reused cached %s.map (%ld bytes) from z:",
+					donor->leaf, donor->file_length);
+				return 1;
+			}
+		}
+		CloseHandle(existing);
+	}
+	in_buf = malloc(65536UL);
+	out_buf = malloc(65536UL);
+	if (!in_buf || !out_buf)
+	{
+		if (in_buf) free(in_buf);
+		if (out_buf) free(out_buf);
+		return 0;
+	}
+	temp_file = CreateFileA(temp_path, GENERIC_READ | GENERIC_WRITE, 0, NULL,
+		CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (temp_file == INVALID_HANDLE_VALUE)
+	{
+		error(_error_silent, "randomizer: could not create %s (error %lu)", temp_path, (unsigned long)GetLastError());
+		free(in_buf);
+		free(out_buf);
+		return 0;
+	}
+	started = system_milliseconds();
+	if (!donor_file_at(donor->file, 0) || !donor_file_read(donor->file, header, sizeof(header)))
+	{
+		CloseHandle(temp_file);
+		free(in_buf);
+		free(out_buf);
+		return 0;
+	}
+	written = 0;
+	if (!WriteFile(temp_file, header, (DWORD)sizeof(header), &written, NULL) || written != (DWORD)sizeof(header))
+	{
+		CloseHandle(temp_file);
+		free(in_buf);
+		free(out_buf);
+		return 0;
+	}
+	total_written = (long)sizeof(header);
+	memset(&stream, 0, sizeof(stream));
+	if (inflateInit(&stream) != Z_OK)
+	{
+		CloseHandle(temp_file);
+		free(in_buf);
+		free(out_buf);
+		return 0;
+	}
+	result = Z_OK;
+	while (total_written < donor->file_length && result != Z_STREAM_END)
+	{
+		long want;
+		long produced;
+		if (stream.avail_in == 0)
+		{
+			got = 0;
+			if (!ReadFile(donor->file, in_buf, 65536UL, &got, NULL) || got == 0)
+				break;
+			stream.next_in = (Bytef *)in_buf;
+			stream.avail_in = got;
+		}
+		want = donor->file_length - total_written;
+		if (want > 65536L)
+			want = 65536L;
+		stream.next_out = (Bytef *)out_buf;
+		stream.avail_out = (unsigned int)want;
+		result = inflate(&stream, Z_NO_FLUSH);
+		if (result != Z_OK && result != Z_STREAM_END && result != Z_BUF_ERROR)
+			break;
+		produced = want - (long)stream.avail_out;
+		if (produced <= 0)
+			break;
+		written = 0;
+		if (!WriteFile(temp_file, out_buf, (DWORD)produced, &written, NULL) || (long)written != produced)
+			break;
+		total_written += produced;
+		if (import_progress_open && total_written >= next_progress)
+		{
+			next_progress = total_written + 8L * 1024L * 1024L;
+			game_loading_progress_show(TRUE, (real)total_written / (real)donor->file_length);
+			main_pregame_render();
+			main_present_frame();
+		}
+		if (result == Z_BUF_ERROR)
+			result = Z_OK;
+	}
+	inflateEnd(&stream);
+	free(in_buf);
+	free(out_buf);
+	if (total_written >= donor->file_length)
+	{
+		CloseHandle(donor->file);
+		donor->file = temp_file;
+		donor->compressed = 0;
+		ok = 1;
+		error(_error_silent, "randomizer: materialized %s.map (%ld bytes) to temp cache in %lu ms",
+			donor->leaf, total_written, system_milliseconds() - started);
+	}
+	else
+	{
+		CloseHandle(temp_file);
+		error(_error_silent, "randomizer: failed to materialize %s.map (%ld/%ld bytes)",
+			donor->leaf, total_written, donor->file_length);
+	}
+	return ok;
+}
+
 /* a copied bitmap's or sound's file range, checked against the pack before
 the tag bytes are dropped. A miss here is a black texture or an empty sample */
 static void note_range(struct donor *donor, char const *kind, char const *name, long index, long offset, long size)
@@ -2924,6 +3083,7 @@ static void import_wanted(void)
 	{
 		release_donor_blob(donors + index);
 		donor_extras_fill(donors + index);
+		donor_materialize_uncompressed(donors + index);
 	}
 	if (import_stopped)
 	{
