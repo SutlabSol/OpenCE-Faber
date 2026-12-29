@@ -2659,9 +2659,11 @@ static boolean command_global_bans(char const *line, long count, char **words)
 			server_global_bans_set_enabled(1);
 		else if (!csstrcasecmp(words[1], "0") || !csstrcasecmp(words[1], "false") || !csstrcasecmp(words[1], "off"))
 			server_global_bans_set_enabled(0);
+		else if (!csstrcasecmp(words[1], "auto"))
+			server_global_bans_set_enabled(-1);
 		else
 		{
-			say("sv_global_bans: use 0 or 1");
+			say("sv_global_bans: use 0, 1, or auto");
 			return FALSE;
 		}
 	}
@@ -2801,7 +2803,7 @@ static struct server_command const server_command_table[] =
 	{ "sv_vpn_check", NULL, _server_role_moderator, "<address>", "whether an IPv4 address is refused as a VPN's",
 		command_vpn_check },
 	{ "sv_vpn_fetch", NULL, _server_role_admin, "", "fetches the master servers' netlists now", command_vpn_fetch },
-	{ "sv_global_bans", NULL, _server_role_admin, "[0|1]", "shows or toggles suite-wide Ed25519-signed bans", command_global_bans },
+	{ "sv_global_bans", NULL, _server_role_admin, "[0|1|auto]", "shows or toggles suite-wide Ed25519-signed bans", command_global_bans },
 	{ "sv_global_bans_refresh", NULL, _server_role_admin, "", "fetches the suite-wide banlist now", command_global_bans_refresh },
 	{ "mute", NULL, _server_role_moderator, "<player> [minutes]", "mutes a player's chat and voice for everyone",
 		command_mute },

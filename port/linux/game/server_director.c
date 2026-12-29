@@ -60,6 +60,8 @@ Called from the main loop every frame (main.c).
 #include <stdlib.h>
 #include <string.h>
 
+extern int shared_forge_packs_format_active_summary(char *out, size_t cap);
+
 /* the platform layer's (port/linux/src/port_config.c) */
 const char *config_string(char const *name);
 int config_boolean(char const *name);
@@ -2341,6 +2343,25 @@ void server_update(
 
 	server_note_invite();
 	server_note_players(seconds);
+	{
+		char invite[240];
+		char packs[184];
+		char const *inst = config_string("server.instance");
+		char const *sname = config_string("server.name");
+		invite[0] = 0;
+		packs[0] = 0;
+		p2p_invite_link(invite, (int)sizeof(invite));
+		shared_forge_packs_format_active_summary(packs, sizeof(packs));
+		faber_blam_live_ce_lobby_heartbeat(
+			(inst && inst[0]) ? inst : (sname && sname[0] ? sname : "faberce"),
+			(sname && sname[0]) ? sname : "FaberCE Server",
+			server.current.map_name[0] ? server.current.map_name : "bloodgulch",
+			server.current.gametype[0] ? server.current.gametype : "slayer",
+			(int)server_player_count(),
+			(int)config_integer("server.max_players"),
+			invite,
+			packs);
+	}
 	switch (network_state)
 	{
 	case SERVER_PREGAME:

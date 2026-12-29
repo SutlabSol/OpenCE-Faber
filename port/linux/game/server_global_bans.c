@@ -26,6 +26,13 @@ extern int p2p_ed25519_verify(
 
 #ifdef _WIN32
 #include <direct.h>
+#ifndef GB_MOVEFILE_DECLARED
+#define GB_MOVEFILE_DECLARED
+__declspec(dllimport) int __stdcall MoveFileExA(
+	const char *lpExistingFileName,
+	const char *lpNewFileName,
+	unsigned long dwFlags);
+#endif
 #else
 #include <sys/stat.h>
 #endif
@@ -229,8 +236,14 @@ static void gb_write_cache_atomic(const char *json)
 		return;
 	}
 	fclose(f);
-	remove(GLOBAL_BANS_CACHE_REL);
-	rename(GLOBAL_BANS_CACHE_TMP, GLOBAL_BANS_CACHE_REL);
+#ifdef _WIN32
+	/* MOVEFILE_REPLACE_EXISTING (0x1) | MOVEFILE_WRITE_THROUGH (0x8) */
+	if (!MoveFileExA(GLOBAL_BANS_CACHE_TMP, GLOBAL_BANS_CACHE_REL, 0x1UL | 0x8UL))
+		remove(GLOBAL_BANS_CACHE_TMP);
+#else
+	if (rename(GLOBAL_BANS_CACHE_TMP, GLOBAL_BANS_CACHE_REL) != 0)
+		remove(GLOBAL_BANS_CACHE_TMP);
+#endif
 }
 
 int server_global_bans_enabled(void)
@@ -255,7 +268,10 @@ int server_global_bans_enabled(void)
 
 void server_global_bans_set_enabled(int enabled)
 {
-	s_runtime_override = enabled ? 1 : 0;
+	if (enabled < 0)
+		s_runtime_override = -1;
+	else
+		s_runtime_override = enabled ? 1 : 0;
 }
 
 int server_global_bans_apply_json(
@@ -298,61 +314,119 @@ int server_global_bans_apply_json(
 		return 0;
 	}
 
-	/* Check top-level snapshot expires_at (after closing ']' of bans array so
-	 * per-entry "expires_at":0 inside bans[] cannot shadow the snapshot TTL). */
-	{
-		const char *top_after_arr = strrchr(payload, ']');
-		const char *top_search = top_after_arr ? (top_after_arr + 1) : payload;
-		if (!gb_json_extract_ulong(top_search, "expires_at", &expires_at))
-			gb_json_extract_ulong(json, "expires_at", &expires_at);
-		if (expires_at > 0 && now_unix > expires_at)
-		{
-			free(payload);
-			return 0;
-		}
-		if (!gb_json_extract_ulong(top_search, "generated_at", &gen_at))
-			gb_json_extract_ulong(json, "generated_at", &gen_at);
-	}
-
+	/* String-aware scan for top-level snapshot expires_at / generated_at
+	 * after the closing ']' of "bans":[...], ignoring ']' inside JSON strings. */
 	arr = strstr(payload, "\"bans\"");
-	if (arr)
 	{
-		cur = strchr(arr, '[');
-		while (cur && next_count < GLOBAL_BANS_MAX_ENTRIES)
+		const char *arr_open = arr ? strchr(arr, '[') : NULL;
+		const char *arr_close = NULL;
+		if (arr_open)
 		{
-			const char *obj = strchr(cur, '{');
-			const char *end;
-			char obj_buf[512];
-			size_t obj_len;
-			char pid[GLOBAL_BANS_ID_SIZE];
-			char reason[GLOBAL_BANS_REASON_SIZE];
-			unsigned long exp = 0;
-
-			if (!obj)
-				break;
-			end = strchr(obj, '}');
-			if (!end)
-				break;
-			obj_len = (size_t)(end - obj + 1);
-			if (obj_len >= sizeof(obj_buf))
-				obj_len = sizeof(obj_buf) - 1;
-			memcpy(obj_buf, obj, obj_len);
-			obj_buf[obj_len] = 0;
-
-			pid[0] = 0;
-			reason[0] = 0;
-			gb_json_extract_string(obj_buf, "player_id", pid, (int)sizeof(pid));
-			gb_json_extract_string(obj_buf, "reason", reason, (int)sizeof(reason));
-			gb_json_extract_ulong(obj_buf, "expires_at", &exp);
-
-			if (pid[0] && !gb_is_ip_literal(pid) && (exp == 0 || exp > now_unix))
+			const char *q = arr_open + 1;
+			int in_str = 0;
+			int depth = 1;
+			while (*q)
 			{
-				snprintf(next_bans[next_count].id, sizeof(next_bans[next_count].id), "%s", pid);
-				snprintf(next_bans[next_count].reason, sizeof(next_bans[next_count].reason), "%s", reason);
-				next_bans[next_count].expires_at = exp;
-				next_count++;
+				if (in_str)
+				{
+					if (*q == '\\' && q[1]) q++;
+					else if (*q == '"') in_str = 0;
+				}
+				else
+				{
+					if (*q == '"') in_str = 1;
+					else if (*q == '[') depth++;
+					else if (*q == ']')
+					{
+						depth--;
+						if (depth == 0)
+						{
+							arr_close = q;
+							break;
+						}
+					}
+				}
+				q++;
 			}
-			cur = end + 1;
+		}
+		{
+			const char *top_search = arr_close ? (arr_close + 1) : payload;
+			if (!gb_json_extract_ulong(top_search, "expires_at", &expires_at))
+				gb_json_extract_ulong(json, "expires_at", &expires_at);
+			if (expires_at > 0 && now_unix > expires_at)
+			{
+				free(payload);
+				return 0;
+			}
+			if (!gb_json_extract_ulong(top_search, "generated_at", &gen_at))
+				gb_json_extract_ulong(json, "generated_at", &gen_at);
+		}
+		if (arr_open && arr_close)
+		{
+			cur = arr_open + 1;
+			while (cur < arr_close && next_count < GLOBAL_BANS_MAX_ENTRIES)
+			{
+				const char *obj = NULL;
+				const char *end = NULL;
+				const char *scan = cur;
+				int in_str = 0;
+				int depth = 0;
+				char obj_buf[512];
+				size_t obj_len;
+				char pid[GLOBAL_BANS_ID_SIZE];
+				char reason[GLOBAL_BANS_REASON_SIZE];
+				unsigned long exp = 0;
+
+				while (scan < arr_close)
+				{
+					if (in_str)
+					{
+						if (*scan == '\\' && scan + 1 < arr_close) scan++;
+						else if (*scan == '"') in_str = 0;
+					}
+					else
+					{
+						if (*scan == '"') in_str = 1;
+						else if (*scan == '{')
+						{
+							if (depth == 0) obj = scan;
+							depth++;
+						}
+						else if (*scan == '}' && depth > 0)
+						{
+							depth--;
+							if (depth == 0)
+							{
+								end = scan;
+								break;
+							}
+						}
+					}
+					scan++;
+				}
+				if (!obj || !end)
+					break;
+				obj_len = (size_t)(end - obj + 1);
+				if (obj_len >= sizeof(obj_buf))
+					obj_len = sizeof(obj_buf) - 1;
+				memcpy(obj_buf, obj, obj_len);
+				obj_buf[obj_len] = 0;
+
+				pid[0] = 0;
+				reason[0] = 0;
+				gb_json_extract_string(obj_buf, "player_id", pid, (int)sizeof(pid));
+				gb_json_extract_string(obj_buf, "reason", reason, (int)sizeof(reason));
+				gb_json_extract_ulong(obj_buf, "expires_at", &exp);
+
+				if (pid[0] && !gb_is_ip_literal(pid) && (exp == 0 || exp > now_unix))
+				{
+					snprintf(next_bans[next_count].id, sizeof(next_bans[next_count].id), "%s", pid);
+					snprintf(next_bans[next_count].reason, sizeof(next_bans[next_count].reason), "%s", reason);
+					next_bans[next_count].expires_at = exp;
+					next_count++;
+				}
+				cur = end + 1;
+			}
 		}
 	}
 

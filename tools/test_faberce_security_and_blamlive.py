@@ -161,6 +161,11 @@ int main(void)
     assert(sf_path_is_safe_rel("foo:bar") == 0);
     assert(sf_path_is_safe_rel("foo./bar") == 0);
     assert(sf_path_is_safe_rel("foo/bar ") == 0);
+    assert(sf_path_is_safe_rel("maps/CON.txt") == 0);
+    assert(sf_path_is_safe_rel("NUL") == 0);
+    assert(sf_path_is_safe_rel("com1.map") == 0);
+    assert(sf_path_is_safe_rel("LPT9") == 0);
+    assert(sf_path_is_safe_rel("bad\\x7fname") == 0);
     assert(sf_path_is_safe_rel("") == 0);
 
     /* 2. Root containment */
@@ -191,6 +196,10 @@ int main(void)
     assert(server_global_bans_enabled() == 0);
     s_cfg_global_bans = "true";
     assert(server_global_bans_enabled() == 1);
+    server_global_bans_set_enabled(0);
+    assert(server_global_bans_enabled() == 0);
+    server_global_bans_set_enabled(-1);
+    assert(server_global_bans_enabled() == 1);
 
     /* 5. Real Monocypher Ed25519 banlist verification, tamper, expiry, and IP filter */
     {{
@@ -200,7 +209,7 @@ int main(void)
         to_hex(pub, 32, pub_hex);
 
         snprintf(payload, sizeof(payload),
-            "{{\\"bans\\":[{{\\"action_id\\":\\"a1\\",\\"expires_at\\":0,\\"player_id\\":\\"FBR-CHEAT1\\",\\"reason\\":\\"aimbot\\"}},"
+            "{{\\"bans\\":[{{\\"action_id\\":\\"a1\\",\\"expires_at\\":0,\\"player_id\\":\\"FBR-CHEAT1\\",\\"reason\\":\\"cheat {{aim}} [v2]\\"}},"
             "{{\\"action_id\\":\\"a2\\",\\"expires_at\\":0,\\"player_id\\":\\"203.0.113.9\\",\\"reason\\":\\"ip ignored\\"}}],"
             "\\"expires_at\\":2000000000,\\"generated_at\\":1700000000,\\"schema\\":1}}");
         crypto_ed25519_sign(sig, sk, (const unsigned char *)payload, (size_t)strlen(payload));
@@ -214,7 +223,7 @@ int main(void)
     assert(server_global_bans_apply_json(envelope, pub_hex, 1700000100UL, 0) == 1);
     assert(server_global_bans_count() == 1);
     assert(server_global_bans_check("FBR-CHEAT1", NULL, NULL, reason, (int)sizeof(reason)) == 1);
-    assert(strcmp(reason, "aimbot") == 0);
+    assert(strcmp(reason, "cheat {{aim}} [v2]") == 0);
     assert(server_global_bans_check("203.0.113.9", NULL, NULL, NULL, 0) == 0);
     assert(server_global_bans_check("FBR-CLEAN9", NULL, NULL, NULL, 0) == 0);
 

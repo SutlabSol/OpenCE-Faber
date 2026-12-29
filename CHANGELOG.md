@@ -1,5 +1,8 @@
 # Changelog
 
+## FaberCE v3.27.1
+- Maintenance release.
+
 ## FaberCE v3.27.0
 - Maintenance release.
 

@@ -48,7 +48,7 @@ int server_global_bans_count(void);
 /* Returns unix timestamp of last verified snapshot (0 if none). */
 unsigned long server_global_bans_last_sync(void);
 
-/* Enables/disables at runtime (sv_global_bans 0|1). */
+/* Enables/disables at runtime (1=on, 0=off, -1=reset to auto config/env). */
 void server_global_bans_set_enabled(int enabled);
 
 #ifdef __cplusplus
