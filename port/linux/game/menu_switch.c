@@ -133,12 +133,13 @@ static boolean menu_switch_external_hub_active(
 	return (ext && strcmp(ext, "1") == 0) ? TRUE : FALSE;
 }
 
-/* whether the main menu prompt to return to FaberOnline is shown (only when HALO_EXTERNAL_LAUNCHPAD=1) */
+/* whether the main menu prompt to return to FaberOnline is shown (removed from UI; F6/F9 hotkeys remain active) */
 static boolean menu_switch_line_shown(
 	long definition_tag_index)
 {
-	return menu_switch_external_hub_active() &&
-		menu_switch_at_main_menu(definition_tag_index);
+	(void)definition_tag_index;
+	(void)menu_switch_external_hub_active;
+	return FALSE;
 }
 
 /* how much of the line is drawn, 0 to 1: all of it for its first seconds

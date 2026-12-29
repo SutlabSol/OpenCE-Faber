@@ -1,5 +1,10 @@
 # Changelog
 
+## FaberCE v3.27.2
+- Removed the top-right `faber_logo` watermark from the main menu (`menu_functions.c`).
+- Removed the bottom-left `F6: FABERONLINE` / `F9: FABERONLINE` on-screen prompt (`menu_switch.c`) while keeping keyboard return hotkeys active.
+- Removed the bottom-left `CHAT` button and live fading feed overlay (and its click hit-test) from the main menu (`faber_social.c`).
+
 ## FaberCE v3.27.1
 - Maintenance release.
 

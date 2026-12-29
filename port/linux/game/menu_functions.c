@@ -20877,9 +20877,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 		short card_y0 = 6, card_y1 = 40;
 		short default_card_y1 = 40;
 		struct ui_theme_overlay_override const *ov_np = ui_theme_overlay_get("menu_nameplate");
-		struct ui_theme_overlay_override const *ov_logo = ui_theme_overlay_get("faber_logo");
-		long faber_tag = NONE;
-		struct bitmap_data *faber_bmp = NULL;
+		(void)default_card_y1;
 
 		if (np_corner == _np_corner_top_left)
 		{
@@ -21045,70 +21043,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			}
 		}
 
-		/* Top-Right FABER logo: ONLY visible on root Main Menu screen */
-		{
-			boolean on_root_main_menu =
-				(named(screen, "main_menu_select_list", 0) != NULL ||
-				 named(screen, "halo_logo", 0) != NULL);
-			if (on_root_main_menu)
-		{
-			extern struct bitmap_data *ui_live_editor_faber_logo_preview(void);
-			static struct menu_custom_overlay_bmp_cache s_faber_logo_custom;
-			char const *want_png = (ov_logo && ov_logo->png[0]) ? ov_logo->png : "";
-
-			faber_bmp = ui_live_editor_faber_logo_preview();
-			if (!faber_bmp)
-			{
-				faber_bmp = menu_resolve_custom_overlay_bitmap(
-					&s_faber_logo_custom, want_png, "live_preview/faber_logo_saved.png");
-			}
-			if (!faber_bmp)
-			{
-				faber_tag = tag_loaded(BITMAP_GROUP_TAG, "pc\\main_menu\\faber_logo");
-				faber_bmp = (faber_tag != NONE) ? bitmap_group_try_and_get_bitmap(faber_tag, 0) : NULL;
-			}
-		}
-		if (on_root_main_menu && faber_bmp)
-		{
-			short logo_w = (ov_logo && ov_logo->has_w && ov_logo->w >= 24) ? ov_logo->w : (short)104;
-			short logo_h = (ov_logo && ov_logo->has_h && ov_logo->h >= 8) ? ov_logo->h : (short)18;
-			rectangle2d logo_rect;
-			rectangle2d shadow_rect;
-			pixel32 logo_tint = (ov_logo && ov_logo->has_text) ? (pixel32)ov_logo->text_argb : 0xEBFFFFFFUL;
-
-			logo_rect.x1 = (short)(screen_right - 8);
-			logo_rect.x0 = (short)(logo_rect.x1 - logo_w);
-			logo_rect.y0 = (np_enabled && cached_valid && !(ov_np && ov_np->hidden) && np_corner == _np_corner_top_right)
-				? (short)(card_y1 + 4)
-				: (short)8;
-			logo_rect.y1 = (short)(logo_rect.y0 + logo_h);
-			if (ov_logo)
-			{
-				if (ov_logo->has_x)
-				{
-					logo_rect.x0 = (short)(logo_rect.x0 + ov_logo->x);
-					logo_rect.x1 = (short)(logo_rect.x1 + ov_logo->x);
-				}
-				if (ov_logo->has_y)
-				{
-					logo_rect.y0 = (short)(logo_rect.y0 + ov_logo->y);
-					logo_rect.y1 = (short)(logo_rect.y1 + ov_logo->y);
-				}
-			}
-
-			hud_theme_record_rect("faber_logo", 1, logo_rect.x0, logo_rect.y0, logo_rect.x1, logo_rect.y1);
-
-			if (!(ov_logo && ov_logo->hidden))
-			{
-				shadow_rect.x0 = (short)(logo_rect.x0 + 1);
-				shadow_rect.y0 = (short)(logo_rect.y0 + 1);
-				shadow_rect.x1 = (short)(logo_rect.x1 + 1);
-				shadow_rect.y1 = (short)(logo_rect.y1 + 1);
-				draw_bitmap_in_rect(faber_bmp, &shadow_rect, NULL, NULL, 0x80000000UL, NULL, TRUE);
-				draw_bitmap_in_rect(faber_bmp, &logo_rect, NULL, NULL, logo_tint, NULL, TRUE);
-			}
-		}
-		}
+		/* port: Top-Right FABER logo watermark removed from FaberCE main menu UI. */
 		}
 	}
 

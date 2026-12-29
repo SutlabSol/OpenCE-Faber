@@ -124,4 +124,4 @@ def test_custom_markers_synced_and_valid() -> None:
 
 def test_faber_logo_main_menu_only_guard() -> None:
     src = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8", errors="ignore")
-    assert "on_root_main_menu" in src, "Top-right FABER badge must be gated to root main_menu"
+    assert 'pc\\\\main_menu\\\\faber_logo' not in src, "Top-right FABER watermark must be removed from main menu"

@@ -47,8 +47,8 @@ def test_external_launchpad_f9_and_f10_screenshot_reservation():
 
     assert "HALO_EXTERNAL_LAUNCHPAD" in ms_c
     assert "HALO_FABERLIVE_OVERLAY" in ms_c
-    assert "F9: FABERONLINE" in ms_c
-    assert "F6: FABERONLINE" in ms_c
+    assert "menu_switch_line_shown(" in ms_c
+    assert "return FALSE;" in ms_c.split("static boolean menu_switch_line_shown(", 1)[1].split("}", 1)[0]
     assert "SDL_SCANCODE_F10" not in soc_c
     assert "fl_loader_open_guide" in guide_c
     assert "PLATFORM_UI_ED_KEY_ALT_F1" in sdl_c

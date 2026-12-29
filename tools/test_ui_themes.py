@@ -424,7 +424,6 @@ def test_v2240_png_host_open_and_movable_menu_overlays():
 
     mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
     assert 'ui_theme_overlay_get("menu_nameplate")' in mf_c
-    assert 'ui_theme_overlay_get("faber_logo")' in mf_c
 
 
 def test_v2245_theme_reset_new_and_safe_reload_guards():
@@ -676,7 +675,7 @@ def test_v2281_live_png_preview_import_export_unsaved_warning_and_widescreen_edi
         assert marker in live_c
 
     mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
-    assert "ui_live_editor_faber_logo_preview" in mf_c
+    assert 'pc\\\\main_menu\\\\faber_logo' not in mf_c
 
 
 def test_v2282_hidden_menu_widgets_persist_and_unhide_cleanly():
@@ -746,9 +745,7 @@ def test_v314_edit_profile_header_dock_hit_test_and_chief_camera():
 
 def test_v330_menu_faber_logo_init_and_offline_nameplate_cache():
     mf_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
-    assert "long faber_tag = NONE;" in mf_c
-    assert "struct bitmap_data *faber_bmp = NULL;" in mf_c
-    assert "if (on_root_main_menu && faber_bmp)" in mf_c
+    assert 'pc\\\\main_menu\\\\faber_logo' not in mf_c
 
     hud_c = (ROOT / "port/linux/game/firefight_hud.c").read_text(encoding="utf-8")
     np_blk = hud_c.split("static boolean ff_resolve_cosmetic_nameplate_png(", 1)[1].split(

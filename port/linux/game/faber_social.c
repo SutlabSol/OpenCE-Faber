@@ -2451,78 +2451,9 @@ void faber_social_draw(boolean in_main_menu)
 	/* Draw in full-screen [0 .. halo_screen_width()] coords so negative-X 16:9 clipping never hides bottom-left text */
 	halo_screen_ui_offset(FALSE);
 
-	/* Main-menu bottom-left chat trigger and fading feed (in-game chat lives in network_chat.c) */
-	if (show_menu_ui && chat_on && !s_chat_open)
-	{
-		struct ui_theme_overlay_override const *ov_feed = ui_theme_overlay_get("social_feed");
-		struct ui_theme_overlay_override const *ov_chat = ui_theme_overlay_get("social_chat");
-		short np_bl_shift = faber_social_nameplate_at_corner(is_menu, "bottom_left") ? 40 : 0;
-
-		if (s_live_feed_enabled && !(ov_feed && ov_feed->hidden))
-		{
-			short feed_shown = 0;
-			short base_y = (short)(424 - np_bl_shift + (ov_feed && ov_feed->has_y ? ov_feed->y : 0));
-			short step_y = -19;
-			short feed_x = (short)(screen_left + 8 + (ov_feed && ov_feed->has_x ? ov_feed->x : 0));
-			for (i = (short)(s_message_count - 1); i >= 0 && feed_shown < 4; i--)
-			{
-				struct faber_social_message const *m = &s_messages[i];
-				char line[220];
-				char body_clean[FABER_SOCIAL_MAX_CHAT_LEN];
-				char const *tag_lbl;
-				real_argb_color ch_col;
-				unsigned long age;
-				short ly;
-				real feed_a = 0.90f;
-				if (!faber_social_channel_available(m->channel))
-					continue;
-				if (!(s_channel_filter_mask & (1u << m->channel)))
-					continue;
-				age = now_ms - s_msg_rx_ms[i];
-				if (s_msg_rx_ms[i] == 0 || age > 10500UL)
-					continue;
-				snprintf(body_clean, sizeof(body_clean), "%s", m->body);
-				if (config_boolean("social.profanity_filter"))
-					text_filter_utf8(body_clean);
-				tag_lbl = (m->is_dm) ? "DM" :
-					(m->channel == _faber_chat_room) ? (m->room[0] ? m->room : "ROOM") :
-					(m->channel == _faber_chat_clan) ? "CLAN" :
-					(m->channel == _faber_chat_friends) ? "FRND" : "GLOBAL";
-				ch_col = (m->is_dm || m->channel == _faber_chat_friends) ? gold :
-					(m->channel == _faber_chat_room) ? ice_cyan :
-					(m->channel == _faber_chat_clan) ? clan_col : white;
-				if (age > 8500UL)
-				{
-					real fade = 1.0f - (real)(age - 8500UL) / 2000.0f;
-					ch_col.alpha = fade;
-					feed_a *= fade;
-				}
-				snprintf(line, sizeof(line), "[%s] %s: %s", tag_lbl, m->sender_name, body_clean);
-				ly = (short)(base_y + feed_shown * step_y);
-				firefight_draw_social_pill(feed_x, ly, 316, 17, FALSE, feed_a);
-				soc_draw_text((short)(feed_x + 8), (short)(feed_x + 310), (real)(ly + 8), small_font, 0.66f, 0, &ch_col, line);
-				hud_theme_record_rect("social_feed", 1, feed_x, ly, (short)(feed_x + 316), (short)(ly + 17));
-				feed_shown++;
-			}
-		}
-
-		if (!(ov_chat && ov_chat->hidden))
-		{
-			/* Click-only bottom-left CHAT button on Main Menu (no [T] shortcut) */
-			short off_x = (ov_chat && ov_chat->has_x) ? ov_chat->x : 0;
-			short off_y = (ov_chat && ov_chat->has_y) ? ov_chat->y : 0;
-			short bx0 = (short)(screen_left + 8 + off_x), bx1 = (short)(bx0 + 88);
-			short py0 = (short)(446 - np_bl_shift + off_y), py1 = (short)(py0 + 23);
-			boolean chat_hov = (s_hover_x >= bx0 && s_hover_x <= bx1 && s_hover_y >= py0 && s_hover_y <= py1);
-
-			firefight_draw_social_button(bx0, py0, (short)(bx1 - bx0), (short)(py1 - py0),
-				(chat_hov || s_unread_dm_count > 0), 0.98f);
-			soc_draw_text((short)(bx0 + 6), (short)(bx1 - 6), (real)((py0 + py1) * 0.5f), small_font, 0.74f, 2,
-				(s_unread_dm_count > 0) ? &gold : (chat_hov ? &white : &ice_cyan),
-				(s_unread_dm_count > 0) ? "CHAT *" : "CHAT");
-			hud_theme_record_rect("social_chat", 1, bx0, py0, bx1, py1);
-		}
-	}
+	/* port: Main-menu bottom-left CHAT button & fading feed removed from FaberCE UI. */
+	(void)show_menu_ui;
+	(void)screen_left;
 
 	if (s_drawer_slide > 0.01f && !s_remote_profile.loaded && !s_remote_profile.loading && !faber_guide_is_open())
 	{
@@ -2987,27 +2918,9 @@ boolean faber_social_handle_pointer(struct halo_ui_pointer const *pointer)
 	cx = (short)(pointer->click_x + half_extra);
 	cy = pointer->click_y;
 
-	/* Collapsed bottom-left CHAT button (menus only, click-only when visible) */
-	if (!s_chat_open && show_menu_ui && chat_on)
-	{
-		struct ui_theme_overlay_override const *ov_chat = ui_theme_overlay_get("social_chat");
-		short off_x = (ov_chat && ov_chat->has_x) ? ov_chat->x : 0;
-		short off_y = (ov_chat && ov_chat->has_y) ? ov_chat->y : 0;
-		short bx0 = (short)(8 + off_x), bx1 = (short)(bx0 + 88);
-		short by0 = (short)(446 - (faber_social_nameplate_at_corner(in_main_menu, "bottom_left") ? 40 : 0) + off_y), by1 = (short)(by0 + 23);
-		if (!(ov_chat && ov_chat->hidden) && cx >= bx0 && cx <= bx1 && cy >= by0 && cy <= by1)
-		{
-			struct key_stroke drain_ks;
-			int g = 0;
-			s_chat_open = TRUE;
-			s_chat_input_active = TRUE;
-			s_add_friend_active = FALSE;
-			s_clan_edit_active = FALSE;
-			s_unread_dm_count = 0;
-			while (g++ < 16 && input_get_key(&drain_ks)) {}
-			return TRUE;
-		}
-	}
+	/* port: Bottom-left CHAT button click hit-test removed from main menu UI. */
+	(void)show_menu_ui;
+	(void)chat_on;
 
 	/* Invite toast click */
 	if (s_invite.active)

@@ -869,7 +869,6 @@ def test_v2140_cosmetics_and_fixes_guards():
     assert "main_menu/faber_logo" not in main_xml
 
     menu_fn_c = (ROOT / "port/linux/game/menu_functions.c").read_text(encoding="utf-8")
-    assert "faber_logo" in menu_fn_c
     assert "emblem_saved" in menu_fn_c
 
 
@@ -1292,8 +1291,7 @@ def test_v2212_forge_social_uv_and_side_tab_guards():
     assert "s_drawer_slide" in soc_c
     assert 'static char const *const s_vert[6] = { "S", "O", "C", "I", "A", "L" };' not in soc_c, "Vertical SOCIAL tab removed in v3.21.8 in favor of FaberOnline [Alt+F1] overlay"
     assert '"[F10] SOCIAL (%d)"' not in soc_c, "Old bottom-left Social button should be removed"
-    assert '"CHAT"' in soc_c
-    assert '"CHAT *"' in soc_c
+    assert '"CHAT *"' not in soc_c, "Bottom-left CHAT button removed from main menu UI"
 
     for png in (
         "port/assets/social/social_forge_drawer_right.png",
