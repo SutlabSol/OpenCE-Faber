@@ -40,7 +40,7 @@ def _make_synthetic_ocreplay(path: Path) -> None:
 
 def test_version_bump_and_network_isolation() -> None:
     forge_h = (ROOT / "port" / "forge" / "include" / "forge_engine.h").read_text(encoding="utf-8")
-    assert '#define FORGE_VERSION_STRING "3.26.' in forge_h
+    assert ('#define FORGE_VERSION_STRING "3.26.' in forge_h) or ('#define FORGE_VERSION_STRING "3.27.' in forge_h)
     assert "#define FORGE_NETWORK_VERSION 0x4631" in forge_h
 
 

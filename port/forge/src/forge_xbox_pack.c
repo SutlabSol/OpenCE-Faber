@@ -110,6 +110,7 @@ static void pack_log_msg(char const *fmt, ...)
 
 #include "forge_loose_tags.h"
 #include "forge_xbox_pack.h"
+#include "sf_io_guard.h"
 
 #undef fopen
 #undef fclose
@@ -2001,7 +2002,18 @@ int forge_xbox_pack_read_tag_buf(uint32_t pack_tag_id, uint8_t **out_buf, uint32
 			free(out);
 			return 0;
 		}
-		zret = uncompress(out, &dst_len, cbuf, (uLong)te->stored_size);
+#ifndef FORGE_XBOX_PACK_TEST_STANDALONE
+		{
+			size_t got_len = 0;
+			zret = sf_zlib_decompress_bounded(cbuf, (size_t)te->stored_size, out, (size_t)dst_len, &got_len, (size_t)te->raw_size, SF_IO_MAX_RATIO_DEFAULT) ? Z_OK : Z_DATA_ERROR;
+			dst_len = (uLongf)got_len;
+		}
+#else
+		if (te->raw_size > 128u * 1024u && (te->raw_size / 64u) > te->stored_size)
+			zret = Z_DATA_ERROR;
+		else
+			zret = uncompress(out, &dst_len, cbuf, (uLong)te->stored_size);
+#endif
 		free(cbuf);
 		if (zret != Z_OK || (uint32_t)dst_len != te->raw_size)
 		{
@@ -2052,7 +2064,18 @@ int forge_xbox_pack_read_blob_into(uint32_t blob_id, uint8_t *dst, uint32_t dst_
 			free(cbuf);
 			return 0;
 		}
-		zret = uncompress(dst, &dst_len, cbuf, (uLong)be->stored_size);
+#ifndef FORGE_XBOX_PACK_TEST_STANDALONE
+		{
+			size_t got_len = 0;
+			zret = sf_zlib_decompress_bounded(cbuf, (size_t)be->stored_size, dst, (size_t)dst_cap, &got_len, (size_t)be->raw_size, SF_IO_MAX_RATIO_DEFAULT) ? Z_OK : Z_DATA_ERROR;
+			dst_len = (uLongf)got_len;
+		}
+#else
+		if (be->raw_size > 128u * 1024u && (be->raw_size / 64u) > be->stored_size)
+			zret = Z_DATA_ERROR;
+		else
+			zret = uncompress(dst, &dst_len, cbuf, (uLong)be->stored_size);
+#endif
 		free(cbuf);
 		if (zret != Z_OK || (uint32_t)dst_len != be->raw_size)
 			return 0;

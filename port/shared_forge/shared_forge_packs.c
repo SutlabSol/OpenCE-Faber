@@ -6,6 +6,7 @@
 
 #include "shared_forge_packs.h"
 #include "shared_forge_paths.h"
+#include "sf_io_guard.h"
 #include "../linux/src/sha256.h"
 #include "zlib_prefixed.h"
 
@@ -586,7 +587,13 @@ int shared_forge_packs_read_entry_payload(
 	comp_sz = sfp_r32(cd + 16);
 	codec = sfp_r32(cd + 20);
 	doff = sfp_r64(cd + 24);
-	if (raw_sz == 0 || raw_sz > 32u * 1024u * 1024u || comp_sz > 32u * 1024u * 1024u)
+	if (raw_sz == 0 || raw_sz > SF_IO_MAX_ENTRY_BYTES || comp_sz > SF_IO_MAX_PACK_BYTES ||
+		(codec != SF_PACK_CODEC_RAW && !sf_check_decompress_ratio(comp_sz, raw_sz, SF_IO_MAX_ENTRY_BYTES, SF_IO_MAX_RATIO_DEFAULT)))
+	{
+		fclose(f);
+		return 0;
+	}
+	if (entry->tag_path[0] && !sf_path_is_safe_rel(entry->tag_path))
 	{
 		fclose(f);
 		return 0;
@@ -617,7 +624,7 @@ int shared_forge_packs_read_entry_payload(
 	}
 	else if (codec == SF_PACK_CODEC_ZSTD)
 	{
-		if (!shared_forge_zstd_decompress(comp, comp_sz, raw, raw_sz, &got) || got != raw_sz)
+		if (!sf_zstd_decompress_bounded(comp, comp_sz, raw, raw_sz, &got, SF_IO_MAX_ENTRY_BYTES, SF_IO_MAX_RATIO_DEFAULT) || got != raw_sz)
 		{
 			free(comp); free(raw);
 			if (err_buf) snprintf(err_buf, err_sz, "Zstd unpack failed");
@@ -626,22 +633,7 @@ int shared_forge_packs_read_entry_payload(
 	}
 	else if (codec == SF_PACK_CODEC_ZLIB)
 	{
-		z_stream z;
-		int zrc;
-		memset(&z, 0, sizeof(z));
-		z.next_in = (Bytef *)comp;
-		z.avail_in = (uInt)comp_sz;
-		z.next_out = (Bytef *)raw;
-		z.avail_out = (uInt)raw_sz;
-		if (inflateInit(&z) != Z_OK)
-		{
-			free(comp); free(raw);
-			return 0;
-		}
-		zrc = inflate(&z, Z_FINISH);
-		got = (size_t)z.total_out;
-		inflateEnd(&z);
-		if (zrc != Z_STREAM_END || got != raw_sz)
+		if (!sf_zlib_decompress_bounded(comp, comp_sz, raw, raw_sz, &got, SF_IO_MAX_ENTRY_BYTES, SF_IO_MAX_RATIO_DEFAULT) || got != raw_sz)
 		{
 			free(comp); free(raw);
 			if (err_buf) snprintf(err_buf, err_sz, "Zlib unpack failed");

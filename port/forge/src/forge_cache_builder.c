@@ -10,6 +10,7 @@ scenario exporter (.map, 140x114 .bmp, .txt).
 #include "cseries/cseries.h"
 #include "forge_cache_builder.h"
 #include "forge_loose_tags.h"
+#include "sf_io_guard.h"
 #include "cache_file_formats.h"
 #include "tag_schema.h"
 #include "math/real_math.h"
@@ -789,16 +790,19 @@ static int forge_source_map_open(char const *path, struct forge_source_map *map)
 				return 0;
 			}
 			memcpy(map->data, hdr_peek, 0x800u);
-			if (uncompress(map->data + 0x800u, &dst_len, comp_buf, (uLong)comp_len) != Z_OK ||
-				0x800u + (uint32_t)dst_len < map->tag_data_offset + map->tag_data_size)
 			{
+				size_t got_len = 0;
+				if (!sf_zlib_decompress_bounded(comp_buf, comp_len, map->data + 0x800u, (size_t)dst_len, &got_len, (size_t)dst_len, SF_IO_MAX_RATIO_DEFAULT) ||
+					0x800u + (uint32_t)got_len < map->tag_data_offset + map->tag_data_size)
+				{
+					free(comp_buf);
+					free(map->data);
+					map->data = NULL;
+					return 0;
+				}
 				free(comp_buf);
-				free(map->data);
-				map->data = NULL;
-				return 0;
+				map->file_size = 0x800u + (uint32_t)got_len;
 			}
-			free(comp_buf);
-			map->file_size = 0x800u + (uint32_t)dst_len;
 		}
 	}
 	else
@@ -2919,10 +2923,11 @@ static int cb_load_matching_ocetags_json(
 									if (comp_buf && jbuf && fread(comp_buf, 1, (size_t)fsz, fp) == (size_t)fsz)
 									{
 										uLongf dst_len = (uLongf)uncomp_sz;
-										if (uncompress((Bytef *)jbuf, &dst_len, (Bytef const *)(comp_buf + 8), (uLong)((size_t)fsz - 8u)) == Z_OK)
+										size_t got_len = 0;
+										if (sf_zlib_decompress_bounded(comp_buf + 8, (size_t)fsz - 8u, jbuf, (size_t)dst_len, &got_len, (size_t)uncomp_sz, SF_IO_MAX_RATIO_DEFAULT))
 										{
-											size_t pn = (dst_len < 8192u) ? (size_t)dst_len : 8192u;
-											jbuf[dst_len] = 0;
+											size_t pn = (got_len < 8192u) ? got_len : 8192u;
+											jbuf[got_len] = 0;
 											if (strstr(jbuf, "\"formatVersion\"") != NULL)
 											{
 												size_t t_pos = 0;
@@ -2944,7 +2949,7 @@ static int cb_load_matching_ocetags_json(
 															fclose(fp);
 															_findclose(h);
 															if (out_json) *out_json = jbuf;
-															if (out_json_len) *out_json_len = (size_t)dst_len;
+															if (out_json_len) *out_json_len = got_len;
 															return 1;
 														}
 													}

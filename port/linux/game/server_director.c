@@ -39,6 +39,8 @@ Called from the main loop every frame (main.c).
 #include "network_coop.h"
 #include "network_map_vote.h"
 #include "server_director.h"
+#include "server_global_bans.h"
+#include "faber_blam_live_ce.h"
 #include "mcc_server.h"
 #include "mcc_ui_network.h"
 #include "server_gametypes.h"
@@ -50,6 +52,7 @@ Called from the main loop every frame (main.c).
 #include "../src/server_json.h" /* port: port/linux/src/server_json.c */
 #include "../src/server_log.h" /* port: port/linux/src/server_log.c */
 #include "../src/server_master.h" /* port: port/linux/src/server_master.c */
+#include "../src/server_mode.h" /* port: port/linux/src/server_mode.c */
 #include "../src/server_netlist.h" /* port: port/linux/src/server_netlist.c */
 #include "../src/posix_server.h" /* port: port/linux/src/posix_server.c */
 
@@ -2212,6 +2215,11 @@ static void server_publish_state(
 	server_json_free(&json);
 }
 
+static void server_blam_live_at_exit(void)
+{
+	faber_blam_live_ce_lobby_close(NULL);
+}
+
 void server_update(
 	boolean main_menu_loaded,
 	real seconds)
@@ -2255,6 +2263,7 @@ void server_update(
 			server_event_add("server", server_json_text(&json));
 			server_json_free(&json);
 		}
+		server_mode_at_exit(server_blam_live_at_exit);
 	}
 	server_signals();
 	server_console_frame();
@@ -2266,6 +2275,8 @@ void server_update(
 	}
 	server_commands_op_update();
 	server_http_main_thread();
+	server_global_bans_tick();
+	faber_blam_live_ce_tick();
 	if (!server.quitting)
 	{
 		server_exit_after();

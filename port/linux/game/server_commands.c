@@ -28,6 +28,7 @@ password's command is never logged nor answered with the password.
 #include "network_link.h"
 #include "server_director.h"
 #include "server_gametypes.h"
+#include "server_global_bans.h"
 
 #include "../src/p2p.h" /* port: port/linux/src/p2p.c */
 #include "../src/server_console.h" /* port: port/linux/src/server_console.c */
@@ -2650,6 +2651,34 @@ static boolean command_vpn_fetch(char const *line, long count, char **words)
 	return TRUE;
 }
 
+static boolean command_global_bans(char const *line, long count, char **words)
+{
+	if (count >= 2)
+	{
+		if (!csstrcasecmp(words[1], "1") || !csstrcasecmp(words[1], "true") || !csstrcasecmp(words[1], "on"))
+			server_global_bans_set_enabled(1);
+		else if (!csstrcasecmp(words[1], "0") || !csstrcasecmp(words[1], "false") || !csstrcasecmp(words[1], "off"))
+			server_global_bans_set_enabled(0);
+		else
+		{
+			say("sv_global_bans: use 0 or 1");
+			return FALSE;
+		}
+	}
+	say("global bans: %s (%d active, last sync %lu)",
+		server_global_bans_enabled() ? "enabled" : "disabled",
+		server_global_bans_count(),
+		server_global_bans_last_sync());
+	return TRUE;
+}
+
+static boolean command_global_bans_refresh(char const *line, long count, char **words)
+{
+	server_global_bans_refresh_now();
+	say("suite-wide banlist refresh requested");
+	return TRUE;
+}
+
 static boolean command_reload(char const *line, long count, char **words)
 {
 	server_ops.loaded = FALSE;
@@ -2772,6 +2801,8 @@ static struct server_command const server_command_table[] =
 	{ "sv_vpn_check", NULL, _server_role_moderator, "<address>", "whether an IPv4 address is refused as a VPN's",
 		command_vpn_check },
 	{ "sv_vpn_fetch", NULL, _server_role_admin, "", "fetches the master servers' netlists now", command_vpn_fetch },
+	{ "sv_global_bans", NULL, _server_role_admin, "[0|1]", "shows or toggles suite-wide Ed25519-signed bans", command_global_bans },
+	{ "sv_global_bans_refresh", NULL, _server_role_admin, "", "fetches the suite-wide banlist now", command_global_bans_refresh },
 	{ "mute", NULL, _server_role_moderator, "<player> [minutes]", "mutes a player's chat and voice for everyone",
 		command_mute },
 	{ "unmute", NULL, _server_role_moderator, "<player>", "unmutes a player", command_mute },

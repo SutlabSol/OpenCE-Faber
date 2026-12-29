@@ -580,6 +580,13 @@ static boolean playback_inflate(
 		stream.avail_out = (uInt)(capacity - used);
 		result = inflate(&stream, Z_NO_FLUSH);
 		used = capacity - stream.avail_out;
+		/* port: reject extreme decompression-ratio replay bombs */
+		if (used > header_size + 128u * 1024u &&
+			(used - header_size) / 64u > (unsigned long)(playback.size - (long)header_size))
+		{
+			result = Z_DATA_ERROR;
+			break;
+		}
 		if (result == Z_STREAM_END || result != Z_OK || !stream.avail_in)
 			break;
 		/* (more room: twice as much, up to the largest taken) */

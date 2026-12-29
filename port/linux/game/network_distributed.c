@@ -93,6 +93,7 @@ machine (their datum identifiers need not be).
 #include "mcc_admission.h"
 #include "mcc_load_network.h"
 #include "network_afk.h"
+#include "server_global_bans.h"
 #include "network_map_vote.h"
 #include "network_lobby.h"
 #include "opensauce_hs.h"
@@ -6126,6 +6127,9 @@ boolean network_distributed_banned(
 		}
 	}
 	fclose(file);
+	/* port: suite-wide Ed25519-verified banlist (never raw IPs) */
+	if (!banned && server_global_bans_check(kept_discord_id, NULL, kept_hardware_id, NULL, 0))
+		banned = TRUE;
 	return banned;
 }
 

@@ -1,5 +1,8 @@
 # Changelog
 
+## FaberCE v3.27.0
+- Maintenance release.
+
 ## FaberCE v3.26.0
 - Added `--theater-play` auto-boot replay playback in main menu init for direct launching from `FaberTheater`.
 - Synchronized version metadata across credits, telemetry, README, and Theater integration tests.
