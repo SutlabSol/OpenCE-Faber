@@ -632,6 +632,9 @@ struct bots_bot
 	long player_index;
 	long unit_index;
 	unsigned long random;
+	/* port: the game it last logged its pistol for (bots_pistol_user; NONE:
+	none yet) */
+	long pistol_logged_game;
 
 	/* where it looks (radians) */
 	real yaw;
@@ -5926,6 +5929,7 @@ static void bots_bot_reset(struct bots_bot *bot, long player_index, long bot_ind
 		bots_search_drop(&bots_globals.search_slots[bot->search_slot]);
 	csmemset(bot, 0, sizeof(*bot));
 	bot->search_slot = NONE;
+	bot->pistol_logged_game = NONE;
 	bot->player_index = player_index;
 	bot->unit_index = NONE;
 	bot->target_player_index = NONE;
@@ -6798,12 +6802,53 @@ static void bots_bot_yield(struct bots_bot *bot, long bot_index, struct bots_tic
 	}
 }
 
+/* port: whether bot number bot_index prefers the pistol this game, as a
+player of its level does: a chance by its level (recruit never, legendary
+three games in five), drawn for each game from the game's random seed
+(the lobby's) and the games played in the lobby, the same every time it is
+asked in one game. A bot that prefers it plays the game with it, as a
+player keeps to their own weapon: the bots' levels and their weapons are a
+lobby's mix together */
+static boolean bots_pistol_user(long bot_index, short level)
+{
+	/* (recruit, easy, normal, heroic, veteran, legendary) */
+	static real const chances[NUMBER_OF_BOTS_SKILLS] = { 0.0f, 0.10f, 0.15f, 0.25f, 0.40f, 0.60f };
+	unsigned long game = (unsigned long)network_game_get_number_of_games_played();
+
+	return bots_combat_hash01((unsigned long)network_game_get_random_seed() ^ game * 0x9E3779B9UL,
+		(unsigned long)(bot_index + 1) * 0x50495354UL) < chances[PIN(level, 0, NUMBER_OF_BOTS_SKILLS - 1)];
+}
+
+/* port: its pistol's slot (a mid precision weapon, bots_weapon_precision's:
+the stock pistol, or a map's like it) when it holds one with rounds left in
+another slot, else NONE */
+static short bots_pistol_slot(struct bots_tick *tick)
+{
+	short slot;
+
+	for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT; slot++)
+	{
+		long other = tick->unit->unit.weapon_object_indices[slot];
+
+		if (slot != tick->unit->unit.current_weapon_index && other != NONE &&
+			bots_weapon_precision(other) == _bots_precision_mid && !bots_weapon_empty(other))
+			return slot;
+	}
+	return NONE;
+}
+
 /* weapons: the other one when this one is empty; at the weapon it fetches,
 the action button (X) held, as a player holds it to swap a weapon (the swap:
 players_update_before_game's player_handle_weapon_swap), let go now and
-then, so that a second swap can follow a first */
+then, so that a second swap can follow a first. Port: a bot that prefers the
+pistol this game (bots_pistol_user) changes to it from any weapon it wants
+less (bots_weapon_value: the assault rifle it spawns with, the needler, the
+plasma weapons), not from a sniper rifle, a shotgun or a rocket launcher it
+picked up, nor the flag or the ball */
 static void bots_bot_weapons(struct bots_bot *bot, struct bots_tick *tick)
 {
+	long bot_index = (long)(bot - bots_globals.bots);
+
 	if (tick->weapon_index != NONE && bots_weapon_empty(tick->weapon_index))
 	{
 		short slot;
@@ -6817,6 +6862,25 @@ static void bots_bot_weapons(struct bots_bot *bot, struct bots_tick *tick)
 				tick->action->desired_weapon_index = slot;
 				break;
 			}
+		}
+	}
+	else if (tick->weapon_index != NONE && bots_pistol_user(bot_index, bots_globals.skill))
+	{
+		short pistol = bots_pistol_slot(tick);
+		long game = network_game_get_number_of_games_played();
+
+		if (bot->pistol_logged_game != game)
+		{
+			bot->pistol_logged_game = game;
+			platform_log("bots: pistol: bot %ld (%s) prefers the pistol this game", bot_index + 1,
+				bots_skills[PIN(bots_globals.skill, 0, NUMBER_OF_BOTS_SKILLS - 1)].name);
+		}
+		if (pistol != NONE)
+		{
+			short value = bots_weapon_value(weapon_get(tick->weapon_index)->definition_index);
+
+			if (value >= 0 && value < bots_weapon_value(weapon_get(tick->unit->unit.weapon_object_indices[pistol])->definition_index))
+				tick->action->desired_weapon_index = pistol;
 		}
 	}
 	if (bot->goal_kind == _bots_goal_item)
