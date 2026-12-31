@@ -3166,16 +3166,34 @@ boolean firefight_stats_get_indexed_map_record(
 static char *serialize_telemetry_json_payload(
 	long profile_index,
 	struct firefight_telemetry_session const *session);
+static void fill_sync_telemetry_session(long profile_index, char const *category, struct firefight_telemetry_session *out_session);
 
+/* Writes the profile's stats, the same JSON the stats service is sent, to firefight_stats_export.json in
+the profile's folder (the Service Record's EXPORT JSON, and stats.auto_export_json). */
 boolean firefight_stats_export_json(
 	long profile_index,
 	char *out_path,
 	size_t path_size)
 {
-	(void)profile_index;
+	struct firefight_telemetry_session session;
+	char path[300];
+	char *payload;
+	boolean written;
+
 	if (out_path && path_size > 0)
 		out_path[0] = '\0';
-	return FALSE;
+	profile_index = get_active_profile_index(profile_index);
+	if (!get_profile_file_path(profile_index, FIREFIGHT_EXPORT_JSON_FILE, path, sizeof(path)))
+		return FALSE;
+	fill_sync_telemetry_session(profile_index, "export", &session);
+	payload = serialize_telemetry_json_payload(profile_index, &session);
+	if (!payload)
+		return FALSE;
+	written = write_xbox_text_file(path, payload, strlen(payload));
+	free(payload);
+	if (written && out_path && path_size > 0)
+		snprintf(out_path, path_size, "%s", path);
+	return written;
 }
 
 static int stats_url_trim_https(char const *raw, char *out, size_t out_sz)
