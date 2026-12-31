@@ -28,6 +28,11 @@ enum
 its level of bots_combat_distributed_skill's curve */
 #define BOTS_SKILL_DISTRIBUTED (-1)
 
+/* port: bots.skill "mixed": no level of its own, each bot a level of its
+own, recruit to legendary, each as likely, drawn afresh for each game
+(bots_combat_mixed_skill) */
+#define BOTS_SKILL_MIXED (-2)
+
 #define BOTS_COMBAT_TICKS_PER_SECOND 30
 
 /* DISTRIBUTED's level of bot number bot_index (0 up): the levels on a
@@ -37,6 +42,13 @@ the two teams (each bot on the smaller one), so that even teams are as
 skilled; the first bots take the middle levels, so that a few bots are a
 curve too (1 or 2 NORMAL, then HEROIC, EASY, VETERAN, ...) */
 short bots_combat_distributed_skill(long bot_index);
+
+/* port: MIXED's level of bot number bot_index (0 up) in a game: one of the
+six, each as likely, from `game` (a number of the game's own: its lobby's
+random seed and the games played in the lobby, as bots.c makes it), the
+same every time it is asked in one game, a fresh one in the next. The
+teams are not evened: each bot draws alone */
+short bots_combat_mixed_skill(long bot_index, unsigned long game);
 
 /* a number from 0 to 1 made from two others (the bot's player and a tick):
 the same for the same pair, spread evenly; a decision's own random number,

@@ -169,7 +169,8 @@ the feet, how hurt it is before it goes for a health pack. easy, normal,
 heroic and legendary are the levels the bots always had; recruit (for new
 players) is below easy, and veteran is halfway from heroic to legendary.
 distributed (the default) gives each bot a level of its own, on a curve of
-them (bots_combat_distributed_skill).
+them (bots_combat_distributed_skill). Port: mixed gives each bot any of the
+six, drawn afresh for each game (bots_combat_mixed_skill), and logs them.
 
 Fighting by level: a bot fights as a player of its level does, by
 bots_combat.c's rules (OpenCE's, from Halo CE: Arena Evolved's bots) - a
@@ -1160,6 +1161,9 @@ short bots_skill(void)
 
 	if (!strcmp(name, "distributed"))
 		return BOTS_SKILL_DISTRIBUTED;
+	/* port: (bots_combat_mixed_skill) */
+	if (!strcmp(name, "mixed"))
+		return BOTS_SKILL_MIXED;
 	for (skill = 0; skill < NUMBER_OF_BOTS_SKILLS; skill++)
 	{
 		if (!strcmp(name, bots_skills[skill].name))
@@ -1193,7 +1197,7 @@ short bots_difficulty_from_string(char const *skill)
 		return 1;
 	if (!strcmp(skill, "easy") || !strcmp(skill, "recruit"))
 		return 0;
-	if (!strcmp(skill, "normal") || !strcmp(skill, "distributed"))
+	if (!strcmp(skill, "normal") || !strcmp(skill, "distributed") || !strcmp(skill, "mixed"))
 		return 1;
 	if (!strcmp(skill, "heroic") || !strcmp(skill, "veteran"))
 		return 2;
@@ -8341,6 +8345,54 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 	bots_profile_part(_bots_part_rest, &started);
 }
 
+/* port: MIXED's number of this game (bots_combat_mixed_skill's): the lobby's
+random seed (made as its host opens it) and the games played in the lobby */
+static unsigned long bots_mixed_game(void)
+{
+	return ((unsigned long)network_game_get_random_seed() ^
+		(unsigned long)network_game_get_number_of_games_played() * 0x9E3779B9UL) & 0xFFFFFFFFUL;
+}
+
+/* port: the level bot number bot_index plays at: the setting's, its own on
+DISTRIBUTED's curve, or MIXED's for this game */
+static short bots_level_of(long bot_index)
+{
+	if (bots_globals.skill_setting == BOTS_SKILL_DISTRIBUTED)
+		return bots_combat_distributed_skill(bot_index);
+	if (bots_globals.skill_setting == BOTS_SKILL_MIXED)
+		return bots_combat_mixed_skill(bot_index, bots_mixed_game());
+	return bots_globals.skill_setting;
+}
+
+/* port: the game each bot last logged its MIXED level for (bots_mixed_game),
+when bots_mixed_logged_any says it logged one */
+static unsigned long bots_mixed_logged[BOTS_MAXIMUM];
+static boolean bots_mixed_logged_any[BOTS_MAXIMUM];
+
+/* port: with MIXED, each bot's level, logged once a game ("bots: mixed:
+Johnson (red) is heroic this game"), so that a game's carnage report can be
+read against them */
+static void bots_log_mixed_level(long bot_index, struct player_datum const *player)
+{
+	unsigned long game = bots_mixed_game();
+	char name[NUMBEROF(player->name) + 1];
+	long index;
+
+	if (bot_index < 0 || bot_index >= BOTS_MAXIMUM ||
+		(bots_mixed_logged_any[bot_index] && bots_mixed_logged[bot_index] == game))
+		return;
+	bots_mixed_logged[bot_index] = game;
+	bots_mixed_logged_any[bot_index] = TRUE;
+	for (index = 0; index < (long)NUMBEROF(player->name) && player->name[index]; index++)
+		name[index] = player->name[index] < 128 ? (char)player->name[index] : '?';
+	name[index] = 0;
+	if (game_engine_has_teams())
+		platform_log("bots: mixed: %s (%s) is %s this game", name, player->team_index == 0 ? "red" : "blue",
+			bots_skills[bots_level_of(bot_index)].name);
+	else
+		platform_log("bots: mixed: %s is %s this game", name, bots_skills[bots_level_of(bot_index)].name);
+}
+
 static void bots_report(void)
 {
 	long now = game_time_get();
@@ -8362,20 +8414,20 @@ static void bots_report(void)
 		count++;
 		fired += player->statistics.shots_fired;
 		hit += player->statistics.shots_hit;
-		/* (DISTRIBUTED's: each bot's level, by its first letter) */
+		/* (DISTRIBUTED's and MIXED's: each bot's level, by its first letter) */
 		if (length < (int)sizeof(line) - 40)
 			length += snprintf(line + length, sizeof(line) - (size_t)length, " %ld:%d/%d%s%.1s", index + 1,
 				(int)player->statistics.kills[0], (int)player->statistics.deaths,
-				bots_globals.skill_setting == BOTS_SKILL_DISTRIBUTED ? "/" : "",
-				bots_globals.skill_setting == BOTS_SKILL_DISTRIBUTED ?
-				bots_skills[bots_combat_distributed_skill(index)].name : "");
+				bots_globals.skill_setting < 0 ? "/" : "",
+				bots_globals.skill_setting < 0 ? bots_skills[bots_level_of(index)].name : "");
 	}
 	line[length] = 0;
 	if (!count || !bots_globals.ticks)
 		return;
 	platform_log("bots: tick %ld, %ld bots (%s): %.0f us/tick (%.1f a bot), searches %ld (%ld failed, %ld short, %ld full, %ld unavoided, %ld unsmoothed, tick %.0f us, "
 		"helper %.0f us), shots %ld hit %ld, flag taken %ld (enemy stand reached %ld), ball taken %ld, kills/deaths%s", now, count,
-		bots_globals.skill_setting == BOTS_SKILL_DISTRIBUTED ? "distributed" : bots_skills[bots_globals.skill_setting].name,
+		bots_globals.skill_setting == BOTS_SKILL_DISTRIBUTED ? "distributed" :
+		bots_globals.skill_setting == BOTS_SKILL_MIXED ? "mixed" : bots_skills[bots_globals.skill_setting].name,
 		(double)bots_globals.tick_us / (double)bots_globals.ticks,
 		bots_globals.bot_ticks ? (double)bots_globals.tick_us / (double)bots_globals.bot_ticks : 0.0,
 		bots_globals.searches, bots_globals.search_failures, bots_globals.search_partials, bots_globals.search_overflows,
@@ -8525,11 +8577,11 @@ void bots_update_actions(struct player_action *actions)
 		return;
 	started = bots_time_us();
 	bots_profile_enabled();
-	/* (the setting, a level or DISTRIBUTED; each bot's level is set before
-	its update below) */
+	/* (the setting, a level, DISTRIBUTED or MIXED; each bot's level is set
+	before its update below) */
 	bots_globals.skill_setting = bots_skill();
-	bots_globals.skill = bots_globals.skill_setting == BOTS_SKILL_DISTRIBUTED ? _bots_skill_normal :
-		bots_globals.skill_setting;
+	bots_globals.skill = bots_globals.skill_setting == BOTS_SKILL_DISTRIBUTED ||
+		bots_globals.skill_setting == BOTS_SKILL_MIXED ? _bots_skill_normal : bots_globals.skill_setting;
 	data_iterator_new(&iterator, player_data);
 	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 	{
@@ -8561,11 +8613,13 @@ void bots_update_actions(struct player_action *actions)
 		}
 		bot_index = player->network_player_data.machine_index - BOTS_FIRST_MACHINE;
 		bot = &bots_globals.bots[bot_index];
-		/* (its level: the setting's, or its own on DISTRIBUTED's curve) */
-		bots_globals.skill = bots_globals.skill_setting == BOTS_SKILL_DISTRIBUTED ?
-			bots_combat_distributed_skill(bot_index) : bots_globals.skill_setting;
+		/* (its level: the setting's, or its own on DISTRIBUTED's curve, or
+		MIXED's for this game) */
+		bots_globals.skill = bots_level_of(bot_index);
 		if (bot->player_index != iterator.datum_index)
 			bots_bot_reset(bot, iterator.datum_index, bot_index);
+		if (bots_globals.skill_setting == BOTS_SKILL_MIXED)
+			bots_log_mixed_level(bot_index, player);
 		if (absolute_index >= 0 && absolute_index < HALO_PORT_MAXIMUM_NETWORK_PLAYERS)
 		{
 			bots_bot_update(bot, bot_index, &actions[absolute_index]);
