@@ -6812,7 +6812,7 @@ lobby's mix together */
 static boolean bots_pistol_user(long bot_index, short level)
 {
 	/* (recruit, easy, normal, heroic, veteran, legendary) */
-	static real const chances[NUMBER_OF_BOTS_SKILLS] = { 0.0f, 0.10f, 0.15f, 0.25f, 0.40f, 0.60f };
+	static real const chances[NUMBER_OF_BOTS_SKILLS] = { 0.0f, 0.10f, 0.25f, 0.40f, 0.50f, 0.60f };
 	unsigned long game = (unsigned long)network_game_get_number_of_games_played();
 
 	return bots_combat_hash01((unsigned long)network_game_get_random_seed() ^ game * 0x9E3779B9UL,

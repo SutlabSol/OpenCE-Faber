@@ -467,7 +467,7 @@ bots line each minute is followed by the fight's counts.
 
 Bots have a chance to prefer the pistol for a game, and the higher their
 level, the higher the chance: `"recruit"` never, `"easy"` 10%,
-`"normal"` 15%, `"heroic"` 25%, `"veteran"` 40% and `"legendary"` 60%.
+`"normal"` 25%, `"heroic"` 40%, `"veteran"` 50% and `"legendary"` 60%.
 A bot that prefers the pistol switches to it from the assault rifle, the
 needler or the plasma weapons, but not from a sniper rifle, shotgun or
 rocket launcher, or while carrying the flag or the ball. halo.log says
