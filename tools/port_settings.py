@@ -2767,7 +2767,7 @@ MAP_SHARE_SETUP = ("map_share_options", "MAP SHARING",
 # the lobby as the screen's OK sets them, in a Slayer game (and SWAT,
 # Infection and Gun Game, Slayer's)
 BOTS_COUNTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15]
-BOTS_SKILLS = ["easy", "normal", "heroic", "legendary"]
+BOTS_SKILLS = ["easy", "normal", "heroic", "legendary", "mixed"]
 BOTS_SKILL_CHOICES = BOTS_SKILLS
 BOTS_SETUP = ("bots_options", "BOT OPTIONS",
               "Configure AI bots: count, difficulty, replacement\\non join, and Campaign/Firefight scoring.", [
@@ -2780,6 +2780,7 @@ BOTS_SETUP = ("bots_options", "BOT OPTIONS",
         "Normal bots. In Campaign & Firefight, active bots\\napply a -1.0x score multiplier modifier.",
         "Heroic bots. In Campaign & Firefight, active bots\\napply a -1.5x score multiplier modifier.",
         "Legendary bots. In Campaign & Firefight, active bots\\napply a -2.0x score multiplier modifier.",
+        "Each bot gets a random difficulty, new each game.\\nIn Campaign & Firefight, -1.0x (the same as Normal).",
     ]),
     ("bots_replace", "REPLACE ON JOIN:", ["ON", "OFF"], [
         "Joining players replace one bot at a time when\\nthe server reaches maximum players.",

@@ -57,6 +57,14 @@ short bots_combat_distributed_skill(long bot_index)
 	return bot_index < 0 ? _bots_skill_normal : pairs[(bot_index / 2) % 12];
 }
 
+short bots_combat_mixed_skill(long bot_index, unsigned long game)
+{
+	short skill = (short)(bots_combat_hash01(game, (unsigned long)(bot_index + 1) * 0x4D495844UL) *
+		(float)NUMBER_OF_BOTS_SKILLS);
+
+	return bot_index < 0 ? _bots_skill_normal : skill >= NUMBER_OF_BOTS_SKILLS ? NUMBER_OF_BOTS_SKILLS - 1 : skill;
+}
+
 /* ---------- seeing and aiming */
 
 long bots_combat_reaction_ticks(short skill, long skill_ticks, float random)

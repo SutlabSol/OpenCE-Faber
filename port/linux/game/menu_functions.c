@@ -16848,8 +16848,8 @@ static struct gametype_option const gametype_options[] =
 	BOTS_SETUP; bots.c) */
 	{ "bots_count_spinner", _option_setting, 0, 0, 14, { 0 }, "bots.count",
 		{ "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "15" } },
-	{ "bots_skill_spinner", _option_setting, 0, 0, 4, { 0 }, "bots.skill",
-		{ "easy", "normal", "heroic", "legendary" } },
+	{ "bots_skill_spinner", _option_setting, 0, 0, 5, { 0 }, "bots.skill",
+		{ "easy", "normal", "heroic", "legendary", "mixed" } },
 	{ "bots_replace_spinner", _option_setting, 0, 0, 2, { 0 }, "bots.replace_on_join", { "true", "false" } },
 	{ "bots_teams_spinner", _option_setting, 0, 0, 2, { 0 }, "bots.teams", { "even", "against" } },
 	{ "bots_scoring_spinner", _option_setting, 0, 0, 2, { 0 }, "game.campaign_score", { "true", "false" } },
@@ -22078,7 +22078,10 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			struct widget_instance *skill_sp = named(list, "bots_skill_spinner", 0);
 			struct widget_instance *score_sp = named(list, "bots_scoring_spinner", 0);
 			short bot_cnt = count_sp ? PIN(count_sp->parameters.list.selected_index, 0, 3) : 0;
-			short bot_sk = skill_sp ? PIN(skill_sp->parameters.list.selected_index, 0, 3) : 1;
+			/* (the spinner's choice, EASY to LEGENDARY or MIXED, and its modifier's
+			difficulty: MIXED's is NORMAL's, as bots_difficulty_from_string has it) */
+			short bot_choice = skill_sp ? PIN(skill_sp->parameters.list.selected_index, 0, 4) : 1;
+			short bot_sk = bot_choice == 4 ? 1 : bot_choice;
 			boolean score_on = score_sp ? (score_sp->parameters.list.selected_index == 0) :
 				(config_boolean("game.campaign_score") != 0);
 			short diff = campaign_bots_screen_active ? PIN(campaign_pending.difficulty, 0, 3) :
@@ -22109,9 +22112,9 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 
 			if (bot_cnt > 0)
 			{
-				static char const *const sk_names[4] = { "EASY", "NORMAL", "HEROIC", "LEGENDARY" };
+				static char const *const sk_names[5] = { "EASY", "NORMAL", "HEROIC", "LEGENDARY", "MIXED" };
 				snprintf(buf_b, sizeof(buf_b), "BOT MODIFIER (%d %s %s): -%.1fX",
-					(int)bot_cnt, sk_names[bot_sk], bot_cnt == 1 ? "BOT" : "BOTS", bot_pen);
+					(int)bot_cnt, sk_names[bot_choice], bot_cnt == 1 ? "BOT" : "BOTS", bot_pen);
 				text_widen(wbuf, NUMBEROF(wbuf), buf_b);
 				menu_draw_unicode_text(68, 205, 554, 225, small_font, 0, &warn_col, wbuf);
 			}

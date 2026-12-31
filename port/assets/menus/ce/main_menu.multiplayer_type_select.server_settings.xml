@@ -786,6 +786,7 @@
 		<string text="NORMAL"/>
 		<string text="HEROIC"/>
 		<string text="LEGENDARY"/>
+		<string text="MIXED"/>
 	</strings>
 	<widget name="main_menu/multiplayer_type_select/server_settings/bots_options/op_bots_replace" width="512" height="28" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/option_bkds" color="#FF2896FF">
 		<child widget="main_menu/multiplayer_type_select/server_settings/bots_options/bots_replace_label"/>
@@ -852,6 +853,7 @@
 		<string text="Normal bots. In Campaign &amp; Firefight, active bots\napply a -1.0x score multiplier modifier."/>
 		<string text="Heroic bots. In Campaign &amp; Firefight, active bots\napply a -1.5x score multiplier modifier."/>
 		<string text="Legendary bots. In Campaign &amp; Firefight, active bots\napply a -2.0x score multiplier modifier."/>
+		<string text="Each bot gets a random difficulty, new each game.\nIn Campaign &amp; Firefight, -1.0x (the same as Normal)."/>
 		<string text="Joining players replace one bot at a time when\nthe server reaches maximum players."/>
 		<string text="Bots occupy permanent player slots. The server\nreads as full when players + bots reach max players."/>
 		<string text="In a team game, the bots join both teams, evening\nthem with the players."/>

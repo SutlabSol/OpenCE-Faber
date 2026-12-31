@@ -318,6 +318,7 @@ static struct overlay_source overlay_bots_drop = OVERLAY_FOLDER_OF("Drop Bots", 
 static struct overlay_entry overlay_bots_skill_entries[] =
 {
 	OVERLAY_SETTING_CHOICE("Distributed", "bots.skill", "distributed"),
+	OVERLAY_SETTING_CHOICE("Mixed", "bots.skill", "mixed"),
 	OVERLAY_SETTING_CHOICE("Recruit", "bots.skill", "recruit"),
 	OVERLAY_SETTING_CHOICE("Easy", "bots.skill", "easy"),
 	OVERLAY_SETTING_CHOICE("Normal", "bots.skill", "normal"),
