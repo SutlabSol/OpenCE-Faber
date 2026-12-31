@@ -465,6 +465,13 @@ not see a player far above or below where it looks (unless near, or shot by
 them); and from `"veteran"` it prefers high ground as it roams. halo.log's
 bots line each minute is followed by the fight's counts.
 
+Some bots prefer the pistol for a game, more often the higher their level:
+`"recruit"` never, `"easy"` 10%, `"normal"` 15%, `"heroic"` 25%,
+`"veteran"` 40% and `"legendary"` 60%. Such a bot switches to the pistol
+from the assault rifle, the needler or the plasma weapons, but keeps a
+sniper rifle, shotgun or rocket launcher, and the flag or the ball.
+halo.log says which bots prefer it, once a game.
+
 `"distributed"`, the default, gives each bot a level of its own on a curve:
 of every 24 bots, 2 are `"recruit"`, 4 `"easy"`, 6 `"normal"`, 6
 `"heroic"`, 4 `"veteran"` and 2 `"legendary"`. Bots go to the levels two at
