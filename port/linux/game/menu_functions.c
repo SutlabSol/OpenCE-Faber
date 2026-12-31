@@ -22607,7 +22607,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			text_widen(wline, NUMBEROF(wline), line);
 			menu_draw_unicode_text_scaled_vcentered(322, 406, 163.0f, small_font, 0.48f, &green_col, wline);
 
-			/* Card 3: Custom MP K/D (custom games, bot games among them, which the other cards leave out) */
+			/* Card 3: Custom MP K/D (games with changed gametype settings, Infection, Gun Game, Forge) */
 			menu_draw_quad_rect(414, 105, 506, 173, 0xCC08202BUL);
 			menu_draw_quad_rect(414, 105, 506, 107, 0xFF22D3EEUL);
 			menu_draw_unicode_text_scaled_vcentered(418, 502, 114.0f, small_font, 0.54f, &aqua_col, L"CUSTOM MP K/D");

@@ -5557,8 +5557,8 @@ boolean firefight_stats_get_career(
 	return g_career_loaded;
 }
 
-/* The custom games' totals (games with changed settings, bots, Infection, Gun Game or Forge),
-which the career's social and ranked totals leave out. */
+/* The custom games' totals: games whose gametype changes a stock setting (a custom loadout, no shields,
+limited lives and so on), Infection, Gun Game and Forge, which the career's social and ranked totals leave out. */
 boolean firefight_stats_get_custom_mp(
 	long profile_index,
 	struct firefight_gametype_stats *out_stats)
