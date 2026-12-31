@@ -1239,6 +1239,9 @@ boolean firefight_stats_get_map_record(
 boolean firefight_stats_get_career(
 	long profile_index,
 	struct firefight_career_stats *out_career);
+boolean firefight_stats_get_custom_mp(
+	long profile_index,
+	struct firefight_gametype_stats *out_stats);
 void firefight_stats_record_medal(long player_index, short medal_index);
 void firefight_stats_get_player_id(long profile_index, char *out_id, size_t id_size);
 short firefight_stats_get_map_record_count(long profile_index);

@@ -22527,13 +22527,17 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 
 		if (sr_dossier_tab == 0)
 		{
-			/* TAB 0: OVERVIEW (3-Way Separated Firefight / Social MP / Ranked MP K/D Cards) */
+			/* TAB 0: OVERVIEW (4-Way Separated Firefight / Social MP / Custom MP / Ranked MP K/D Cards) */
 			long ff_w = career.ff_deaths > 0 ? (career.ff_kills / career.ff_deaths) : career.ff_kills;
 			long ff_f = career.ff_deaths > 0 ? (((career.ff_kills % career.ff_deaths) * 100) / career.ff_deaths) : 0;
 			long mp_w = career.mp_deaths > 0 ? (career.mp_kills / career.mp_deaths) : career.mp_kills;
 			long mp_f = career.mp_deaths > 0 ? (((career.mp_kills % career.mp_deaths) * 100) / career.mp_deaths) : 0;
 			long rk_w = career.ranked_deaths > 0 ? (career.ranked_kills / career.ranked_deaths) : career.ranked_kills;
 			long rk_f = career.ranked_deaths > 0 ? (((career.ranked_kills % career.ranked_deaths) * 100) / career.ranked_deaths) : 0;
+			struct firefight_gametype_stats custom;
+			long cu_w;
+			long cu_f;
+			real_argb_color aqua_col = { 1.0f, 0.40f, 0.89f, 0.96f };
 			long hrs = career.total_seconds / 3600L;
 			long mins = (career.total_seconds % 3600L) / 60L;
 			short pinned[4];
@@ -22542,6 +22546,9 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			wchar_t wline[112];
 
 			firefight_stats_get_ed25519_pubkey(NONE, ed_pub, sizeof(ed_pub));
+			firefight_stats_get_custom_mp(NONE, &custom);
+			cu_w = custom.deaths > 0 ? (custom.kills / custom.deaths) : custom.kills;
+			cu_f = custom.deaths > 0 ? (((custom.kills % custom.deaths) * 100) / custom.deaths) : 0;
 
 			/* Top Left: Character & Armor Summary */
 			menu_draw_quad_rect(34, 84, 210, 304, 0xCC061120UL);
@@ -22560,7 +22567,7 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			text_widen(wline, NUMBEROF(wline), line);
 			menu_draw_unicode_text_scaled_vcentered(38, 206, 292.0f, small_font, 0.55f, &green_col, wline);
 
-			/* Middle: Career Header + 3 Side-by-Side Mode K/D Cards */
+			/* Middle: Career Header + 4 Side-by-Side Mode K/D Cards */
 			menu_draw_quad_rect(218, 84, 606, 176, 0xCC061120UL);
 			firefight_draw_social_box(218, 84, 388, 92, FALSE, 0.96f);
 			snprintf(line, sizeof(line), "MCC: %s (%s)  |  XP: %ld  |  H3: %s (%ld PTS, %ldW-%ldL)",
@@ -22573,46 +22580,60 @@ void menu_functions_post_render(void *active_widget, boolean at_main_menu)
 			menu_draw_unicode_text_scaled_vcentered(224, 600, 93.0f, small_font, 0.60f, &gold_col, wline);
 
 			/* Card 1: Firefight PvE K/D */
-			menu_draw_quad_rect(222, 105, 346, 173, 0xCC0A1B30UL);
-			menu_draw_quad_rect(222, 105, 346, 107, 0xFF36A3FFUL);
-			menu_draw_unicode_text_scaled_vcentered(226, 342, 114.0f, small_font, 0.54f, &lbl_col, L"FIREFIGHT PvE K/D");
+			menu_draw_quad_rect(222, 105, 314, 173, 0xCC0A1B30UL);
+			menu_draw_quad_rect(222, 105, 314, 107, 0xFF36A3FFUL);
+			menu_draw_unicode_text_scaled_vcentered(226, 310, 114.0f, small_font, 0.54f, &lbl_col, L"FIREFIGHT PvE K/D");
 			snprintf(line, sizeof(line), "%ld.%02ld", ff_w, ff_f);
 			text_widen(wline, NUMBEROF(wline), line);
-			menu_draw_unicode_text_scaled_vcentered(226, 342, 132.0f, large_font, 0.78f, &white_col, wline);
+			menu_draw_unicode_text_scaled_vcentered(226, 310, 132.0f, large_font, 0.78f, &white_col, wline);
 			snprintf(line, sizeof(line), "%ldK / %ldD (%ldA)", career.ff_kills, career.ff_deaths, career.ff_assists);
 			text_widen(wline, NUMBEROF(wline), line);
-			menu_draw_unicode_text_scaled_vcentered(226, 342, 150.0f, small_font, 0.52f, &muted_col, wline);
+			menu_draw_unicode_text_scaled_vcentered(226, 310, 150.0f, small_font, 0.52f, &muted_col, wline);
 			snprintf(line, sizeof(line), "%ld Matches | %ld Sets", career.ff_matches, career.total_sets_completed);
 			text_widen(wline, NUMBEROF(wline), line);
-			menu_draw_unicode_text_scaled_vcentered(226, 342, 163.0f, small_font, 0.48f, &lbl_col, wline);
+			menu_draw_unicode_text_scaled_vcentered(226, 310, 163.0f, small_font, 0.48f, &lbl_col, wline);
 
 			/* Card 2: Social MP K/D */
-			menu_draw_quad_rect(350, 105, 474, 173, 0xCC092222UL);
-			menu_draw_quad_rect(350, 105, 474, 107, 0xFF34D399UL);
-			menu_draw_unicode_text_scaled_vcentered(354, 470, 114.0f, small_font, 0.54f, &green_col, L"SOCIAL MP K/D");
+			menu_draw_quad_rect(318, 105, 410, 173, 0xCC092222UL);
+			menu_draw_quad_rect(318, 105, 410, 107, 0xFF34D399UL);
+			menu_draw_unicode_text_scaled_vcentered(322, 406, 114.0f, small_font, 0.54f, &green_col, L"SOCIAL MP K/D");
 			snprintf(line, sizeof(line), "%ld.%02ld", mp_w, mp_f);
 			text_widen(wline, NUMBEROF(wline), line);
-			menu_draw_unicode_text_scaled_vcentered(354, 470, 132.0f, large_font, 0.78f, &white_col, wline);
+			menu_draw_unicode_text_scaled_vcentered(322, 406, 132.0f, large_font, 0.78f, &white_col, wline);
 			snprintf(line, sizeof(line), "%ldK / %ldD (%ldA)", career.mp_kills, career.mp_deaths, career.mp_assists);
 			text_widen(wline, NUMBEROF(wline), line);
-			menu_draw_unicode_text_scaled_vcentered(354, 470, 150.0f, small_font, 0.52f, &muted_col, wline);
+			menu_draw_unicode_text_scaled_vcentered(322, 406, 150.0f, small_font, 0.52f, &muted_col, wline);
 			snprintf(line, sizeof(line), "%ld Social Matches", career.mp_matches);
 			text_widen(wline, NUMBEROF(wline), line);
-			menu_draw_unicode_text_scaled_vcentered(354, 470, 163.0f, small_font, 0.48f, &green_col, wline);
+			menu_draw_unicode_text_scaled_vcentered(322, 406, 163.0f, small_font, 0.48f, &green_col, wline);
 
-			/* Card 3: Ranked MP K/D */
-			menu_draw_quad_rect(478, 105, 602, 173, 0xCC241C0AUL);
-			menu_draw_quad_rect(478, 105, 602, 107, 0xFFFFD040UL);
-			menu_draw_unicode_text_scaled_vcentered(482, 598, 114.0f, small_font, 0.54f, &gold_col, L"RANKED MP K/D");
+			/* Card 3: Custom MP K/D (games with changed gametype settings, Infection, Gun Game, Forge) */
+			menu_draw_quad_rect(414, 105, 506, 173, 0xCC08202BUL);
+			menu_draw_quad_rect(414, 105, 506, 107, 0xFF22D3EEUL);
+			menu_draw_unicode_text_scaled_vcentered(418, 502, 114.0f, small_font, 0.54f, &aqua_col, L"CUSTOM MP K/D");
+			snprintf(line, sizeof(line), "%ld.%02ld", cu_w, cu_f);
+			text_widen(wline, NUMBEROF(wline), line);
+			menu_draw_unicode_text_scaled_vcentered(418, 502, 132.0f, large_font, 0.78f, &white_col, wline);
+			snprintf(line, sizeof(line), "%ldK / %ldD (%ldA)", custom.kills, custom.deaths, custom.assists);
+			text_widen(wline, NUMBEROF(wline), line);
+			menu_draw_unicode_text_scaled_vcentered(418, 502, 150.0f, small_font, 0.52f, &muted_col, wline);
+			snprintf(line, sizeof(line), "%ld Custom Matches", custom.matches);
+			text_widen(wline, NUMBEROF(wline), line);
+			menu_draw_unicode_text_scaled_vcentered(418, 502, 163.0f, small_font, 0.48f, &aqua_col, wline);
+
+			/* Card 4: Ranked MP K/D */
+			menu_draw_quad_rect(510, 105, 602, 173, 0xCC241C0AUL);
+			menu_draw_quad_rect(510, 105, 602, 107, 0xFFFFD040UL);
+			menu_draw_unicode_text_scaled_vcentered(514, 598, 114.0f, small_font, 0.54f, &gold_col, L"RANKED MP K/D");
 			snprintf(line, sizeof(line), "%ld.%02ld", rk_w, rk_f);
 			text_widen(wline, NUMBEROF(wline), line);
-			menu_draw_unicode_text_scaled_vcentered(482, 598, 132.0f, large_font, 0.78f, &white_col, wline);
+			menu_draw_unicode_text_scaled_vcentered(514, 598, 132.0f, large_font, 0.78f, &white_col, wline);
 			snprintf(line, sizeof(line), "%ldK / %ldD (%ldA)", career.ranked_kills, career.ranked_deaths, career.ranked_assists);
 			text_widen(wline, NUMBEROF(wline), line);
-			menu_draw_unicode_text_scaled_vcentered(482, 598, 150.0f, small_font, 0.52f, &muted_col, wline);
+			menu_draw_unicode_text_scaled_vcentered(514, 598, 150.0f, small_font, 0.52f, &muted_col, wline);
 			snprintf(line, sizeof(line), "%ld Ranked Matches", career.ranked_matches);
 			text_widen(wline, NUMBEROF(wline), line);
-			menu_draw_unicode_text_scaled_vcentered(482, 598, 163.0f, small_font, 0.48f, &gold_col, wline);
+			menu_draw_unicode_text_scaled_vcentered(514, 598, 163.0f, small_font, 0.48f, &gold_col, wline);
 
 			/* Bottom Right: Pinned Achievements Showcase */
 			menu_draw_quad_rect(218, 182, 606, 304, 0xCC061120UL);
