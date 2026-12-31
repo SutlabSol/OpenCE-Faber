@@ -41,6 +41,9 @@ float bots_score_multiplier_penalty(void);
 
 /* a machine is a bot's */
 int bots_machine_is_bot(long machine_index);
+/* each player's kills and deaths, a line each in halo.log ("game over: Johnson (red) 12 kills, 7 deaths"), as a
+multiplayer game ends (game_engine.c), so that a game's score can be read with its bots' levels */
+void bots_log_game_over(void);
 /* whether this machine hosts a game bots may play in: local (split screen), system link, or a private internet game
 (not listed in the server browser) */
 int bots_game_allowed(void);

@@ -573,6 +573,7 @@ symbols in this file:
 #include "networking/network_server_manager.h"
 #include "networking/network_game_manager.h"
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
+#include "bots.h" /* port: port/linux/game/bots.c */
 #include "network_votekick.h" /* port: port/linux/game/network_votekick.c */
 #include "network_voice.h" /* port: port/linux/game/network_voice.c */
 #include "network_chat.h" /* port: port/linux/game/network_chat.c */
@@ -6872,6 +6873,9 @@ void game_engine_switch_to_postgame(
 		}
 		if (!firefight_active())
 			firefight_stats_record_multiplayer_match_end(NULL);
+		/* port: each player's kills and deaths, a line each in halo.log (bots.c) */
+		if (!firefight_active())
+			bots_log_game_over();
 	}
 
 	return;
@@ -6901,6 +6905,9 @@ void game_engine_end_game(
 		ui_widgets_close_all();
 		if (!firefight_active())
 			firefight_stats_record_multiplayer_match_end(NULL);
+		/* port: each player's kills and deaths, a line each in halo.log (bots.c) */
+		if (!firefight_active())
+			bots_log_game_over();
 	}
 
 	return;

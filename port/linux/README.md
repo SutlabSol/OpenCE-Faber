@@ -478,6 +478,8 @@ each bot's level by its first letter (`3:4/2/h`).
 `"mixed"` gives each bot a random level, any of the six, picked again at the
 start of every game, so the teams can come out uneven. halo.log says what
 each bot got, once a game: `bots: mixed: Johnson (red) is heroic this game`.
+When a multiplayer game ends, halo.log also has a line for each player with
+their kills and deaths: `game over: Johnson (red) 12 kills, 7 deaths`.
 
 `bots.skill` sets six levels, from `"recruit"` (for new players: it reacts
 late, aims loosely and never throws) to `"legendary"`. Each level fights as
